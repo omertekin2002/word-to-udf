@@ -207,6 +207,21 @@ const MOVED_TABLE_ALIGNMENTS = ['center', 'right', 'end'];
 // that the cell text lines up with the margin.
 const TABLE_INDENT_TOLERANCE = 180;
 
+// The w:tblLook flags (ECMA-376 17.4.56) and the bit each has in the Word 2007 hex w:val, which
+// Word still writes alongside the attributes and older files have alone
+const TABLE_LOOK_BITS = {
+    firstRow: 0x0020,
+    lastRow: 0x0040,
+    firstColumn: 0x0080,
+    lastColumn: 0x0100,
+    noHBand: 0x0200,
+    noVBand: 0x0400
+};
+
+// The parts of a w:tblStylePr that format the table region it applies to: one with any of them
+// non-empty counts for tableStyleConditional
+const CONDITIONAL_FORMAT_PARTS = ['rPr', 'pPr', 'tcPr', 'tblPr'];
+
 // Cell edges a w:tcBorders sets
 const CELL_EDGES = {
     top: TABLE_EDGES.top,
@@ -266,7 +281,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
+    'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
     'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks'];
 
 // The scheme a link's address starts with (http://, https://, ftp://, ..., or mailto:), left off its
@@ -2045,9 +2060,9 @@ class DocxParser {
     /**
      * Parse the styles part (word/styles.xml): the document defaults (w:docDefaults),
      * the paragraph and character styles, each with the properties it sets itself, and
-     * the table styles' borders, alignment, indent and whole-table paragraph properties.
-     * w:basedOn chains are resolved on first
-     * use (see resolveStyle and resolvedTableStyle).
+     * the table styles' borders, alignment, indent and whole-table paragraph properties, and
+     * the conditional formatting types (w:tblStylePr) they define. w:basedOn chains are resolved
+     * on first use (see resolveStyle and resolvedTableStyle).
      */
     async parseStyles() {
         const stylesFile = this.zip.file(this.relatedPart('styles', 'word/styles.xml'));
@@ -2086,8 +2101,10 @@ class DocxParser {
                         cellBorders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES),
                         placement: this.readTablePlacement(tblPr),
                         // The paragraph properties for the whole table (its direct w:pPr). Conditional
-                        // formatting (w:tblStylePr: header row, banded rows, first column) isn't read.
-                        paragraph: this.readParagraphProperties(childElement(style, 'pPr'))
+                        // formatting (w:tblStylePr: header row, banded rows, first column) isn't
+                        // applied: which types it defines is kept, to report it (tableStyleConditional)
+                        paragraph: this.readParagraphProperties(childElement(style, 'pPr')),
+                        conditional: this.readConditionalTypes(style)
                     });
                     if (this.styles.defaultTable === null && this.isOn(style, 'w:default', false)) {
                         this.styles.defaultTable = id;
@@ -3702,14 +3719,19 @@ class DocxParser {
                 }
             });
             reportDeleted(deletedRows[table.rows.length]);
-            // A table written as a table that Word doesn't draw at the left margin, inline: the
-            // <table> has no alignment, indent or position. Located at its first cell, with the
-            // first text of the cells the generator writes.
-            if (!flattened && this.tableMoved(tblPr)) {
-                const shown = table.rows.flatMap((row, i) => row.cells.filter((cell, j) => !merges[i][j].joinsAbove));
+            // Table-level notes are located at the table's first cell, with the first text of the
+            // cells the generator writes
+            const shown = table.rows.flatMap((row, i) => row.cells.filter((cell, j) => !merges[i][j].joinsAbove));
+            const tableNote = code => {
                 const location = enterCell ? (enterCell(1, 1), this.location) : startLocation;
-                this.addFinding('tablePlacement', shortExample(firstText(shown.flatMap(cell => cell.paragraphs))), location);
-            }
+                this.addFinding(code, shortExample(firstText(shown.flatMap(cell => cell.paragraphs))), location);
+            };
+            // A table written as a table that Word doesn't draw at the left margin, inline: the
+            // <table> has no alignment, indent or position
+            if (!flattened && this.tableMoved(tblPr)) tableNote('tablePlacement');
+            // Its table style's header-row, first- or last-column or banded-row formatting, which
+            // the cells aren't written with
+            if (!flattened && this.tableStyleConditional(tblPr, table)) tableNote('tableStyleConditional');
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
@@ -3775,12 +3797,15 @@ class DocxParser {
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
      * indent and paragraph property wins (tab stops and paragraph border edges merge as in
-     * resolveStyle). Resolved once per style.
+     * resolveStyle). The conditional formatting types (w:tblStylePr) are the union of the chain's:
+     * a style's type replaces its parent's of the same type, but either way the type is defined.
+     * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
-     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object}|null} Only
-     *   what the chain sets (see readBorders, readTablePlacement and readParagraphProperties); null
-     *   without a styles part
+     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object,
+     *   conditional: Set<string>}|null} Only what the chain sets (see readBorders,
+     *   readTablePlacement, readParagraphProperties and readConditionalTypes); null without a
+     *   styles part
      */
     resolvedTableStyle(tblPr) {
         if (!this.styles.loaded) return null;
@@ -3798,7 +3823,8 @@ class DocxParser {
                 borders: Object.assign({}, ...chain.map(style => style.borders)),
                 cells: Object.assign({}, ...chain.map(style => style.cellBorders)),
                 placement: Object.assign({}, ...chain.map(style => style.placement)),
-                paragraph: mergeParagraphLayers(chain.map(style => style.paragraph))
+                paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
+                conditional: new Set(chain.flatMap(style => style.conditional))
             });
         }
         return resolved.get(styleId);
@@ -3810,7 +3836,8 @@ class DocxParser {
      * resolvedTableStyle). In the style hierarchy (ECMA-376 17.7.2) they come after the document
      * defaults and before the paragraph style chain, so a paragraph style that sets a property
      * wins, the default paragraph style (Normal) included: no documented Word behavior (MS-OI29500)
-     * says otherwise. The table style's conditional formatting (w:tblStylePr) isn't read.
+     * says otherwise. The table style's conditional formatting (w:tblStylePr) isn't applied; it is
+     * reported (see tableStyleConditional).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Object} Only what the chain sets (see readParagraphProperties); {} without a styles part
      */
@@ -3856,6 +3883,81 @@ class DocxParser {
     }
 
     /**
+     * The conditional formatting types (w:tblStylePr w:type) a table style defines that format
+     * something: a w:tblStylePr with a non-empty w:rPr, w:pPr, w:tcPr or w:tblPr
+     * @param {Element} style - The w:style
+     * @returns {string[]}
+     */
+    readConditionalTypes(style) {
+        return childElements(style, 'tblStylePr')
+            .filter(tblStylePr => CONDITIONAL_FORMAT_PARTS.some(name => {
+                const part = childElement(tblStylePr, name);
+                return Boolean(part) && part.firstElementChild !== null;
+            }))
+            .map(tblStylePr => tblStylePr.getAttribute('w:type'))
+            .filter(Boolean);
+    }
+
+    /**
+     * Which of a table style's conditional formats a table turns on (its w:tblLook, ECMA-376
+     * 17.4.56): each flag's attribute (w:firstRow, w:lastRow, w:firstColumn, w:lastColumn,
+     * w:noHBand, w:noVBand) when present, else its bit in the hex w:val (see TABLE_LOOK_BITS),
+     * else off. A table with no w:tblLook, or one that gives neither, is treated as having every
+     * format on, banding included: over-reporting is safer than a silent loss.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @returns {Object<string,boolean>} Each TABLE_LOOK_BITS flag
+     */
+    tableLook(tblPr) {
+        const look = tblPr && childElement(tblPr, 'tblLook');
+        const val = look && (look.getAttribute('w:val') || '').trim();
+        const bits = val && /^[0-9A-Fa-f]{1,4}$/.test(val) ? parseInt(val, 16) : null;
+        const flags = Object.keys(TABLE_LOOK_BITS);
+        if (!look || (bits === null && !flags.some(flag => look.hasAttribute(`w:${flag}`)))) {
+            return Object.fromEntries(flags.map(flag => [flag, !flag.startsWith('no')]));
+        }
+        return Object.fromEntries(flags.map(flag => [flag, look.hasAttribute(`w:${flag}`)
+            ? this.isOn(look, `w:${flag}`)
+            : bits !== null && (bits & TABLE_LOOK_BITS[flag]) !== 0]));
+    }
+
+    /**
+     * Whether a table's style (see resolvedTableStyle) defines conditional formatting that applies
+     * to it, which the converted cells aren't written with (see tableStyleConditional): wholeTable
+     * always; firstRow, lastRow, firstCol and lastCol when its w:tblLook turns them on (see
+     * tableLook); band1Horz and band2Horz when horizontal banding is on and at least one or two
+     * rows are outside an enabled first and last row, band1Vert and band2Vert the same with
+     * columns; nwCell, neCell, swCell and seCell when both their row and column are on. Bands are
+     * taken as one row or column wide (w:tblStyleRowBandSize isn't read).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Object} table - The parsed table
+     * @returns {boolean}
+     */
+    tableStyleConditional(tblPr, table) {
+        const style = this.resolvedTableStyle(tblPr);
+        if (!style || style.conditional.size === 0) return false;
+        const look = this.tableLook(tblPr);
+        const columns = table.columnWidths.length || Math.max(0, ...table.rows.map(row => row.cells.length));
+        const bodyRows = table.rows.length - (look.firstRow ? 1 : 0) - (look.lastRow ? 1 : 0);
+        const bodyColumns = columns - (look.firstColumn ? 1 : 0) - (look.lastColumn ? 1 : 0);
+        const applies = {
+            wholeTable: true,
+            firstRow: look.firstRow,
+            lastRow: look.lastRow,
+            firstCol: look.firstColumn,
+            lastCol: look.lastColumn,
+            band1Horz: !look.noHBand && bodyRows >= 1,
+            band2Horz: !look.noHBand && bodyRows >= 2,
+            band1Vert: !look.noVBand && bodyColumns >= 1,
+            band2Vert: !look.noVBand && bodyColumns >= 2,
+            nwCell: look.firstRow && look.firstColumn,
+            neCell: look.firstRow && look.lastColumn,
+            swCell: look.lastRow && look.firstColumn,
+            seCell: look.lastRow && look.lastColumn
+        };
+        return [...style.conditional].some(type => applies[type] === true);
+    }
+
+    /**
      * The line each of a table's six edges draws: its table style (w:tblStyle, else the default
      * table style) with its w:basedOn chain, then the table's own w:tblBorders. The nearest
      * layer that sets an edge wins, and an edge nothing sets has no line. Without a styles
@@ -3863,7 +3965,7 @@ class DocxParser {
      * auto) unless the table sets it.
      * The style's cell borders (its w:tcPr/w:tcBorders, through the same chain) are returned
      * apart: they apply to every cell, over the table's edges. Conditional formatting
-     * (w:tblStylePr) is not read.
+     * (w:tblStylePr) isn't applied; it is reported (see tableStyleConditional).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{top: ?Object, left: ?Object, bottom: ?Object, right: ?Object, insideH: ?Object,
      *   insideV: ?Object, cells: Object<string,?Object>}} Each edge's line (see readBorderLine), or
