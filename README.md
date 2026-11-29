@@ -154,6 +154,7 @@ Revisions that haven't been accepted or rejected are converted as if every one w
 
 ### Paragraph spacing
 Paragraph spacing (`w:spacing`) is read from the document defaults, the paragraph style and its `w:basedOn` chain, and the paragraph itself, each attribute on its own: a style can set the space before while the paragraph sets only the space after.
+- In a table cell, the table style's paragraph properties come between the document defaults and the paragraph style (ECMA-376 17.7.2): the table's `w:tblStyle`, else the document's default table style, and its `w:basedOn` chain, the nearest style that sets each property winning. Word's Insert Table uses Table Grid, which in the default template sets `w:after="0" w:line="240"`, so its rows are written with no space below and single spacing, as Word shows them. A paragraph style that sets spacing wins over the table style, the default paragraph style (Normal) included, as ECMA-376 orders them. Alignment (`w:jc`), indents and tab stops in the table style's `w:pPr` apply the same way, and its paragraph borders and shading are reported like a paragraph style's. A nested table's cells take their own table's style. Text boxes anchored in a cell don't, nor does a table style's conditional formatting (`w:tblStylePr`), which isn't read.
 - `w:before` and `w:after` become `SpaceAbove` and `SpaceBelow`, in points.
 - `w:line` with `w:lineRule="auto"` (or no rule) becomes `LineSpacing`, the extra fraction over single spacing, to two decimals: `276` (1.15 lines) is `0.15`, `360` (1.5 lines) is `0.5`, `480` (double) is `1.0`.
 - Attributes that would be zero, or single (or tighter) line spacing, are left out.
@@ -178,7 +179,7 @@ A paragraph's tab stops come from `w:tabs` in `w:docDefaults`, the paragraph sty
 - `bar` stops (a vertical line, not a text position) and stops with an unreadable or negative position are dropped. A paragraph left with no stops gets no `TabSet`. A paragraph that ends up with a `bar` stop, or with an `underscore` or `heavy` leader, gets a `tabStops` conversion note.
 - Two stops are at the same position when their `w:pos` values are the same length, in whatever unit each is written (`w:pos="432"` and `w:pos="0.3in"`). Stops a twip apart are different stops: a clear or a stop next to an inherited stop leaves it in place.
 - No position is written twice. When two stops that are left round to the same tenth of a point (1441 and 1442 twips are both `72.1`), only the first in position order is written, the one a tab reaches first.
-- Paragraphs in table cells get their stops the same way.
+- Paragraphs in table cells get their stops the same way, with the table style's `w:tabs` (see [Paragraph spacing](#paragraph-spacing)) as a layer between the document defaults and the paragraph style.
 - Positions are written as Word measures them, from the left margin. Whether the UYAP editor measures `TabSet` positions from the margin or from the paragraph's left indent is not documented and has not been checked in the official editor, so stops in indented paragraphs may land elsewhere there.
 - A paragraph with a hanging indent that isn't a list item also gets the stop Word implies at its left indent (see [Indents](#indents)).
 - The document's default tab interval (`w:defaultTabStop`) and tab stops in footnote and endnote text are not converted.

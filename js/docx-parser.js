@@ -749,6 +749,25 @@ function tabStopKey(position) {
 }
 
 /**
+ * Merge layers of paragraph properties (see readParagraphProperties), outermost first: the
+ * nearest layer that sets a property wins. Tab stops add to and clear the inherited ones instead
+ * of replacing them, so every layer's tab operations are kept, outermost first; border edges
+ * inherit one by one, not as a whole w:pBdr.
+ * @param {Array<Object>} layers - Paragraph properties, outermost (inherited) first
+ * @returns {Object} Only the properties set somewhere
+ */
+function mergeParagraphLayers(layers) {
+    const paragraph = Object.assign({}, ...layers);
+    const tabs = layers.flatMap(layer => layer.tabs || []);
+    if (tabs.length > 0) paragraph.tabs = tabs;
+    else delete paragraph.tabs;
+    const borderEdges = Object.assign({}, ...layers.map(layer => layer.borderEdges));
+    if (Object.keys(borderEdges).length > 0) paragraph.borderEdges = borderEdges;
+    else delete paragraph.borderEdges;
+    return paragraph;
+}
+
+/**
  * An Error for a parse failure the app explains to the user
  * @param {string} code - A PARSE_FAILURES key
  * @returns {Error}
@@ -984,6 +1003,9 @@ class DocxParser {
         this.inDiscardedCell = false;
         // How many tables deep the content being parsed is (see parseTable): 0 outside any table
         this.tableDepth = 0;
+        // The whole-table paragraph properties of the table whose cells are being parsed (see
+        // parseTable and tableParagraphLayer): {} outside any table
+        this.tableParagraph = {};
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out pictures and note references
@@ -1025,6 +1047,7 @@ class DocxParser {
             this.findings = {};
             this.inDiscardedCell = false;
             this.tableDepth = 0;
+            this.tableParagraph = {};
             this.parsingNote = false;
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
@@ -2022,7 +2045,8 @@ class DocxParser {
     /**
      * Parse the styles part (word/styles.xml): the document defaults (w:docDefaults),
      * the paragraph and character styles, each with the properties it sets itself, and
-     * the table styles' borders, alignment and indent. w:basedOn chains are resolved on first
+     * the table styles' borders, alignment, indent and whole-table paragraph properties.
+     * w:basedOn chains are resolved on first
      * use (see resolveStyle and resolvedTableStyle).
      */
     async parseStyles() {
@@ -2060,7 +2084,10 @@ class DocxParser {
                         basedOn: basedOn ? basedOn.getAttribute('w:val') : null,
                         borders: this.readBorders(tblPr && childElement(tblPr, 'tblBorders'), TABLE_EDGES),
                         cellBorders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES),
-                        placement: this.readTablePlacement(tblPr)
+                        placement: this.readTablePlacement(tblPr),
+                        // The paragraph properties for the whole table (its direct w:pPr). Conditional
+                        // formatting (w:tblStylePr: header row, banded rows, first column) isn't read.
+                        paragraph: this.readParagraphProperties(childElement(style, 'pPr'))
                     });
                     if (this.styles.defaultTable === null && this.isOn(style, 'w:default', false)) {
                         this.styles.defaultTable = id;
@@ -2104,16 +2131,7 @@ class DocxParser {
                 chain.unshift(definitions.get(id));
             }
 
-            const paragraph = Object.assign({}, ...chain.map(style => style.paragraph));
-            // Tab stops add to and clear the inherited ones instead of replacing them, so the
-            // chain's tab operations are all kept, outermost style first
-            const tabs = chain.flatMap(style => style.paragraph.tabs || []);
-            if (tabs.length > 0) paragraph.tabs = tabs;
-            else delete paragraph.tabs;
-            // Border edges inherit one by one, not as a whole w:pBdr
-            const borderEdges = Object.assign({}, ...chain.map(style => style.paragraph.borderEdges));
-            if (Object.keys(borderEdges).length > 0) paragraph.borderEdges = borderEdges;
-            else delete paragraph.borderEdges;
+            const paragraph = mergeParagraphLayers(chain.map(style => style.paragraph));
 
             resolved.set(styleId, {
                 run: Object.assign({}, ...chain.map(style => style.run)),
@@ -2674,10 +2692,17 @@ class DocxParser {
         let paragraph = this.parseParagraph(para, runs, inCell);
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
-        for (const run of runs) {
-            for (const textBox of this.findTextBoxes(run)) {
-                blocks.push(...this.parseBlocks(textBox, inCell));
+        // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
+        const tableParagraph = this.tableParagraph;
+        this.tableParagraph = {};
+        try {
+            for (const run of runs) {
+                for (const textBox of this.findTextBoxes(run)) {
+                    blocks.push(...this.parseBlocks(textBox, inCell));
+                }
             }
+        } finally {
+            this.tableParagraph = tableParagraph;
         }
         return { paragraph, blocks };
     }
@@ -2809,11 +2834,14 @@ class DocxParser {
             numbering: null
         };
 
-        // Alignment, indents and spacing: document defaults, the paragraph style chain, then the paragraph's own w:pPr
+        // Alignment, indents and spacing: document defaults, in a table cell the table style's
+        // paragraph properties (see tableParagraphLayer), the paragraph style chain, then the
+        // paragraph's own w:pPr
         const pPr = childElement(para, 'pPr');
         const style = this.paragraphStyle(pPr);
         const own = this.readParagraphProperties(pPr);
-        Object.assign(paragraph, this.styles.defaults.paragraph, style.paragraph, own);
+        const table = this.tableParagraph;
+        Object.assign(paragraph, this.styles.defaults.paragraph, table, style.paragraph, own);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
 
         // Contextual spacing is settled against the neighbouring paragraphs once the sequence the
@@ -2831,7 +2859,7 @@ class DocxParser {
 
         // Tab stops: each layer adds to or clears the stops of the layers under it
         delete paragraph.tabs;
-        const tabOperations = [this.styles.defaults.paragraph, style.paragraph, own].flatMap(layer => layer.tabs || []);
+        const tabOperations = [this.styles.defaults.paragraph, table, style.paragraph, own].flatMap(layer => layer.tabs || []);
         const tabStops = this.resolveTabStops(tabOperations);
         if (tabStops.length > 0) paragraph.tabStops = tabStops;
 
@@ -2887,10 +2915,10 @@ class DocxParser {
             if (paragraph.numbering && listMarkerApproximated(paragraph.numbering)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
-            if (this.hasParagraphBorder(style.paragraph, own)) {
+            if (this.hasParagraphBorder(style.paragraph, own, table)) {
                 this.addFinding('paragraphBorders', shortExample(paragraphText(paragraph)));
             }
-            if (this.hasParagraphShading(style.paragraph, own)) {
+            if (this.hasParagraphShading(style.paragraph, own, table)) {
                 this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
             }
             if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
@@ -3027,27 +3055,33 @@ class DocxParser {
 
     /**
      * Whether a paragraph draws a border line (w:pBdr), which the UDF can't write: an edge whose
-     * line style isn't nil or none, from the document defaults, the paragraph style chain or the
-     * paragraph's own w:pPr. Each edge inherits on its own, so an edge set to none hides only that edge.
+     * line style isn't nil or none, from the document defaults, the table style (in a cell), the
+     * paragraph style chain or the paragraph's own w:pPr. Each edge inherits on its own, so an edge
+     * set to none hides only that edge.
      * @param {Object} styleParagraph - The paragraph style's paragraph properties (see resolveStyle)
      * @param {Object} own - The paragraph's own properties (see readParagraphProperties)
+     * @param {Object} [table] - The table style's paragraph properties (see tableParagraphLayer)
      * @returns {boolean}
      */
-    hasParagraphBorder(styleParagraph, own) {
-        const edges = { ...this.styles.defaults.paragraph.borderEdges, ...styleParagraph.borderEdges, ...own.borderEdges };
+    hasParagraphBorder(styleParagraph, own, table = {}) {
+        const edges = {
+            ...this.styles.defaults.paragraph.borderEdges, ...table.borderEdges, ...styleParagraph.borderEdges, ...own.borderEdges
+        };
         return Object.values(edges).some(Boolean);
     }
 
     /**
      * Whether a paragraph is shaded (w:shd in w:pPr), which the UDF can't write: the nearest of the
-     * paragraph's own w:pPr, the paragraph style chain and the document defaults that sets a shading
-     * draws a color (see shadingColor), so a later w:val="nil" or "auto" fill clears an inherited one
+     * paragraph's own w:pPr, the paragraph style chain, the table style (in a cell) and the document
+     * defaults that sets a shading draws a color (see shadingColor), so a later w:val="nil" or "auto"
+     * fill clears an inherited one
      * @param {Object} styleParagraph - The paragraph style's paragraph properties (see resolveStyle)
      * @param {Object} own - The paragraph's own properties (see readParagraphProperties)
+     * @param {Object} [table] - The table style's paragraph properties (see tableParagraphLayer)
      * @returns {boolean}
      */
-    hasParagraphShading(styleParagraph, own) {
-        return Boolean({ ...this.styles.defaults.paragraph, ...styleParagraph, ...own }.shading);
+    hasParagraphShading(styleParagraph, own, table = {}) {
+        return Boolean({ ...this.styles.defaults.paragraph, ...table, ...styleParagraph, ...own }.shading);
     }
 
     /**
@@ -3633,6 +3667,10 @@ class DocxParser {
 
         const merges = verticalMerges(table);
         this.tableDepth = depth;
+        // The cells' paragraphs take this table's style; a nested table's cells take its own, and
+        // the outer table's comes back after it
+        const outerParagraph = this.tableParagraph;
+        this.tableParagraph = this.tableParagraphLayer(tblPr);
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         try {
             table.rows.forEach((row, i) => {
@@ -3674,6 +3712,7 @@ class DocxParser {
             }
         } finally {
             this.tableDepth = depth - 1;
+            this.tableParagraph = outerParagraph;
         }
 
         return table;
@@ -3734,12 +3773,14 @@ class DocxParser {
 
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
-     * underneath it: the nearest style that sets each border edge, cell border edge, alignment and
-     * indent wins. Resolved once per style.
+     * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
+     * indent and paragraph property wins (tab stops and paragraph border edges merge as in
+     * resolveStyle). Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
-     *   placement: {jc?: string, ind?: {w: number, type: string}}}|null} Only what the chain
-     *   sets (see readBorders and readTablePlacement); null without a styles part
+     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object}|null} Only
+     *   what the chain sets (see readBorders, readTablePlacement and readParagraphProperties); null
+     *   without a styles part
      */
     resolvedTableStyle(tblPr) {
         if (!this.styles.loaded) return null;
@@ -3756,10 +3797,26 @@ class DocxParser {
             resolved.set(styleId, {
                 borders: Object.assign({}, ...chain.map(style => style.borders)),
                 cells: Object.assign({}, ...chain.map(style => style.cellBorders)),
-                placement: Object.assign({}, ...chain.map(style => style.placement))
+                placement: Object.assign({}, ...chain.map(style => style.placement)),
+                paragraph: mergeParagraphLayers(chain.map(style => style.paragraph))
             });
         }
         return resolved.get(styleId);
+    }
+
+    /**
+     * The paragraph properties a table's style gives the paragraphs in its cells: its table style
+     * (w:tblStyle, else the default table style) and that style's w:basedOn chain (see
+     * resolvedTableStyle). In the style hierarchy (ECMA-376 17.7.2) they come after the document
+     * defaults and before the paragraph style chain, so a paragraph style that sets a property
+     * wins, the default paragraph style (Normal) included: no documented Word behavior (MS-OI29500)
+     * says otherwise. The table style's conditional formatting (w:tblStylePr) isn't read.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @returns {Object} Only what the chain sets (see readParagraphProperties); {} without a styles part
+     */
+    tableParagraphLayer(tblPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        return style ? style.paragraph : {};
     }
 
     /**
