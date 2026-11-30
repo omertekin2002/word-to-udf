@@ -221,16 +221,27 @@ test('a table style\'s hidden text is left out of its cells and reported, and a 
 
 test('a footnote\'s table takes its table style\'s run properties; the note\'s other paragraphs don\'t', async () => {
     const footnoteRef = '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>';
-    const note = p(r('Not metni')) + tbl([[p(r('Not hücresi')), p(r('Not hücresi2'))]]) + p(r('Not sonu'));
-    const result = await convertBody(p(r('Metin') + footnoteRef) + p(r('Gövde')), { styles: STYLES, footnotes: { 1: note } });
+    const note = p(r('Not metni')) + tbl([[p(r('Not hücresi')), p(r('Not hücresi2'))]]) +
+        tbl([[p(r('Büyük hücre')), p(r('Büyük hücre2'))]], 'Buyuk') + p(r('Not sonu'));
+    const styles = STYLES + tableStyle('Buyuk', { rPr: '<w:sz w:val="32"/>' }) + paragraphStyle('NotStili', '<w:sz w:val="18"/>');
+    const result = await convertBody(p(r('Metin') + footnoteRef) + p(r('Gövde')), { styles, footnotes: { 1: note } });
     const names = ['family', 'size', 'bold', 'foreground'];
 
-    assert.deepEqual(runs(result, ['Not metni', 'Not hücresi', 'Not sonu', 'Gövde'], names), [
+    assert.deepEqual(runs(result, ['Not metni', 'Not hücresi', 'Büyük hücre', 'Not sonu', 'Gövde'], names), [
+        // Nothing sizes these runs: the note's 10 pt fallback
         ['Times New Roman', '10', null, null],
         ['Arial', '10', 'true', argb('1F3864')],
+        // The table style's size wins over the fallback
+        ['Times New Roman', '16', null, null],
         ['Times New Roman', '10', null, null],
         ['Times New Roman', '12', null, null]
     ]);
+
+    // A paragraph style's size still wins over the table style's
+    const styled = await convertBody(p(r('Metin') + footnoteRef), {
+        styles, footnotes: { 1: tbl([[p(r('Stilli hücre'), pStyle('NotStili')), p(r('Yan'))]], 'Buyuk') }
+    });
+    assert.deepEqual(runs(styled, ['Stilli hücre', 'Yan'], ['size']), [['9'], ['16']]);
 });
 
 test('without a styles part, cells keep no table run layer or shading', async () => {

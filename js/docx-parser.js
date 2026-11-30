@@ -1824,7 +1824,9 @@ class DocxParser {
             for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
                 this.tableRun = this.noteTableRun(para, note);
                 const style = this.paragraphStyle(childElement(para, 'pPr'));
-                const paragraphRun = 'fontSize' in this.styles.defaults.run ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
+                // The fallback size is for a run nothing sizes: a table style's size comes first
+                const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
+                const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
                 const items = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out
                 if (paragraphMarkDeleted(para) && nothingLeft(items)) continue;
