@@ -15,8 +15,8 @@ const fldChar = type => run(`<w:fldChar w:fldCharType="${type}"/>`);
 const formField = (code, ffData, result = '', rPr = '') =>
     run(`<w:fldChar w:fldCharType="begin"><w:ffData><w:name w:val="Alan"/><w:enabled/>${ffData}</w:ffData></w:fldChar>`, rPr) +
     instr(` ${code} `) + fldChar('separate') + result + fldChar('end');
-const checkBox = (state = '', rPr = '') => formField('FORMCHECKBOX', `<w:checkBox><w:sizeAuto/>${state}</w:checkBox>`, '', rPr);
-const dropDown = (inner, rPr = '') => formField('FORMDROPDOWN', `<w:ddList>${inner}</w:ddList>`, '', rPr);
+const checkBox = (state = '', rPr = '', result = '') => formField('FORMCHECKBOX', `<w:checkBox><w:sizeAuto/>${state}</w:checkBox>`, result, rPr);
+const dropDown = (inner, rPr = '', result = '') => formField('FORMDROPDOWN', `<w:ddList>${inner}</w:ddList>`, result, rPr);
 const entries = '<w:listEntry w:val="Birinci"/><w:listEntry w:val="İkinci"/>';
 const textInput = result => formField('FORMTEXT', '<w:textInput/>', result);
 /** Any other complex field */
@@ -119,6 +119,16 @@ test('a drop-down shows w:result, else w:default, else its first entry; out of r
     assert.deepEqual(bodyParagraphs(caps.doc, caps.content), ['TÜR']);
     assert.deepEqual(finding(caps.parsed, 'formFields').examples, ['FORMDROPDOWN → tür']);
     assert.equal(finding(parsed, 'formFields').count, 7);
+});
+
+test('a check box or drop-down that already holds its value in result runs is written once', async () => {
+    const { doc, content, parsed } = await convertBody(
+        p(r('Tür: ') + dropDown(`<w:result w:val="1"/>${entries}`, '', r('İkinci'))) +
+        p(checkBox('<w:checked/>', '', r('☒')) + r(' Evet')) +
+        // A blank result still gets the drawn value
+        p(checkBox('<w:checked/>', '', r(' ')) + r('Hayır')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Tür: İkinci', '☒ Evet', '☒ Hayır']);
+    assert.deepEqual(finding(parsed, 'formFields').examples, ['FORMDROPDOWN → İkinci', 'FORMCHECKBOX → ☒']);
 });
 
 test('a text field still writes its result, a run split over several runs included', async () => {

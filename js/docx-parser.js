@@ -631,15 +631,20 @@ function fieldResultText(begin) {
 }
 
 /**
- * The example a formFields finding gives for a field: its code, then an arrow and the value
- * written when there is one, e.g. "FORMCHECKBOX → ☒"
- * @param {string} code - See formField
- * @param {string} value - The text written for the field
- * @returns {string}
+ * What a legacy form field adds where its begin stands, and the example its formFields finding
+ * gives: its code, then an arrow and the value written when there is one, e.g. "FORMCHECKBOX → ☒".
+ * A check box's glyph and a drop-down's entry are added only when the field has no result text
+ * of its own: one that already holds its value (as some programs save it) shows it through its
+ * result runs, which are written as any field's are. A text field adds nothing: its result is its value.
+ * @param {Element} fldChar - The field's w:fldChar begin
+ * @param {{code: string, value: (string|null)}} field - See formField
+ * @returns {{text: string, example: string}}
  */
-function formFieldExample(code, value) {
-    const shown = shortExample(value);
-    return shown ? `${code} → ${shown}` : code;
+function formFieldContent(fldChar, field) {
+    const result = fieldResultText(fldChar);
+    const text = field.value !== null && result.trim() === '' ? field.value : '';
+    const shown = shortExample(text || result);
+    return { text, example: shown ? `${field.code} → ${shown}` : field.code };
 }
 
 /**
@@ -1877,8 +1882,9 @@ class DocxParser {
                         // A legacy form field: its value, as in the body (see parseRun)
                         const field = formField(child);
                         if (field) {
-                            if (field.value !== null) text += field.value;
-                            findings.push(['formFields', formFieldExample(field.code, field.value !== null ? field.value : fieldResultText(child))]);
+                            const content = formFieldContent(child, field);
+                            text += content.text;
+                            findings.push(['formFields', content.example]);
                         }
                     }
                 }
@@ -3340,12 +3346,13 @@ class DocxParser {
                 items.push({ type: 'break' });
             } else if (localName === 'fldChar') {
                 // A legacy form field is written as its current value and reported: it is no
-                // longer fillable. A check box is a fixed glyph, which All Caps doesn't change;
-                // a text field's value is its result runs, written as they are.
+                // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
+                // Caps doesn't change; a text field's value is its result runs, written as they are.
                 const field = formField(child);
                 if (field) {
-                    if (field.value !== null) addText(field.value, field.code === 'FORMCHECKBOX');
-                    this.addFinding('formFields', formFieldExample(field.code, field.value !== null ? field.value : fieldResultText(child)));
+                    const { text, example } = formFieldContent(child, field);
+                    addText(text, field.code === 'FORMCHECKBOX');
+                    this.addFinding('formFields', example);
                 }
             } else if (this.parsingNote) {
                 // In a note, pictures and nested note references are left out (see parseNoteParagraphs)
