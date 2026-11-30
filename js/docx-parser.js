@@ -511,6 +511,18 @@ function shadingColor(shd) {
 }
 
 /**
+ * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill
+ * @param {Element|null} shd - The w:shd element
+ * @returns {string|null|undefined} '#' and the w:fill; null when it is "auto" or missing, which
+ *   overrides an earlier layer; undefined without the element
+ */
+function cellFill(shd) {
+    if (!shd) return undefined;
+    const fill = shd.getAttribute('w:fill');
+    return fill && fill !== 'auto' ? '#' + fill : null;
+}
+
+/**
  * Whether resolved run formatting (see parseRunFormatting) has an underline the UDF can only write
  * as a single one (see STYLED_UNDERLINES)
  * @param {Object} formatting
@@ -1021,6 +1033,8 @@ class DocxParser {
         // The whole-table paragraph properties of the table whose cells are being parsed (see
         // parseTable and tableParagraphLayer): {} outside any table
         this.tableParagraph = {};
+        // Its whole-table run properties (see tableRunLayer): {} outside any table
+        this.tableRun = {};
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out pictures and note references
@@ -1063,6 +1077,7 @@ class DocxParser {
             this.inDiscardedCell = false;
             this.tableDepth = 0;
             this.tableParagraph = {};
+            this.tableRun = {};
             this.parsingNote = false;
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
@@ -1665,6 +1680,22 @@ class DocxParser {
     }
 
     /**
+     * The table style run properties (see tableRunLayer) for a paragraph of a footnote or endnote:
+     * those of the innermost table holding it in the note, {} outside one or in a text box
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {Object}
+     */
+    noteTableRun(para, note) {
+        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
+            if (element.namespaceURI !== WORD_NS) continue;
+            if (element.localName === 'txbxContent') return {};
+            if (element.localName === 'tbl') return this.tableRunLayer(childElement(element, 'tblPr'));
+        }
+        return {};
+    }
+
+    /**
      * Plain text of a footnote or endnote: the text of its runs in document order, with one
      * space between paragraphs. A tab (w:tab, w:ptab) or line break (w:br, w:cr) in a run becomes a
      * space, so the words on either side of it stay apart. A symbol (w:sym) becomes its Unicode
@@ -1682,8 +1713,25 @@ class DocxParser {
      * @returns {string}
      */
     noteText(note, findings = [], relationships = {}) {
+        const tableRun = this.tableRun;
+        try {
+            return this.noteParagraphsText(note, findings, relationships);
+        } finally {
+            this.tableRun = tableRun;
+        }
+    }
+
+    /**
+     * The text of a note's paragraphs, recording their findings (see noteText)
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @param {Array<[string, string]>} findings - See noteText
+     * @param {Object} relationships - See noteText
+     * @returns {string}
+     */
+    noteParagraphsText(note, findings, relationships) {
         let text = '';
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
+            this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
             const pPr = childElement(para, 'pPr');
             const style = this.paragraphStyle(pPr);
@@ -1770,12 +1818,15 @@ class DocxParser {
      */
     parseNoteParagraphs(note) {
         const paragraphs = [];
-        const parsingNote = this.parsingNote;
+        const { parsingNote, tableRun } = this;
         this.parsingNote = true;
         try {
             for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
+                this.tableRun = this.noteTableRun(para, note);
                 const style = this.paragraphStyle(childElement(para, 'pPr'));
-                const paragraphRun = 'fontSize' in this.styles.defaults.run ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
+                // The fallback size is for a run nothing sizes: a table style's size comes first
+                const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
+                const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
                 const items = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out
                 if (paragraphMarkDeleted(para) && nothingLeft(items)) continue;
@@ -1783,6 +1834,7 @@ class DocxParser {
             }
         } finally {
             this.parsingNote = parsingNote;
+            this.tableRun = tableRun;
         }
 
         // The whitespace after the note mark: leading spaces, and at most one tab
@@ -2060,8 +2112,8 @@ class DocxParser {
     /**
      * Parse the styles part (word/styles.xml): the document defaults (w:docDefaults),
      * the paragraph and character styles, each with the properties it sets itself, and
-     * the table styles' borders, alignment, indent and whole-table paragraph properties, and
-     * the conditional formatting types (w:tblStylePr) they define. w:basedOn chains are resolved
+     * the table styles' borders, alignment, indent, whole-table paragraph and run properties and
+     * cell shading, and the conditional formatting types (w:tblStylePr) they define. w:basedOn chains are resolved
      * on first use (see resolveStyle and resolvedTableStyle).
      */
     async parseStyles() {
@@ -2104,6 +2156,10 @@ class DocxParser {
                         // formatting (w:tblStylePr: header row, banded rows, first column) isn't
                         // applied: which types it defines is kept, to report it (tableStyleConditional)
                         paragraph: this.readParagraphProperties(childElement(style, 'pPr')),
+                        // The run properties and cell shading for the whole table (its direct w:rPr
+                        // and w:tcPr/w:shd); undefined shading: the style sets none
+                        run: this.readRunProperties(childElement(style, 'rPr')),
+                        cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
                         conditional: this.readConditionalTypes(style)
                     });
                     if (this.styles.defaultTable === null && this.isOn(style, 'w:default', false)) {
@@ -2710,8 +2766,9 @@ class DocxParser {
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
-        const tableParagraph = this.tableParagraph;
+        const { tableParagraph, tableRun } = this;
         this.tableParagraph = {};
+        this.tableRun = {};
         try {
             for (const run of runs) {
                 for (const textBox of this.findTextBoxes(run)) {
@@ -2720,6 +2777,7 @@ class DocxParser {
             }
         } finally {
             this.tableParagraph = tableParagraph;
+            this.tableRun = tableRun;
         }
         return { paragraph, blocks };
     }
@@ -3454,13 +3512,16 @@ class DocxParser {
     }
 
     /**
-     * Resolve a run's character formatting in Word's order: built-in defaults, document
-     * defaults, the paragraph style chain, the character style chain (w:rStyle), then
-     * the run's own w:rPr. Later layers override earlier ones, except that the on/off
-     * properties in TOGGLE_PROPERTIES (bold, italic, strike, hidden, caps and small caps)
-     * set by the two style levels toggle: on in both styles is off, and off
-     * in a style leaves the value unchanged (unless the document defaults turn it on).
-     * Direct formatting always sets them outright.
+     * Resolve a run's character formatting in Word's order (ECMA-376 17.7.2): built-in defaults,
+     * document defaults, in a table cell the table style's run properties (see tableRunLayer),
+     * the paragraph style chain, the character style chain (w:rStyle), then the run's own w:rPr.
+     * Later layers override earlier ones, so a paragraph style that sets a property wins over the
+     * table style, the default paragraph style (Normal) included (as for paragraph properties,
+     * see tableParagraphLayer). The on/off properties in TOGGLE_PROPERTIES (bold, italic,
+     * strike, hidden, caps and small caps) set by the style levels (table, paragraph and
+     * character) toggle instead (17.7.3): each style level that turns one on flips it, so on in
+     * two of them is off, and off in a style leaves the value unchanged (unless the document
+     * defaults turn it on). Direct formatting always sets them outright.
      * @param {Element} run - The run element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @returns {Object} Text item template (without text)
@@ -3469,25 +3530,29 @@ class DocxParser {
         const rPr = childElement(run, 'rPr');
         const rStyle = rPr && childElement(rPr, 'rStyle');
         const defaults = this.styles.defaults.run;
+        const tableRun = this.tableRun;
         const characterRun = rStyle ? this.resolveStyle('character', rStyle.getAttribute('w:val')).run : {};
         const direct = this.readRunProperties(rPr);
         const formatting = {
             type: 'text',
             ...DEFAULT_RUN_FORMATTING,
             ...defaults,
+            ...tableRun,
             ...paragraphRun,
             ...characterRun,
             ...direct
         };
 
+        const styleLevels = [tableRun, paragraphRun, characterRun];
         for (const key of TOGGLE_PROPERTIES) {
             if (key in direct) continue;
             if (defaults[key] === true) {
                 // On in the document defaults: a style level that leaves it unset counts as on, and
                 // Word shows it on when an even number of levels turn it off (MS-OI29500, 17.7.3)
-                formatting[key] = [paragraphRun[key], characterRun[key]].filter(value => value === false).length % 2 === 0;
+                formatting[key] = styleLevels.filter(level => level[key] === false).length % 2 === 0;
             } else {
-                formatting[key] = (paragraphRun[key] === true) !== (characterRun[key] === true);
+                // 17.7.3: each style level that turns it on toggles it
+                formatting[key] = styleLevels.filter(level => level[key] === true).length % 2 === 1;
             }
         }
         if (!formatting.color) delete formatting.color;
@@ -3638,6 +3703,7 @@ class DocxParser {
 
         const tblPr = childElement(tbl, 'tblPr');
         const edges = this.tableBorders(tblPr);
+        const styleFill = this.tableCellFill(tblPr);
         // Where the table's first cell is: a nested table's findings are located at its outer cell
         const startLocation = this.location;
 
@@ -3664,7 +3730,7 @@ class DocxParser {
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
             deletedRows.push([]);
-            table.rows.push({ type: 'row', cells: tcs.map(tc => this.parseTableCell(tc)) });
+            table.rows.push({ type: 'row', cells: tcs.map(tc => this.parseTableCell(tc, styleFill)) });
         }
         // A deleted row is reported at its first cell, in document order with the kept rows' findings
         const reportDeleted = rows => rows.forEach(number => {
@@ -3684,10 +3750,12 @@ class DocxParser {
 
         const merges = verticalMerges(table);
         this.tableDepth = depth;
-        // The cells' paragraphs take this table's style; a nested table's cells take its own, and
-        // the outer table's comes back after it
+        // The cells' paragraphs and runs take this table's style; a nested table's cells take its
+        // own, and the outer table's comes back after it
         const outerParagraph = this.tableParagraph;
+        const outerRun = this.tableRun;
         this.tableParagraph = this.tableParagraphLayer(tblPr);
+        this.tableRun = this.tableRunLayer(tblPr);
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         try {
             table.rows.forEach((row, i) => {
@@ -3735,6 +3803,7 @@ class DocxParser {
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
+            this.tableRun = outerRun;
         }
 
         return table;
@@ -3796,16 +3865,17 @@ class DocxParser {
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
-     * indent and paragraph property wins (tab stops and paragraph border edges merge as in
-     * resolveStyle). The conditional formatting types (w:tblStylePr) are the union of the chain's:
-     * a style's type replaces its parent's of the same type, but either way the type is defined.
+     * indent, paragraph property, run property and the cell shading wins (tab stops and paragraph
+     * border edges merge as in resolveStyle). The conditional formatting types (w:tblStylePr) are
+     * the union of the chain's: a style's type replaces its parent's of the same type, but either
+     * way the type is defined.
      * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
-     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object,
-     *   conditional: Set<string>}|null} Only what the chain sets (see readBorders,
-     *   readTablePlacement, readParagraphProperties and readConditionalTypes); null without a
-     *   styles part
+     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object, run: Object,
+     *   cellFill: string|null|undefined, conditional: Set<string>}|null} Only what the chain sets
+     *   (see readBorders, readTablePlacement, readParagraphProperties, readRunProperties, cellFill
+     *   and readConditionalTypes); null without a styles part
      */
     resolvedTableStyle(tblPr) {
         if (!this.styles.loaded) return null;
@@ -3824,6 +3894,8 @@ class DocxParser {
                 cells: Object.assign({}, ...chain.map(style => style.cellBorders)),
                 placement: Object.assign({}, ...chain.map(style => style.placement)),
                 paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
+                run: Object.assign({}, ...chain.map(style => style.run)),
+                cellFill: chain.reduce((fill, style) => style.cellFill === undefined ? fill : style.cellFill, undefined),
                 conditional: new Set(chain.flatMap(style => style.conditional))
             });
         }
@@ -3844,6 +3916,31 @@ class DocxParser {
     tableParagraphLayer(tblPr) {
         const style = this.resolvedTableStyle(tblPr);
         return style ? style.paragraph : {};
+    }
+
+    /**
+     * The run properties a table's style gives the runs in its cells: its table style's w:rPr,
+     * resolved like its paragraph properties (see tableParagraphLayer). They come after the
+     * document defaults and before the paragraph style chain (ECMA-376 17.7.2), and its toggle
+     * properties toggle with the paragraph and character styles' (see parseRunFormatting).
+     * Conditional formatting (w:tblStylePr) isn't applied; it is reported (see tableStyleConditional).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @returns {Object} Only what the chain sets (see readRunProperties); {} without a styles part
+     */
+    tableRunLayer(tblPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        return style ? style.run : {};
+    }
+
+    /**
+     * The fill a table's style gives every cell (its w:tcPr/w:shd, through its w:basedOn chain,
+     * see resolvedTableStyle), which a cell's own w:shd overrides (see parseTableCell)
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @returns {string|null} '#' and the fill (see cellFill); null for none
+     */
+    tableCellFill(tblPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        return (style && style.cellFill) || null;
     }
 
     /**
@@ -4050,9 +4147,11 @@ class DocxParser {
     /**
      * Parse a table cell's properties. Its content is added by parseTable.
      * @param {Element} tc - The table cell element
+     * @param {string|null} [styleFill] - The fill its table's style gives every cell (see
+     *   tableCellFill), which the cell's own w:shd overrides
      * @returns {Object} Parsed cell, without content
      */
-    parseTableCell(tc) {
+    parseTableCell(tc, styleFill = null) {
         const cell = {
             type: 'cell',
             blocks: [],
@@ -4060,7 +4159,7 @@ class DocxParser {
             colspan: 1,
             rowspan: 1,
             vAlign: 'top',
-            bgColor: null
+            bgColor: styleFill
         };
 
         // Get cell properties
@@ -4089,14 +4188,10 @@ class DocxParser {
                 cell.vAlign = vAlign.getAttribute('w:val') || 'top';
             }
 
-            // Background color
-            const shd = childElement(tcPr, 'shd');
-            if (shd) {
-                const fill = shd.getAttribute('w:fill');
-                if (fill && fill !== 'auto') {
-                    cell.bgColor = '#' + fill;
-                }
-            }
+            // Background color: the cell's own shading wins over its table style's; an "auto" or
+            // missing fill is none
+            const fill = cellFill(childElement(tcPr, 'shd'));
+            if (fill !== undefined) cell.bgColor = fill;
         }
 
         return cell;
