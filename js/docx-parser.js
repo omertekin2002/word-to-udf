@@ -282,7 +282,11 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
-    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks'];
+    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks', 'formFields'];
+
+// What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
+const CHECKED_BOX = '\u2612';
+const UNCHECKED_BOX = '\u2610';
 
 // The scheme a link's address starts with (http://, https://, ftp://, ..., or mailto:), left off its
 // hyperlinks example and when checking whether the link's text shows the address
@@ -539,11 +543,103 @@ function hasStyledUnderline(formatting) {
  * @returns {{shows: boolean, text: string}}
  */
 function hiddenRunContent(run) {
-    const text = childElements(run, 't').map(t => t.textContent || '').join('');
-    const shows = text !== '' || Array.from(run.children).some(child =>
+    // A legacy form field begun in the run would show its value (see formField): a check box
+    // its glyph, a drop-down its entry, a text field the text of its own result runs
+    const fields = childElements(run, 'fldChar').map(formField).filter(Boolean);
+    const text = childElements(run, 't').map(t => t.textContent || '').join('') +
+        fields.map(field => field.value || '').join('');
+    const shows = text !== '' || fields.length > 0 || Array.from(run.children).some(child =>
         HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
     return { shows, text };
+}
+
+/**
+ * The legacy form field (Developer > Legacy Tools) a complex field's w:fldChar begins, from its
+ * w:ffData (ECMA-376 Part 1, 17.16.17). Word draws a check box and a drop-down's selected entry
+ * itself, so neither is in the field's result runs; a text field's value is its result.
+ * - A check box (w:checkBox) is checked when w:checked is on, else when w:default is on; with
+ *   neither it is unchecked. Both are on/off values: no w:val means on.
+ * - A drop-down (w:ddList) shows its w:listEntry at index w:result, else w:default, else 0;
+ *   an index out of range, or no entries, shows nothing.
+ * @param {Element} fldChar - A w:fldChar element
+ * @returns {{code: string, value: (string|null)}|null} The field's code (FORMCHECKBOX,
+ *   FORMDROPDOWN or FORMTEXT) and what Word draws for it: the box glyph, the selected entry's
+ *   text, or null for a text field. null for anything but the begin of a legacy form field.
+ */
+function formField(fldChar) {
+    if (fldChar.getAttribute('w:fldCharType') !== 'begin') return null;
+    const ffData = childElement(fldChar, 'ffData');
+    if (!ffData) return null;
+    const on = el => !el.hasAttribute('w:val') || !['false', '0', 'off'].includes(el.getAttribute('w:val'));
+
+    const checkBox = childElement(ffData, 'checkBox');
+    if (checkBox) {
+        const state = childElement(checkBox, 'checked') || childElement(checkBox, 'default');
+        return { code: 'FORMCHECKBOX', value: state && on(state) ? CHECKED_BOX : UNCHECKED_BOX };
+    }
+    const ddList = childElement(ffData, 'ddList');
+    if (ddList) {
+        const entries = childElements(ddList, 'listEntry').map(entry => entry.getAttribute('w:val') || '');
+        const chosen = ['result', 'default'].map(name => childElement(ddList, name)).find(el => el && el.hasAttribute('w:val'));
+        const index = chosen ? Number(chosen.getAttribute('w:val').trim() || NaN) : 0;
+        return { code: 'FORMDROPDOWN', value: Number.isInteger(index) && index >= 0 && index < entries.length ? entries[index] : '' };
+    }
+    if (childElement(ffData, 'textInput')) return { code: 'FORMTEXT', value: null };
+    return null;
+}
+
+/**
+ * The text of a complex field's result: the w:t text between its w:fldChar separate and its
+ * matching end, in document order, a nested field's result included and deleted or moved-away
+ * runs (w:del, w:moveFrom) left out. The field may span runs and paragraphs.
+ * @param {Element} begin - The field's w:fldChar begin
+ * @returns {string}
+ */
+function fieldResultText(begin) {
+    const next = el => {
+        if (el.firstElementChild) return el.firstElementChild;
+        for (; el; el = el.parentElement) {
+            if (el.nextElementSibling) return el.nextElementSibling;
+        }
+        return null;
+    };
+    const deleted = el => {
+        for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+            if (parent.namespaceURI === WORD_NS && DELETED_RUN_WRAPPERS.includes(parent.localName)) return true;
+        }
+        return false;
+    };
+    let depth = 1;
+    let inResult = false;
+    let text = '';
+    // The begin's own children (w:ffData) come first in document order; skip past them
+    let el = begin;
+    while (el.lastElementChild) el = el.lastElementChild;
+    for (el = next(el); el; el = next(el)) {
+        if (el.namespaceURI !== WORD_NS) continue;
+        if (el.localName === 'fldChar') {
+            const type = el.getAttribute('w:fldCharType');
+            if (type === 'begin') depth++;
+            else if (type === 'end' && --depth === 0) break;
+            else if (type === 'separate' && depth === 1) inResult = true;
+        } else if (el.localName === 't' && inResult && !deleted(el)) {
+            text += el.textContent || '';
+        }
+    }
+    return text;
+}
+
+/**
+ * The example a formFields finding gives for a field: its code, then an arrow and the value
+ * written when there is one, e.g. "FORMCHECKBOX → ☒"
+ * @param {string} code - See formField
+ * @param {string} value - The text written for the field
+ * @returns {string}
+ */
+function formFieldExample(code, value) {
+    const shown = shortExample(value);
+    return shown ? `${code} → ${shown}` : code;
 }
 
 /**
@@ -1777,6 +1873,13 @@ class DocxParser {
                         findings.push(['symbols', symbol.example]);
                     } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName) && child.parentNode === run) {
                         text += ' ';
+                    } else if (child.localName === 'fldChar' && child.parentNode === run) {
+                        // A legacy form field: its value, as in the body (see parseRun)
+                        const field = formField(child);
+                        if (field) {
+                            if (field.value !== null) text += field.value;
+                            findings.push(['formFields', formFieldExample(field.code, field.value !== null ? field.value : fieldResultText(child))]);
+                        }
                     }
                 }
                 const shown = text.slice(runStart).trim() !== '';
@@ -3235,6 +3338,15 @@ class DocxParser {
                 items.push({ type: breakType === 'page' ? 'pageBreak' : 'break' });
             } else if (localName === 'cr') {
                 items.push({ type: 'break' });
+            } else if (localName === 'fldChar') {
+                // A legacy form field is written as its current value and reported: it is no
+                // longer fillable. A check box is a fixed glyph, which All Caps doesn't change;
+                // a text field's value is its result runs, written as they are.
+                const field = formField(child);
+                if (field) {
+                    if (field.value !== null) addText(field.value, field.code === 'FORMCHECKBOX');
+                    this.addFinding('formFields', formFieldExample(field.code, field.value !== null ? field.value : fieldResultText(child)));
+                }
             } else if (this.parsingNote) {
                 // In a note, pictures and nested note references are left out (see parseNoteParagraphs)
                 continue;
