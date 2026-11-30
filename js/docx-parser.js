@@ -280,7 +280,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
     'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'dropCaps', 'characterSpacing',
     'hyperlinks', 'formFields'];
@@ -386,6 +386,100 @@ const IMAGE_SIGNATURES = [
     ['WMF', [0x02, 0x00, 0x09, 0x00]]
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
+
+// The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 1, 20.1.8.55), each in
+// thousandths of a percent of the source picture: r="50000" hides its right half
+const CROP_EDGES = [['left', 'l'], ['top', 't'], ['right', 'r'], ['bottom', 'b']];
+const CROP_UNITS = 100000;
+
+// The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
+const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
+
+// The MIME type a cropped picture is decoded from and written back as, by format, and the
+// quality a cropped JPEG is written at
+const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
+const CROPPED_JPEG_QUALITY = 0.92;
+
+/**
+ * The crop a DrawingML picture shows: the a:srcRect beside its a:blip, as fractions of the
+ * source picture cut off each edge
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{left: number, top: number, right: number, bottom: number}|null} null when the
+ *   picture isn't cropped: no a:srcRect, or every edge 0. An edge that is missing or unreadable is 0.
+ */
+function pictureCrop(blip) {
+    const srcRect = Array.from(blip.parentElement ? blip.parentElement.children : [])
+        .find(el => el.namespaceURI === DRAWING_NS && el.localName === 'srcRect');
+    if (!srcRect) return null;
+    const crop = {};
+    for (const [edge, attribute] of CROP_EDGES) {
+        const value = Number(srcRect.getAttribute(attribute) || 0);
+        crop[edge] = Number.isFinite(value) ? value / CROP_UNITS : 0;
+    }
+    return CROP_EDGES.some(([edge]) => crop[edge] !== 0) ? crop : null;
+}
+
+/**
+ * Whether a crop can be applied by cutting the picture: no edge pads outward (negative, which
+ * Word shows as blank space around the picture) and some of the picture is left
+ * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
+ * @returns {boolean}
+ */
+function isApplicableCrop(crop) {
+    return CROP_EDGES.every(([edge]) => crop[edge] >= 0) && crop.left + crop.right < 1 && crop.top + crop.bottom < 1;
+}
+
+/**
+ * Whether a VML picture is cropped: a v:imagedata crop attribute with a non-zero value
+ * @param {Element} imageData - The v:imagedata
+ * @returns {boolean}
+ */
+function isVmlCropped(imageData) {
+    return VML_CROP_ATTRIBUTES.some(name => {
+        const value = (imageData.getAttribute(name) || '').trim();
+        return value !== '' && parseFloat(value) !== 0;
+    });
+}
+
+/**
+ * Cut a PNG or JPEG down to its visible part with the browser's canvas, keeping its format.
+ * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
+ * @param {Uint8Array} bytes - The picture
+ * @param {string} format - 'PNG' or 'JPEG'
+ * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
+ *   picture to cut off each edge (see pictureCrop)
+ * @returns {Promise<Uint8Array>} The visible part, in the same format
+ * @throws When the picture can't be decoded or encoded, or the crop leaves no whole pixel
+ */
+async function canvasCropImage(bytes, format, crop) {
+    const type = CROP_MIME_TYPES[format];
+    if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+    try {
+        const x = Math.round(crop.left * bitmap.width);
+        const y = Math.round(crop.top * bitmap.height);
+        const width = Math.round((1 - crop.right) * bitmap.width) - x;
+        const height = Math.round((1 - crop.bottom) * bitmap.height) - y;
+        if (width <= 0 || height <= 0) throw new Error('The crop leaves no whole pixel');
+
+        let blob;
+        if (typeof OffscreenCanvas === 'function') {
+            const canvas = new OffscreenCanvas(width, height);
+            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
+        } else {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
+        }
+        if (!blob) throw new Error('The cropped picture could not be encoded');
+        return new Uint8Array(await blob.arrayBuffer());
+    } finally {
+        bitmap.close();
+    }
+}
 
 /**
  * Name of a picture's format from its leading bytes
@@ -1160,6 +1254,12 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
+        // The cropped DrawingML pictures found while parsing, in document order (see applyCrops)
+        this.croppedPictures = [];
+        // Cuts a picture down to its crop: (bytes, format, crop) => Promise<Uint8Array> (see
+        // canvasCropImage). Without one, as outside a browser, a cropped picture is embedded
+        // whole and reported (croppedImages). Tests give their own.
+        this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
         // The [code, example] findings of each note's text, recorded when a reference to it is converted
@@ -1210,6 +1310,7 @@ class DocxParser {
             this.partRelationships = null;
             this.images = {};
             this.imageFormats = {};
+            this.croppedPictures = [];
             this.footnotes = {};
             this.endnotes = {};
             this.noteFindings = { footnote: {}, endnote: {} };
@@ -1285,6 +1386,9 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+
+            // Cut cropped pictures, the header's and footer's included, down to what they show
+            await this.applyCrops();
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
@@ -3871,7 +3975,9 @@ class DocxParser {
         const blips = Array.from(drawing.getElementsByTagNameNS(DRAWING_NS, 'blip'))
             .filter(blip => !this.isInTextBox(blip, drawing) && this.isInReadBranch(blip));
         if (blips.length > 0) {
-            this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            const path = this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            const crop = path ? pictureCrop(blips[0]) : null;
+            if (crop) this.queueCrop(image, path, crop, drawing);
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -3893,7 +3999,9 @@ class DocxParser {
             .find(el => el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
         if (imageData) {
             const image = { type: 'image', ...vmlShapeSize(imageData.parentElement), data: null };
-            this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+            const path = this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+            // A VML crop isn't applied: the whole picture is embedded and reported
+            if (path && isVmlCropped(imageData)) this.queueCrop(image, path, null, element);
             return image;
         }
 
@@ -3916,6 +4024,7 @@ class DocxParser {
      * @param {Object} image - The parsed image
      * @param {string} relationshipId - r:embed of an a:blip, or r:id of a v:imagedata
      * @param {Element} element - The picture's element, for the location hint
+     * @returns {string|null} The embedded picture's part name; null when it is missing
      */
     embedPicture(image, relationshipId, element) {
         // A header's or footer's pictures resolve through that part's relationships
@@ -3927,8 +4036,72 @@ class DocxParser {
             image.data = this.images[path];
             const format = this.imageFormats[path];
             if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.addFinding('unsupportedImage', format);
-        } else {
-            this.addFinding('missingImage', this.nearestParagraphText(element));
+            return path;
+        }
+        this.addFinding('missingImage', this.nearestParagraphText(element));
+        return null;
+    }
+
+    /**
+     * Remember a cropped picture, and where it is, for applyCrops. A picture whose content
+     * isn't converted (in a cell written empty, or in a note) is left out, as its findings are.
+     * @param {Object} image - The parsed image, already holding the whole picture's data
+     * @param {string} path - Its part name
+     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
+     *   pictureCrop; null for a crop that is only reported (a VML picture's)
+     * @param {Element} element - The picture's element, for the location hint
+     */
+    queueCrop(image, path, crop, element) {
+        if (this.inDiscardedCell || this.parsingNote) return;
+        this.croppedPictures.push({
+            image, path, crop,
+            example: this.nearestParagraphText(element),
+            location: copyLocation(this.location)
+        });
+    }
+
+    /**
+     * Replace each cropped picture's data with only its visible part, in its own format, so
+     * what the user cut away in Word isn't filed. Each drawing is cropped on its own, since two
+     * can show one picture with different crops. A crop that can't be applied leaves the whole
+     * picture embedded and is reported (croppedImages) where the picture is: one the cropper
+     * fails on, or there is no cropper; one that isn't PNG or JPEG; one that pads outward or
+     * leaves nothing; and a VML picture's crop. A failing cropper never fails the conversion.
+     */
+    async applyCrops() {
+        const cropped = new Map();
+        for (const { image, path, crop, example, location } of this.croppedPictures) {
+            const format = this.imageFormats[path];
+            let data = null;
+            if (crop && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format) && isApplicableCrop(crop)) {
+                const key = JSON.stringify([path, crop]);
+                if (!cropped.has(key)) cropped.set(key, this.cropPicture(path, format, crop));
+                data = await cropped.get(key);
+            }
+            if (data) image.data = data;
+            else this.addFinding('croppedImages', example, location);
+        }
+        this.croppedPictures = [];
+    }
+
+    /**
+     * One picture's visible part, base64-encoded
+     * @param {string} path - The picture's part name
+     * @param {string} format - 'PNG' or 'JPEG'
+     * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
+     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
+     */
+    async cropPicture(path, format, crop) {
+        try {
+            // Already read once, so this doesn't count against the decompression limits again
+            const bytes = await this.readPart(this.zip.file(path));
+            const result = await this.cropImage(bytes, format, { ...crop });
+            const visible = new Uint8Array(result || []);
+            if (visible.length === 0 || imageFormat(visible) !== format) return null;
+            return arrayBufferToBase64(visible);
+        } catch (error) {
+            console.warn('Could not crop a picture; embedding it whole:', error);
+            return null;
         }
     }
 

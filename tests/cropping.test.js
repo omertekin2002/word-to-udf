@@ -1,0 +1,211 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const JSZip = require('jszip');
+const { JSDOM } = require('jsdom');
+const { loadConverter, buildDocx, assertOffsetsInBounds } = require('./helpers');
+
+const { DOMParser } = new JSDOM('').window;
+
+const p = inner => `<w:p>${inner}</w:p>`;
+const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+const tbl = cells => '<w:tbl><w:tblGrid>' + cells.map(() => '<w:gridCol w:w="4000"/>').join('') + '</w:tblGrid>' +
+    `<w:tr>${cells.map(inner => `<w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>${inner}</w:tc>`).join('')}</w:tr></w:tbl>`;
+
+/** A run holding a DrawingML picture of the given size in EMUs, with an optional a:srcRect */
+const picture = (rId, srcRect = '', cx = 952500, cy = 952500) => '<w:r><w:drawing><wp:inline>' +
+    `<wp:extent cx="${cx}" cy="${cy}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">` +
+    `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/>${srcRect}<a:stretch><a:fillRect/></a:stretch></pic:blipFill></pic:pic>` +
+    '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+const srcRect = attributes => `<a:srcRect ${Object.entries(attributes).map(([name, value]) => `${name}="${value}"`).join(' ')}/>`;
+const RIGHT_HALF = srcRect({ r: 50000 });
+
+/** A run holding a VML picture whose v:imagedata has the given extra attributes */
+const vmlPicture = (rId, attributes = '') => '<w:r><w:pict><v:shape style="width:120pt;height:40pt">' +
+    `<v:imagedata r:id="${rId}" ${attributes}/></v:shape></w:pict></w:r>`;
+
+/** A run holding a text box whose paragraph shows the given run */
+const textBox = inner => '<w:r><w:drawing><wp:inline><wp:extent cx="1828800" cy="914400"/>' +
+    '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+    `<wps:wsp><wps:txbx><w:txbxContent>${p(inner)}</w:txbxContent></wps:txbx></wps:wsp>` +
+    '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+
+const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
+const JPEG = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x01]);
+const GIF = Buffer.from('GIF89a\x01', 'latin1');
+const SIGNATURES = { PNG: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], JPEG: [0xFF, 0xD8, 0xFF, 0xE0] };
+
+/**
+ * A cropper that records each call and returns a picture of the requested format whose last
+ * bytes tell which crop made it
+ */
+function fakeCropper() {
+    const calls = [];
+    const cropImage = async (bytes, format, crop) => {
+        calls.push({ data: Buffer.from(bytes).toString('base64'), format, crop: { ...crop } });
+        return cropped(format, crop);
+    };
+    return { calls, cropImage };
+}
+const cropped = (format, crop) => Buffer.from([...SIGNATURES[format],
+    ...['left', 'top', 'right', 'bottom'].map(edge => Math.round(crop[edge] * 100))]);
+const base64 = bytes => bytes.toString('base64');
+
+/**
+ * Parse a document with the given cropper (undefined keeps the parser's own, which there is
+ * none of outside a browser) and generate its UDF
+ */
+async function convertWith(cropImage, bodyXml, options) {
+    const { DocxParser, UdfGenerator } = loadConverter();
+    const parser = new DocxParser();
+    if (cropImage !== undefined) parser.cropImage = cropImage;
+    const parsed = await parser.parse(await buildDocx(bodyXml, options));
+    const blob = await new UdfGenerator().generate(parsed);
+    const udf = await JSZip.loadAsync(await blob.arrayBuffer());
+    const xml = await udf.file('content.xml').async('string');
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
+    const content = doc.querySelector('template > content').textContent;
+    assertOffsetsInBounds({ doc, content });
+    return { parsed: JSON.parse(JSON.stringify(parsed)), doc, xml };
+}
+
+const images = doc => [...doc.querySelectorAll('image')].map(image => ({
+    data: image.getAttribute('imageData'),
+    width: image.getAttribute('width'),
+    height: image.getAttribute('height')
+}));
+const croppedNotes = parsed => parsed.findings.filter(finding => finding.code === 'croppedImages');
+const codes = parsed => parsed.findings.map(finding => finding.code);
+
+test('a PNG cropped with a:srcRect is embedded as only its visible part, sized by its extent, with no note', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage, p(r('Ek-1 ekran görüntüsü:') + picture('rId_photo', RIGHT_HALF)),
+        { media: { 'photo.png': PNG } });
+    assert.deepEqual(calls, [{ data: base64(PNG), format: 'PNG', crop: { left: 0, top: 0, right: 0.5, bottom: 0 } }]);
+    assert.deepEqual(images(doc), [{ data: base64(cropped('PNG', { left: 0, top: 0, right: 0.5, bottom: 0 })), width: '75', height: '75' }]);
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('a cropped JPEG stays JPEG, and each edge of a:srcRect is read, a missing one as 0', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(picture('rId_scan', srcRect({ l: 10000, t: 25000, b: 12500 }), 1905000, 952500)), { media: { 'scan.jpeg': JPEG } });
+    const crop = { left: 0.1, top: 0.25, right: 0, bottom: 0.125 };
+    assert.deepEqual(calls, [{ data: base64(JPEG), format: 'JPEG', crop }]);
+    assert.deepEqual(images(doc), [{ data: base64(cropped('JPEG', crop)), width: '150', height: '75' }]);
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('each drawing of one media part gets its own crop; an uncropped one keeps the original; a repeated crop is cut once', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const left = srcRect({ l: 50000 });
+    const { doc } = await convertWith(cropImage,
+        p(picture('rId_photo', RIGHT_HALF)) + p(picture('rId_photo')) + p(picture('rId_photo', left)) + p(picture('rId_photo', RIGHT_HALF)),
+        { media: { 'photo.png': PNG } });
+    const rightCrop = { left: 0, top: 0, right: 0.5, bottom: 0 };
+    const leftCrop = { left: 0.5, top: 0, right: 0, bottom: 0 };
+    assert.deepEqual(images(doc).map(image => image.data),
+        [base64(cropped('PNG', rightCrop)), base64(PNG), base64(cropped('PNG', leftCrop)), base64(cropped('PNG', rightCrop))]);
+    assert.deepEqual(calls.map(call => call.crop), [rightCrop, leftCrop]);
+});
+
+test('a picture with no a:srcRect, or one whose edges are all 0, is embedded byte for byte and never cropped', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(picture('rId_photo')) + p(picture('rId_photo', srcRect({ l: 0, t: 0, r: 0, b: 0 }))) + p(picture('rId_photo', '<a:srcRect/>')),
+        { media: { 'photo.png': PNG } });
+    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG)]);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('with no cropper, as outside a browser, a cropped picture is embedded whole and reported where it is', async () => {
+    const { doc, parsed } = await convertWith(undefined, p(r('Önce')) + p(r('WhatsApp yazışması') + picture('rId_photo', RIGHT_HALF)),
+        { media: { 'photo.png': PNG } });
+    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG)]);
+    assert.deepEqual(croppedNotes(parsed), [{
+        code: 'croppedImages', count: 1, examples: ['WhatsApp yazışması'],
+        occurrences: [{ example: 'WhatsApp yazışması', location: { kind: 'paragraph', paragraph: 2 } }]
+    }]);
+});
+
+for (const [name, cropImage] of [
+    ['throws', async () => { throw new Error('decode failed'); }],
+    ['gives back another format', async () => cropped('PNG', { left: 0, top: 0, right: 0, bottom: 0 })],
+    ['gives back nothing', async () => new Uint8Array(0)]
+]) {
+    test(`a cropper that ${name} leaves the whole picture embedded and reported, and the conversion goes on`, async () => {
+        const { doc, parsed } = await convertWith(cropImage, p(r('Banka dökümü') + picture('rId_scan', RIGHT_HALF)) + p(r('Sonraki')),
+            { media: { 'scan.jpg': JPEG } });
+        assert.deepEqual(images(doc).map(image => image.data), [base64(JPEG)]);
+        assert.deepEqual(codes(parsed), ['croppedImages']);
+        assert.deepEqual(croppedNotes(parsed)[0].occurrences,
+            [{ example: 'Banka dökümü', location: { kind: 'paragraph', paragraph: 1 } }]);
+    });
+}
+
+test('a crop that pads outward or leaves nothing, or a cropped GIF, is reported and never cut', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Dolgu') + picture('rId_photo', srcRect({ l: -10000, r: 20000 }))) +
+        p(r('Boş') + picture('rId_photo', srcRect({ l: 60000, r: 40000 }))) +
+        p(r('Dikey') + picture('rId_photo', srcRect({ t: 70000, b: 50000 }))) +
+        p(r('Hareketli') + picture('rId_anim', RIGHT_HALF)),
+        { media: { 'photo.png': PNG, 'anim.gif': GIF } });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG), base64(GIF)]);
+    assert.deepEqual(codes(parsed), ['unsupportedImage', 'croppedImages']);
+    assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
+        [['Dolgu', 1], ['Boş', 2], ['Dikey', 3], ['Hareketli', 4]]);
+});
+
+test('a VML picture cropped with v:imagedata crop attributes is reported, not cut; one with zero crops is not', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Eski resim') + vmlPicture('rId_photo', 'cropleft="10923f" cropbottom=".25"')) +
+        p(r('Kırpılmamış') + vmlPicture('rId_photo', 'cropright="0" croptop="0f"')) +
+        p(r('Yüzde') + vmlPicture('rId_photo', 'croptop="5%"')),
+        { media: { 'photo.png': PNG } });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG)]);
+    assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
+        [['Eski resim', 1], ['Yüzde', 3]]);
+});
+
+test('cropped pictures in a table cell, a text box and the header are cut; a failing crop is reported in the cell or header', async () => {
+    const options = {
+        media: { 'photo.png': PNG },
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+            inner: p(r('Büro') + picture('rIdLogo', srcRect({ b: 50000 }))), rels: { rIdLogo: 'media/photo.png' } }]
+    };
+    const body = p(r('Metin')) + tbl([p(r('Hücre')), p(r('Ekran') + picture('rId_photo', RIGHT_HALF))]) +
+        p(textBox(r('Kutu') + picture('rId_photo', srcRect({ t: 50000 }))));
+
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage, body, options);
+    assert.deepEqual(calls.map(call => call.crop), [
+        { left: 0, top: 0, right: 0, bottom: 0.5 },
+        { left: 0, top: 0, right: 0.5, bottom: 0 },
+        { left: 0, top: 0.5, right: 0, bottom: 0 }
+    ]);
+    const shown = images(doc).map(image => image.data);
+    assert.equal(shown.length, 3);
+    assert.ok(!shown.includes(base64(PNG)), 'no picture is embedded whole');
+    assert.deepEqual(parsed.findings, []);
+
+    const failed = await convertWith(undefined, body, options);
+    assert.deepEqual(images(failed.doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG)]);
+    const locations = croppedNotes(failed.parsed)[0].occurrences.map(occurrence => occurrence.location);
+    assert.deepEqual(locations.slice(0, 2), [{ kind: 'header' }, { kind: 'cell', table: 1, row: 1, cell: 2 }]);
+    assert.equal(locations.length, 3);
+    assert.equal(croppedNotes(failed.parsed)[0].count, 3);
+});
+
+test('the cropped picture writes no new element or attribute', async () => {
+    const { cropImage } = fakeCropper();
+    const plainXml = (await convertWith(cropImage, p(picture('rId_photo')), { media: { 'photo.png': PNG } })).xml;
+    const croppedXml = (await convertWith(cropImage, p(picture('rId_photo', RIGHT_HALF)), { media: { 'photo.png': PNG } })).xml;
+    const shape = xml => xml.replace(/imageData="[^"]*"/g, 'imageData=""');
+    assert.equal(shape(croppedXml), shape(plainXml));
+});
