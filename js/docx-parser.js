@@ -342,9 +342,9 @@ const INVISIBLE_BORDER_STYLES = ['nil', 'none'];
 const PAGE_BORDER_EDGES = ['top', 'left', 'bottom', 'right'];
 
 // Cell text directions (w:tcPr/w:textDirection w:val, ST_TextDirection, ECMA-376 Part 1, 17.18.93) that
-// run the text vertically: top to bottom (tbRl, tbRlV) or bottom to top (btLr), and their later names
-// (rl, rlV, lr, and tbLrV / lrV, top to bottom with the lines left to right). The horizontal ones are
-// lrTb / tb and lrTbV / tbV. The UDF has no text direction, so such a cell's text is written
+// run the text vertically, by their transitional names and their later (strict) ones: top to bottom
+// with the lines right to left (tbRl / rl, tbRlV / rlV) or left to right (tbLrV / lrV), and bottom to
+// top (btLr / lr). The horizontal ones are lrTb / tb and lrTbV / tbV. The UDF has no text direction, so such a cell's text is written
 // horizontally and reported (verticalText).
 const VERTICAL_TEXT_DIRECTIONS = ['tbRl', 'btLr', 'tbRlV', 'tbLrV', 'rl', 'lr', 'rlV', 'lrV'];
 
@@ -3418,6 +3418,15 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
+        // A column break written as a page break (see parseRun) ends the page only in the body and its
+        // table cells: in a header, footer, text box or frame it stays a line break, as it was before
+        const pageOfItsOwn = !frame && para.ownerDocument === this.document && !this.isInTextBox(para, null);
+        for (const item of paragraph.runs) {
+            if (!item.columnBreak) continue;
+            if (!pageOfItsOwn) item.type = 'break';
+            delete item.columnBreak;
+        }
+
         // Links whose address the text doesn't show: the UDF has no links, so the address is lost.
         // A header's or footer's links resolve through that part's relationships.
         for (const example of this.unshownLinkAddresses(para, runs, style.run, this.partRelationships || this.relationships)) {
@@ -3704,10 +3713,12 @@ class DocxParser {
                 items.push({ type: 'tab' });
             } else if (localName === 'br') {
                 // A column break starts a new page when no section has more than one column (see
-                // columnBreaksPage); in a note it stays a line break, as a note has no pages to break
+                // columnBreaksPage), marked so parseParagraph can keep it a line break where the
+                // paragraph has no page of its own to end; in a note it stays a line break
                 const breakType = child.getAttribute('w:type');
-                const page = breakType === 'page' || (breakType === 'column' && this.columnBreaksPage && !this.parsingNote);
-                items.push({ type: page ? 'pageBreak' : 'break' });
+                if (breakType === 'page') items.push({ type: 'pageBreak' });
+                else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true });
+                else items.push({ type: 'break' });
             } else if (localName === 'cr') {
                 items.push({ type: 'break' });
             } else if (localName === 'fldChar') {

@@ -24,6 +24,20 @@ const COLUMN_BREAK = '<w:r><w:t>Önce</w:t><w:br w:type="column"/><w:t>Sonra</w:
 const PAGE_BREAK = '<w:r><w:t>Önce</w:t><w:br w:type="page"/><w:t>Sonra</w:t></w:r>';
 const LINE_BREAK = '<w:r><w:t>Önce</w:t><w:br/><w:t>Sonra</w:t></w:r>';
 const TWO_COLUMNS = '<w:cols w:num="2" w:space="720"/>';
+// A floating text box the way Word writes it, DrawingML with a VML fallback
+const textBox = inner => '<w:r><mc:AlternateContent>' +
+    '<mc:Choice Requires="wps"><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
+    '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+    `<wps:wsp><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp>` +
+    '</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>' +
+    `<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>` +
+    '</mc:AlternateContent></w:r>';
+// A default header part and its reference in the final section
+const header = inner => ({
+    parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner }],
+    sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>'
+});
+const FRAME = '<w:framePr w:w="3000" w:h="1000" w:wrap="around" w:hAnchor="page" w:x="7000" w:y="1500"/>';
 
 // The parser runs in its own realm; copy its values into this one so deepEqual can compare them
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -82,15 +96,17 @@ test('a character border that draws nothing, one a later layer removes, and hidd
     }
 });
 
-test('a paragraph with several bordered runs is reported once, and bordered text in a footnote at its reference', async () => {
+test('a paragraph with several bordered runs is reported once, and bordered or embossed text in a footnote at its reference', async () => {
     const { parsed } = await convertBody(
         p(r('Bir', BORDER) + r(' ve ') + r('İki', BORDER)) +
         p(r('Metin') + '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r>'),
-        { footnotes: { 1: p(r('Dipnotta ') + r('kutu', BORDER)) } });
+        { footnotes: { 1: p(r('Dipnotta ') + r('kutu', BORDER)) + p(r('Kabartma', '<w:emboss/>')) } });
     assert.deepEqual(occurrences(parsed, 'characterBorders'), [
         { example: 'Bir ve İki', location: { kind: 'paragraph', paragraph: 1 } },
         { example: 'Dipnotta kutu', location: { kind: 'paragraph', paragraph: 2, note: { kind: 'footnote' } } }
     ]);
+    assert.deepEqual(occurrences(parsed, 'textEffects'),
+        [{ example: 'Kabartma', location: { kind: 'paragraph', paragraph: 2, note: { kind: 'footnote' } } }]);
 });
 
 // Text effects and emphasis marks
@@ -164,7 +180,7 @@ test('line numbering without a count and page borders that draw nothing are not 
 // Vertical cell text
 
 test('a cell whose text runs vertically is reported as verticalText at its table, row and cell, and written horizontally', async () => {
-    for (const direction of ['btLr', 'tbRl', 'lr', 'rl', 'tbRlV', 'tbLrV']) {
+    for (const direction of ['btLr', 'tbRl', 'tbRlV', 'tbLrV', 'lr', 'rl', 'rlV', 'lrV']) {
         const { doc, content, parsed } = await convertBody(tbl([
             { inner: p(r('Taraf')) },
             { tcPr: `<w:textDirection w:val="${direction}"/>`, inner: p(r('Dikey başlık')) }
@@ -177,7 +193,7 @@ test('a cell whose text runs vertically is reported as verticalText at its table
 });
 
 test('a horizontal text direction, and a vertical cell with no text, are not reported', async () => {
-    for (const [direction, inner] of [['lrTb', p(r('Yatay'))], ['tb', p(r('Yatay'))], ['lrTbV', p(r('Yatay'))],
+    for (const [direction, inner] of [['lrTb', p(r('Yatay'))], ['tb', p(r('Yatay'))], ['lrTbV', p(r('Yatay'))], ['tbV', p(r('Yatay'))],
         ['btLr', p('')], ['btLr', p(r('   '))]]) {
         const { parsed } = await convertBody(tbl([{ tcPr: `<w:textDirection w:val="${direction}"/>`, inner }]));
         assert.deepEqual(codes(parsed), [], direction);
@@ -221,4 +237,18 @@ test('a column break in a footnote stays a line break', async () => {
     const column = await convertBody(reference, { footnotes: { 1: p(COLUMN_BREAK) } });
     const line = await convertBody(reference, { footnotes: { 1: p(LINE_BREAK) } });
     assert.equal(column.xml, line.xml);
+});
+
+test('a column break in a header, a text box or a frame stays a line break, as it was', async () => {
+    for (const [name, column, line] of [
+        ['header', [p(r('Gövde')), header(p(COLUMN_BREAK))], [p(r('Gövde')), header(p(LINE_BREAK))]],
+        ['text box', [p(r('Gövde') + textBox(p(COLUMN_BREAK)))], [p(r('Gövde') + textBox(p(LINE_BREAK)))]],
+        ['frame', [p(COLUMN_BREAK, FRAME)], [p(LINE_BREAK, FRAME)]]
+    ]) {
+        const converted = await convertBody(...column);
+        assert.equal(converted.xml, (await convertBody(...line)).xml, name);
+        assert.ok(!converted.xml.includes('page-break'), name);
+    }
+    const { parsed } = await convertBody(p(r('Gövde')), header(p(COLUMN_BREAK)));
+    assert.deepEqual(plain(parsed.header[0].runs).map(item => item.type === 'text' ? item.text : item.type), ['Önce', 'break', 'Sonra']);
 });
