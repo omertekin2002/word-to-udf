@@ -40,7 +40,8 @@ const FINDING_KEYS = {
     listMarkers: 'notes.listMarkers',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
-    hyperlinks: 'notes.hyperlinks'
+    hyperlinks: 'notes.hyperlinks',
+    formFields: 'notes.formFields'
 };
 
 // The conversion's real steps, in order; the bar fills one share per step
