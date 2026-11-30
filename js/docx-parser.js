@@ -363,6 +363,10 @@ const MAX_FINDING_OCCURRENCES = 5;
 // flattened into its cell's paragraphs and reported (nestedTables). 1 flattens every nested table.
 const MAX_TABLE_DEPTH = 3;
 
+// The most columns a Word table has. A row's skipped grid columns (w:gridBefore, w:gridAfter) are
+// clamped to it when the table has no w:tblGrid, so a huge value can't make a huge row.
+const MAX_TABLE_COLUMNS = 63;
+
 // Outline levels (w:outlineLvl w:val) that make a paragraph a heading: 0 to 8 are Word's
 // heading levels 1 to 9, and 9 is body text
 const MAX_HEADING_OUTLINE_LEVEL = 8;
@@ -4179,7 +4183,8 @@ class DocxParser {
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
             deletedRows.push([]);
-            table.rows.push({ type: 'row', cells: tcs.map(tc => this.parseTableCell(tc, styleFill)) });
+            const cells = tcs.map(tc => this.parseTableCell(tc, styleFill));
+            table.rows.push({ type: 'row', cells, ...this.rowGridSkips(trPr, cells, table.columnWidths.length) });
         }
         // A deleted row is reported at its first cell, in document order with the kept rows' findings
         const reportDeleted = rows => rows.forEach(number => {
@@ -4535,6 +4540,29 @@ class DocxParser {
     }
 
     /**
+     * The grid columns a table row leaves out before its first cell (w:trPr/w:gridBefore) and
+     * after its last (w:gridAfter), 0 when not set. They are clamped so the row never claims
+     * more columns than the table grid has (MAX_TABLE_COLUMNS without a grid): gridBefore to the
+     * columns its cells leave free, then gridAfter to what is left after both.
+     * @param {Element|null} trPr - The row's w:trPr
+     * @param {Array<Object>} cells - The row's parsed cells (their colspan is read)
+     * @param {number} gridColumns - The table grid's number of columns, 0 without a grid
+     * @returns {{gridBefore: number, gridAfter: number}}
+     */
+    rowGridSkips(trPr, cells, gridColumns) {
+        const read = name => {
+            const el = trPr && childElement(trPr, name);
+            const value = el ? parseInt(el.getAttribute('w:val'), 10) : 0;
+            return value > 0 ? value : 0;
+        };
+        const columns = gridColumns > 0 ? gridColumns : MAX_TABLE_COLUMNS;
+        const used = cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0);
+        const gridBefore = Math.min(read('gridBefore'), Math.max(0, columns - used));
+        const gridAfter = Math.min(read('gridAfter'), Math.max(0, columns - used - gridBefore));
+        return { gridBefore, gridAfter };
+    }
+
+    /**
      * Give each cell of a parsed table the line each of its four edges draws, as cell.borders
      * (null for no line).
      * A cell's outer edges come from the table's top, bottom, left and right edges and the
@@ -4544,7 +4572,7 @@ class DocxParser {
      * is set on both (see heavierBorderLine). Cells above and below each other share an edge
      * where their grid columns (w:gridSpan included) overlap; such a line is set on a cell only
      * when it runs along that cell's whole edge, so it doesn't reach past a narrower cell along
-     * a wider one.
+     * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
      * @param {Object} table - Parsed table, its rows' cells without borders yet
      * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
      * @param {Array<Array<Element>>} cellElements - The w:tc element of each cell, row by row
@@ -4552,7 +4580,7 @@ class DocxParser {
     resolveCellBorders(table, edges, cellElements) {
         const { rows } = table;
         const columns = rows.map(row => {
-            let column = 0;
+            let column = row.gridBefore || 0;
             return row.cells.map(cell => {
                 const start = column;
                 column += Math.max(1, cell.colspan || 1);

@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const context = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.resolve(__dirname, '..', 'js', 'utils.js'), 'utf8'), context,
     { filename: 'js/utils.js' });
-const { toUdfFilename } = context;
+const { toUdfFilename, verticalMerges } = context;
 
 test('toUdfFilename replaces only a trailing .docx, in any case', () => {
     const cases = {
@@ -22,6 +22,27 @@ test('toUdfFilename replaces only a trailing .docx, in any case', () => {
     for (const [input, expected] of Object.entries(cases)) {
         assert.equal(toUdfFilename(input), expected, input);
     }
+});
+
+test('verticalMerges joins a continuation after w:gridBefore to the cell above it in the same grid column', () => {
+    const start = { vMergeStart: true };
+    const continuation = { vMergeContinue: true };
+    const table = {
+        rows: [
+            { cells: [{}, start] },
+            // Leaves the left column out: its one cell is in the right column, under start
+            { gridBefore: 1, cells: [continuation] },
+            // Without gridBefore the same cell is in the left column, where nothing is merged
+            { cells: [{ vMergeContinue: true }, {}] }
+        ]
+    };
+    const merges = verticalMerges(table).map(row => row.map(({ joinsAbove, joinsBelow, first }) =>
+        ({ joinsAbove, joinsBelow, first: first === start })));
+    assert.deepEqual(JSON.parse(JSON.stringify(merges)), [
+        [{ joinsAbove: false, joinsBelow: false, first: false }, { joinsAbove: false, joinsBelow: true, first: true }],
+        [{ joinsAbove: true, joinsBelow: false, first: true }],
+        [{ joinsAbove: false, joinsBelow: false, first: false }, { joinsAbove: false, joinsBelow: false, first: false }]
+    ]);
 });
 
 /** Load utils.js with the given globals, e.g. a fake requestAnimationFrame */
