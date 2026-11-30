@@ -515,8 +515,9 @@ class UdfGenerator {
      * @returns {string} The element
      */
     tableElement(table) {
+        const firstRow = table.rows[0];
         const columnCount = table.columnWidths.length ||
-            (table.rows[0] ? table.rows[0].cells.length : 1);
+            (firstRow ? (firstRow.gridBefore || 0) + firstRow.cells.length + (firstRow.gridAfter || 0) : 1);
 
         // Calculate column spans as proportional values
         let columnSpans;
@@ -538,11 +539,19 @@ class UdfGenerator {
                 & ~(merge.joinsBelow ? BORDER_BOTTOM : 0);
         }));
         const border = specs.some(row => row.some(spec => spec !== 0)) ? 'borderCell' : 'borderNone';
+        // The grid columns a row leaves out before or after its cells (w:gridBefore, w:gridAfter)
+        // keep their place with one empty cell, where Word draws no cell. It adds nothing to the content.
+        const gap = span => {
+            let attrs = span > 1 ? ` colspan="${span}"` : '';
+            if (border === 'borderCell') attrs += ' border="borderNone"';
+            return `<cell${attrs}>${this.emptyCellContent()}</cell>`;
+        };
         const rowElements = [];
 
         for (let i = 0; i < table.rows.length; i++) {
             const row = table.rows[i];
             const cellElements = [];
+            if (row.gridBefore > 0) cellElements.push(gap(row.gridBefore));
 
             for (let j = 0; j < row.cells.length; j++) {
                 const cell = row.cells[j];
@@ -585,6 +594,7 @@ class UdfGenerator {
 
                 cellElements.push(`<cell${cellAttrs}>${cellContent}</cell>`);
             }
+            if (row.gridAfter > 0) cellElements.push(gap(row.gridAfter));
 
             rowElements.push(`<row rowName="row${i + 1}" rowType="dataRow">${cellElements.join('')}</row>`);
         }

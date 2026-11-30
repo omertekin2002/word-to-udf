@@ -175,9 +175,11 @@ function childElement(element, localName, namespace = WORD_NS) {
 /**
  * Work out which cells of a parsed table belong to a vertical merge. A w:vMerge
  * continuation cell joins the cell above it that starts in the same grid column
- * (counting gridSpan), if that cell is part of a merge too. The parser and the
- * generator both use this, so they agree on which cells are written empty.
- * @param {Object} table - Parsed table; only its cells' vMergeStart, vMergeContinue and colspan are read
+ * (counting gridSpan, and the grid columns a row leaves out before its first cell,
+ * w:gridBefore), if that cell is part of a merge too. The parser and the generator
+ * both use this, so they agree on which cells are written empty.
+ * @param {Object} table - Parsed table; only its rows' gridBefore and its cells' vMergeStart,
+ *   vMergeContinue and colspan are read
  * @returns {Array<Array<{joinsAbove: boolean, joinsBelow: boolean, first: Object}>>}
  *   Per row and cell: whether it continues the cell above, whether the cell below
  *   continues it, and the merge's first cell (the cell itself outside a merge)
@@ -190,7 +192,7 @@ function verticalMerges(table) {
     const cells = table.rows[i].cells;
     const row = [];
     const starts = new Map();
-    let column = 0;
+    let column = table.rows[i].gridBefore || 0;
 
     for (let j = 0; j < cells.length; j++) {
       const cell = cells[j];
