@@ -589,45 +589,65 @@ function formField(fldChar) {
     return null;
 }
 
+// The result text of each complex field of a parsed XML document, by its w:fldChar begin (see
+// fieldResultText), worked out once per document
+const FIELD_RESULTS = new WeakMap();
+
 /**
- * The text of a complex field's result: the w:t text between its w:fldChar separate and its
- * matching end, in document order, a nested field's result included and deleted or moved-away
- * runs (w:del, w:moveFrom) left out. The field may span runs and paragraphs.
+ * The text of a complex field's result: the text between its w:fldChar separate and its matching
+ * end, in document order: w:t text, and a symbol's (w:sym) Unicode text (see symbolText). A nested
+ * field's result is included; deleted or moved-away runs (w:del, w:moveFrom) are left out. The field
+ * may span runs and paragraphs. A field that never ends has no result.
+ * All of a document's fields are worked out in one pass over it, so a document of many fields,
+ * or of fields that never end, takes time in proportion to its size.
  * @param {Element} begin - The field's w:fldChar begin
  * @returns {string}
  */
 function fieldResultText(begin) {
-    const next = el => {
-        if (el.firstElementChild) return el.firstElementChild;
-        for (; el; el = el.parentElement) {
-            if (el.nextElementSibling) return el.nextElementSibling;
-        }
-        return null;
-    };
+    const doc = begin.ownerDocument;
+    if (!FIELD_RESULTS.has(doc)) FIELD_RESULTS.set(doc, fieldResults(doc));
+    return FIELD_RESULTS.get(doc).get(begin) || '';
+}
+
+/**
+ * The result text of every complex field of a document that ends (see fieldResultText)
+ * @param {Document} doc - A parsed XML part
+ * @returns {Map<Element, string>} By the field's w:fldChar begin
+ */
+function fieldResults(doc) {
+    const results = new Map();
+    // The fields open at this point, innermost last: their begin, whether their result has started,
+    // and its text so far
+    const open = [];
     const deleted = el => {
         for (let parent = el.parentElement; parent; parent = parent.parentElement) {
             if (parent.namespaceURI === WORD_NS && DELETED_RUN_WRAPPERS.includes(parent.localName)) return true;
         }
         return false;
     };
-    let depth = 1;
-    let inResult = false;
-    let text = '';
-    // The begin's own children (w:ffData) come first in document order; skip past them
-    let el = begin;
-    while (el.lastElementChild) el = el.lastElementChild;
-    for (el = next(el); el; el = next(el)) {
-        if (el.namespaceURI !== WORD_NS) continue;
-        if (el.localName === 'fldChar') {
+    for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+        const name = el.localName;
+        if (name !== 'fldChar' && name !== 't' && name !== 'sym') continue;
+        if (deleted(el)) continue;
+        const field = open[open.length - 1];
+        if (name === 'fldChar') {
             const type = el.getAttribute('w:fldCharType');
-            if (type === 'begin') depth++;
-            else if (type === 'end' && --depth === 0) break;
-            else if (type === 'separate' && depth === 1) inResult = true;
-        } else if (el.localName === 't' && inResult && !deleted(el)) {
-            text += el.textContent || '';
+            if (type === 'begin') {
+                open.push({ begin: el, inResult: false, text: '' });
+            } else if (type === 'separate' && field) {
+                field.inResult = true;
+            } else if (type === 'end' && field) {
+                open.pop();
+                results.set(field.begin, field.text);
+                // A nested field's result is part of the result of the field around it
+                const outer = open[open.length - 1];
+                if (outer && outer.inResult) outer.text += field.text;
+            }
+        } else if (field && field.inResult) {
+            field.text += name === 't' ? el.textContent || '' : symbolText(el).text;
         }
     }
-    return text;
+    return results;
 }
 
 /**

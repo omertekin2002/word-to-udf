@@ -131,6 +131,39 @@ test('a check box or drop-down that already holds its value in result runs is wr
     assert.deepEqual(finding(parsed, 'formFields').examples, ['FORMDROPDOWN → İkinci', 'FORMCHECKBOX → ☒']);
 });
 
+test('a result held as a symbol counts as the field\'s value; a field that never ends has no result', async () => {
+    const wingdingsX = '<w:r><w:sym w:font="Wingdings" w:char="F078"/></w:r>';
+    const symbol = await convertBody(p(checkBox('<w:checked/>', '', wingdingsX) + r(' Evet')));
+    assert.deepEqual(bodyParagraphs(symbol.doc, symbol.content), ['☒ Evet']);
+    assert.deepEqual(finding(symbol.parsed, 'formFields').examples, ['FORMCHECKBOX → ☒']);
+
+    // Begin and separate with no end: the glyph is written, and the text after it isn't its result
+    const unended = run('<w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox><w:checked/></w:checkBox></w:ffData></w:fldChar>') +
+        instr(' FORMCHECKBOX ') + fldChar('separate');
+    const { doc, content, parsed } = await convertBody(p(unended + r(' Evet')) + p(r('Sonraki paragraf')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['☒ Evet', 'Sonraki paragraf']);
+    assert.deepEqual(finding(parsed, 'formFields').examples, ['FORMCHECKBOX → ☒']);
+});
+
+test('many form fields that never end convert in time proportional to the document', async () => {
+    const unended = run('<w:fldChar w:fldCharType="begin"><w:ffData><w:checkBox/></w:ffData></w:fldChar>') +
+        instr(' FORMCHECKBOX ') + fldChar('separate');
+    const started = Date.now();
+    const { content, parsed } = await convertBody(Array.from({ length: 3000 }, () => p(unended + r(' Evet'))).join(''));
+    assert.equal(content.split('☐ Evet').length - 1, 3000);
+    assert.equal(finding(parsed, 'formFields').count, 3000);
+    // Quadratic walks took about a minute here; linear work is a few seconds even on a slow runner
+    assert.ok(Date.now() - started < 20000, `took ${Date.now() - started} ms`);
+});
+
+test('a form field in an endnote is written and reported at the reference', async () => {
+    const { content, parsed } = await convertBody(p(r('Son') + '<w:r><w:endnoteReference w:id="1"/></w:r>'),
+        { endnotes: { 1: p(r('Tür: ') + dropDown(`<w:result w:val="1"/>${entries}`)) } });
+    assert.ok(content.includes('Tür: İkinci'));
+    assert.deepEqual(finding(parsed, 'formFields').occurrences,
+        [{ example: 'FORMDROPDOWN → İkinci', location: { kind: 'paragraph', paragraph: 1, note: { kind: 'endnote' } } }]);
+});
+
 test('a text field still writes its result, a run split over several runs included', async () => {
     const plainField = await convertBody(p(r('Ad: ') + field(' REF Ad ', r('Ali Veli'))));
     const { doc, content, xml, parsed } = await convertBody(p(r('Ad: ') + textInput(r('Ali Veli'))));
