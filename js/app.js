@@ -40,6 +40,9 @@ const FINDING_KEYS = {
     listMarkers: 'notes.listMarkers',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
+    textFrames: 'notes.textFrames',
+    dropCaps: 'notes.dropCaps',
+    characterSpacing: 'notes.characterSpacing',
     hyperlinks: 'notes.hyperlinks',
     formFields: 'notes.formFields'
 };
@@ -50,7 +53,8 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
-    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks'];
+    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'dropCaps', 'characterSpacing',
+    'hyperlinks'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

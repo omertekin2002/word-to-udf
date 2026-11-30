@@ -282,7 +282,8 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
-    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks', 'formFields'];
+    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'dropCaps', 'characterSpacing',
+    'hyperlinks', 'formFields'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -313,6 +314,15 @@ const STYLED_UNDERLINES = ['words', 'double', 'thick', 'dotted', 'dottedHeavy', 
 // The edges of a paragraph's border (w:pBdr, ECMA-376 Part 1, 17.3.1.24): the box's four sides,
 // the line between paragraphs with the same borders, and a bar beside it
 const PARAGRAPH_BORDER_EDGES = ['top', 'left', 'bottom', 'right', 'between', 'bar'];
+
+// Drop cap styles (w:framePr w:dropCap, ST_DropCap, ECMA-376 Part 1, 17.18.20) that make a paragraph a
+// drop cap: its letter shown large at the start of the paragraph after it. A frame with any other
+// w:dropCap, none, or none at all, is a text frame.
+const DROP_CAP_STYLES = ['drop', 'margin'];
+
+// The smallest character spacing (w:spacing in a w:rPr), in points either way, that is reported
+// (characterSpacing). Word's built-in Title style condenses its text by half a point, which stays below it.
+const MIN_REPORTED_CHARACTER_SPACING = 1;
 
 // Border line styles (w:val) that draw nothing
 const INVISIBLE_BORDER_STYLES = ['nil', 'none'];
@@ -534,6 +544,19 @@ function cellFill(shd) {
  */
 function hasStyledUnderline(formatting) {
     return formatting.underline === true && STYLED_UNDERLINES.includes(formatting.underlineStyle);
+}
+
+/**
+ * Whether resolved run formatting (see parseRunFormatting) has character spacing, a baseline
+ * position or a scale the UDF can't write (characterSpacing): spacing of at least
+ * MIN_REPORTED_CHARACTER_SPACING either way, a raised or lowered position, or a scale other than 100%
+ * @param {Object} formatting
+ * @returns {boolean}
+ */
+function hasCharacterSpacing(formatting) {
+    return Math.abs(formatting.letterSpacing || 0) >= MIN_REPORTED_CHARACTER_SPACING ||
+        (formatting.baselineShift || 0) !== 0 ||
+        (formatting.textScale !== undefined && formatting.textScale !== 100);
 }
 
 /**
@@ -2430,6 +2453,21 @@ class DocxParser {
         const shading = shadingColor(childElement(rPr, 'shd'));
         if (shading !== undefined) props.shading = shading;
 
+        // Character spacing (w:spacing, in twips), baseline position (w:position, in half-points)
+        // and scale (w:w, a percentage), which the UDF can't write: they are only reported (see
+        // hasCharacterSpacing). Each is kept in points or as a percentage, so a later layer's 0 or
+        // 100 turns an inherited value off. An unreadable value is ignored.
+        const spacing = childElement(rPr, 'spacing');
+        const letterSpacing = spacing ? this.measureToPoints(spacing.getAttribute('w:val')) : null;
+        if (letterSpacing !== null) props.letterSpacing = letterSpacing;
+        const position = childElement(rPr, 'position');
+        const positionVal = position ? position.getAttribute('w:val') || '' : '';
+        const baselineShift = /^\s*-?\d+\s*$/.test(positionVal) ? Number(positionVal) / 2 : this.measureToPoints(positionVal);
+        if (baselineShift !== null) props.baselineShift = baselineShift;
+        const scale = childElement(rPr, 'w');
+        const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
+        if (Number.isFinite(textScale)) props.textScale = textScale;
+
         return props;
     }
 
@@ -2509,6 +2547,12 @@ class DocxParser {
         // <paragraph> has no background color. It is only reported (see hasParagraphShading).
         const shading = shadingColor(childElement(pPr, 'shd'));
         if (shading !== undefined) props.shading = shading;
+
+        // A frame (w:framePr), which the UDF can't position: 'dropCap' for a drop cap (see
+        // DROP_CAP_STYLES), else 'frame', a text frame. A later layer's w:framePr replaces an
+        // inherited one whole. See paragraphFrame.
+        const framePr = childElement(pPr, 'framePr');
+        if (framePr) props.frame = DROP_CAP_STYLES.includes(framePr.getAttribute('w:dropCap')) ? 'dropCap' : 'frame';
 
         return props;
     }
@@ -2693,16 +2737,20 @@ class DocxParser {
         // Page breaks and section breaks don't separate paragraphs: Word applies it across them.
         const sequence = [];
 
-        for (const child of children) {
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i];
             if (child.localName === 'p') {
+                // A drop cap and the paragraph it is joined to (see parseParagraphAt) count as one
+                // paragraph; last is the one whose mark ends it, which holds its section break
                 this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
-                const { paragraph, blocks } = this.parseParagraphBlocks(child);
+                const { paragraph, blocks, last, next } = this.parseParagraphAt(children, i);
+                i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
                 // generator writes one only when something follows it, and never two in a row
                 if (paragraph && this.bodyPageBreakBefore(child)) elements.push({ type: 'pageBreak' });
                 elements.push(...blocks);
-                const sectPr = sectionBreakOf(child);
+                const sectPr = sectionBreakOf(last);
                 if (paragraph && sectPr) {
                     const start = sectionStart(nextSection.get(sectPr));
                     if (PAGE_SECTION_STARTS.includes(start)) elements.push({ type: 'pageBreak' });
@@ -2712,7 +2760,7 @@ class DocxParser {
                     }
                 }
                 // A heading names the places after it, not its own. A paragraph left out isn't one.
-                const kind = paragraph && this.headingKind(child, paragraph);
+                const kind = paragraph && this.headingKind(last, paragraph);
                 if (kind) this.body.headings[kind] = shortExample(paragraphText(paragraph));
             } else if (child.localName === 'tbl') {
                 sequence.push(null);
@@ -2837,11 +2885,15 @@ class DocxParser {
         // The container's own paragraphs, for contextual spacing; null where a table or embedded content is
         const sequence = [];
 
-        for (const child of this.contentChildren(container)) {
+        const children = this.contentChildren(container);
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i];
             const localName = child.localName;
 
             if (localName === 'p') {
-                const { paragraph, blocks } = this.parseParagraphBlocks(child, inCell);
+                // A drop cap takes the paragraph after it along (see parseParagraphAt)
+                const { paragraph, blocks, next } = this.parseParagraphAt(children, i, inCell);
+                i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 elements.push(...blocks);
             } else if (localName === 'tbl') {
@@ -2878,6 +2930,68 @@ class DocxParser {
             if (before.on && previous.spaceAfter) previous.spaceAfter = 0;
             if (after.on && next.spaceBefore) next.spaceBefore = 0;
         }
+    }
+
+    /**
+     * Parse the paragraph children[i] of a body, cell or text box, with its text boxes (see
+     * parseParagraphBlocks). A drop cap (see paragraphFrame) is joined to the paragraph after it,
+     * where Word shows its letter: its items go in front of that paragraph's, so the first word
+     * reads whole, and its text takes the size of that paragraph's first text, so a large letter
+     * doesn't raise the line. The joined paragraph keeps the second paragraph's own properties,
+     * and both paragraphs' text boxes follow it. A drop cap stays a paragraph of its own when no
+     * paragraph follows it in its container (the container ends, or a table or embedded content
+     * comes next), when it ends a section, or when the paragraph after it has a deleted mark, which
+     * may leave it out (see parseParagraphBlocks). Either way it is reported (dropCaps), with the
+     * text of the paragraph it ends up in.
+     * @param {Array<Element>} children - The container's children (see contentChildren)
+     * @param {number} i - The index of the w:p to parse
+     * @param {boolean} [inCell] - Whether the content ends up in a table cell
+     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, next: number}} The
+     *   paragraph and blocks (see parseParagraphBlocks), the last w:p parsed, and the index of the
+     *   child after it
+     */
+    parseParagraphAt(children, i, inCell = false) {
+        const para = children[i];
+        const first = this.parseParagraphBlocks(para, inCell);
+        if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') {
+            return { ...first, last: para, next: i + 1 };
+        }
+
+        const following = children[i + 1];
+        if (!following || following.localName !== 'p' || sectionBreakOf(para) || paragraphMarkDeleted(following)) {
+            this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
+            return { ...first, last: para, next: i + 1 };
+        }
+
+        const second = this.parseParagraphBlocks(following, inCell);
+        const paragraph = second.paragraph;
+        const firstText = paragraph.runs.find(run => run.type === 'text' && run.text.trim() !== '');
+        const size = firstText ? firstText.fontSize : this.parseRunFormatting(following,
+            this.paragraphStyle(childElement(following, 'pPr')).run).fontSize;
+        for (const run of first.paragraph.runs) {
+            if (run.type === 'text') run.fontSize = size;
+        }
+        paragraph.runs.unshift(...first.paragraph.runs);
+        this.addFinding('dropCaps', shortExample(paragraphText(paragraph)));
+        return {
+            paragraph,
+            blocks: [paragraph, ...first.blocks.slice(1), ...second.blocks.slice(1)],
+            last: following,
+            next: i + 2
+        };
+    }
+
+    /**
+     * Whether a paragraph is in a frame (w:framePr): its own w:pPr, else its paragraph style chain,
+     * a table style or the document defaults, the nearest that sets one winning
+     * @param {Element|null} pPr - The paragraph's w:pPr
+     * @returns {'dropCap'|'frame'|null} See readParagraphProperties; null outside a frame
+     */
+    paragraphFrame(pPr) {
+        const layers = [this.readParagraphProperties(pPr), this.paragraphStyle(pPr).paragraph, this.tableParagraph,
+            this.styles.defaults.paragraph];
+        const layer = layers.find(props => props.frame !== undefined);
+        return layer ? layer.frame : null;
     }
 
     /**
@@ -3060,6 +3174,10 @@ class DocxParser {
         delete paragraph.pageBreakBefore;
         delete paragraph.borderEdges;
         delete paragraph.shading;
+        // A frame isn't positioned: a drop cap is joined to the paragraph after it (see
+        // parseParagraphAt), and a text frame is written in reading order and reported below
+        const frame = paragraph.frame;
+        delete paragraph.frame;
 
         // Tab stops: each layer adds to or clears the stops of the layers under it
         delete paragraph.tabs;
@@ -3088,7 +3206,7 @@ class DocxParser {
 
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
         const hidden = { found: false, text: '' };
-        const lost = { doubleStrike: false, underlineStyle: false };
+        const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false };
         for (const run of runs) {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
@@ -3112,9 +3230,17 @@ class DocxParser {
         // Underline styles other than single, written as a single underline (see parseRun)
         if (lost.underlineStyle) this.addFinding('underlineStyles', shortExample(paragraphText(paragraph)));
 
+        // Character spacing, baseline position and scale, which aren't written (see parseRun). Word
+        // lowers a drop cap's letter (w:position) to sit it on the lines it spans; the dropCaps note covers it.
+        if (lost.characterSpacing && frame !== 'dropCap') {
+            this.addFinding('characterSpacing', shortExample(paragraphText(paragraph)));
+        }
+
         // Line heights, tab stops, borders and shading the conversion loses, with the paragraph's text as
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
-        if (paragraphIsWritten(paragraph, inCell)) {
+        // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
+        // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
+        if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
             // A list marker the UDF list attributes approximate (see listMarkerApproximated)
             if (paragraph.numbering && listMarkerApproximated(paragraph.numbering)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
@@ -3125,6 +3251,7 @@ class DocxParser {
             if (this.hasParagraphShading(style.paragraph, own, table)) {
                 this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
             }
+            if (frame === 'frame') this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
             if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
                 this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)));
             }
@@ -3294,9 +3421,10 @@ class DocxParser {
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when the run is hidden (w:vanish) and
      *   holds content: found becomes true and the run's text is appended to text
-     * @param {{doubleStrike: boolean, underlineStyle: boolean}} [lost] - Formatting the UDF can't keep,
-     *   set when the run shows text other than whitespace: doubleStrike becomes true when it is
-     *   double-struck (w:dstrike), and underlineStyle when its underline isn't single (see hasStyledUnderline)
+     * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean}} [lost] - Formatting
+     *   the UDF can't keep, set when the run shows text other than whitespace: doubleStrike becomes true
+     *   when it is double-struck (w:dstrike), underlineStyle when its underline isn't single (see
+     *   hasStyledUnderline), and characterSpacing when it has spacing, a position or a scale (see hasCharacterSpacing)
      * @returns {Array<Object>} Parsed items in document order (text, tab, break, pageBreak, image,
      *   footnoteRef, endnoteRef). Empty for a hidden run: Word neither shows nor prints it. Text of
      *   a superscript run has superscript: true; text of a subscript run has subscript: true and is
@@ -3310,8 +3438,10 @@ class DocxParser {
         const resolved = this.parseRunFormatting(run, paragraphRun);
         // hidden, caps, smallCaps and lang decide how the run's text is written, vertAlign whether
         // it is superscript or subscript, doubleStrike whether it is struck and underlineStyle only
-        // whether it is reported; they aren't text attributes
-        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, ...formatting } = resolved;
+        // whether it is reported, and so do letterSpacing, baselineShift and textScale (see
+        // hasCharacterSpacing); they aren't text attributes
+        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle,
+            letterSpacing, baselineShift, textScale, ...formatting } = resolved;
         if (vertAlign === 'superscript') formatting.superscript = true;
         else if (vertAlign === 'subscript') formatting.subscript = true;
         if (doubleStrike) formatting.strike = true;
@@ -3408,6 +3538,7 @@ class DocxParser {
         if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) {
             if (doubleStrike) lost.doubleStrike = true;
             if (hasStyledUnderline(resolved)) lost.underlineStyle = true;
+            if (hasCharacterSpacing(resolved)) lost.characterSpacing = true;
         }
         return items;
     }
@@ -3421,8 +3552,8 @@ class DocxParser {
      * @param {Element} oMath - The m:oMath element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - See parseRun; set by the equation's hidden runs
-     * @param {{doubleStrike: boolean, underlineStyle: boolean}} [lost] - See parseRun; set by the
-     *   equation's double strikethrough and styled underline
+     * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean}} [lost] - See
+     *   parseRun; set by the equation's double strikethrough, styled underline and character spacing
      * @returns {Array<Object>} Empty for an equation with no text, or one all hidden
      */
     parseEquation(oMath, paragraphRun = {}, hidden = null, lost = null) {
@@ -3430,12 +3561,15 @@ class DocxParser {
         if (text.trim() === '') return [];
         const resolved = this.parseRunFormatting(oMath, paragraphRun);
         // hidden, caps, smallCaps, lang and vertAlign don't apply to the equation's text as a whole;
-        // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a run
-        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, ...formatting } = resolved;
+        // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a
+        // run; character spacing, position and scale are only reported, as for a run
+        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle,
+            letterSpacing, baselineShift, textScale, ...formatting } = resolved;
         if (doubleStrike) formatting.strike = true;
         if (lost) {
             if (doubleStrike) lost.doubleStrike = true;
             if (hasStyledUnderline(resolved)) lost.underlineStyle = true;
+            if (hasCharacterSpacing(resolved)) lost.characterSpacing = true;
         }
 
         this.addFinding('equations', shortExample(text));
