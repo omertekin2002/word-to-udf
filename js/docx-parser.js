@@ -40,11 +40,22 @@ const HIGHLIGHT_COLORS = {
     darkYellow: '808000', darkGray: '808080', lightGray: 'C0C0C0', black: '000000', white: 'FFFFFF'
 };
 
+// Text effects (Font > Effects): emboss, engrave (w:imprint), outline and shadow, on/off properties of a
+// w:rPr the UDF has no attribute for. Text with one on, or with an emphasis mark (w:em), is written
+// as plain text and reported (textEffects).
+const TEXT_EFFECT_PROPERTIES = ['emboss', 'imprint', 'outline', 'shadow'];
+
 // On/off properties that toggle, rather than override, between the paragraph and
 // character style levels (ECMA-376 Part 1, 17.7.3). Double strikethrough (w:dstrike) isn't
 // one: unlike w:strike, the standard doesn't call it a toggle property (17.3.2.9), so a later
-// layer simply overrides it.
-const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps'];
+// layer simply overrides it. The text effects (TEXT_EFFECT_PROPERTIES) are toggle properties too.
+const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
+
+// The run properties that decide only whether a run is reported, never how its text is written:
+// character spacing, position and scale (characterSpacing), a character border (characterBorders),
+// and the text effects and emphasis mark (textEffects)
+const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'characterBorder', 'emphasisMark',
+    ...TEXT_EFFECT_PROPERTIES];
 
 // Run children that hold a picture, text box, chart or shape: DrawingML w:drawing, and the
 // VML w:pict and w:object (an OLE object, shown by its preview picture)
@@ -281,9 +292,9 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
-    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'dropCaps', 'characterSpacing',
-    'hyperlinks', 'formFields'];
+    'tablePlacement', 'tableStyleConditional', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'textFrames', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -326,6 +337,16 @@ const MIN_REPORTED_CHARACTER_SPACING = 1;
 
 // Border line styles (w:val) that draw nothing
 const INVISIBLE_BORDER_STYLES = ['nil', 'none'];
+
+// The edges of a page border (w:pgBorders, ECMA-376 Part 1, 17.6.10)
+const PAGE_BORDER_EDGES = ['top', 'left', 'bottom', 'right'];
+
+// Cell text directions (w:tcPr/w:textDirection w:val, ST_TextDirection, ECMA-376 Part 1, 17.18.93) that
+// run the text vertically: top to bottom (tbRl, tbRlV) or bottom to top (btLr), and their later names
+// (rl, rlV, lr, and tbLrV / lrV, top to bottom with the lines left to right). The horizontal ones are
+// lrTb / tb and lrTbV / tbV. The UDF has no text direction, so such a cell's text is written
+// horizontally and reported (verticalText).
+const VERTICAL_TEXT_DIRECTIONS = ['tbRl', 'btLr', 'tbRlV', 'tbLrV', 'rl', 'lr', 'rlV', 'lrV'];
 
 // Section start types (a w:sectPr's w:type, which says how that section starts after the previous
 // one) that start the section on a new page. A missing w:type means nextPage. oddPage and evenPage
@@ -655,6 +676,50 @@ function hasCharacterSpacing(formatting) {
     return Math.abs(formatting.letterSpacing || 0) >= MIN_REPORTED_CHARACTER_SPACING ||
         (formatting.baselineShift || 0) !== 0 ||
         (formatting.textScale !== undefined && formatting.textScale !== 100);
+}
+
+/**
+ * Whether resolved run formatting (see parseRunFormatting) has a text effect or an emphasis mark the
+ * UDF can't write (textEffects, see TEXT_EFFECT_PROPERTIES)
+ * @param {Object} formatting
+ * @returns {boolean}
+ */
+function hasTextEffects(formatting) {
+    return TEXT_EFFECT_PROPERTIES.some(key => formatting[key] === true) || Boolean(formatting.emphasisMark);
+}
+
+/**
+ * Mark in lost what resolved run formatting (see parseRunFormatting) has that the UDF can't keep
+ * (see parseRun)
+ * @param {Object} formatting
+ * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean,
+ *   characterBorder: boolean, textEffects: boolean}} lost
+ */
+function recordLostFormatting(formatting, lost) {
+    if (formatting.doubleStrike) lost.doubleStrike = true;
+    if (hasStyledUnderline(formatting)) lost.underlineStyle = true;
+    if (hasCharacterSpacing(formatting)) lost.characterSpacing = true;
+    if (formatting.characterBorder === true) lost.characterBorder = true;
+    if (hasTextEffects(formatting)) lost.textEffects = true;
+}
+
+/**
+ * Whether a section draws something on its pages the UDF can't (pageDecorations): a page border
+ * (w:pgBorders) with an edge whose w:val isn't nil or none, or line numbers (w:lnNumType with a
+ * w:countBy of 1 or more; Word numbers no lines without one)
+ * @param {Element} sectPr - The section's w:sectPr
+ * @returns {boolean}
+ */
+function hasPageDecorations(sectPr) {
+    const borders = childElement(sectPr, 'pgBorders');
+    if (borders && PAGE_BORDER_EDGES.some(edge => {
+        const element = childElement(borders, edge);
+        return element && !INVISIBLE_BORDER_STYLES.includes(element.getAttribute('w:val') || 'nil');
+    })) {
+        return true;
+    }
+    const lineNumbers = childElement(sectPr, 'lnNumType');
+    return Boolean(lineNumbers) && parseInt(lineNumbers.getAttribute('w:countBy'), 10) >= 1;
 }
 
 /**
@@ -1296,6 +1361,9 @@ class DocxParser {
         // spacing (see applyContextualSpacing)
         this.contextualSpacing = new WeakMap();
         this.endnotesMoved = false;
+        // Whether a column break (w:br w:type="column") starts a new page: when no section of the
+        // document has more than one column, as Word has no next column to move to (see parseRun)
+        this.columnBreaksPage = false;
         // Decompression limits, in bytes; tests lower them instead of building huge files
         this.limits = { part: MAX_PART_BYTES, total: MAX_TOTAL_BYTES };
         this.partBytes = new Map();
@@ -1333,6 +1401,7 @@ class DocxParser {
             this.documentParagraphs = null;
             this.contextualSpacing = new WeakMap();
             this.endnotesMoved = false;
+            this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
             this.bytesRead = 0;
@@ -1377,6 +1446,9 @@ class DocxParser {
             if (root.namespaceURI !== WORD_NS || root.localName !== 'document') {
                 throw parseFailure('corrupt');
             }
+
+            // Column breaks start a new page in a document with no multi-column section (see parseRun)
+            this.columnBreaksPage = !this.bodySections().some(sectPr => sectPr && hasColumns(sectPr));
 
             // The final section's default header and footer are converted; other header and
             // footer text, and comments, are not, and are noted
@@ -1958,7 +2030,8 @@ class DocxParser {
      *   (symbols), each equation (equations), each paragraph with hidden content (hiddenText), with
      *   unaccepted changes (trackedChanges, see hasRevisions), with subscript text (subscript), with
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
-     *   hasStyledUnderline), with a border (paragraphBorders, see hasParagraphBorder), with shading
+     *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
+     *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
      *   (paragraphShading, see hasParagraphShading),
      *   and for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses)
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
@@ -1991,6 +2064,8 @@ class DocxParser {
             let subscript = false;
             let doubleStruck = false;
             let styledUnderline = false;
+            let bordered = false;
+            let effects = false;
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
             // are left out, as in the body (see paragraphRuns).
             const runs = Array.from(para.getElementsByTagName('*')).filter(element =>
@@ -2007,6 +2082,8 @@ class DocxParser {
                         const formatting = this.parseRunFormatting(run, style.run);
                         if (formatting.doubleStrike) doubleStruck = true;
                         if (hasStyledUnderline(formatting)) styledUnderline = true;
+                        if (formatting.characterBorder === true) bordered = true;
+                        if (hasTextEffects(formatting)) effects = true;
                     }
                     continue;
                 }
@@ -2043,6 +2120,8 @@ class DocxParser {
                 if (formatting.vertAlign === 'subscript' && shown) subscript = true;
                 if (formatting.doubleStrike && shown) doubleStruck = true;
                 if (hasStyledUnderline(formatting) && shown) styledUnderline = true;
+                if (formatting.characterBorder === true && shown) bordered = true;
+                if (hasTextEffects(formatting) && shown) effects = true;
             }
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
@@ -2052,6 +2131,8 @@ class DocxParser {
             if (subscript) findings.push(['subscript', shortExample(text.slice(start).trim())]);
             if (doubleStruck) findings.push(['doubleStrikethrough', shortExample(text.slice(start).trim())]);
             if (styledUnderline) findings.push(['underlineStyles', shortExample(text.slice(start).trim())]);
+            if (bordered) findings.push(['characterBorders', shortExample(text.slice(start).trim())]);
+            if (effects) findings.push(['textEffects', shortExample(text.slice(start).trim())]);
             const own = this.readParagraphProperties(pPr);
             if (this.hasParagraphBorder(style.paragraph, own)) {
                 findings.push(['paragraphBorders', shortExample(text.slice(start).trim())]);
@@ -2507,7 +2588,8 @@ class DocxParser {
         if (!rPr) return props;
 
         const onOff = [['b', 'bold'], ['i', 'italic'], ['strike', 'strike'], ['dstrike', 'doubleStrike'],
-            ['vanish', 'hidden'], ['caps', 'caps'], ['smallCaps', 'smallCaps']];
+            ['vanish', 'hidden'], ['caps', 'caps'], ['smallCaps', 'smallCaps'],
+            ...TEXT_EFFECT_PROPERTIES.map(name => [name, name])];
         for (const [name, key] of onOff) {
             const el = childElement(rPr, name);
             if (el) props[key] = this.isOn(el);
@@ -2575,6 +2657,17 @@ class DocxParser {
         const scale = childElement(rPr, 'w');
         const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
         if (Number.isFinite(textScale)) props.textScale = textScale;
+
+        // A character border (w:bdr) and an emphasis mark (w:em), which the UDF can't write either: they
+        // are only reported (characterBorders, textEffects). A border whose w:val is nil or none, and
+        // the emphasis mark none, are kept as false and null, so they turn an inherited one off.
+        const bdr = childElement(rPr, 'bdr');
+        if (bdr) props.characterBorder = !INVISIBLE_BORDER_STYLES.includes(bdr.getAttribute('w:val') || 'nil');
+        const em = childElement(rPr, 'em');
+        if (em) {
+            const mark = em.getAttribute('w:val');
+            props.emphasisMark = mark && mark !== 'none' ? mark : null;
+        }
 
         return props;
     }
@@ -2891,6 +2984,8 @@ class DocxParser {
 
         // The final section's columns: the <pageFormat> is written from its page setup, but not its columns
         if (finalSection && hasColumns(finalSection)) this.addFinding('sectionLayout', '', { kind: 'document' });
+        // Page borders and line numbers, in any section: the UDF has neither
+        if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
 
         this.applyContextualSpacing(sequence);
         return elements;
@@ -3317,7 +3412,7 @@ class DocxParser {
 
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
         const hidden = { found: false, text: '' };
-        const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false };
+        const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false, characterBorder: false, textEffects: false };
         for (const run of runs) {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
@@ -3346,6 +3441,10 @@ class DocxParser {
         if (lost.characterSpacing && frame !== 'dropCap') {
             this.addFinding('characterSpacing', shortExample(paragraphText(paragraph)));
         }
+
+        // Character borders, text effects and emphasis marks, which aren't written (see parseRun)
+        if (lost.characterBorder) this.addFinding('characterBorders', shortExample(paragraphText(paragraph)));
+        if (lost.textEffects) this.addFinding('textEffects', shortExample(paragraphText(paragraph)));
 
         // Line heights, tab stops, borders and shading the conversion loses, with the paragraph's text as
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
@@ -3532,10 +3631,13 @@ class DocxParser {
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when the run is hidden (w:vanish) and
      *   holds content: found becomes true and the run's text is appended to text
-     * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean}} [lost] - Formatting
-     *   the UDF can't keep, set when the run shows text other than whitespace: doubleStrike becomes true
-     *   when it is double-struck (w:dstrike), underlineStyle when its underline isn't single (see
-     *   hasStyledUnderline), and characterSpacing when it has spacing, a position or a scale (see hasCharacterSpacing)
+     * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean,
+     *   characterBorder: boolean, textEffects: boolean}} [lost] - Formatting the UDF can't keep, set
+     *   when the run shows text other than whitespace (see recordLostFormatting): doubleStrike becomes
+     *   true when it is double-struck (w:dstrike), underlineStyle when its underline isn't single (see
+     *   hasStyledUnderline), characterSpacing when it has spacing, a position or a scale (see
+     *   hasCharacterSpacing), characterBorder when it has a border (w:bdr) that draws a line, and
+     *   textEffects when it has a text effect or an emphasis mark (see hasTextEffects)
      * @returns {Array<Object>} Parsed items in document order (text, tab, break, pageBreak, image,
      *   footnoteRef, endnoteRef). Empty for a hidden run: Word neither shows nor prints it. Text of
      *   a superscript run has superscript: true; text of a subscript run has subscript: true and is
@@ -3549,10 +3651,10 @@ class DocxParser {
         const resolved = this.parseRunFormatting(run, paragraphRun);
         // hidden, caps, smallCaps and lang decide how the run's text is written, vertAlign whether
         // it is superscript or subscript, doubleStrike whether it is struck and underlineStyle only
-        // whether it is reported, and so do letterSpacing, baselineShift and textScale (see
-        // hasCharacterSpacing); they aren't text attributes
-        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle,
-            letterSpacing, baselineShift, textScale, ...formatting } = resolved;
+        // whether it is reported, and so do the REPORTED_RUN_PROPERTIES (see hasCharacterSpacing,
+        // hasTextEffects); they aren't text attributes
+        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, ...formatting } = resolved;
+        for (const key of REPORTED_RUN_PROPERTIES) delete formatting[key];
         if (vertAlign === 'superscript') formatting.superscript = true;
         else if (vertAlign === 'subscript') formatting.subscript = true;
         if (doubleStrike) formatting.strike = true;
@@ -3601,8 +3703,11 @@ class DocxParser {
                 // A positional tab (w:ptab) aligns to a margin Word computes; it is written as a plain tab
                 items.push({ type: 'tab' });
             } else if (localName === 'br') {
+                // A column break starts a new page when no section has more than one column (see
+                // columnBreaksPage); in a note it stays a line break, as a note has no pages to break
                 const breakType = child.getAttribute('w:type');
-                items.push({ type: breakType === 'page' ? 'pageBreak' : 'break' });
+                const page = breakType === 'page' || (breakType === 'column' && this.columnBreaksPage && !this.parsingNote);
+                items.push({ type: page ? 'pageBreak' : 'break' });
             } else if (localName === 'cr') {
                 items.push({ type: 'break' });
             } else if (localName === 'fldChar') {
@@ -3646,11 +3751,7 @@ class DocxParser {
             }
         }
 
-        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) {
-            if (doubleStrike) lost.doubleStrike = true;
-            if (hasStyledUnderline(resolved)) lost.underlineStyle = true;
-            if (hasCharacterSpacing(resolved)) lost.characterSpacing = true;
-        }
+        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) recordLostFormatting(resolved, lost);
         return items;
     }
 
@@ -3663,8 +3764,8 @@ class DocxParser {
      * @param {Element} oMath - The m:oMath element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - See parseRun; set by the equation's hidden runs
-     * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean}} [lost] - See
-     *   parseRun; set by the equation's double strikethrough, styled underline and character spacing
+     * @param {Object} [lost] - See parseRun; set by the equation's double strikethrough, styled
+     *   underline, character spacing, border and text effects
      * @returns {Array<Object>} Empty for an equation with no text, or one all hidden
      */
     parseEquation(oMath, paragraphRun = {}, hidden = null, lost = null) {
@@ -3673,15 +3774,11 @@ class DocxParser {
         const resolved = this.parseRunFormatting(oMath, paragraphRun);
         // hidden, caps, smallCaps, lang and vertAlign don't apply to the equation's text as a whole;
         // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a
-        // run; character spacing, position and scale are only reported, as for a run
-        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle,
-            letterSpacing, baselineShift, textScale, ...formatting } = resolved;
+        // run; character spacing, position, scale, borders and text effects are only reported, as for a run
+        const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, ...formatting } = resolved;
+        for (const key of REPORTED_RUN_PROPERTIES) delete formatting[key];
         if (doubleStrike) formatting.strike = true;
-        if (lost) {
-            if (doubleStrike) lost.doubleStrike = true;
-            if (hasStyledUnderline(resolved)) lost.underlineStyle = true;
-            if (hasCharacterSpacing(resolved)) lost.characterSpacing = true;
-        }
+        if (lost) recordLostFormatting(resolved, lost);
 
         this.addFinding('equations', shortExample(text));
         const items = [];
@@ -3902,7 +3999,7 @@ class DocxParser {
      * Later layers override earlier ones, so a paragraph style that sets a property wins over the
      * table style, the default paragraph style (Normal) included (as for paragraph properties,
      * see tableParagraphLayer). The on/off properties in TOGGLE_PROPERTIES (bold, italic,
-     * strike, hidden, caps and small caps) set by the style levels (table, paragraph and
+     * strike, hidden, caps, small caps and the text effects) set by the style levels (table, paragraph and
      * character) toggle instead (17.7.3): each style level that turns one on flips it, so on in
      * two of them is off, and off in a style leaves the value unchanged (unless the document
      * defaults turn it on). Direct formatting always sets them outright.
@@ -4227,6 +4324,12 @@ class DocxParser {
                         const tcPr = childElement(cellElements[i][j], 'tcPr');
                         if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
                             this.addFinding('trackedChanges', shortExample(firstText(cell.paragraphs)));
+                        }
+                        // Vertical text, written horizontally. A cell a vertical merge empties writes no text.
+                        const direction = tcPr && childElement(tcPr, 'textDirection');
+                        if (!discarded && direction && VERTICAL_TEXT_DIRECTIONS.includes(direction.getAttribute('w:val')) &&
+                            firstText(cell.paragraphs).trim() !== '') {
+                            this.addFinding('verticalText', shortExample(firstText(cell.paragraphs)));
                         }
                     } finally {
                         this.inDiscardedCell = wasDiscarded;
