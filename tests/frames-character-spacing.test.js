@@ -129,6 +129,20 @@ test('a drop cap inside a table cell joins the next paragraph in that cell', asy
         [{ example: 'Delil listesi', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }]);
 });
 
+test('a joined drop cap starts a new page when the paragraph after it has Page break before', async () => {
+    const styles = style('paragraph', 'NewPage', { pPr: '<w:pageBreakBefore/>' });
+    for (const [pPr, options] of [['<w:pageBreakBefore/>', {}], ['<w:pStyle w:val="NewPage"/>', { styles }]]) {
+        const { doc, content, parsed } = await convertBody(
+            p(r('Önceki sayfa')) + p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı'), pPr), options);
+        assert.deepEqual(paragraphs(doc, content), ['Önceki sayfa', 'Davacı']);
+        assert.deepEqual(plain(parsed.elements).map(element => element.type), ['paragraph', 'pageBreak', 'paragraph']);
+        assert.equal(doc.querySelectorAll('elements page-break').length, 1);
+    }
+    // On the drop cap itself, as Word applies it to the frame's paragraph
+    const own = await convertBody(p(r('Önceki sayfa')) + p(r('D', CAP_RUN), DROP_CAP + '<w:pageBreakBefore/>') + p(r('avacı')));
+    assert.deepEqual(plain(own.parsed.elements).map(element => element.type), ['paragraph', 'pageBreak', 'paragraph']);
+});
+
 test('later findings count the joined paragraph once, so they point at the right paragraph', async () => {
     const { parsed } = await convertBody(
         p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY));

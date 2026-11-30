@@ -2747,8 +2747,11 @@ class DocxParser {
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
-                // generator writes one only when something follows it, and never two in a row
-                if (paragraph && this.bodyPageBreakBefore(child)) elements.push({ type: 'pageBreak' });
+                // generator writes one only when something follows it, and never two in a row. A joined
+                // drop cap starts a new page when either of its two paragraphs does.
+                if (paragraph && (this.bodyPageBreakBefore(child) || (last !== child && this.bodyPageBreakBefore(last)))) {
+                    elements.push({ type: 'pageBreak' });
+                }
                 elements.push(...blocks);
                 const sectPr = sectionBreakOf(last);
                 if (paragraph && sectPr) {
