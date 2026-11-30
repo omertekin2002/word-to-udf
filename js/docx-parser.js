@@ -363,6 +363,10 @@ const MAX_FINDING_OCCURRENCES = 5;
 // flattened into its cell's paragraphs and reported (nestedTables). 1 flattens every nested table.
 const MAX_TABLE_DEPTH = 3;
 
+// The most columns a Word table has. A row's skipped grid columns (w:gridBefore, w:gridAfter) are
+// clamped to it when the table has no w:tblGrid, so a huge value can't make a huge row.
+const MAX_TABLE_COLUMNS = 63;
+
 // Outline levels (w:outlineLvl w:val) that make a paragraph a heading: 0 to 8 are Word's
 // heading levels 1 to 9, and 9 is body text
 const MAX_HEADING_OUTLINE_LEVEL = 8;
@@ -4537,9 +4541,9 @@ class DocxParser {
 
     /**
      * The grid columns a table row leaves out before its first cell (w:trPr/w:gridBefore) and
-     * after its last (w:gridAfter), 0 when not set. With a table grid, they are clamped so the
-     * row never claims more columns than the grid has: gridBefore to the columns its cells leave
-     * free, then gridAfter to what is left after both.
+     * after its last (w:gridAfter), 0 when not set. They are clamped so the row never claims
+     * more columns than the table grid has (MAX_TABLE_COLUMNS without a grid): gridBefore to the
+     * columns its cells leave free, then gridAfter to what is left after both.
      * @param {Element|null} trPr - The row's w:trPr
      * @param {Array<Object>} cells - The row's parsed cells (their colspan is read)
      * @param {number} gridColumns - The table grid's number of columns, 0 without a grid
@@ -4551,13 +4555,10 @@ class DocxParser {
             const value = el ? parseInt(el.getAttribute('w:val'), 10) : 0;
             return value > 0 ? value : 0;
         };
-        let gridBefore = read('gridBefore');
-        let gridAfter = read('gridAfter');
-        if (gridColumns > 0) {
-            const used = cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0);
-            gridBefore = Math.min(gridBefore, Math.max(0, gridColumns - used));
-            gridAfter = Math.min(gridAfter, Math.max(0, gridColumns - used - gridBefore));
-        }
+        const columns = gridColumns > 0 ? gridColumns : MAX_TABLE_COLUMNS;
+        const used = cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0);
+        const gridBefore = Math.min(read('gridBefore'), Math.max(0, columns - used));
+        const gridAfter = Math.min(read('gridAfter'), Math.max(0, columns - used - gridBefore));
         return { gridBefore, gridAfter };
     }
 

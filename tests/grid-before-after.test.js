@@ -150,6 +150,17 @@ test('a gridBefore or gridAfter larger than the grid is clamped to the columns t
     assert.deepEqual(columnsOf(tableEl), [3, 3, 3, 3, 3]);
 });
 
+test('without a w:tblGrid, huge gridBefore and gridAfter values are clamped to Word\'s 63 columns', async () => {
+    const noGrid = table({
+        grid: [],
+        rows: [{ trPr: before(4294967295) + after(4294967295), cells: [[p(r('Tek'))]] }]
+    }).replace('<w:tblGrid></w:tblGrid>', '');
+    const { doc, content } = await convertBody(noGrid);
+    const tableEl = doc.querySelector('elements > table');
+    assert.equal(tableEl.getAttribute('columnCount'), '63');
+    assert.deepEqual(rowsOf(tableEl, content), [[{ colspan: '62', ...GAP }, { text: 'Tek' }]]);
+});
+
 test('a table without w:gridBefore/w:gridAfter, or with them 0, writes exactly the same XML', async () => {
     const plain = reproduction().replace(/<w:trPr>.*?<\/w:trPr>/g, '');
     const zeros = plain.replace(/<w:tr>/g, `<w:tr><w:trPr>${before(0)}${after(0)}</w:trPr>`);
