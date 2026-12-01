@@ -242,8 +242,10 @@ const UNAPPLIED_CONDITIONAL_PARTS = ['pPr', 'tblPr'];
 // table, column banding, row banding, first and last row, first and last column, then the corner
 // cells; MS-OI29500 2.1.252 says Office applies row banding, column banding, first and last
 // column, first and last row, then the corner cells, which is what Word shows, so that order is
-// used, after the whole table
-const CONDITIONAL_FORMAT_ORDER = ['wholeTable', 'band1Horz', 'band2Horz', 'band1Vert', 'band2Vert',
+// used. A wholeTable w:tblStylePr isn't among them: Word doesn't apply it, and drops it on save
+// (MS-OI29500 on 17.18.89, ST_TblStyleOverrideType); the style's direct w:rPr and w:tcPr format
+// the whole table
+const CONDITIONAL_FORMAT_ORDER = ['band1Horz', 'band2Horz', 'band1Vert', 'band2Vert',
     'firstCol', 'lastCol', 'firstRow', 'lastRow', 'nwCell', 'neCell', 'swCell', 'seCell'];
 
 // Cell edges a w:tcBorders sets
@@ -657,14 +659,17 @@ function shadingColor(shd) {
 }
 
 /**
- * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill
+ * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill,
+ * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell, unless
+ * that is "auto" (as shadingColor)
  * @param {Element|null} shd - The w:shd element
- * @returns {string|null|undefined} '#' and the w:fill; null when it is "auto" or missing, which
+ * @returns {string|null|undefined} '#' and the color; null when it is "auto" or missing, which
  *   overrides an earlier layer; undefined without the element
  */
 function cellFill(shd) {
     if (!shd) return undefined;
-    const fill = shd.getAttribute('w:fill');
+    const solidColor = shd.getAttribute('w:val') === 'solid' ? shd.getAttribute('w:color') : '';
+    const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
     return fill && fill !== 'auto' ? '#' + fill : null;
 }
 
@@ -4587,7 +4592,6 @@ class DocxParser {
                 const rowBand = look.noHBand || firstRow || lastRow ? 0 : band(i - (look.firstRow ? headers : 0), sizes.row);
                 const colBand = look.noVBand || firstCol || lastCol ? 0 : band(start - (look.firstColumn ? 1 : 0), sizes.col);
                 const applies = {
-                    wholeTable: true,
                     band1Horz: rowBand === 1,
                     band2Horz: rowBand === 2,
                     band1Vert: colBand === 1,

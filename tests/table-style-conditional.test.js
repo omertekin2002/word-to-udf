@@ -145,7 +145,7 @@ test('banding needs rows or columns outside the enabled first and last ones', as
     assert.deepEqual(examples(parsed, 'tableStyleConditional'), ['İki gövde', 'İki sütun']);
 });
 
-test('corner cells need both their row and column; wholeTable always applies', async () => {
+test('corner cells need both their row and column; a wholeTable format, which Word ignores, gives no note', async () => {
     const styles = NORMAL_TABLE +
         tableStyle('Kose', { basedOn: 'TableNormal', conditional: tblStylePr('seCell', BORDERS) }) +
         tableStyle('Tum', { basedOn: 'TableNormal', conditional: tblStylePr('wholeTable', SPACING) }) +
@@ -159,7 +159,7 @@ test('corner cells need both their row and column; wholeTable always applies', a
         table({ tblPr: style('Son') + flags(0, 0), rows: textRows([['Son kapalı', 'x']]) }),
         table({ tblPr: style('Son') + flags(0, 1), rows: textRows([['Son açık', 'x']]) })
     ].join(p(r('-'))), { styles });
-    assert.deepEqual(examples(parsed, 'tableStyleConditional'), ['İkisi', 'Tüm tablo', 'Son açık']);
+    assert.deepEqual(examples(parsed, 'tableStyleConditional'), ['İkisi', 'Son açık']);
 });
 
 test('a w:tblStylePr with no formatting, and a style with none, give no note', async () => {

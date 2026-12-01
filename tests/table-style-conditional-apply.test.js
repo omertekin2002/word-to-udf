@@ -253,3 +253,18 @@ test('the header rows (w:tblHeader) right after the first row take the firstRow 
         [argb('4472C4'), argb('4472C4'), argb('D9E2F3'), null, argb('D9E2F3')]);
     assert.deepEqual(runs(result, ['X1', 'X2', 'X3', 'Y1', 'Y2']), [HEADER, BODY, BODY, HEADER, BODY]);
 });
+
+test('a wholeTable conditional format is ignored, as in Word; a solid shading fills with its pattern color', async () => {
+    const styles = STYLES + tableStyle('Tum', {
+        rPr: '<w:i/>',
+        conditional: tblStylePr('wholeTable', `<w:rPr><w:vanish/><w:color w:val="FF0000"/></w:rPr>${shading('EEEEEE')}`) +
+            tblStylePr('firstRow', '<w:rPr><w:color w:val="FFFFFF"/></w:rPr><w:tcPr><w:shd w:val="solid" w:color="1F3864" w:fill="FFFFFF"/></w:tcPr>')
+    });
+    const result = await convertBody(
+        table({ tblPr: style('Tum') + WORD_LOOK, rows: [['Başlık'], ['Satır'], [['Kendi', '<w:shd w:val="solid" w:color="auto" w:fill="FFFF00"/>']]] }),
+        { styles });
+
+    assert.deepEqual(runs(result, ['Başlık', 'Satır'], ['italic', 'foreground']), [['true', argb('FFFFFF')], ['true', null]]);
+    assert.deepEqual(fills(result, ['Başlık', 'Satır', 'Kendi']), [argb('1F3864'), null, argb('FFFF00')]);
+    assert.deepEqual(findingSummaries(result.parsed.findings), []);
+});
