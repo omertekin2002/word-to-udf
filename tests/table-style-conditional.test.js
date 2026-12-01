@@ -111,8 +111,8 @@ test('a w:tblLook that turns the condition off gives no note', async () => {
         // The hex form alone turns firstRow on
         ['Hex başlık', style('Baslik') + look('w:val="0020"'), true],
         ['Hex 04A0', style('Baslik') + look('w:val="04A0"'), true],
-        // No w:tblLook, or one that gives nothing: every condition is on, the last row included,
-        // so the table's middle row is its one body row
+        // No w:tblLook, or one that gives nothing: Word's default look 04A0, header row and
+        // horizontal banding on
         ['Bakışsız', style('Baslik'), true],
         ['Bakışsız bant', style('Bantli'), true],
         ['Boş bakış', style('Baslik') + '<w:tblLook/>', true],

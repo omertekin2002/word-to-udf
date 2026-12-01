@@ -229,6 +229,10 @@ const TABLE_LOOK_BITS = {
     noVBand: 0x0400
 };
 
+// The w:tblLook Word gives a table that has none (MS-OI29500 2.1.160): header row, first column,
+// horizontal banding
+const WORD_DEFAULT_TABLE_LOOK = 0x04A0;
+
 // The parts of a w:tblStylePr the converter doesn't apply: one with any of them non-empty counts
 // for tableStyleConditional (its w:rPr and w:tcPr/w:shd are applied; any other w:tcPr child isn't)
 const UNAPPLIED_CONDITIONAL_PARTS = ['pPr', 'tblPr'];
@@ -4284,6 +4288,8 @@ class DocxParser {
         const cellElements = [];
         const rowNumbers = [];
         const changedRows = [];
+        // Whether each kept row repeats as a header row (w:trPr/w:tblHeader)
+        const headerRows = [];
         // The numbers of the deleted rows before each kept row, and after the last one
         const deletedRows = [[]];
         let rowNumber = 0;
@@ -4299,6 +4305,8 @@ class DocxParser {
             cellElements.push(tcs);
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
+            const tblHeader = trPr && childElement(trPr, 'tblHeader');
+            headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
             const cells = tcs.map(tc => this.parseTableCell(tc));
             table.rows.push({ type: 'row', cells, ...this.rowGridSkips(trPr, cells, table.columnWidths.length) });
@@ -4316,7 +4324,7 @@ class DocxParser {
 
         // Each cell's table style formatting, conditional formats included: its shading where the
         // cell sets none of its own, and the run properties its paragraphs take
-        const formats = this.tableCellFormats(tblPr, table);
+        const formats = this.tableCellFormats(tblPr, table, headerRows);
         table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
             const tcPr = childElement(cellElements[i][j], 'tcPr');
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
@@ -4539,8 +4547,9 @@ class DocxParser {
      * The table style formatting of each cell of a parsed table: its style's whole-table run
      * properties and cell shading (through its w:basedOn chain, see resolvedTableStyle), then the
      * conditional formats (w:tblStylePr) that apply to the cell, layered in CONDITIONAL_FORMAT_ORDER.
-     * Which apply comes from the table's w:tblLook (see tableLook): firstRow and lastRow for the
-     * first and last kept row (deleted rows are already left out), firstCol and lastCol for the
+     * Which apply comes from the table's w:tblLook (see tableLook): firstRow for the first kept row
+     * (deleted rows are already left out) and the header rows (w:tblHeader) right after it, as
+     * Word styles a multi-row header; lastRow for the last kept row; firstCol and lastCol for the
      * first and last cell of each row; band1Horz and band2Horz alternate over the rows outside an
      * enabled first and last row, w:tblStyleRowBandSize rows per band, when horizontal banding is
      * on, band1Vert and band2Vert the same over the grid columns a cell starts at (after the row's
@@ -4549,12 +4558,13 @@ class DocxParser {
      * banding off.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Object} table - The parsed table
+     * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
      * @returns {Array<Array<{run: Object, fill: string|null, types: string[]}>>} Per row, per cell:
      *   run, the table style run layer of its paragraphs (see parseRunFormatting); fill, its
      *   shading where it sets none of its own ('#' and the fill, null for none); types, the
      *   conditional formats the style defines that apply to it
      */
-    tableCellFormats(tblPr, table) {
+    tableCellFormats(tblPr, table, headerRows = []) {
         const style = this.resolvedTableStyle(tblPr);
         if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, fill: null, types: [] })));
         const look = this.tableLook(tblPr);
@@ -4562,16 +4572,19 @@ class DocxParser {
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
         const band = (index, size) => size > 0 ? Math.floor(index / size) % 2 + 1 : 0;
         const lastRowIndex = table.rows.length - 1;
+        // The rows firstRow covers: the first, and the header rows that follow it
+        let headers = 1;
+        while (headers < table.rows.length && headerRows[headers - 1] && headerRows[headers]) headers++;
         return table.rows.map((row, i) => {
             let column = row.gridBefore || 0;
             return row.cells.map((cell, j) => {
                 const start = column;
                 column += Math.max(1, cell.colspan || 1);
-                const firstRow = look.firstRow && i === 0;
+                const firstRow = look.firstRow && i < headers;
                 const lastRow = look.lastRow && i === lastRowIndex;
                 const firstCol = look.firstColumn && j === 0;
                 const lastCol = look.lastColumn && j === row.cells.length - 1;
-                const rowBand = look.noHBand || firstRow || lastRow ? 0 : band(i - (look.firstRow ? 1 : 0), sizes.row);
+                const rowBand = look.noHBand || firstRow || lastRow ? 0 : band(i - (look.firstRow ? headers : 0), sizes.row);
                 const colBand = look.noVBand || firstCol || lastCol ? 0 : band(start - (look.firstColumn ? 1 : 0), sizes.col);
                 const applies = {
                     wholeTable: true,
@@ -4681,8 +4694,8 @@ class DocxParser {
      * Which of a table style's conditional formats a table turns on (its w:tblLook, ECMA-376
      * 17.4.56): each flag's attribute (w:firstRow, w:lastRow, w:firstColumn, w:lastColumn,
      * w:noHBand, w:noVBand) when present, else its bit in the hex w:val (see TABLE_LOOK_BITS),
-     * else off. A table with no w:tblLook, or one that gives neither, is treated as having every
-     * format on, banding included: over-reporting is safer than a silent loss.
+     * else off. A table with no w:tblLook, or one that gives neither, has Word's default look
+     * 04A0 (MS-OI29500 2.1.160): header row, first column and horizontal banding on.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Object<string,boolean>} Each TABLE_LOOK_BITS flag
      */
@@ -4692,7 +4705,7 @@ class DocxParser {
         const bits = val && /^[0-9A-Fa-f]{1,4}$/.test(val) ? parseInt(val, 16) : null;
         const flags = Object.keys(TABLE_LOOK_BITS);
         if (!look || (bits === null && !flags.some(flag => look.hasAttribute(`w:${flag}`)))) {
-            return Object.fromEntries(flags.map(flag => [flag, !flag.startsWith('no')]));
+            return Object.fromEntries(flags.map(flag => [flag, (WORD_DEFAULT_TABLE_LOOK & TABLE_LOOK_BITS[flag]) !== 0]));
         }
         return Object.fromEntries(flags.map(flag => [flag, look.hasAttribute(`w:${flag}`)
             ? this.isOn(look, `w:${flag}`)

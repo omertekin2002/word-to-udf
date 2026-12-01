@@ -223,3 +223,33 @@ test('a table flattened past the nesting limit keeps only its style\'s whole-tab
     assert.deepEqual(runs(result, ['Düzleşen başlık', 'Düzleşen satır'], ['bold', 'italic', 'foreground']),
         [[null, 'true', null], [null, 'true', null]]);
 });
+
+test('a table with no w:tblLook takes Word\'s default look 04A0: no last row or last column format', async () => {
+    const styles = STYLES + tableStyle('Toplam', {
+        conditional: FIRST_ROW + BAND1 + tblStylePr('lastRow', `<w:rPr><w:vanish/></w:rPr>${shading('FFF2CC')}`) +
+            tblStylePr('lastCol', '<w:rPr><w:i/></w:rPr>')
+    });
+    const result = await convertBody(table({ tblPr: style('Toplam'), rows: [['Başlık', 'x'], ['Bir', 'y'], ['Son', 'z']] }), { styles });
+
+    assert.deepEqual(runs(result, ['Başlık', 'Bir', 'Son', 'z'], ['bold', 'italic']), [['true', null], [null, null], [null, null], [null, null]]);
+    assert.deepEqual(fills(result, ['Başlık', 'Bir', 'Son']), [argb('4472C4'), argb('D9E2F3'), null]);
+});
+
+test('the header rows (w:tblHeader) right after the first row take the firstRow format; banding starts after them', async () => {
+    const tc = text => `<w:tc>${p(r(text))}</w:tc>`;
+    const header = '<w:trPr><w:tblHeader/></w:trPr>';
+    const tableOf = rows => '<w:tbl><w:tblPr>' + style('GridTable4-Accent1') + WORD_LOOK + '</w:tblPr>' +
+        '<w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>' +
+        rows.map(([trPr, text]) => `<w:tr>${trPr}${tc(text)}</w:tr>`).join('') + '</w:tbl>';
+    const result = await convertBody(
+        tableOf([[header, 'H1'], [header, 'H2'], ['', 'B1'], ['', 'B2'], [header, 'B3']]) + p(r('-')) +
+        // A w:tblHeader row after a row that isn't one is a body row
+        tableOf([['', 'X1'], [header, 'X2'], ['', 'X3']]) + p(r('-')) +
+        tableOf([[header, 'Y1'], ['<w:trPr><w:tblHeader w:val="0"/></w:trPr>', 'Y2']]),
+        { styles: STYLES });
+
+    assert.deepEqual(runs(result, ['H1', 'H2', 'B1', 'B2', 'B3']), [HEADER, HEADER, BODY, BODY, BODY]);
+    assert.deepEqual(fills(result, ['H1', 'H2', 'B1', 'B2', 'B3']),
+        [argb('4472C4'), argb('4472C4'), argb('D9E2F3'), null, argb('D9E2F3')]);
+    assert.deepEqual(runs(result, ['X1', 'X2', 'X3', 'Y1', 'Y2']), [HEADER, BODY, BODY, HEADER, BODY]);
+});
