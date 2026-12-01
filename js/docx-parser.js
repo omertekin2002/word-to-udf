@@ -346,6 +346,15 @@ const PARAGRAPH_BORDER_EDGES = ['top', 'left', 'bottom', 'right', 'between', 'ba
 // w:dropCap, none, or none at all, is a text frame.
 const DROP_CAP_STYLES = ['drop', 'margin'];
 
+// The space, in points, Word gives a side of a paragraph with HTML auto spacing (w:beforeAutospacing,
+// w:afterAutospacing), in place of its w:before or w:after (see applyAutoSpacing). By default it is
+// 14 pt on either side, the value LibreOffice's Word import uses (DomainMapper.cxx, case
+// LN_CT_Spacing_beforeAutospacing: 280 twips; SwWW8ImplReader::GetParagraphAutoSpace). With the
+// compatibility option w:doNotUseHTMLParagraphAutoSpacing it is a fixed 5 pt before and 10 pt after,
+// as ECMA-376 Part 1 defines it (17.15.3, doNotUseHTMLParagraphAutoSpacing) (LibreOffice uses 5 pt on both sides there).
+const HTML_AUTO_SPACE = { before: 14, after: 14 };
+const FIXED_AUTO_SPACE = { before: 5, after: 10 };
+
 // The smallest character spacing (w:spacing in a w:rPr), in points either way, that is reported
 // (characterSpacing). Word's built-in Title style condenses its text by half a point, which stays below it.
 const MIN_REPORTED_CHARACTER_SPACING = 1;
@@ -1378,6 +1387,11 @@ class DocxParser {
         // Each parsed paragraph's resolved paragraph style id and whether it has contextual
         // spacing (see applyContextualSpacing)
         this.contextualSpacing = new WeakMap();
+        // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
+        this.autoSpacing = new WeakMap();
+        // Whether HTML auto spacing follows Word's HTML rules, which the compatibility option
+        // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
+        this.htmlAutoSpacing = true;
         this.endnotesMoved = false;
         // Whether a column break (w:br w:type="column") starts a new page: when no section of the
         // document has more than one column, as Word has no next column to move to (see parseRun)
@@ -1418,6 +1432,8 @@ class DocxParser {
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
             this.contextualSpacing = new WeakMap();
+            this.autoSpacing = new WeakMap();
+            this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
@@ -1442,6 +1458,9 @@ class DocxParser {
 
             // Parse style definitions
             await this.parseStyles();
+
+            // How paragraphs with HTML auto spacing are spaced (see applyAutoSpacing)
+            this.htmlAutoSpacing = await this.readHtmlAutoSpacing();
 
             // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves through
             this.footnotes = await this.parseNotes('footnote');
@@ -1911,6 +1930,7 @@ class DocxParser {
             parsed.push(paragraph);
             sequence.push(paragraph);
         }
+        this.applyAutoSpacing(sequence);
         this.applyContextualSpacing(sequence);
         // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
         if (!parsed.some(paragraph => paragraph.runs.some(showsContent))) return { paragraphs: null, dropped };
@@ -2372,6 +2392,18 @@ class DocxParser {
     }
 
     /**
+     * Whether paragraphs with HTML auto spacing follow Word's HTML rules (see applyAutoSpacing):
+     * unless the settings part's w:compat has w:doNotUseHTMLParagraphAutoSpacing
+     * @returns {Promise<boolean>}
+     */
+    async readHtmlAutoSpacing() {
+        const settings = await this.settingsRoot();
+        const compat = settings && childElement(settings, 'compat');
+        const option = compat && childElement(compat, 'doNotUseHTMLParagraphAutoSpacing');
+        return !(option && this.isOn(option));
+    }
+
+    /**
      * The w:settings element of the settings part (word/settings.xml)
      * @returns {Promise<Element|null>} null without a settings part, or for a malformed one
      */
@@ -2728,6 +2760,16 @@ class DocxParser {
             const after = space('w:after');
             if (after !== null) props.spaceAfter = after;
 
+            // HTML auto spacing (w:beforeAutospacing, w:afterAutospacing), which replaces the space
+            // on its side (see applyAutoSpacing). Each side inherits on its own; an explicit space on
+            // a side, without the flag, turns an inherited one off.
+            for (const [side, value] of [['before', before], ['after', after]]) {
+                const flag = `w:${side}Autospacing`;
+                const key = side === 'before' ? 'autoBefore' : 'autoAfter';
+                if (spacing.hasAttribute(flag)) props[key] = this.isOn(spacing, flag);
+                else if (value !== null) props[key] = false;
+            }
+
             // The line height and its rule inherit separately; lineSpacing combines them after the merge
             const line = Number(spacing.getAttribute('w:line'));
             if (spacing.hasAttribute('w:line') && Number.isFinite(line) && line > 0) props.line = line;
@@ -3006,6 +3048,8 @@ class DocxParser {
         // Page borders and line numbers, in any section: the UDF has neither
         if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
 
+        // The body's first paragraph starts the document
+        this.applyAutoSpacing(sequence, { start: true });
         this.applyContextualSpacing(sequence);
         return elements;
     }
@@ -3131,8 +3175,48 @@ class DocxParser {
             }
         }
 
+        // A cell's first and last paragraphs, and a text box's first, are at its edges
+        const cell = container.localName === 'tc';
+        this.applyAutoSpacing(sequence, { start: cell || container.localName === 'txbxContent', end: cell });
         this.applyContextualSpacing(sequence);
         return elements;
+    }
+
+    /**
+     * Settle HTML auto spacing (w:beforeAutospacing, w:afterAutospacing, ECMA-376 Part 1, 17.3.1.33)
+     * in a sequence of paragraphs (see applyContextualSpacing), before contextual spacing. ECMA-376
+     * has a side with it match the spacing of an HTML paragraph with no spacing of its own, and
+     * parseParagraph has given that side Word's automatic space (see HTML_AUTO_SPACE). With Word's
+     * HTML rules on (see readHtmlAutoSpacing), it is then adjusted as LibreOffice's Word import
+     * models Word (DomainMapper_Impl::finishParagraph and ClearPreviousParagraph): the first
+     * paragraph of the document, of a table cell or of a text box has no auto space before, and the
+     * last paragraph of a table cell has no auto space after, unless it is numbered. Between two
+     * paragraphs, as between two HTML paragraphs, whose margins collapse, the auto spaces don't add
+     * up: when the first has auto space after and the second auto space before, the second's is
+     * dropped, so the gap is one auto space, unless contextual spacing will drop the first's (see
+     * applyContextualSpacing), which leaves the second's as the gap. With the compatibility option
+     * the fixed spaces aren't adjusted.
+     * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
+     *   a table (or other block) stands between two of them
+     * @param {{start?: boolean, end?: boolean}} [edges] - Whether the sequence starts the document,
+     *   a cell or a text box, and whether it ends a cell
+     */
+    applyAutoSpacing(sequence, { start = false, end = false } = {}) {
+        if (!this.htmlAutoSpacing) return;
+        const auto = paragraph => (paragraph && this.autoSpacing.get(paragraph)) || {};
+        for (let i = 1; i < sequence.length; i++) {
+            const previous = sequence[i - 1];
+            const next = sequence[i];
+            if (!auto(previous).after || !auto(next).before) continue;
+            const before = this.contextualSpacing.get(previous);
+            const after = this.contextualSpacing.get(next);
+            if (before.on && before.style === after.style) continue;
+            next.spaceBefore = 0;
+        }
+        const first = sequence[0];
+        if (start && auto(first).before) first.spaceBefore = 0;
+        const last = sequence[sequence.length - 1];
+        if (end && auto(last).after && !last.numbering) last.spaceAfter = 0;
     }
 
     /**
@@ -3386,6 +3470,17 @@ class DocxParser {
         const table = this.tableParagraph;
         Object.assign(paragraph, this.styles.defaults.paragraph, table, style.paragraph, own);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
+
+        // A side with HTML auto spacing takes Word's automatic space in place of its w:before or
+        // w:after; it is settled against the neighbouring paragraphs with contextual spacing (see
+        // applyAutoSpacing)
+        const auto = { before: paragraph.autoBefore === true, after: paragraph.autoAfter === true };
+        const autoSpace = this.htmlAutoSpacing ? HTML_AUTO_SPACE : FIXED_AUTO_SPACE;
+        if (auto.before) paragraph.spaceBefore = autoSpace.before;
+        if (auto.after) paragraph.spaceAfter = autoSpace.after;
+        if (auto.before || auto.after) this.autoSpacing.set(paragraph, auto);
+        delete paragraph.autoBefore;
+        delete paragraph.autoAfter;
 
         // Contextual spacing is settled against the neighbouring paragraphs once the sequence the
         // paragraph is in has been parsed (see applyContextualSpacing)
