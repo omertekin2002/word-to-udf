@@ -3193,8 +3193,9 @@ class DocxParser {
      * last paragraph of a table cell has no auto space after, unless it is numbered. Between two
      * paragraphs, as between two HTML paragraphs, whose margins collapse, the auto spaces don't add
      * up: when the first has auto space after and the second auto space before, the second's is
-     * dropped, so the gap is one auto space. With the compatibility option the fixed spaces aren't
-     * adjusted.
+     * dropped, so the gap is one auto space, unless contextual spacing will drop the first's (see
+     * applyContextualSpacing), which leaves the second's as the gap. With the compatibility option
+     * the fixed spaces aren't adjusted.
      * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
      *   a table (or other block) stands between two of them
      * @param {{start?: boolean, end?: boolean}} [edges] - Whether the sequence starts the document,
@@ -3204,7 +3205,13 @@ class DocxParser {
         if (!this.htmlAutoSpacing) return;
         const auto = paragraph => (paragraph && this.autoSpacing.get(paragraph)) || {};
         for (let i = 1; i < sequence.length; i++) {
-            if (auto(sequence[i - 1]).after && auto(sequence[i]).before) sequence[i].spaceBefore = 0;
+            const previous = sequence[i - 1];
+            const next = sequence[i];
+            if (!auto(previous).after || !auto(next).before) continue;
+            const before = this.contextualSpacing.get(previous);
+            const after = this.contextualSpacing.get(next);
+            if (before.on && before.style === after.style) continue;
+            next.spaceBefore = 0;
         }
         const first = sequence[0];
         if (start && auto(first).before) first.spaceBefore = 0;

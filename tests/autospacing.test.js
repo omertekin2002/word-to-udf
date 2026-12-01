@@ -164,6 +164,14 @@ test('contextual spacing still drops the space between same-style paragraphs aft
     assert.deepEqual(spacings(result, ['Bir', 'İki', 'Son']), [['14.0', null], [null, '14.0'], [null, '8.0']]);
 });
 
+test('when contextual spacing drops only the first paragraph\'s auto space after, the second keeps its space before', async () => {
+    const styles = NORMAL + style('NormalWeb', AUTO + '<w:contextualSpacing/>');
+    const result = await convertBody(p(r('Giriş')) + web('Bir') + web('İki', '<w:contextualSpacing w:val="0"/>') + p(r('Son')),
+        { styles });
+
+    assert.deepEqual(spacings(result, ['Bir', 'İki']), [['14.0', null], ['14.0', '14.0']]);
+});
+
 test('a text box\'s first paragraph has no auto space before', async () => {
     const result = await convertBody(p(r('Giriş')) + p(r('Çapa') + textBox(web('Kutu bir') + web('Kutu iki'))), { styles: STYLES });
 
