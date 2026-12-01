@@ -4335,7 +4335,8 @@ class DocxParser {
         const outerParagraph = this.tableParagraph;
         const outerRun = this.tableRun;
         this.tableParagraph = this.tableParagraphLayer(tblPr);
-        this.tableRun = this.tableRunLayer(tblPr);
+        const wholeTableRun = this.tableRunLayer(tblPr);
+        this.tableRun = wholeTableRun;
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         try {
             table.rows.forEach((row, i) => {
@@ -4346,7 +4347,9 @@ class DocxParser {
                     // A cell of a nested table may be in a cell written empty: that stays so
                     const wasDiscarded = this.inDiscardedCell;
                     if (discarded) this.inDiscardedCell = true;
-                    this.tableRun = formats[i][j].run;
+                    // A flattened table's cells and their shading aren't written, so its text keeps
+                    // only the whole-table layer, as a table in a note does (see noteTableRun)
+                    this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
                     try {
                         cell.blocks = this.parseCellBlocks(cellElements[i][j]);
                         cell.paragraphs = this.flattenToParagraphs(cell.blocks);
@@ -4540,7 +4543,8 @@ class DocxParser {
      * first and last kept row (deleted rows are already left out), firstCol and lastCol for the
      * first and last cell of each row; band1Horz and band2Horz alternate over the rows outside an
      * enabled first and last row, w:tblStyleRowBandSize rows per band, when horizontal banding is
-     * on, band1Vert and band2Vert the same over the cells of a row (w:tblStyleColBandSize); nwCell,
+     * on, band1Vert and band2Vert the same over the grid columns a cell starts at (after the row's
+     * w:gridBefore and the w:gridSpan of the cells before it; w:tblStyleColBandSize); nwCell,
      * neCell, swCell and seCell where both their row and column apply. A band size of 0 turns that
      * banding off.
      * @param {Element|null} tblPr - The table's w:tblPr
@@ -4558,33 +4562,38 @@ class DocxParser {
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
         const band = (index, size) => size > 0 ? Math.floor(index / size) % 2 + 1 : 0;
         const lastRowIndex = table.rows.length - 1;
-        return table.rows.map((row, i) => row.cells.map((cell, j) => {
-            const firstRow = look.firstRow && i === 0;
-            const lastRow = look.lastRow && i === lastRowIndex;
-            const firstCol = look.firstColumn && j === 0;
-            const lastCol = look.lastColumn && j === row.cells.length - 1;
-            const rowBand = look.noHBand || firstRow || lastRow ? 0 : band(i - (look.firstRow ? 1 : 0), sizes.row);
-            const colBand = look.noVBand || firstCol || lastCol ? 0 : band(j - (look.firstColumn ? 1 : 0), sizes.col);
-            const applies = {
-                wholeTable: true,
-                band1Horz: rowBand === 1,
-                band2Horz: rowBand === 2,
-                band1Vert: colBand === 1,
-                band2Vert: colBand === 2,
-                firstCol, lastCol, firstRow, lastRow,
-                nwCell: firstRow && firstCol,
-                neCell: firstRow && lastCol,
-                swCell: lastRow && firstCol,
-                seCell: lastRow && lastCol
-            };
-            const types = CONDITIONAL_FORMAT_ORDER.filter(type => applies[type] && style.conditional[type]);
-            const formats = types.map(type => style.conditional[type]);
-            return {
-                run: Object.assign({}, style.run, ...formats.map(format => format.run)),
-                fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
-                types
-            };
-        }));
+        return table.rows.map((row, i) => {
+            let column = row.gridBefore || 0;
+            return row.cells.map((cell, j) => {
+                const start = column;
+                column += Math.max(1, cell.colspan || 1);
+                const firstRow = look.firstRow && i === 0;
+                const lastRow = look.lastRow && i === lastRowIndex;
+                const firstCol = look.firstColumn && j === 0;
+                const lastCol = look.lastColumn && j === row.cells.length - 1;
+                const rowBand = look.noHBand || firstRow || lastRow ? 0 : band(i - (look.firstRow ? 1 : 0), sizes.row);
+                const colBand = look.noVBand || firstCol || lastCol ? 0 : band(start - (look.firstColumn ? 1 : 0), sizes.col);
+                const applies = {
+                    wholeTable: true,
+                    band1Horz: rowBand === 1,
+                    band2Horz: rowBand === 2,
+                    band1Vert: colBand === 1,
+                    band2Vert: colBand === 2,
+                    firstCol, lastCol, firstRow, lastRow,
+                    nwCell: firstRow && firstCol,
+                    neCell: firstRow && lastCol,
+                    swCell: lastRow && firstCol,
+                    seCell: lastRow && lastCol
+                };
+                const types = CONDITIONAL_FORMAT_ORDER.filter(type => applies[type] && style.conditional[type]);
+                const formats = types.map(type => style.conditional[type]);
+                return {
+                    run: Object.assign({}, style.run, ...formats.map(format => format.run)),
+                    fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
+                    types
+                };
+            });
+        });
     }
 
     /**

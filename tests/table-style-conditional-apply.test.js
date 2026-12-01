@@ -193,3 +193,33 @@ test('a merged cell stays empty, and a nested table takes only its own table\'s 
     assert.ok(!result.content.includes('Gizli'));
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
+
+test('vertical bands follow the grid column a cell starts at, after spans and w:gridBefore', async () => {
+    const styles = NORMAL + NORMAL_TABLE + tableStyle('Sutunlar', {
+        conditional: tblStylePr('band1Vert', shading('D9E2F3')) + tblStylePr('band2Vert', shading('EEEEEE'))
+    });
+    const tc = (text, tcPr = '') => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(r(text))}</w:tc>`;
+    const result = await convertBody('<w:tbl><w:tblPr>' + style('Sutunlar') + look('w:val="0200"') + '</w:tblPr>' +
+        `<w:tblGrid>${'<w:gridCol w:w="1500"/>'.repeat(4)}</w:tblGrid>` +
+        `<w:tr>${tc('c0')}${tc('c1')}${tc('c2')}${tc('c3')}</w:tr>` +
+        // Columns 0-1, 2 and 3
+        `<w:tr>${tc('Geniş', '<w:gridSpan w:val="2"/>')}${tc('s2')}${tc('s3')}</w:tr>` +
+        // Columns 1, 2 and 3
+        `<w:tr><w:trPr><w:gridBefore w:val="1"/></w:trPr>${tc('g1')}${tc('g2')}${tc('g3')}</w:tr>` +
+        '</w:tbl>', { styles });
+
+    const [band1, band2] = [argb('D9E2F3'), argb('EEEEEE')];
+    assert.deepEqual(fills(result, ['c0', 'c1', 'c2', 'c3']), [band1, band2, band1, band2]);
+    assert.deepEqual(fills(result, ['Geniş', 's2', 's3']), [band1, band1, band2]);
+    assert.deepEqual(fills(result, ['g1', 'g2', 'g3']), [band2, band1, band2]);
+});
+
+test('a table flattened past the nesting limit keeps only its style\'s whole-table run properties', async () => {
+    const styles = STYLES + tableStyle('Kalin', { rPr: '<w:i/>', conditional: FIRST_ROW });
+    const styled = table({ tblPr: style('Kalin') + WORD_LOOK, rows: [['Düzleşen başlık'], ['Düzleşen satır']] });
+    const deep = table({ rows: [[table({ rows: [[table({ rows: [[styled]] })]] })]] });
+    const result = await convertBody(deep, { styles });
+
+    assert.deepEqual(runs(result, ['Düzleşen başlık', 'Düzleşen satır'], ['bold', 'italic', 'foreground']),
+        [[null, 'true', null], [null, 'true', null]]);
+});
