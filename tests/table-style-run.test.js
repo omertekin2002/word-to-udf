@@ -191,7 +191,7 @@ test('a text box anchored in a cell is a story of its own: the table style\'s ru
     assert.deepEqual(runs(result, ['Hücre', 'Kutu', 'Hücre sonra']), [STYLED, BODY, STYLED]);
 });
 
-test('conditional formatting (w:tblStylePr) is still not applied, and is reported as tableStyleConditional', async () => {
+test('a firstRow format (w:tblStylePr) layers over the whole-table run properties in the header row only', async () => {
     const styles = NORMAL + NORMAL_TABLE + tableStyle('Banded', {
         rPr: '<w:rFonts w:ascii="Arial"/>',
         extra: '<w:tblStylePr w:type="firstRow"><w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr>' +
@@ -201,11 +201,11 @@ test('conditional formatting (w:tblStylePr) is still not applied, and is reporte
         { styles });
 
     assert.deepEqual(runs(result, ['Başlık', 'Satır']), [
-        ['Arial', '12', null, null, null, null],
+        ['Arial', '12', 'true', null, null, argb('FFFFFF')],
         ['Arial', '12', null, null, null, null]
     ]);
-    assert.deepEqual(fills(result, ['Başlık', 'Satır']), [null, null]);
-    assert.deepEqual(findingSummaries(result.parsed.findings).map(({ code }) => code), ['tableStyleConditional']);
+    assert.deepEqual(fills(result, ['Başlık', 'Satır']), [argb('4472C4'), null]);
+    assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
 
 test('a table style\'s hidden text is left out of its cells and reported, and a style level can show it again', async () => {
