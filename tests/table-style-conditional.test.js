@@ -4,11 +4,11 @@ const { convertBody, findingSummaries, loadConverter } = require('./helpers');
 const { petitions } = require('./fixtures/petitions');
 
 // A table style's conditional formatting (w:tblStylePr: header row, first and last column, banded
-// rows, corner cells) is applied to the converted cells for its text formatting (w:rPr) and cell
-// shading (w:tcPr/w:shd): see table-style-conditional-apply.test.js. Its borders (w:tcBorders and
-// the rest of w:tcPr), paragraph properties (w:pPr) and table properties (w:tblPr) aren't: a table
-// such a format applies to, given the table's w:tblLook, is reported as a tableStyleConditional
-// conversion note.
+// rows, corner cells) is applied to the converted cells for its text formatting (w:rPr), paragraph
+// properties (w:pPr), cell shading (w:tcPr/w:shd) and borders (w:tcPr/w:tcBorders): see
+// table-style-conditional-apply.test.js and table-style-conditional-borders.test.js. Its other cell
+// properties (w:vAlign, w:tcMar...) and table properties (w:tblPr) aren't: a table such a format
+// applies to, given the table's w:tblLook, is reported as a tableStyleConditional conversion note.
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -25,20 +25,24 @@ const tableStyle = (id, { basedOn = '', isDefault = false, conditional = '' } = 
 const tblStylePr = (type, inner) => `<w:tblStylePr w:type="${type}">${inner}</w:tblStylePr>`;
 const shd = fill => `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
 const shading = fill => `<w:tcPr>${shd(fill)}</w:tcPr>`;
-// Parts the converter doesn't apply
+// Parts the converter applies
 const BORDERS = '<w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="12" w:color="4472C4"/></w:tcBorders></w:tcPr>';
 const SPACING = '<w:pPr><w:spacing w:after="0"/></w:pPr>';
+// A part it doesn't: the cell's vertical alignment
+const VALIGN = '<w:tcPr><w:vAlign w:val="center"/></w:tcPr>';
 const style = id => `<w:tblStyle w:val="${id}"/>`;
 const look = attributes => `<w:tblLook ${attributes}/>`;
 // Word's look for a new table: header row and first column on, horizontal banding on
 const WORD_LOOK = look('w:val="04A0" w:firstRow="1" w:lastRow="0" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="1"');
 
 const NORMAL_TABLE = tableStyle('TableNormal', { isDefault: true });
-// A Grid Table 4 header row: bold white text on 4472C4, with a bottom border
+// A Grid Table 4 header row: bold white text on 4472C4, with a bottom border, centred vertically
 const FIRST_ROW = tblStylePr('firstRow', '<w:rPr><w:b/><w:color w:val="FFFFFF"/></w:rPr>' +
-    `<w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="12" w:color="4472C4"/></w:tcBorders>${shd('4472C4')}</w:tcPr>`);
-// Banded rows with their own paragraph spacing
-const BAND1 = tblStylePr('band1Horz', SPACING + shading('D9E2F3'));
+    `<w:tcPr><w:tcBorders><w:bottom w:val="single" w:sz="12" w:color="4472C4"/></w:tcBorders>${shd('4472C4')}` +
+    '<w:vAlign w:val="center"/></w:tcPr>');
+// Banded rows with their own paragraph spacing and cell margins
+const BAND1 = tblStylePr('band1Horz', SPACING +
+    `<w:tcPr>${shd('D9E2F3')}<w:tcMar><w:left w:w="200" w:type="dxa"/></w:tcMar></w:tcPr>`);
 const GRID_TABLE_4 = tableStyle('GridTable4-Accent1', { basedOn: 'TableNormal', conditional: FIRST_ROW + BAND1 });
 // The issue's reproduction
 const STYLES = NORMAL_TABLE + GRID_TABLE_4;
@@ -51,7 +55,7 @@ const occurrences = (parsed, code) => (finding(parsed, code) || { occurrences: [
 const examples = (parsed, code) => occurrences(parsed, code).map(o => o.example);
 const count = (parsed, code) => (finding(parsed, code) || { count: 0 }).count;
 
-test('a header row with borders gives one note at the table\'s first cell; its text and shading are written', async () => {
+test('a header row with a vertical alignment gives one note at the table\'s first cell; its text and shading are written', async () => {
     const { xml, parsed } = await convertBody(reproduction(style('GridTable4-Accent1') + WORD_LOOK), { styles: STYLES });
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'tableStyleConditional', count: 1, examples: ['Alacakli'] }]);
     assert.deepEqual(occurrences(parsed, 'tableStyleConditional'),
@@ -59,29 +63,33 @@ test('a header row with borders gives one note at the table\'s first cell; its t
 
     assert.match(xml.match(/<table[^]*<\/table>/)[0], /fillColor="[^"]+"[^]*bold="true"/);
 
-    // The same formats with only text formatting and shading give no note
+    // The same formats with only text formatting, paragraph properties, shading and borders give no note
     const applied = NORMAL_TABLE + tableStyle('GridTable4-Accent1', {
         basedOn: 'TableNormal',
-        conditional: tblStylePr('firstRow', `<w:rPr><w:b/></w:rPr>${shading('4472C4')}`) + tblStylePr('band1Horz', shading('D9E2F3'))
+        conditional: tblStylePr('firstRow', `<w:rPr><w:b/></w:rPr>${SPACING}<w:tcPr><w:tcBorders>` +
+            `<w:bottom w:val="single" w:sz="12" w:color="4472C4"/></w:tcBorders>${shd('4472C4')}</w:tcPr>`) +
+            tblStylePr('band1Horz', SPACING + shading('D9E2F3'))
     });
     const without = await convertBody(reproduction(style('GridTable4-Accent1') + WORD_LOOK), { styles: applied });
     assert.deepEqual(findingSummaries(without.parsed.findings), []);
 });
 
-test('borders, paragraph spacing, table properties or other cell properties in an applying format each give the note', async () => {
+test('table properties or cell properties other than shading and borders in an applying format each give the note', async () => {
     const parts = {
         Kenarlik: BORDERS,
         Aralik: SPACING,
         Girinti: '<w:tblPr><w:tblInd w:w="100" w:type="dxa"/></w:tblPr>',
         Hizalama: `<w:tcPr>${shd('EEEEEE')}<w:vAlign w:val="center"/></w:tcPr>`,
+        Bosluk: '<w:tcPr><w:tcMar><w:top w:w="100" w:type="dxa"/></w:tcMar></w:tcPr>',
         Yazi: '<w:rPr><w:b/></w:rPr>',
-        Golge: shading('EEEEEE')
+        Golge: shading('EEEEEE'),
+        Hepsi: `<w:rPr><w:b/></w:rPr>${SPACING}<w:tcPr><w:tcBorders><w:top w:val="nil"/></w:tcBorders>${shd('EEEEEE')}</w:tcPr>`
     };
     const styles = NORMAL_TABLE + Object.entries(parts)
         .map(([id, inner]) => tableStyle(id, { basedOn: 'TableNormal', conditional: tblStylePr('firstRow', inner) })).join('');
     const { parsed } = await convertBody(Object.keys(parts)
         .map(id => table({ tblPr: style(id) + WORD_LOOK, rows: textRows([[id, 'x'], ['a', 'b']]) })).join(p(r('-'))), { styles });
-    assert.deepEqual(examples(parsed, 'tableStyleConditional'), ['Kenarlik', 'Aralik', 'Girinti', 'Hizalama']);
+    assert.deepEqual(examples(parsed, 'tableStyleConditional'), ['Girinti', 'Hizalama', 'Bosluk']);
 });
 
 test('a firstRow format inherited through w:basedOn is reported the same way', async () => {
@@ -126,9 +134,9 @@ test('a w:tblLook that turns the condition off gives no note', async () => {
 
 test('banding needs rows or columns outside the enabled first and last ones', async () => {
     const styles = NORMAL_TABLE +
-        tableStyle('Bant2', { basedOn: 'TableNormal', conditional: tblStylePr('band2Horz', BORDERS) }) +
+        tableStyle('Bant2', { basedOn: 'TableNormal', conditional: tblStylePr('band2Horz', VALIGN) }) +
         tableStyle('Bant1', { basedOn: 'TableNormal', conditional: BAND1 }) +
-        tableStyle('Sutun2', { basedOn: 'TableNormal', conditional: tblStylePr('band2Vert', BORDERS) });
+        tableStyle('Sutun2', { basedOn: 'TableNormal', conditional: tblStylePr('band2Vert', VALIGN) });
     const headerLook = look('w:firstRow="1" w:lastRow="0" w:firstColumn="0" w:lastColumn="0" w:noHBand="0" w:noVBand="0"');
     const bothRowsLook = look('w:firstRow="1" w:lastRow="1" w:firstColumn="1" w:lastColumn="0" w:noHBand="0" w:noVBand="0"');
     const { parsed } = await convertBody([
@@ -147,9 +155,9 @@ test('banding needs rows or columns outside the enabled first and last ones', as
 
 test('corner cells need both their row and column; a wholeTable format, which Word ignores, gives no note', async () => {
     const styles = NORMAL_TABLE +
-        tableStyle('Kose', { basedOn: 'TableNormal', conditional: tblStylePr('seCell', BORDERS) }) +
-        tableStyle('Tum', { basedOn: 'TableNormal', conditional: tblStylePr('wholeTable', SPACING) }) +
-        tableStyle('Son', { basedOn: 'TableNormal', conditional: tblStylePr('lastCol', BORDERS) });
+        tableStyle('Kose', { basedOn: 'TableNormal', conditional: tblStylePr('seCell', VALIGN) }) +
+        tableStyle('Tum', { basedOn: 'TableNormal', conditional: tblStylePr('wholeTable', VALIGN) }) +
+        tableStyle('Son', { basedOn: 'TableNormal', conditional: tblStylePr('lastCol', VALIGN) });
     const flags = (lastRow, lastColumn) =>
         look(`w:firstRow="0" w:lastRow="${lastRow}" w:firstColumn="0" w:lastColumn="${lastColumn}" w:noHBand="1" w:noVBand="1"`);
     const { parsed } = await convertBody([
