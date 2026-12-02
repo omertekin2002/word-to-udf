@@ -234,8 +234,17 @@ const TABLE_LOOK_BITS = {
 const WORD_DEFAULT_TABLE_LOOK = 0x04A0;
 
 // The parts of a w:tblStylePr the converter doesn't apply: one with any of them non-empty counts
-// for tableStyleConditional (its w:rPr and w:tcPr/w:shd are applied; any other w:tcPr child isn't)
-const UNAPPLIED_CONDITIONAL_PARTS = ['pPr', 'tblPr'];
+// for tableStyleConditional (its w:rPr, w:pPr, w:tcPr/w:shd and w:tcPr/w:tcBorders are applied;
+// any other w:tcPr child isn't)
+const UNAPPLIED_CONDITIONAL_PARTS = ['tblPr'];
+
+// The w:tcPr children of a w:tblStylePr the converter applies (see readConditionalFormats)
+const APPLIED_CONDITIONAL_CELL_PARTS = ['shd', 'tcBorders'];
+
+// The conditional formats whose region is a group of rows, and those whose region is a group of
+// columns (see conditionalCellBorders); a corner cell's region is the cell itself
+const ROW_REGION_FORMATS = ['firstRow', 'lastRow', 'band1Horz', 'band2Horz'];
+const COLUMN_REGION_FORMATS = ['firstCol', 'lastCol', 'band1Vert', 'band2Vert'];
 
 // The order Word layers a table style's conditional formats (w:tblStylePr w:type) in, each later
 // one overriding the properties set by those before it. ECMA-376 Part 1 17.7.6.6 lists whole
@@ -4431,19 +4440,20 @@ class DocxParser {
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
         }));
 
-        this.resolveCellBorders(table, edges, cellElements);
+        this.resolveCellBorders(table, edges, cellElements, formats);
         if (!table.rows.some(row => row.cells.some(cell => Object.values(cell.borders).some(Boolean)))) {
             table.border = 'borderNone';
         }
 
         const merges = verticalMerges(table);
         this.tableDepth = depth;
-        // The cells' paragraphs and runs take this table's style (the runs per cell, with the
-        // conditional formats that apply to it); a nested table's cells take its own, and the
-        // outer table's comes back after it
+        // The cells' paragraphs and runs take this table's style (per cell, with the conditional
+        // formats that apply to it); a nested table's cells take its own, and the outer table's
+        // comes back after it
         const outerParagraph = this.tableParagraph;
         const outerRun = this.tableRun;
-        this.tableParagraph = this.tableParagraphLayer(tblPr);
+        const wholeTableParagraph = this.tableParagraphLayer(tblPr);
+        this.tableParagraph = wholeTableParagraph;
         const wholeTableRun = this.tableRunLayer(tblPr);
         this.tableRun = wholeTableRun;
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
@@ -4459,6 +4469,7 @@ class DocxParser {
                     // A flattened table's cells and their shading aren't written, so its text keeps
                     // only the whole-table layer, as a table in a note does (see noteTableRun)
                     this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
+                    this.tableParagraph = flattened ? wholeTableParagraph : formats[i][j].paragraph;
                     try {
                         cell.blocks = this.parseCellBlocks(cellElements[i][j]);
                         cell.paragraphs = this.flattenToParagraphs(cell.blocks);
@@ -4497,7 +4508,8 @@ class DocxParser {
             // <table> has no alignment, indent or position
             if (!flattened && this.tableMoved(tblPr)) tableNote('tablePlacement');
             // Its table style's header-row, first- or last-column or banded-row formatting that the
-            // cells aren't written with: borders, paragraph and table properties
+            // cells aren't written with: table properties and cell properties other than shading
+            // and borders
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
         } finally {
             this.tableDepth = depth - 1;
@@ -4566,8 +4578,9 @@ class DocxParser {
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
      * indent, paragraph property, run property and the cell shading wins (tab stops and paragraph
      * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
-     * same way per type: the nearest style that sets each of its run properties, and its shading,
-     * wins; it has unapplied parts when any style in the chain gives that type some. The band
+     * same way per type: the nearest style that sets each of its run properties, paragraph
+     * properties, border edges, and its shading, wins; it has unapplied parts when any style in
+     * the chain gives that type some. The band
      * sizes are the nearest style's that sets them.
      * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
@@ -4602,7 +4615,9 @@ class DocxParser {
                         const formats = chain.map(style => style.conditional[type]).filter(Boolean);
                         return [type, {
                             run: Object.assign({}, ...formats.map(format => format.run)),
+                            paragraph: mergeParagraphLayers(formats.map(format => format.paragraph)),
                             cellFill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, undefined),
+                            borders: Object.assign({}, ...formats.map(format => format.borders)),
                             unapplied: formats.some(format => format.unapplied)
                         }];
                     })),
@@ -4618,8 +4633,9 @@ class DocxParser {
      * resolvedTableStyle). In the style hierarchy (ECMA-376 17.7.2) they come after the document
      * defaults and before the paragraph style chain, so a paragraph style that sets a property
      * wins, the default paragraph style (Normal) included: no documented Word behavior (MS-OI29500)
-     * says otherwise. The table style's conditional paragraph properties (w:tblStylePr/w:pPr)
-     * aren't applied; they are reported (see tableStyleConditional).
+     * says otherwise. A table cell's paragraphs also take the conditional formats' paragraph
+     * properties (w:tblStylePr/w:pPr) that apply to it (see tableCellFormats); this whole-table
+     * layer is what a flattened table's text keeps.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Object} Only what the chain sets (see readParagraphProperties); {} without a styles part
      */
@@ -4660,14 +4676,22 @@ class DocxParser {
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Object} table - The parsed table
      * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
-     * @returns {Array<Array<{run: Object, fill: string|null, types: string[]}>>} Per row, per cell:
-     *   run, the table style run layer of its paragraphs (see parseRunFormatting); fill, its
-     *   shading where it sets none of its own ('#' and the fill, null for none); types, the
-     *   conditional formats the style defines that apply to it
+     * The conditional formats' paragraph properties layer over the style's whole-table ones the
+     * same way, and their borders give the cell's edges by region (see conditionalCellBorders).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Object} table - The parsed table
+     * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
+     * @returns {Array<Array<{run: Object, paragraph: Object, fill: string|null,
+     *   borders: Object<string,?Object>, types: string[]}>>} Per row, per cell: run, the table
+     *   style run layer of its paragraphs (see parseRunFormatting); paragraph, the table style
+     *   paragraph layer of its paragraphs (see parseParagraph); fill, its shading where it sets
+     *   none of its own ('#' and the fill, null for none); borders, the cell edges its conditional
+     *   formats set (see conditionalCellBorders); types, the conditional formats the style defines
+     *   that apply to it
      */
     tableCellFormats(tblPr, table, headerRows = []) {
         const style = this.resolvedTableStyle(tblPr);
-        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, fill: null, types: [] })));
+        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, borders: {}, types: [] })));
         const look = this.tableLook(tblPr);
         const sizes = Object.assign({ row: 1, col: 1 }, style.bandSizes, this.readBandSizes(tblPr));
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
@@ -4676,7 +4700,9 @@ class DocxParser {
         // The rows firstRow covers: the first, and the header rows that follow it
         let headers = 1;
         while (headers < table.rows.length && headerRows[headers - 1] && headerRows[headers]) headers++;
-        return table.rows.map((row, i) => {
+        // Which band instance an index past the header falls in (see conditionalCellBorders)
+        const bandIndex = (index, size) => Math.floor(index / size);
+        const cells = table.rows.map((row, i) => {
             let column = row.gridBefore || 0;
             return row.cells.map((cell, j) => {
                 const start = column;
@@ -4700,13 +4726,75 @@ class DocxParser {
                 };
                 const types = CONDITIONAL_FORMAT_ORDER.filter(type => applies[type] && style.conditional[type]);
                 const formats = types.map(type => style.conditional[type]);
+                // The region of each format that applies: the cells with the same key share it
+                const rowBandKey = rowBand ? bandIndex(i - (look.firstRow ? headers : 0), sizes.row) : null;
+                const colBandKey = colBand ? bandIndex(start - (look.firstColumn ? 1 : 0), sizes.col) : null;
+                const regions = Object.fromEntries(types.map(type => [type,
+                    type === 'band1Horz' || type === 'band2Horz' ? rowBandKey
+                        : type === 'band1Vert' || type === 'band2Vert' ? colBandKey
+                            : ROW_REGION_FORMATS.includes(type) || COLUMN_REGION_FORMATS.includes(type) ? 0
+                                : `${i},${j}`]));
                 return {
                     run: Object.assign({}, style.run, ...formats.map(format => format.run)),
+                    paragraph: mergeParagraphLayers([style.paragraph, ...formats.map(format => format.paragraph)]),
                     fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
-                    types
+                    types,
+                    regions,
+                    span: [start, column]
                 };
             });
         });
+        cells.forEach((row, i) => row.forEach((cell, j) => {
+            cell.borders = this.conditionalCellBorders(style, cells, i, j);
+        }));
+        // The regions and grid spans only serve the borders
+        cells.forEach(row => row.forEach(cell => {
+            delete cell.regions;
+            delete cell.span;
+        }));
+        return cells;
+    }
+
+    /**
+     * The edges of a table cell that the borders (w:tcPr/w:tcBorders) of its table style's
+     * conditional formats set, layered in CONDITIONAL_FORMAT_ORDER, a later format winning edge by
+     * edge. A format's top, left, bottom and right are the outer edges of the region it covers,
+     * and its insideH and insideV the edges between the cells inside it (ECMA-376 17.4.39 on
+     * w:tblBorders, which w:tcBorders in a w:tblStylePr follows for its region): a cell's edge is
+     * inside the region when the cell across it is covered by the same format and the same band.
+     * A header row (firstRow, with the header rows after it), a last row and a row band are
+     * regions of whole rows: the cell to the left or right of one of its cells is in it, and a
+     * cell above or below is when it overlaps its grid columns and is covered too. A first or last
+     * column and a column band are regions down the whole table, of the cells covered. A corner
+     * cell is a region of its own, so all its edges are outer edges.
+     * @param {Object} style - The resolved table style (see resolvedTableStyle)
+     * @param {Array<Array<{types: string[], regions: Object<string,*>, span: number[]}>>} cells -
+     *   Each cell's formats, the region of each (a key the cells of one region share) and its grid
+     *   columns [start, end)
+     * @param {number} i - The cell's row
+     * @param {number} j - The cell's index in its row
+     * @returns {Object<string,?Object>} Only the cell edges (top, left, bottom, right) a format
+     *   sets: null for no line, else the line (see readBorderLine)
+     */
+    conditionalCellBorders(style, cells, i, j) {
+        const cell = cells[i][j];
+        const covers = (other, type) => Boolean(other) && type in other.regions && other.regions[type] === cell.regions[type];
+        const overlapping = row => (cells[row] || []).filter(other => other.span[0] < cell.span[1] && cell.span[0] < other.span[1]);
+        const borders = {};
+        for (const type of cell.types) {
+            const set = style.conditional[type].borders;
+            const inside = {
+                top: overlapping(i - 1).some(other => covers(other, type)),
+                bottom: overlapping(i + 1).some(other => covers(other, type)),
+                left: covers(cells[i][j - 1], type),
+                right: covers(cells[i][j + 1], type)
+            };
+            for (const edge of Object.keys(CELL_EDGES)) {
+                const name = inside[edge] ? (edge === 'top' || edge === 'bottom' ? 'insideH' : 'insideV') : edge;
+                if (name in set) borders[edge] = set[name];
+            }
+        }
+        return borders;
     }
 
     /**
@@ -4747,12 +4835,16 @@ class DocxParser {
 
     /**
      * The conditional formats (w:tblStylePr) a table style defines, by w:type (the first of each
-     * type): the run properties of its w:rPr, the shading of its w:tcPr/w:shd, and whether it
-     * sets anything the converter doesn't apply (a non-empty w:pPr or w:tblPr, or a w:tcPr child
-     * other than w:shd, such as w:tcBorders). One that sets nothing is left out.
+     * type): the run properties of its w:rPr, the paragraph properties of its w:pPr, the shading
+     * of its w:tcPr/w:shd, the borders of its w:tcPr/w:tcBorders (all six edges: insideH and
+     * insideV are the edges between the cells of the region it covers, see conditionalCellBorders),
+     * and whether it sets anything the converter doesn't apply (a non-empty w:tblPr, or a w:tcPr
+     * child other than w:shd and w:tcBorders, such as w:vAlign or w:tcMar). One that sets nothing
+     * is left out.
      * @param {Element} style - The w:style
-     * @returns {Object<string,{run: Object, cellFill: string|null|undefined, unapplied: boolean}>}
-     *   run: see readRunProperties; cellFill: see cellFill
+     * @returns {Object<string,{run: Object, paragraph: Object, cellFill: string|null|undefined,
+     *   borders: Object<string,?Object>, unapplied: boolean}>} run: see readRunProperties;
+     *   paragraph: see readParagraphProperties; cellFill: see cellFill; borders: see readBorders
      */
     readConditionalFormats(style) {
         const formats = {};
@@ -4760,16 +4852,20 @@ class DocxParser {
             const type = tblStylePr.getAttribute('w:type');
             if (!type || type in formats) continue;
             const rPr = childElement(tblStylePr, 'rPr');
+            const pPr = childElement(tblStylePr, 'pPr');
             const tcPr = childElement(tblStylePr, 'tcPr');
             const format = {
                 run: this.readRunProperties(rPr),
+                paragraph: this.readParagraphProperties(pPr),
                 cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
+                borders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), TABLE_EDGES),
                 unapplied: UNAPPLIED_CONDITIONAL_PARTS.some(name => {
                     const part = childElement(tblStylePr, name);
                     return Boolean(part) && part.firstElementChild !== null;
-                }) || (Boolean(tcPr) && childElements(tcPr).some(child => child.localName !== 'shd'))
+                }) || (Boolean(tcPr) && childElements(tcPr).some(child => !APPLIED_CONDITIONAL_CELL_PARTS.includes(child.localName)))
             };
-            if ((rPr && rPr.firstElementChild) || format.cellFill !== undefined || format.unapplied) formats[type] = format;
+            if ((rPr && rPr.firstElementChild) || (pPr && pPr.firstElementChild) || format.cellFill !== undefined ||
+                Object.keys(format.borders).length > 0 || format.unapplied) formats[type] = format;
         }
         return formats;
     }
@@ -4814,9 +4910,10 @@ class DocxParser {
 
     /**
      * Whether a conditional format (w:tblStylePr) of a table's style that applies to one of its
-     * cells (see tableCellFormats) sets something the cells aren't written with: borders,
-     * paragraph or table properties (see readConditionalFormats). Its run properties and shading
-     * are applied.
+     * cells (see tableCellFormats) sets something the cells aren't written with: table
+     * properties, or cell properties other than shading and borders, such as w:vAlign or w:tcMar
+     * (see readConditionalFormats). Its run and paragraph properties, shading and borders are
+     * applied.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Array<Array<{types: string[]}>>} formats - Its cells' formats (see tableCellFormats)
      * @returns {boolean}
@@ -4834,7 +4931,7 @@ class DocxParser {
      * auto) unless the table sets it.
      * The style's cell borders (its w:tcPr/w:tcBorders, through the same chain) are returned
      * apart: they apply to every cell, over the table's edges. Conditional borders
-     * (w:tblStylePr/w:tcPr/w:tcBorders) aren't applied; they are reported (see tableStyleConditional).
+     * (w:tblStylePr/w:tcPr/w:tcBorders) apply over both, per cell (see conditionalCellBorders).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{top: ?Object, left: ?Object, bottom: ?Object, right: ?Object, insideH: ?Object,
      *   insideV: ?Object, cells: Object<string,?Object>}} Each edge's line (see readBorderLine), or
@@ -4885,7 +4982,8 @@ class DocxParser {
      * (null for no line).
      * A cell's outer edges come from the table's top, bottom, left and right edges and the
      * edges between cells from insideH and insideV; an edge the table style's cell borders
-     * set overrides that, and an edge the cell's own w:tcBorders sets overrides both. An edge two
+     * set overrides that, an edge its conditional formats set overrides those (see
+     * conditionalCellBorders), and an edge the cell's own w:tcBorders sets overrides all. An edge two
      * cells share then has a line when either cell's edge does, and the heavier of their lines
      * is set on both (see heavierBorderLine). Cells above and below each other share an edge
      * where their grid columns (w:gridSpan included) overlap; such a line is set on a cell only
@@ -4894,8 +4992,10 @@ class DocxParser {
      * @param {Object} table - Parsed table, its rows' cells without borders yet
      * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
      * @param {Array<Array<Element>>} cellElements - The w:tc element of each cell, row by row
+     * @param {Array<Array<{borders: Object<string,?Object>}>>} [formats] - Each cell's table style
+     *   formats (see tableCellFormats): the edges its conditional formats set
      */
-    resolveCellBorders(table, edges, cellElements) {
+    resolveCellBorders(table, edges, cellElements, formats = []) {
         const { rows } = table;
         const columns = rows.map(row => {
             let column = row.gridBefore || 0;
@@ -4913,7 +5013,8 @@ class DocxParser {
                 right: j === row.cells.length - 1 ? edges.right : edges.insideV,
                 bottom: i === rows.length - 1 ? edges.bottom : edges.insideH,
                 left: j === 0 ? edges.left : edges.insideV
-            }, edges.cells, this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES));
+            }, edges.cells, formats[i] && formats[i][j] ? formats[i][j].borders : {},
+            this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES));
         }));
 
         // Each shared edge is decided from the cells' own edges, so a line doesn't spread

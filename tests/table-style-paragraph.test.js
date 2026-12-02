@@ -146,17 +146,21 @@ test('a text box anchored in a cell is a story of its own: the table style doesn
     assert.deepEqual(attributes(result, ['Hücre', 'Kutu', 'Hücre sonra']), [SINGLE, DEFAULTS, SINGLE]);
 });
 
-test('conditional formatting (w:tblStylePr) is not applied (it is reported as tableStyleConditional)', async () => {
+test('a conditional format\'s paragraph properties (w:tblStylePr/w:pPr) layer over the table style\'s in the cells it covers', async () => {
     const styles = DOC_DEFAULTS + NORMAL + tableStyle('Banded', TABLE_GRID_PPR, {
         extra: '<w:tblStylePr w:type="firstRow"><w:pPr><w:spacing w:after="400"/><w:jc w:val="center"/></w:pPr></w:tblStylePr>'
     });
-    const result = await convertBody(tbl([[p(r('Başlık')), p(r('Başlık2'))], [p(r('Satır')), p(r('Satır2'))]], 'Banded'),
+    const result = await convertBody(tbl([[p(r('Başlık')), p(r('Başlık2'), '<w:jc w:val="right"/>')], [p(r('Satır')), p(r('Satır2'))]], 'Banded'),
         { styles });
 
-    assert.deepEqual(attributes(result, ['Başlık', 'Satır'], ['Alignment', 'SpaceBelow', 'LineSpacing']), [
-        ['0', null, null],
+    // The header row is centred with 20 pt below; the table style's single line spacing stays;
+    // a paragraph's own w:jc still wins; the body row keeps the whole-table layer
+    assert.deepEqual(attributes(result, ['Başlık', 'Başlık2', 'Satır'], ['Alignment', 'SpaceBelow', 'LineSpacing']), [
+        ['1', '20.0', null],
+        ['2', '20.0', null],
         ['0', null, null]
     ]);
+    assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
 
 test('a table style\'s paragraph border and shading are reported for its cells, as a paragraph style\'s are', async () => {
