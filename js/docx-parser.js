@@ -3051,7 +3051,7 @@ class DocxParser {
                 const heading = headingOf();
                 const parsed = this.parseTable(child, (row, cell) => {
                     this.location = { kind: 'cell', table, row, cell, ...heading };
-                });
+                }, true);
                 if (parsed) elements.push(parsed);
             } else if (child.localName === 'altChunk') {
                 sequence.push(null);
@@ -4411,10 +4411,13 @@ class DocxParser {
      * @param {Element} tbl - The table element
      * @param {function(number, number): void} [enterCell] - Called with a cell's 1-based row and
      *   w:tc position in that row before its content is parsed (see parseBodyBlocks)
+     * @param {boolean} [bodyLevel] - Whether the table is a table of the document body (not
+     *   nested in a cell or in a text box), the only kind whose header rows Word repeats
      * @returns {Object} Parsed table; each cell has its content as blocks (paragraphs and
-     *   written nested tables, in document order) and as paragraphs (see flattenToParagraphs)
+     *   written nested tables, in document order) and as paragraphs (see flattenToParagraphs).
+     *   A row Word repeats at the top of each page has header: true (see repeatedHeaderRows).
      */
-    parseTable(tbl, enterCell = null) {
+    parseTable(tbl, enterCell = null, bodyLevel = false) {
         const depth = this.tableDepth + 1;
         const flattened = depth > MAX_TABLE_DEPTH;
         const table = {
@@ -4486,6 +4489,10 @@ class DocxParser {
         // Each cell's table style formatting, conditional formats included: its shading where the
         // cell sets none of its own, and the run properties its paragraphs take
         const formats = this.tableCellFormats(tblPr, table, headerRows);
+        if (bodyLevel) {
+            const repeated = this.repeatedHeaderRows(tblPr, headerRows);
+            for (let i = 0; i < repeated; i++) table.rows[i].header = true;
+        }
         table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
             const tcPr = childElement(cellElements[i][j], 'tcPr');
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
@@ -4575,6 +4582,23 @@ class DocxParser {
         }
 
         return table;
+    }
+
+    /**
+     * How many rows Word repeats at the top of each page a table runs onto (Repeat as header row,
+     * w:trPr/w:tblHeader): the kept rows (rows deleted as tracked changes are already left out)
+     * from the first onwards while each has w:tblHeader on; a w:tblHeader row after a row without
+     * one is an ordinary row. A floating table (w:tblpPr, text wrapping Around) repeats none, as
+     * Word doesn't repeat its header rows.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {boolean[]} headerRows - Whether each kept row has w:tblHeader on
+     * @returns {number}
+     */
+    repeatedHeaderRows(tblPr, headerRows) {
+        if (tblPr && childElement(tblPr, 'tblpPr')) return 0;
+        let count = 0;
+        while (count < headerRows.length && headerRows[count]) count++;
+        return count;
     }
 
     /**

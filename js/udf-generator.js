@@ -616,7 +616,9 @@ class UdfGenerator {
             }
             if (row.gridAfter > 0) cellElements.push(gap(row.gridAfter));
 
-            rowElements.push(`<row rowName="row${i + 1}" rowType="dataRow">${cellElements.join('')}</row>`);
+            // A row Word repeats at the top of each page is Docs.md's header row ("Satır": rowType)
+            const rowType = row.header ? 'headerRow' : 'dataRow';
+            rowElements.push(`<row rowName="row${i + 1}" rowType="${rowType}">${cellElements.join('')}</row>`);
         }
 
         return `<table tableName="Table" columnCount="${columnCount}" columnSpans="${columnSpans}" border="${border}">${rowElements.join('')}</table>`;
