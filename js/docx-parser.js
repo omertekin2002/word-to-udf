@@ -1399,6 +1399,9 @@ class DocxParser {
         this.contextualSpacing = new WeakMap();
         // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
         this.autoSpacing = new WeakMap();
+        // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
+        // rather than its paragraph style (see applyAutoSpacing)
+        this.listItems = new WeakMap();
         // Whether HTML auto spacing follows Word's HTML rules, which the compatibility option
         // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
         this.htmlAutoSpacing = true;
@@ -1443,6 +1446,7 @@ class DocxParser {
             this.documentParagraphs = null;
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
+            this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
             this.columnBreaksPage = false;
@@ -3204,8 +3208,17 @@ class DocxParser {
      * paragraphs, as between two HTML paragraphs, whose margins collapse, the auto spaces don't add
      * up: when the first has auto space after and the second auto space before, the second's is
      * dropped, so the gap is one auto space, unless contextual spacing will drop the first's (see
-     * applyContextualSpacing), which leaves the second's as the gap. With the compatibility option
-     * the fixed spaces aren't adjusted.
+     * applyContextualSpacing), which leaves the second's as the gap. Between two items of the same
+     * list, as between two HTML list items, there is no auto space at all: the first's auto space
+     * after and the second's auto space before are both dropped, so a pasted numbered list keeps
+     * one auto space above and below it and none between its items (DomainMapper_Impl::
+     * finishParagraph, tdf#133363, pinned by testTdf133363 in sw/qa/extras/ooxmlexport). As there,
+     * a paragraph numbered by its own w:numPr is in the same list as a numbered paragraph before it
+     * with the same w:numId, and one numbered through its paragraph style (see parseParagraph) is
+     * in the same list as any numbered paragraph before it ("even for mixed list styles"). Only
+     * sides with auto spacing change: LibreOffice also drops a w:before of the second paragraph's
+     * own when the first has auto space before and the same style, which isn't followed here, so
+     * an explicit space stays. With the compatibility option the fixed spaces aren't adjusted.
      * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
      *   a table (or other block) stands between two of them
      * @param {{start?: boolean, end?: boolean}} [edges] - Whether the sequence starts the document,
@@ -3217,6 +3230,11 @@ class DocxParser {
         for (let i = 1; i < sequence.length; i++) {
             const previous = sequence[i - 1];
             const next = sequence[i];
+            if (this.sameList(previous, next)) {
+                if (auto(previous).after) previous.spaceAfter = 0;
+                if (auto(next).before) next.spaceBefore = 0;
+                continue;
+            }
             if (!auto(previous).after || !auto(next).before) continue;
             const before = this.contextualSpacing.get(previous);
             const after = this.contextualSpacing.get(next);
@@ -3227,6 +3245,21 @@ class DocxParser {
         if (start && auto(first).before) first.spaceBefore = 0;
         const last = sequence[sequence.length - 1];
         if (end && auto(last).after && !last.numbering) last.spaceAfter = 0;
+    }
+
+    /**
+     * Whether two adjacent paragraphs are items of the same list for HTML auto spacing (see
+     * applyAutoSpacing): both are numbered, and the second is numbered through its paragraph
+     * style or has the first's w:numId.
+     * @param {Object|null} previous - The first paragraph, or null for a table between them
+     * @param {Object|null} next - The paragraph after it
+     * @returns {boolean}
+     */
+    sameList(previous, next) {
+        const first = previous && this.listItems.get(previous);
+        const second = next && this.listItems.get(next);
+        if (!first || !second) return false;
+        return !second.direct || second.numId === first.numId;
     }
 
     /**
@@ -3517,9 +3550,11 @@ class DocxParser {
 
         // Numbering: the paragraph style chain, then the paragraph's own w:numPr, each value
         // on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
-        const { numId, level = 0 } = { ...style.numPr, ...this.readNumberingProperties(pPr) };
+        const ownNumPr = this.readNumberingProperties(pPr);
+        const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
         if (numId !== undefined && numId !== '0') {
             paragraph.numbering = { level, numId };
+            this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
             const definition = (this.numbering[numId] || {})[level];
             if (definition) {
