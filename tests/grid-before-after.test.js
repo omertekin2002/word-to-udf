@@ -161,6 +161,36 @@ test('without a w:tblGrid, huge gridBefore and gridAfter values are clamped to W
     assert.deepEqual(rowsOf(tableEl, content), [[{ colspan: '62', ...GAP }, { text: 'Tek' }]]);
 });
 
+test('without a w:tblGrid, columnCount covers the widest row including later gridBefore and gridSpan', async () => {
+    const noGrid = table({
+        tblPr: borders('single'),
+        grid: [],
+        rows: [
+            { cells: [[p(r('Üst'))]] },
+            { trPr: before(1), cells: [[p(r('Alt'))]] },
+            { trPr: before(1), cells: [[p(r('Geniş')), span(2)]] }
+        ]
+    }).replace('<w:tblGrid></w:tblGrid>', '');
+    const { doc, content } = await convertBody(noGrid);
+    const tableEl = doc.querySelector('elements > table');
+    assert.equal(tableEl.getAttribute('columnCount'), '3');
+    assert.deepEqual(columnsOf(tableEl), [1, 2, 3]);
+    assert.deepEqual(rowsOf(tableEl, content), [
+        [{ text: 'Üst' }],
+        [GAP, { text: 'Alt' }],
+        [GAP, { colspan: '2', text: 'Geniş' }]
+    ]);
+
+    // Without gridBefore/gridAfter, a gridless table keeps its existing first-row columnCount
+    const plainRagged = table({
+        grid: [],
+        rows: [{ cells: [[p(r('Tek'))]] }, { cells: [[p(r('Sol'))], [p(r('Sağ'))]] }]
+    }).replace('<w:tblGrid></w:tblGrid>', '');
+    const raggedEl = (await convertBody(plainRagged)).doc.querySelector('elements > table');
+    assert.equal(raggedEl.getAttribute('columnCount'), '1');
+    assert.equal(raggedEl.getAttribute('columnSpans'), '300');
+});
+
 test('a table without w:gridBefore/w:gridAfter, or with them 0, writes exactly the same XML', async () => {
     const plain = reproduction().replace(/<w:trPr>.*?<\/w:trPr>/g, '');
     const zeros = plain.replace(/<w:tr>/g, `<w:tr><w:trPr>${before(0)}${after(0)}</w:trPr>`);

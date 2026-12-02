@@ -516,8 +516,16 @@ class UdfGenerator {
      */
     tableElement(table) {
         const firstRow = table.rows[0];
-        const columnCount = table.columnWidths.length ||
-            (firstRow ? (firstRow.gridBefore || 0) + firstRow.cells.length + (firstRow.gridAfter || 0) : 1);
+        const hasGridSkips = table.rows.some(row => row.gridBefore > 0 || row.gridAfter > 0);
+        const columnCount = table.columnWidths.length || (hasGridSkips
+            ? table.rows.reduce((max, row) => {
+                const spanned = (row.gridBefore || 0) +
+                    row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0) +
+                    (row.gridAfter || 0);
+                // Cap spanned width to Word's 63-column table limit so an unbounded gridSpan can't blow up columnSpans
+                return Math.max(max, row.cells.length, Math.min(63, spanned));
+            }, 1)
+            : (firstRow ? firstRow.cells.length : 1));
 
         // Calculate column spans as proportional values
         let columnSpans;

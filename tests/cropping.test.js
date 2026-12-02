@@ -96,6 +96,20 @@ test('a cropped JPEG stays JPEG, and each edge of a:srcRect is read, a missing o
     assert.deepEqual(parsed.findings, []);
 });
 
+test('percentage-string a:srcRect edges ("50%", "12.5%", "-10%", "0%") are cropped or reported the same as thousandths', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(picture('rId_photo', srcRect({ r: '50%', t: '12.5%', b: '0%' }))) +
+        p(picture('rId_photo', srcRect({ l: '0%', r: '-0%' }))) +
+        p(r('Dolgu') + picture('rId_photo', srcRect({ l: '-10%', r: '20%' }))),
+        { media: { 'photo.png': PNG } });
+    const crop = { left: 0, top: 0.125, right: 0.5, bottom: 0 };
+    assert.deepEqual(calls, [{ data: base64(PNG), format: 'PNG', crop }]);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(cropped('PNG', crop)), base64(PNG), base64(PNG)]);
+    assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
+        [['Dolgu', 3]]);
+});
+
 test('each drawing of one media part gets its own crop; an uncropped one keeps the original; a repeated crop is cut once', async () => {
     const { calls, cropImage } = fakeCropper();
     const left = srcRect({ l: 50000 });

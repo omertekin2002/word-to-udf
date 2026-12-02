@@ -436,8 +436,9 @@ const IMAGE_SIGNATURES = [
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
 
-// The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 1, 20.1.8.55), each in
-// thousandths of a percent of the source picture: r="50000" hides its right half
+// The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
+// either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
+// hiding the picture's right half
 const CROP_EDGES = [['left', 'l'], ['top', 't'], ['right', 'r'], ['bottom', 'b']];
 const CROP_UNITS = 100000;
 
@@ -462,8 +463,8 @@ function pictureCrop(blip) {
     if (!srcRect) return null;
     const crop = {};
     for (const [edge, attribute] of CROP_EDGES) {
-        const value = Number(srcRect.getAttribute(attribute) || 0);
-        crop[edge] = Number.isFinite(value) ? value / CROP_UNITS : 0;
+        const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((srcRect.getAttribute(attribute) || '').trim());
+        crop[edge] = match ? (Number(match[1]) / (match[2] ? 100 : CROP_UNITS)) || 0 : 0;
     }
     return CROP_EDGES.some(([edge]) => crop[edge] !== 0) ? crop : null;
 }
