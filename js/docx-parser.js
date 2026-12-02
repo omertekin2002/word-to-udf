@@ -218,6 +218,10 @@ const MOVED_TABLE_ALIGNMENTS = ['center', 'right', 'end'];
 // that the cell text lines up with the margin.
 const TABLE_INDENT_TOLERANCE = 180;
 
+// The tallest minimum row height (w:trPr/w:trHeight with w:hRule atLeast, or none) not reported
+// as rowHeights, in twips: 1 cm. A row of text already fills a smaller one.
+const ROW_MIN_HEIGHT_TOLERANCE = 567;
+
 // The w:tblLook flags (ECMA-376 17.4.56) and the bit each has in the Word 2007 hex w:val, which
 // Word still writes alongside the attributes and older files have alone
 const TABLE_LOOK_BITS = {
@@ -316,8 +320,8 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
@@ -4442,6 +4446,8 @@ class DocxParser {
         const cellElements = [];
         const rowNumbers = [];
         const changedRows = [];
+        // Whether each kept row has a height the converted row doesn't keep (see rowHeightLost)
+        const tallRows = [];
         // Whether each kept row repeats as a header row (w:trPr/w:tblHeader)
         const headerRows = [];
         // The numbers of the deleted rows before each kept row, and after the last one
@@ -4459,6 +4465,7 @@ class DocxParser {
             cellElements.push(tcs);
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
+            tallRows.push(this.rowHeightLost(trPr));
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
@@ -4534,6 +4541,12 @@ class DocxParser {
                     // A flattened table's borders aren't written
                     if (!flattened && table.border !== 'borderNone') this.checkCellBorders(cell, merges[i][j], discarded);
                 });
+                // A row with an exact or tall minimum height, written at the height of its contents,
+                // located at its first cell
+                if (!flattened && tallRows[i]) {
+                    if (enterCell) enterCell(rowNumbers[i], 1);
+                    this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
+                }
                 // An inserted row, or a row formatting change, located at its first cell
                 if (changedRows[i]) {
                     if (enterCell) enterCell(rowNumbers[i], 1);
@@ -4996,6 +5009,24 @@ class DocxParser {
         for (const edge of Object.keys(TABLE_EDGES)) edges[edge] = edges[edge] || null;
         edges.cells = cells;
         return edges;
+    }
+
+    /**
+     * Whether a table row has a height the converted row doesn't keep (see rowHeights): its
+     * w:trPr/w:trHeight has w:hRule exact and a w:val more than 0, or w:hRule atLeast (the default
+     * when there is none) and a w:val more than ROW_MIN_HEIGHT_TOLERANCE twips. auto, and a
+     * missing, 0 or malformed w:val, are not. The UDF's <row> is written without a height.
+     * @param {Element|null} trPr - The row's w:trPr
+     * @returns {boolean}
+     */
+    rowHeightLost(trPr) {
+        const trHeight = trPr && childElement(trPr, 'trHeight');
+        if (!trHeight) return false;
+        const points = this.measureToPoints(trHeight.getAttribute('w:val'));
+        if (points === null || !(points > 0)) return false;
+        const rule = trHeight.getAttribute('w:hRule') || 'atLeast';
+        if (rule === 'exact') return true;
+        return rule === 'atLeast' && points * 20 > ROW_MIN_HEIGHT_TOLERANCE;
     }
 
     /**
