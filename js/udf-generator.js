@@ -167,8 +167,8 @@ class UdfGenerator {
                     this.currentOffset += 1;
                 }
             } else if (run.type === 'break') {
-                // Reference the newline so the element tree keeps the break
-                paraElements.push(`<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="12" />`);
+                // Reference the newline so the element tree keeps the break, in its run's font and size
+                paraElements.push(`<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(run)} />`);
                 paraContent.push('\n');
                 this.currentOffset += 1;
             } else if (run.type === 'pageBreak') {
@@ -203,7 +203,8 @@ class UdfGenerator {
         if (paraContent.length === 0) {
             if (afterPageBreak) return;
             paraContent.push('\u200B'); // Zero-width space
-            paraElements.push(`<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="12" />`);
+            // In the paragraph mark's font and size, which set the empty line's height in Word
+            paraElements.push(`<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(paragraph.markRun)} />`);
             this.currentOffset += 1;
         }
 
@@ -343,7 +344,7 @@ class UdfGenerator {
                     } else if (item.type === 'tab') {
                         write('\t', `<tab startOffset="${this.currentOffset}" length="1" />`);
                     } else if (item.type === 'break') {
-                        write('\n', `<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="12" />`);
+                        write('\n', `<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(item)} />`);
                     }
                 }
 
@@ -468,6 +469,17 @@ class UdfGenerator {
         if (suffix === ')') return `NUMBER_TYPE_${family}_PARENTHESIS`;
         if (suffix === '-' && family === 'NUMBER') return 'NUMBER_TYPE_NUMBER_TRE';
         return `NUMBER_TYPE_${family}_DOT`;
+    }
+
+    /**
+     * The family and size attributes of a line break or an empty paragraph's placeholder, which
+     * draw nothing but set the line's height: those of its run or paragraph mark, else Times New
+     * Roman 12 (for a parsed object without them)
+     * @param {?{fontFamily: ?string, fontSize: ?number}} font - A break item or a paragraph's markRun
+     * @returns {string} Attributes string
+     */
+    fontAttrs(font) {
+        return `family="${escapeXml((font && font.fontFamily) || 'Times New Roman')}" size="${(font && font.fontSize) || 12}"`;
     }
 
     /**
@@ -663,8 +675,8 @@ class UdfGenerator {
                     this.content += '\t';
                     this.currentOffset += 1;
                 } else if (run.type === 'break' || run.type === 'pageBreak') {
-                    // A page break can't split a cell, so treat it as a line break
-                    paraElements.push(`<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="12" />`);
+                    // A page break can't split a cell, so treat it as a line break, in its run's font and size
+                    paraElements.push(`<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(run)} />`);
                     this.content += '\n';
                     this.currentOffset += 1;
                 } else if (run.type === 'image' && run.data) {
@@ -682,7 +694,7 @@ class UdfGenerator {
             // Empty paragraph: still written, as every paragraph of a cell is (see paragraphIsWritten)
             if (paraElements.length === 0) {
                 this.content += ' ';
-                paraElements.push(`<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="12" />`);
+                paraElements.push(`<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(paragraph.markRun)} />`);
                 this.currentOffset += 1;
             }
 

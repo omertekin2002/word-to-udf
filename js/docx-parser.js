@@ -3569,6 +3569,11 @@ class DocxParser {
 
         this.hangingIndent(paragraph);
 
+        // The paragraph mark's font and size, which set an empty paragraph's height: resolved as a
+        // run's are, with the mark's own w:pPr/w:rPr (a w:rStyle in it included) as the run's w:rPr
+        const mark = this.parseRunFormatting(pPr || para, style.run);
+        paragraph.markRun = { fontFamily: mark.fontFamily, fontSize: mark.fontSize };
+
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
         const hidden = { found: false, text: '' };
         const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false, characterBorder: false, textEffects: false };
@@ -3854,6 +3859,10 @@ class DocxParser {
             }
         };
 
+        // A line break is as high as the run's font and size; a page break carries them too, for
+        // where it is written as a line break (in a table cell, or a column break outside the body)
+        const font = { fontFamily: formatting.fontFamily, fontSize: formatting.fontSize };
+
         for (const child of run.children) {
             const localName = child.localName;
 
@@ -3875,11 +3884,11 @@ class DocxParser {
                 // columnBreaksPage), marked so parseParagraph can keep it a line break where the
                 // paragraph has no page of its own to end; in a note it stays a line break
                 const breakType = child.getAttribute('w:type');
-                if (breakType === 'page') items.push({ type: 'pageBreak' });
-                else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true });
-                else items.push({ type: 'break' });
+                if (breakType === 'page') items.push({ type: 'pageBreak', ...font });
+                else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true, ...font });
+                else items.push({ type: 'break', ...font });
             } else if (localName === 'cr') {
-                items.push({ type: 'break' });
+                items.push({ type: 'break', ...font });
             } else if (localName === 'fldChar') {
                 // A legacy form field is written as its current value and reported: it is no
                 // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
@@ -3955,7 +3964,7 @@ class DocxParser {
         const parent = oMath.parentElement;
         if (parent && parent.namespaceURI === MATH_NS && parent.localName === 'oMathPara' &&
             childElements(parent, 'oMath', MATH_NS)[0] !== oMath) {
-            items.push({ type: 'break' });
+            items.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
         }
         items.push({ ...formatting, text });
         return items;
@@ -4173,7 +4182,7 @@ class DocxParser {
      * character) toggle instead (17.7.3): each style level that turns one on flips it, so on in
      * two of them is off, and off in a style leaves the value unchanged (unless the document
      * defaults turn it on). Direct formatting always sets them outright.
-     * @param {Element} run - The run element
+     * @param {Element} run - The run element, or a paragraph's w:pPr, whose w:rPr formats its mark
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @returns {Object} Text item template (without text)
      */
