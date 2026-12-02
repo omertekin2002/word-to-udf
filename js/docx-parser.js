@@ -40,11 +40,22 @@ const HIGHLIGHT_COLORS = {
     darkYellow: '808000', darkGray: '808080', lightGray: 'C0C0C0', black: '000000', white: 'FFFFFF'
 };
 
+// Text effects (Font > Effects): emboss, engrave (w:imprint), outline and shadow, on/off properties of a
+// w:rPr the UDF has no attribute for. Text with one on, or with an emphasis mark (w:em), is written
+// as plain text and reported (textEffects).
+const TEXT_EFFECT_PROPERTIES = ['emboss', 'imprint', 'outline', 'shadow'];
+
 // On/off properties that toggle, rather than override, between the paragraph and
 // character style levels (ECMA-376 Part 1, 17.7.3). Double strikethrough (w:dstrike) isn't
 // one: unlike w:strike, the standard doesn't call it a toggle property (17.3.2.9), so a later
-// layer simply overrides it.
-const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps'];
+// layer simply overrides it. The text effects (TEXT_EFFECT_PROPERTIES) are toggle properties too.
+const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
+
+// The run properties that decide only whether a run is reported, never how its text is written:
+// character spacing, position and scale (characterSpacing), a character border (characterBorders),
+// and the text effects and emphasis mark (textEffects)
+const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'characterBorder', 'emphasisMark',
+    ...TEXT_EFFECT_PROPERTIES];
 
 // Run children that hold a picture, text box, chart or shape: DrawingML w:drawing, and the
 // VML w:pict and w:object (an OLE object, shown by its preview picture)
@@ -218,9 +229,24 @@ const TABLE_LOOK_BITS = {
     noVBand: 0x0400
 };
 
-// The parts of a w:tblStylePr that format the table region it applies to: one with any of them
-// non-empty counts for tableStyleConditional
-const CONDITIONAL_FORMAT_PARTS = ['rPr', 'pPr', 'tcPr', 'tblPr'];
+// The w:tblLook Word gives a table that has none (MS-OI29500 2.1.160): header row, first column,
+// horizontal banding
+const WORD_DEFAULT_TABLE_LOOK = 0x04A0;
+
+// The parts of a w:tblStylePr the converter doesn't apply: one with any of them non-empty counts
+// for tableStyleConditional (its w:rPr and w:tcPr/w:shd are applied; any other w:tcPr child isn't)
+const UNAPPLIED_CONDITIONAL_PARTS = ['pPr', 'tblPr'];
+
+// The order Word layers a table style's conditional formats (w:tblStylePr w:type) in, each later
+// one overriding the properties set by those before it. ECMA-376 Part 1 17.7.6.6 lists whole
+// table, column banding, row banding, first and last row, first and last column, then the corner
+// cells; MS-OI29500 2.1.252 says Office applies row banding, column banding, first and last
+// column, first and last row, then the corner cells, which is what Word shows, so that order is
+// used. A wholeTable w:tblStylePr isn't among them: Word doesn't apply it, and drops it on save
+// (MS-OI29500 on 17.18.89, ST_TblStyleOverrideType); the style's direct w:rPr and w:tcPr format
+// the whole table
+const CONDITIONAL_FORMAT_ORDER = ['band1Horz', 'band2Horz', 'band1Vert', 'band2Vert',
+    'firstCol', 'lastCol', 'firstRow', 'lastRow', 'nwCell', 'neCell', 'swCell', 'seCell'];
 
 // Cell edges a w:tcBorders sets
 const CELL_EDGES = {
@@ -280,9 +306,14 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
-    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks'];
+    'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'tablePlacement', 'tableStyleConditional', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'textFrames', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
+
+// What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
+const CHECKED_BOX = '\u2612';
+const UNCHECKED_BOX = '\u2610';
 
 // The scheme a link's address starts with (http://, https://, ftp://, ..., or mailto:), left off its
 // hyperlinks example and when checking whether the link's text shows the address
@@ -310,8 +341,36 @@ const STYLED_UNDERLINES = ['words', 'double', 'thick', 'dotted', 'dottedHeavy', 
 // the line between paragraphs with the same borders, and a bar beside it
 const PARAGRAPH_BORDER_EDGES = ['top', 'left', 'bottom', 'right', 'between', 'bar'];
 
+// Drop cap styles (w:framePr w:dropCap, ST_DropCap, ECMA-376 Part 1, 17.18.20) that make a paragraph a
+// drop cap: its letter shown large at the start of the paragraph after it. A frame with any other
+// w:dropCap, none, or none at all, is a text frame.
+const DROP_CAP_STYLES = ['drop', 'margin'];
+
+// The space, in points, Word gives a side of a paragraph with HTML auto spacing (w:beforeAutospacing,
+// w:afterAutospacing), in place of its w:before or w:after (see applyAutoSpacing). By default it is
+// 14 pt on either side, the value LibreOffice's Word import uses (DomainMapper.cxx, case
+// LN_CT_Spacing_beforeAutospacing: 280 twips; SwWW8ImplReader::GetParagraphAutoSpace). With the
+// compatibility option w:doNotUseHTMLParagraphAutoSpacing it is a fixed 5 pt before and 10 pt after,
+// as ECMA-376 Part 1 defines it (17.15.3, doNotUseHTMLParagraphAutoSpacing) (LibreOffice uses 5 pt on both sides there).
+const HTML_AUTO_SPACE = { before: 14, after: 14 };
+const FIXED_AUTO_SPACE = { before: 5, after: 10 };
+
+// The smallest character spacing (w:spacing in a w:rPr), in points either way, that is reported
+// (characterSpacing). Word's built-in Title style condenses its text by half a point, which stays below it.
+const MIN_REPORTED_CHARACTER_SPACING = 1;
+
 // Border line styles (w:val) that draw nothing
 const INVISIBLE_BORDER_STYLES = ['nil', 'none'];
+
+// The edges of a page border (w:pgBorders, ECMA-376 Part 1, 17.6.10)
+const PAGE_BORDER_EDGES = ['top', 'left', 'bottom', 'right'];
+
+// Cell text directions (w:tcPr/w:textDirection w:val, ST_TextDirection, ECMA-376 Part 1, 17.18.93) that
+// run the text vertically, by their transitional names and their later (strict) ones: top to bottom
+// with the lines right to left (tbRl / rl, tbRlV / rlV) or left to right (tbLrV / lrV), and bottom to
+// top (btLr / lr). The horizontal ones are lrTb / tb and lrTbV / tbV. The UDF has no text direction, so such a cell's text is written
+// horizontally and reported (verticalText).
+const VERTICAL_TEXT_DIRECTIONS = ['tbRl', 'btLr', 'tbRlV', 'tbLrV', 'rl', 'lr', 'rlV', 'lrV'];
 
 // Section start types (a w:sectPr's w:type, which says how that section starts after the previous
 // one) that start the section on a new page. A missing w:type means nextPage. oddPage and evenPage
@@ -349,6 +408,10 @@ const MAX_FINDING_OCCURRENCES = 5;
 // flattened into its cell's paragraphs and reported (nestedTables). 1 flattens every nested table.
 const MAX_TABLE_DEPTH = 3;
 
+// The most columns a Word table has. A row's skipped grid columns (w:gridBefore, w:gridAfter) are
+// clamped to it when the table has no w:tblGrid, so a huge value can't make a huge row.
+const MAX_TABLE_COLUMNS = 63;
+
 // Outline levels (w:outlineLvl w:val) that make a paragraph a heading: 0 to 8 are Word's
 // heading levels 1 to 9, and 9 is body text
 const MAX_HEADING_OUTLINE_LEVEL = 8;
@@ -372,6 +435,101 @@ const IMAGE_SIGNATURES = [
     ['WMF', [0x02, 0x00, 0x09, 0x00]]
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
+
+// The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
+// either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
+// hiding the picture's right half
+const CROP_EDGES = [['left', 'l'], ['top', 't'], ['right', 'r'], ['bottom', 'b']];
+const CROP_UNITS = 100000;
+
+// The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
+const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
+
+// The MIME type a cropped picture is decoded from and written back as, by format, and the
+// quality a cropped JPEG is written at
+const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
+const CROPPED_JPEG_QUALITY = 0.92;
+
+/**
+ * The crop a DrawingML picture shows: the a:srcRect beside its a:blip, as fractions of the
+ * source picture cut off each edge
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{left: number, top: number, right: number, bottom: number}|null} null when the
+ *   picture isn't cropped: no a:srcRect, or every edge 0. An edge that is missing or unreadable is 0.
+ */
+function pictureCrop(blip) {
+    const srcRect = Array.from(blip.parentElement ? blip.parentElement.children : [])
+        .find(el => el.namespaceURI === DRAWING_NS && el.localName === 'srcRect');
+    if (!srcRect) return null;
+    const crop = {};
+    for (const [edge, attribute] of CROP_EDGES) {
+        const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((srcRect.getAttribute(attribute) || '').trim());
+        crop[edge] = match ? (Number(match[1]) / (match[2] ? 100 : CROP_UNITS)) || 0 : 0;
+    }
+    return CROP_EDGES.some(([edge]) => crop[edge] !== 0) ? crop : null;
+}
+
+/**
+ * Whether a crop can be applied by cutting the picture: no edge pads outward (negative, which
+ * Word shows as blank space around the picture) and some of the picture is left
+ * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
+ * @returns {boolean}
+ */
+function isApplicableCrop(crop) {
+    return CROP_EDGES.every(([edge]) => crop[edge] >= 0) && crop.left + crop.right < 1 && crop.top + crop.bottom < 1;
+}
+
+/**
+ * Whether a VML picture is cropped: a v:imagedata crop attribute with a non-zero value
+ * @param {Element} imageData - The v:imagedata
+ * @returns {boolean}
+ */
+function isVmlCropped(imageData) {
+    return VML_CROP_ATTRIBUTES.some(name => {
+        const value = (imageData.getAttribute(name) || '').trim();
+        return value !== '' && parseFloat(value) !== 0;
+    });
+}
+
+/**
+ * Cut a PNG or JPEG down to its visible part with the browser's canvas, keeping its format.
+ * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
+ * @param {Uint8Array} bytes - The picture
+ * @param {string} format - 'PNG' or 'JPEG'
+ * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
+ *   picture to cut off each edge (see pictureCrop)
+ * @returns {Promise<Uint8Array>} The visible part, in the same format
+ * @throws When the picture can't be decoded or encoded, or the crop leaves no whole pixel
+ */
+async function canvasCropImage(bytes, format, crop) {
+    const type = CROP_MIME_TYPES[format];
+    if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+    try {
+        const x = Math.round(crop.left * bitmap.width);
+        const y = Math.round(crop.top * bitmap.height);
+        const width = Math.round((1 - crop.right) * bitmap.width) - x;
+        const height = Math.round((1 - crop.bottom) * bitmap.height) - y;
+        if (width <= 0 || height <= 0) throw new Error('The crop leaves no whole pixel');
+
+        let blob;
+        if (typeof OffscreenCanvas === 'function') {
+            const canvas = new OffscreenCanvas(width, height);
+            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
+        } else {
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
+        }
+        if (!blob) throw new Error('The cropped picture could not be encoded');
+        return new Uint8Array(await blob.arrayBuffer());
+    } finally {
+        bitmap.close();
+    }
+}
 
 /**
  * Name of a picture's format from its leading bytes
@@ -511,6 +669,21 @@ function shadingColor(shd) {
 }
 
 /**
+ * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill,
+ * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell, unless
+ * that is "auto" (as shadingColor)
+ * @param {Element|null} shd - The w:shd element
+ * @returns {string|null|undefined} '#' and the color; null when it is "auto" or missing, which
+ *   overrides an earlier layer; undefined without the element
+ */
+function cellFill(shd) {
+    if (!shd) return undefined;
+    const solidColor = shd.getAttribute('w:val') === 'solid' ? shd.getAttribute('w:color') : '';
+    const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
+    return fill && fill !== 'auto' ? '#' + fill : null;
+}
+
+/**
  * Whether resolved run formatting (see parseRunFormatting) has an underline the UDF can only write
  * as a single one (see STYLED_UNDERLINES)
  * @param {Object} formatting
@@ -521,17 +694,191 @@ function hasStyledUnderline(formatting) {
 }
 
 /**
+ * Whether resolved run formatting (see parseRunFormatting) has character spacing, a baseline
+ * position or a scale the UDF can't write (characterSpacing): spacing of at least
+ * MIN_REPORTED_CHARACTER_SPACING either way, a raised or lowered position, or a scale other than 100%
+ * @param {Object} formatting
+ * @returns {boolean}
+ */
+function hasCharacterSpacing(formatting) {
+    return Math.abs(formatting.letterSpacing || 0) >= MIN_REPORTED_CHARACTER_SPACING ||
+        (formatting.baselineShift || 0) !== 0 ||
+        (formatting.textScale !== undefined && formatting.textScale !== 100);
+}
+
+/**
+ * Whether resolved run formatting (see parseRunFormatting) has a text effect or an emphasis mark the
+ * UDF can't write (textEffects, see TEXT_EFFECT_PROPERTIES)
+ * @param {Object} formatting
+ * @returns {boolean}
+ */
+function hasTextEffects(formatting) {
+    return TEXT_EFFECT_PROPERTIES.some(key => formatting[key] === true) || Boolean(formatting.emphasisMark);
+}
+
+/**
+ * Mark in lost what resolved run formatting (see parseRunFormatting) has that the UDF can't keep
+ * (see parseRun)
+ * @param {Object} formatting
+ * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean,
+ *   characterBorder: boolean, textEffects: boolean}} lost
+ */
+function recordLostFormatting(formatting, lost) {
+    if (formatting.doubleStrike) lost.doubleStrike = true;
+    if (hasStyledUnderline(formatting)) lost.underlineStyle = true;
+    if (hasCharacterSpacing(formatting)) lost.characterSpacing = true;
+    if (formatting.characterBorder === true) lost.characterBorder = true;
+    if (hasTextEffects(formatting)) lost.textEffects = true;
+}
+
+/**
+ * Whether a section draws something on its pages the UDF can't (pageDecorations): a page border
+ * (w:pgBorders) with an edge whose w:val isn't nil or none, or line numbers (w:lnNumType with a
+ * w:countBy of 1 or more; Word numbers no lines without one)
+ * @param {Element} sectPr - The section's w:sectPr
+ * @returns {boolean}
+ */
+function hasPageDecorations(sectPr) {
+    const borders = childElement(sectPr, 'pgBorders');
+    if (borders && PAGE_BORDER_EDGES.some(edge => {
+        const element = childElement(borders, edge);
+        return element && !INVISIBLE_BORDER_STYLES.includes(element.getAttribute('w:val') || 'nil');
+    })) {
+        return true;
+    }
+    const lineNumbers = childElement(sectPr, 'lnNumType');
+    return Boolean(lineNumbers) && parseInt(lineNumbers.getAttribute('w:countBy'), 10) >= 1;
+}
+
+/**
  * What a hidden run (w:vanish) would show: its text, and whether it holds anything Word would
  * show, text or one of HIDDEN_CONTENT_ELEMENTS, a drawing included
  * @param {Element} run - The w:r element
  * @returns {{shows: boolean, text: string}}
  */
 function hiddenRunContent(run) {
-    const text = childElements(run, 't').map(t => t.textContent || '').join('');
-    const shows = text !== '' || Array.from(run.children).some(child =>
+    // A legacy form field begun in the run would show its value (see formField): a check box
+    // its glyph, a drop-down its entry, a text field the text of its own result runs
+    const fields = childElements(run, 'fldChar').map(formField).filter(Boolean);
+    const text = childElements(run, 't').map(t => t.textContent || '').join('') +
+        fields.map(field => field.value || '').join('');
+    const shows = text !== '' || fields.length > 0 || Array.from(run.children).some(child =>
         HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
     return { shows, text };
+}
+
+/**
+ * The legacy form field (Developer > Legacy Tools) a complex field's w:fldChar begins, from its
+ * w:ffData (ECMA-376 Part 1, 17.16.17). Word draws a check box and a drop-down's selected entry
+ * itself, so neither is in the field's result runs; a text field's value is its result.
+ * - A check box (w:checkBox) is checked when w:checked is on, else when w:default is on; with
+ *   neither it is unchecked. Both are on/off values: no w:val means on.
+ * - A drop-down (w:ddList) shows its w:listEntry at index w:result, else w:default, else 0;
+ *   an index out of range, or no entries, shows nothing.
+ * @param {Element} fldChar - A w:fldChar element
+ * @returns {{code: string, value: (string|null)}|null} The field's code (FORMCHECKBOX,
+ *   FORMDROPDOWN or FORMTEXT) and what Word draws for it: the box glyph, the selected entry's
+ *   text, or null for a text field. null for anything but the begin of a legacy form field.
+ */
+function formField(fldChar) {
+    if (fldChar.getAttribute('w:fldCharType') !== 'begin') return null;
+    const ffData = childElement(fldChar, 'ffData');
+    if (!ffData) return null;
+    const on = el => !el.hasAttribute('w:val') || !['false', '0', 'off'].includes(el.getAttribute('w:val'));
+
+    const checkBox = childElement(ffData, 'checkBox');
+    if (checkBox) {
+        const state = childElement(checkBox, 'checked') || childElement(checkBox, 'default');
+        return { code: 'FORMCHECKBOX', value: state && on(state) ? CHECKED_BOX : UNCHECKED_BOX };
+    }
+    const ddList = childElement(ffData, 'ddList');
+    if (ddList) {
+        const entries = childElements(ddList, 'listEntry').map(entry => entry.getAttribute('w:val') || '');
+        const chosen = ['result', 'default'].map(name => childElement(ddList, name)).find(el => el && el.hasAttribute('w:val'));
+        const index = chosen ? Number(chosen.getAttribute('w:val').trim() || NaN) : 0;
+        return { code: 'FORMDROPDOWN', value: Number.isInteger(index) && index >= 0 && index < entries.length ? entries[index] : '' };
+    }
+    if (childElement(ffData, 'textInput')) return { code: 'FORMTEXT', value: null };
+    return null;
+}
+
+// The result text of each complex field of a parsed XML document, by its w:fldChar begin (see
+// fieldResultText), worked out once per document
+const FIELD_RESULTS = new WeakMap();
+
+/**
+ * The text of a complex field's result: the text between its w:fldChar separate and its matching
+ * end, in document order: w:t text, and a symbol's (w:sym) Unicode text (see symbolText). A nested
+ * field's result is included; deleted or moved-away runs (w:del, w:moveFrom) are left out. The field
+ * may span runs and paragraphs. A field that never ends has no result.
+ * All of a document's fields are worked out in one pass over it, so a document of many fields,
+ * or of fields that never end, takes time in proportion to its size.
+ * @param {Element} begin - The field's w:fldChar begin
+ * @returns {string}
+ */
+function fieldResultText(begin) {
+    const doc = begin.ownerDocument;
+    if (!FIELD_RESULTS.has(doc)) FIELD_RESULTS.set(doc, fieldResults(doc));
+    return FIELD_RESULTS.get(doc).get(begin) || '';
+}
+
+/**
+ * The result text of every complex field of a document that ends (see fieldResultText)
+ * @param {Document} doc - A parsed XML part
+ * @returns {Map<Element, string>} By the field's w:fldChar begin
+ */
+function fieldResults(doc) {
+    const results = new Map();
+    // The fields open at this point, innermost last: their begin, whether their result has started,
+    // and its text so far
+    const open = [];
+    const deleted = el => {
+        for (let parent = el.parentElement; parent; parent = parent.parentElement) {
+            if (parent.namespaceURI === WORD_NS && DELETED_RUN_WRAPPERS.includes(parent.localName)) return true;
+        }
+        return false;
+    };
+    for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+        const name = el.localName;
+        if (name !== 'fldChar' && name !== 't' && name !== 'sym') continue;
+        if (deleted(el)) continue;
+        const field = open[open.length - 1];
+        if (name === 'fldChar') {
+            const type = el.getAttribute('w:fldCharType');
+            if (type === 'begin') {
+                open.push({ begin: el, inResult: false, text: '' });
+            } else if (type === 'separate' && field) {
+                field.inResult = true;
+            } else if (type === 'end' && field) {
+                open.pop();
+                results.set(field.begin, field.text);
+                // A nested field's result is part of the result of the field around it
+                const outer = open[open.length - 1];
+                if (outer && outer.inResult) outer.text += field.text;
+            }
+        } else if (field && field.inResult) {
+            field.text += name === 't' ? el.textContent || '' : symbolText(el).text;
+        }
+    }
+    return results;
+}
+
+/**
+ * What a legacy form field adds where its begin stands, and the example its formFields finding
+ * gives: its code, then an arrow and the value written when there is one, e.g. "FORMCHECKBOX → ☒".
+ * A check box's glyph and a drop-down's entry are added only when the field has no result text
+ * of its own: one that already holds its value (as some programs save it) shows it through its
+ * result runs, which are written as any field's are. A text field adds nothing: its result is its value.
+ * @param {Element} fldChar - The field's w:fldChar begin
+ * @param {{code: string, value: (string|null)}} field - See formField
+ * @returns {{text: string, example: string}}
+ */
+function formFieldContent(fldChar, field) {
+    const result = fieldResultText(fldChar);
+    const text = field.value !== null && result.trim() === '' ? field.value : '';
+    const shown = shortExample(text || result);
+    return { text, example: shown ? `${field.code} → ${shown}` : field.code };
 }
 
 /**
@@ -1004,6 +1351,12 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
+        // The cropped DrawingML pictures found while parsing, in document order (see applyCrops)
+        this.croppedPictures = [];
+        // Cuts a picture down to its crop: (bytes, format, crop) => Promise<Uint8Array> (see
+        // canvasCropImage). Without one, as outside a browser, a cropped picture is embedded
+        // whole and reported (croppedImages). Tests give their own.
+        this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
         // The [code, example] findings of each note's text, recorded when a reference to it is converted
@@ -1021,6 +1374,8 @@ class DocxParser {
         // The whole-table paragraph properties of the table whose cells are being parsed (see
         // parseTable and tableParagraphLayer): {} outside any table
         this.tableParagraph = {};
+        // Its whole-table run properties (see tableRunLayer): {} outside any table
+        this.tableRun = {};
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out pictures and note references
@@ -1033,7 +1388,15 @@ class DocxParser {
         // Each parsed paragraph's resolved paragraph style id and whether it has contextual
         // spacing (see applyContextualSpacing)
         this.contextualSpacing = new WeakMap();
+        // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
+        this.autoSpacing = new WeakMap();
+        // Whether HTML auto spacing follows Word's HTML rules, which the compatibility option
+        // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
+        this.htmlAutoSpacing = true;
         this.endnotesMoved = false;
+        // Whether a column break (w:br w:type="column") starts a new page: when no section of the
+        // document has more than one column, as Word has no next column to move to (see parseRun)
+        this.columnBreaksPage = false;
         // Decompression limits, in bytes; tests lower them instead of building huge files
         this.limits = { part: MAX_PART_BYTES, total: MAX_TOTAL_BYTES };
         this.partBytes = new Map();
@@ -1052,6 +1415,7 @@ class DocxParser {
             this.partRelationships = null;
             this.images = {};
             this.imageFormats = {};
+            this.croppedPictures = [];
             this.footnotes = {};
             this.endnotes = {};
             this.noteFindings = { footnote: {}, endnote: {} };
@@ -1063,12 +1427,16 @@ class DocxParser {
             this.inDiscardedCell = false;
             this.tableDepth = 0;
             this.tableParagraph = {};
+            this.tableRun = {};
             this.parsingNote = false;
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
             this.contextualSpacing = new WeakMap();
+            this.autoSpacing = new WeakMap();
+            this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
+            this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
             this.bytesRead = 0;
@@ -1092,6 +1460,9 @@ class DocxParser {
             // Parse style definitions
             await this.parseStyles();
 
+            // How paragraphs with HTML auto spacing are spaced (see applyAutoSpacing)
+            this.htmlAutoSpacing = await this.readHtmlAutoSpacing();
+
             // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves through
             this.footnotes = await this.parseNotes('footnote');
             this.endnotes = await this.parseNotes('endnote');
@@ -1114,6 +1485,9 @@ class DocxParser {
                 throw parseFailure('corrupt');
             }
 
+            // Column breaks start a new page in a document with no multi-column section (see parseRun)
+            this.columnBreaksPage = !this.bodySections().some(sectPr => sectPr && hasColumns(sectPr));
+
             // The final section's default header and footer are converted; other header and
             // footer text, and comments, are not, and are noted
             const headersFooters = await this.parseHeadersFooters();
@@ -1126,6 +1500,9 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+
+            // Cut cropped pictures, the header's and footer's included, down to what they show
+            await this.applyCrops();
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
@@ -1554,6 +1931,7 @@ class DocxParser {
             parsed.push(paragraph);
             sequence.push(paragraph);
         }
+        this.applyAutoSpacing(sequence);
         this.applyContextualSpacing(sequence);
         // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
         if (!parsed.some(paragraph => paragraph.runs.some(showsContent))) return { paragraphs: null, dropped };
@@ -1665,6 +2043,22 @@ class DocxParser {
     }
 
     /**
+     * The table style run properties (see tableRunLayer) for a paragraph of a footnote or endnote:
+     * those of the innermost table holding it in the note, {} outside one or in a text box
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {Object}
+     */
+    noteTableRun(para, note) {
+        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
+            if (element.namespaceURI !== WORD_NS) continue;
+            if (element.localName === 'txbxContent') return {};
+            if (element.localName === 'tbl') return this.tableRunLayer(childElement(element, 'tblPr'));
+        }
+        return {};
+    }
+
+    /**
      * Plain text of a footnote or endnote: the text of its runs in document order, with one
      * space between paragraphs. A tab (w:tab, w:ptab) or line break (w:br, w:cr) in a run becomes a
      * space, so the words on either side of it stay apart. A symbol (w:sym) becomes its Unicode
@@ -1675,15 +2069,33 @@ class DocxParser {
      *   (symbols), each equation (equations), each paragraph with hidden content (hiddenText), with
      *   unaccepted changes (trackedChanges, see hasRevisions), with subscript text (subscript), with
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
-     *   hasStyledUnderline), with a border (paragraphBorders, see hasParagraphBorder), with shading
+     *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
+     *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
      *   (paragraphShading, see hasParagraphShading),
      *   and for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses)
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @returns {string}
      */
     noteText(note, findings = [], relationships = {}) {
+        const tableRun = this.tableRun;
+        try {
+            return this.noteParagraphsText(note, findings, relationships);
+        } finally {
+            this.tableRun = tableRun;
+        }
+    }
+
+    /**
+     * The text of a note's paragraphs, recording their findings (see noteText)
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @param {Array<[string, string]>} findings - See noteText
+     * @param {Object} relationships - See noteText
+     * @returns {string}
+     */
+    noteParagraphsText(note, findings, relationships) {
         let text = '';
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
+            this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
             const pPr = childElement(para, 'pPr');
             const style = this.paragraphStyle(pPr);
@@ -1691,6 +2103,8 @@ class DocxParser {
             let subscript = false;
             let doubleStruck = false;
             let styledUnderline = false;
+            let bordered = false;
+            let effects = false;
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
             // are left out, as in the body (see paragraphRuns).
             const runs = Array.from(para.getElementsByTagName('*')).filter(element =>
@@ -1707,6 +2121,8 @@ class DocxParser {
                         const formatting = this.parseRunFormatting(run, style.run);
                         if (formatting.doubleStrike) doubleStruck = true;
                         if (hasStyledUnderline(formatting)) styledUnderline = true;
+                        if (formatting.characterBorder === true) bordered = true;
+                        if (hasTextEffects(formatting)) effects = true;
                     }
                     continue;
                 }
@@ -1729,12 +2145,22 @@ class DocxParser {
                         findings.push(['symbols', symbol.example]);
                     } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName) && child.parentNode === run) {
                         text += ' ';
+                    } else if (child.localName === 'fldChar' && child.parentNode === run) {
+                        // A legacy form field: its value, as in the body (see parseRun)
+                        const field = formField(child);
+                        if (field) {
+                            const content = formFieldContent(child, field);
+                            text += content.text;
+                            findings.push(['formFields', content.example]);
+                        }
                     }
                 }
                 const shown = text.slice(runStart).trim() !== '';
                 if (formatting.vertAlign === 'subscript' && shown) subscript = true;
                 if (formatting.doubleStrike && shown) doubleStruck = true;
                 if (hasStyledUnderline(formatting) && shown) styledUnderline = true;
+                if (formatting.characterBorder === true && shown) bordered = true;
+                if (hasTextEffects(formatting) && shown) effects = true;
             }
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
@@ -1744,6 +2170,8 @@ class DocxParser {
             if (subscript) findings.push(['subscript', shortExample(text.slice(start).trim())]);
             if (doubleStruck) findings.push(['doubleStrikethrough', shortExample(text.slice(start).trim())]);
             if (styledUnderline) findings.push(['underlineStyles', shortExample(text.slice(start).trim())]);
+            if (bordered) findings.push(['characterBorders', shortExample(text.slice(start).trim())]);
+            if (effects) findings.push(['textEffects', shortExample(text.slice(start).trim())]);
             const own = this.readParagraphProperties(pPr);
             if (this.hasParagraphBorder(style.paragraph, own)) {
                 findings.push(['paragraphBorders', shortExample(text.slice(start).trim())]);
@@ -1770,12 +2198,15 @@ class DocxParser {
      */
     parseNoteParagraphs(note) {
         const paragraphs = [];
-        const parsingNote = this.parsingNote;
+        const { parsingNote, tableRun } = this;
         this.parsingNote = true;
         try {
             for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
+                this.tableRun = this.noteTableRun(para, note);
                 const style = this.paragraphStyle(childElement(para, 'pPr'));
-                const paragraphRun = 'fontSize' in this.styles.defaults.run ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
+                // The fallback size is for a run nothing sizes: a table style's size comes first
+                const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
+                const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
                 const items = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out
                 if (paragraphMarkDeleted(para) && nothingLeft(items)) continue;
@@ -1783,6 +2214,7 @@ class DocxParser {
             }
         } finally {
             this.parsingNote = parsingNote;
+            this.tableRun = tableRun;
         }
 
         // The whitespace after the note mark: leading spaces, and at most one tab
@@ -1961,6 +2393,18 @@ class DocxParser {
     }
 
     /**
+     * Whether paragraphs with HTML auto spacing follow Word's HTML rules (see applyAutoSpacing):
+     * unless the settings part's w:compat has w:doNotUseHTMLParagraphAutoSpacing
+     * @returns {Promise<boolean>}
+     */
+    async readHtmlAutoSpacing() {
+        const settings = await this.settingsRoot();
+        const compat = settings && childElement(settings, 'compat');
+        const option = compat && childElement(compat, 'doNotUseHTMLParagraphAutoSpacing');
+        return !(option && this.isOn(option));
+    }
+
+    /**
      * The w:settings element of the settings part (word/settings.xml)
      * @returns {Promise<Element|null>} null without a settings part, or for a malformed one
      */
@@ -2060,8 +2504,8 @@ class DocxParser {
     /**
      * Parse the styles part (word/styles.xml): the document defaults (w:docDefaults),
      * the paragraph and character styles, each with the properties it sets itself, and
-     * the table styles' borders, alignment, indent and whole-table paragraph properties, and
-     * the conditional formatting types (w:tblStylePr) they define. w:basedOn chains are resolved
+     * the table styles' borders, alignment, indent, whole-table paragraph and run properties and
+     * cell shading, their conditional formats (w:tblStylePr) and band sizes. w:basedOn chains are resolved
      * on first use (see resolveStyle and resolvedTableStyle).
      */
     async parseStyles() {
@@ -2100,11 +2544,16 @@ class DocxParser {
                         borders: this.readBorders(tblPr && childElement(tblPr, 'tblBorders'), TABLE_EDGES),
                         cellBorders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES),
                         placement: this.readTablePlacement(tblPr),
-                        // The paragraph properties for the whole table (its direct w:pPr). Conditional
-                        // formatting (w:tblStylePr: header row, banded rows, first column) isn't
-                        // applied: which types it defines is kept, to report it (tableStyleConditional)
+                        // The paragraph properties for the whole table (its direct w:pPr)
                         paragraph: this.readParagraphProperties(childElement(style, 'pPr')),
-                        conditional: this.readConditionalTypes(style)
+                        // The run properties and cell shading for the whole table (its direct w:rPr
+                        // and w:tcPr/w:shd); undefined shading: the style sets none
+                        run: this.readRunProperties(childElement(style, 'rPr')),
+                        cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
+                        // The conditional formats (header row, banded rows, first column...) and
+                        // how many rows and columns a band spans
+                        conditional: this.readConditionalFormats(style),
+                        bandSizes: this.readBandSizes(tblPr)
                     });
                     if (this.styles.defaultTable === null && this.isOn(style, 'w:default', false)) {
                         this.styles.defaultTable = id;
@@ -2191,7 +2640,8 @@ class DocxParser {
         if (!rPr) return props;
 
         const onOff = [['b', 'bold'], ['i', 'italic'], ['strike', 'strike'], ['dstrike', 'doubleStrike'],
-            ['vanish', 'hidden'], ['caps', 'caps'], ['smallCaps', 'smallCaps']];
+            ['vanish', 'hidden'], ['caps', 'caps'], ['smallCaps', 'smallCaps'],
+            ...TEXT_EFFECT_PROPERTIES.map(name => [name, name])];
         for (const [name, key] of onOff) {
             const el = childElement(rPr, name);
             if (el) props[key] = this.isOn(el);
@@ -2245,6 +2695,32 @@ class DocxParser {
         const shading = shadingColor(childElement(rPr, 'shd'));
         if (shading !== undefined) props.shading = shading;
 
+        // Character spacing (w:spacing, in twips), baseline position (w:position, in half-points)
+        // and scale (w:w, a percentage), which the UDF can't write: they are only reported (see
+        // hasCharacterSpacing). Each is kept in points or as a percentage, so a later layer's 0 or
+        // 100 turns an inherited value off. An unreadable value is ignored.
+        const spacing = childElement(rPr, 'spacing');
+        const letterSpacing = spacing ? this.measureToPoints(spacing.getAttribute('w:val')) : null;
+        if (letterSpacing !== null) props.letterSpacing = letterSpacing;
+        const position = childElement(rPr, 'position');
+        const positionVal = position ? position.getAttribute('w:val') || '' : '';
+        const baselineShift = /^\s*-?\d+\s*$/.test(positionVal) ? Number(positionVal) / 2 : this.measureToPoints(positionVal);
+        if (baselineShift !== null) props.baselineShift = baselineShift;
+        const scale = childElement(rPr, 'w');
+        const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
+        if (Number.isFinite(textScale)) props.textScale = textScale;
+
+        // A character border (w:bdr) and an emphasis mark (w:em), which the UDF can't write either: they
+        // are only reported (characterBorders, textEffects). A border whose w:val is nil or none, and
+        // the emphasis mark none, are kept as false and null, so they turn an inherited one off.
+        const bdr = childElement(rPr, 'bdr');
+        if (bdr) props.characterBorder = !INVISIBLE_BORDER_STYLES.includes(bdr.getAttribute('w:val') || 'nil');
+        const em = childElement(rPr, 'em');
+        if (em) {
+            const mark = em.getAttribute('w:val');
+            props.emphasisMark = mark && mark !== 'none' ? mark : null;
+        }
+
         return props;
     }
 
@@ -2285,6 +2761,16 @@ class DocxParser {
             const after = space('w:after');
             if (after !== null) props.spaceAfter = after;
 
+            // HTML auto spacing (w:beforeAutospacing, w:afterAutospacing), which replaces the space
+            // on its side (see applyAutoSpacing). Each side inherits on its own; an explicit space on
+            // a side, without the flag, turns an inherited one off.
+            for (const [side, value] of [['before', before], ['after', after]]) {
+                const flag = `w:${side}Autospacing`;
+                const key = side === 'before' ? 'autoBefore' : 'autoAfter';
+                if (spacing.hasAttribute(flag)) props[key] = this.isOn(spacing, flag);
+                else if (value !== null) props[key] = false;
+            }
+
             // The line height and its rule inherit separately; lineSpacing combines them after the merge
             const line = Number(spacing.getAttribute('w:line'));
             if (spacing.hasAttribute('w:line') && Number.isFinite(line) && line > 0) props.line = line;
@@ -2324,6 +2810,12 @@ class DocxParser {
         // <paragraph> has no background color. It is only reported (see hasParagraphShading).
         const shading = shadingColor(childElement(pPr, 'shd'));
         if (shading !== undefined) props.shading = shading;
+
+        // A frame (w:framePr), which the UDF can't position: 'dropCap' for a drop cap (see
+        // DROP_CAP_STYLES), else 'frame', a text frame. A later layer's w:framePr replaces an
+        // inherited one whole. See paragraphFrame.
+        const framePr = childElement(pPr, 'framePr');
+        if (framePr) props.frame = DROP_CAP_STYLES.includes(framePr.getAttribute('w:dropCap')) ? 'dropCap' : 'frame';
 
         return props;
     }
@@ -2508,16 +3000,23 @@ class DocxParser {
         // Page breaks and section breaks don't separate paragraphs: Word applies it across them.
         const sequence = [];
 
-        for (const child of children) {
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i];
             if (child.localName === 'p') {
+                // A drop cap and the paragraph it is joined to (see parseParagraphAt) count as one
+                // paragraph; last is the one whose mark ends it, which holds its section break
                 this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
-                const { paragraph, blocks } = this.parseParagraphBlocks(child);
+                const { paragraph, blocks, last, next } = this.parseParagraphAt(children, i);
+                i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
-                // generator writes one only when something follows it, and never two in a row
-                if (paragraph && this.bodyPageBreakBefore(child)) elements.push({ type: 'pageBreak' });
+                // generator writes one only when something follows it, and never two in a row. A joined
+                // drop cap starts a new page when either of its two paragraphs does.
+                if (paragraph && (this.bodyPageBreakBefore(child) || (last !== child && this.bodyPageBreakBefore(last)))) {
+                    elements.push({ type: 'pageBreak' });
+                }
                 elements.push(...blocks);
-                const sectPr = sectionBreakOf(child);
+                const sectPr = sectionBreakOf(last);
                 if (paragraph && sectPr) {
                     const start = sectionStart(nextSection.get(sectPr));
                     if (PAGE_SECTION_STARTS.includes(start)) elements.push({ type: 'pageBreak' });
@@ -2527,7 +3026,7 @@ class DocxParser {
                     }
                 }
                 // A heading names the places after it, not its own. A paragraph left out isn't one.
-                const kind = paragraph && this.headingKind(child, paragraph);
+                const kind = paragraph && this.headingKind(last, paragraph);
                 if (kind) this.body.headings[kind] = shortExample(paragraphText(paragraph));
             } else if (child.localName === 'tbl') {
                 sequence.push(null);
@@ -2547,7 +3046,11 @@ class DocxParser {
 
         // The final section's columns: the <pageFormat> is written from its page setup, but not its columns
         if (finalSection && hasColumns(finalSection)) this.addFinding('sectionLayout', '', { kind: 'document' });
+        // Page borders and line numbers, in any section: the UDF has neither
+        if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
 
+        // The body's first paragraph starts the document
+        this.applyAutoSpacing(sequence, { start: true });
         this.applyContextualSpacing(sequence);
         return elements;
     }
@@ -2652,11 +3155,15 @@ class DocxParser {
         // The container's own paragraphs, for contextual spacing; null where a table or embedded content is
         const sequence = [];
 
-        for (const child of this.contentChildren(container)) {
+        const children = this.contentChildren(container);
+        for (let i = 0; i < children.length; i++) {
+            const child = children[i];
             const localName = child.localName;
 
             if (localName === 'p') {
-                const { paragraph, blocks } = this.parseParagraphBlocks(child, inCell);
+                // A drop cap takes the paragraph after it along (see parseParagraphAt)
+                const { paragraph, blocks, next } = this.parseParagraphAt(children, i, inCell);
+                i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 elements.push(...blocks);
             } else if (localName === 'tbl') {
@@ -2669,8 +3176,48 @@ class DocxParser {
             }
         }
 
+        // A cell's first and last paragraphs, and a text box's first, are at its edges
+        const cell = container.localName === 'tc';
+        this.applyAutoSpacing(sequence, { start: cell || container.localName === 'txbxContent', end: cell });
         this.applyContextualSpacing(sequence);
         return elements;
+    }
+
+    /**
+     * Settle HTML auto spacing (w:beforeAutospacing, w:afterAutospacing, ECMA-376 Part 1, 17.3.1.33)
+     * in a sequence of paragraphs (see applyContextualSpacing), before contextual spacing. ECMA-376
+     * has a side with it match the spacing of an HTML paragraph with no spacing of its own, and
+     * parseParagraph has given that side Word's automatic space (see HTML_AUTO_SPACE). With Word's
+     * HTML rules on (see readHtmlAutoSpacing), it is then adjusted as LibreOffice's Word import
+     * models Word (DomainMapper_Impl::finishParagraph and ClearPreviousParagraph): the first
+     * paragraph of the document, of a table cell or of a text box has no auto space before, and the
+     * last paragraph of a table cell has no auto space after, unless it is numbered. Between two
+     * paragraphs, as between two HTML paragraphs, whose margins collapse, the auto spaces don't add
+     * up: when the first has auto space after and the second auto space before, the second's is
+     * dropped, so the gap is one auto space, unless contextual spacing will drop the first's (see
+     * applyContextualSpacing), which leaves the second's as the gap. With the compatibility option
+     * the fixed spaces aren't adjusted.
+     * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
+     *   a table (or other block) stands between two of them
+     * @param {{start?: boolean, end?: boolean}} [edges] - Whether the sequence starts the document,
+     *   a cell or a text box, and whether it ends a cell
+     */
+    applyAutoSpacing(sequence, { start = false, end = false } = {}) {
+        if (!this.htmlAutoSpacing) return;
+        const auto = paragraph => (paragraph && this.autoSpacing.get(paragraph)) || {};
+        for (let i = 1; i < sequence.length; i++) {
+            const previous = sequence[i - 1];
+            const next = sequence[i];
+            if (!auto(previous).after || !auto(next).before) continue;
+            const before = this.contextualSpacing.get(previous);
+            const after = this.contextualSpacing.get(next);
+            if (before.on && before.style === after.style) continue;
+            next.spaceBefore = 0;
+        }
+        const first = sequence[0];
+        if (start && auto(first).before) first.spaceBefore = 0;
+        const last = sequence[sequence.length - 1];
+        if (end && auto(last).after && !last.numbering) last.spaceAfter = 0;
     }
 
     /**
@@ -2696,6 +3243,68 @@ class DocxParser {
     }
 
     /**
+     * Parse the paragraph children[i] of a body, cell or text box, with its text boxes (see
+     * parseParagraphBlocks). A drop cap (see paragraphFrame) is joined to the paragraph after it,
+     * where Word shows its letter: its items go in front of that paragraph's, so the first word
+     * reads whole, and its text takes the size of that paragraph's first text, so a large letter
+     * doesn't raise the line. The joined paragraph keeps the second paragraph's own properties,
+     * and both paragraphs' text boxes follow it. A drop cap stays a paragraph of its own when no
+     * paragraph follows it in its container (the container ends, or a table or embedded content
+     * comes next), when it ends a section, or when the paragraph after it has a deleted mark, which
+     * may leave it out (see parseParagraphBlocks). Either way it is reported (dropCaps), with the
+     * text of the paragraph it ends up in.
+     * @param {Array<Element>} children - The container's children (see contentChildren)
+     * @param {number} i - The index of the w:p to parse
+     * @param {boolean} [inCell] - Whether the content ends up in a table cell
+     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, next: number}} The
+     *   paragraph and blocks (see parseParagraphBlocks), the last w:p parsed, and the index of the
+     *   child after it
+     */
+    parseParagraphAt(children, i, inCell = false) {
+        const para = children[i];
+        const first = this.parseParagraphBlocks(para, inCell);
+        if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') {
+            return { ...first, last: para, next: i + 1 };
+        }
+
+        const following = children[i + 1];
+        if (!following || following.localName !== 'p' || sectionBreakOf(para) || paragraphMarkDeleted(following)) {
+            this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
+            return { ...first, last: para, next: i + 1 };
+        }
+
+        const second = this.parseParagraphBlocks(following, inCell);
+        const paragraph = second.paragraph;
+        const firstText = paragraph.runs.find(run => run.type === 'text' && run.text.trim() !== '');
+        const size = firstText ? firstText.fontSize : this.parseRunFormatting(following,
+            this.paragraphStyle(childElement(following, 'pPr')).run).fontSize;
+        for (const run of first.paragraph.runs) {
+            if (run.type === 'text') run.fontSize = size;
+        }
+        paragraph.runs.unshift(...first.paragraph.runs);
+        this.addFinding('dropCaps', shortExample(paragraphText(paragraph)));
+        return {
+            paragraph,
+            blocks: [paragraph, ...first.blocks.slice(1), ...second.blocks.slice(1)],
+            last: following,
+            next: i + 2
+        };
+    }
+
+    /**
+     * Whether a paragraph is in a frame (w:framePr): its own w:pPr, else its paragraph style chain,
+     * a table style or the document defaults, the nearest that sets one winning
+     * @param {Element|null} pPr - The paragraph's w:pPr
+     * @returns {'dropCap'|'frame'|null} See readParagraphProperties; null outside a frame
+     */
+    paragraphFrame(pPr) {
+        const layers = [this.readParagraphProperties(pPr), this.paragraphStyle(pPr).paragraph, this.tableParagraph,
+            this.styles.defaults.paragraph];
+        const layer = layers.find(props => props.frame !== undefined);
+        return layer ? layer.frame : null;
+    }
+
+    /**
      * Parse a paragraph, then the blocks of the text boxes anchored in it, which follow it. A
      * paragraph whose mark is deleted and which has nothing left once its deleted runs are dropped
      * is left out, as Word's Accept All removes it; its text boxes are still parsed.
@@ -2710,8 +3319,9 @@ class DocxParser {
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
-        const tableParagraph = this.tableParagraph;
+        const { tableParagraph, tableRun } = this;
         this.tableParagraph = {};
+        this.tableRun = {};
         try {
             for (const run of runs) {
                 for (const textBox of this.findTextBoxes(run)) {
@@ -2720,6 +3330,7 @@ class DocxParser {
             }
         } finally {
             this.tableParagraph = tableParagraph;
+            this.tableRun = tableRun;
         }
         return { paragraph, blocks };
     }
@@ -2861,6 +3472,17 @@ class DocxParser {
         Object.assign(paragraph, this.styles.defaults.paragraph, table, style.paragraph, own);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
 
+        // A side with HTML auto spacing takes Word's automatic space in place of its w:before or
+        // w:after; it is settled against the neighbouring paragraphs with contextual spacing (see
+        // applyAutoSpacing)
+        const auto = { before: paragraph.autoBefore === true, after: paragraph.autoAfter === true };
+        const autoSpace = this.htmlAutoSpacing ? HTML_AUTO_SPACE : FIXED_AUTO_SPACE;
+        if (auto.before) paragraph.spaceBefore = autoSpace.before;
+        if (auto.after) paragraph.spaceAfter = autoSpace.after;
+        if (auto.before || auto.after) this.autoSpacing.set(paragraph, auto);
+        delete paragraph.autoBefore;
+        delete paragraph.autoAfter;
+
         // Contextual spacing is settled against the neighbouring paragraphs once the sequence the
         // paragraph is in has been parsed (see applyContextualSpacing)
         this.contextualSpacing.set(paragraph, { style: this.paragraphStyleId(pPr), on: paragraph.contextualSpacing === true });
@@ -2873,6 +3495,10 @@ class DocxParser {
         delete paragraph.pageBreakBefore;
         delete paragraph.borderEdges;
         delete paragraph.shading;
+        // A frame isn't positioned: a drop cap is joined to the paragraph after it (see
+        // parseParagraphAt), and a text frame is written in reading order and reported below
+        const frame = paragraph.frame;
+        delete paragraph.frame;
 
         // Tab stops: each layer adds to or clears the stops of the layers under it
         delete paragraph.tabs;
@@ -2901,11 +3527,20 @@ class DocxParser {
 
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
         const hidden = { found: false, text: '' };
-        const lost = { doubleStrike: false, underlineStyle: false };
+        const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false, characterBorder: false, textEffects: false };
         for (const run of runs) {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
+
+        // A column break written as a page break (see parseRun) ends the page only in the body and its
+        // table cells: in a header, footer, text box or frame it stays a line break, as it was before
+        const pageOfItsOwn = !frame && para.ownerDocument === this.document && !this.isInTextBox(para, null);
+        for (const item of paragraph.runs) {
+            if (!item.columnBreak) continue;
+            if (!pageOfItsOwn) item.type = 'break';
+            delete item.columnBreak;
+        }
 
         // Links whose address the text doesn't show: the UDF has no links, so the address is lost.
         // A header's or footer's links resolve through that part's relationships.
@@ -2925,9 +3560,21 @@ class DocxParser {
         // Underline styles other than single, written as a single underline (see parseRun)
         if (lost.underlineStyle) this.addFinding('underlineStyles', shortExample(paragraphText(paragraph)));
 
+        // Character spacing, baseline position and scale, which aren't written (see parseRun). Word
+        // lowers a drop cap's letter (w:position) to sit it on the lines it spans; the dropCaps note covers it.
+        if (lost.characterSpacing && frame !== 'dropCap') {
+            this.addFinding('characterSpacing', shortExample(paragraphText(paragraph)));
+        }
+
+        // Character borders, text effects and emphasis marks, which aren't written (see parseRun)
+        if (lost.characterBorder) this.addFinding('characterBorders', shortExample(paragraphText(paragraph)));
+        if (lost.textEffects) this.addFinding('textEffects', shortExample(paragraphText(paragraph)));
+
         // Line heights, tab stops, borders and shading the conversion loses, with the paragraph's text as
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
-        if (paragraphIsWritten(paragraph, inCell)) {
+        // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
+        // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
+        if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
             // A list marker the UDF list attributes approximate (see listMarkerApproximated)
             if (paragraph.numbering && listMarkerApproximated(paragraph.numbering)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
@@ -2938,6 +3585,7 @@ class DocxParser {
             if (this.hasParagraphShading(style.paragraph, own, table)) {
                 this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
             }
+            if (frame === 'frame') this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
             if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
                 this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)));
             }
@@ -3107,9 +3755,13 @@ class DocxParser {
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when the run is hidden (w:vanish) and
      *   holds content: found becomes true and the run's text is appended to text
-     * @param {{doubleStrike: boolean, underlineStyle: boolean}} [lost] - Formatting the UDF can't keep,
-     *   set when the run shows text other than whitespace: doubleStrike becomes true when it is
-     *   double-struck (w:dstrike), and underlineStyle when its underline isn't single (see hasStyledUnderline)
+     * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean,
+     *   characterBorder: boolean, textEffects: boolean}} [lost] - Formatting the UDF can't keep, set
+     *   when the run shows text other than whitespace (see recordLostFormatting): doubleStrike becomes
+     *   true when it is double-struck (w:dstrike), underlineStyle when its underline isn't single (see
+     *   hasStyledUnderline), characterSpacing when it has spacing, a position or a scale (see
+     *   hasCharacterSpacing), characterBorder when it has a border (w:bdr) that draws a line, and
+     *   textEffects when it has a text effect or an emphasis mark (see hasTextEffects)
      * @returns {Array<Object>} Parsed items in document order (text, tab, break, pageBreak, image,
      *   footnoteRef, endnoteRef). Empty for a hidden run: Word neither shows nor prints it. Text of
      *   a superscript run has superscript: true; text of a subscript run has subscript: true and is
@@ -3123,8 +3775,10 @@ class DocxParser {
         const resolved = this.parseRunFormatting(run, paragraphRun);
         // hidden, caps, smallCaps and lang decide how the run's text is written, vertAlign whether
         // it is superscript or subscript, doubleStrike whether it is struck and underlineStyle only
-        // whether it is reported; they aren't text attributes
+        // whether it is reported, and so do the REPORTED_RUN_PROPERTIES (see hasCharacterSpacing,
+        // hasTextEffects); they aren't text attributes
         const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, ...formatting } = resolved;
+        for (const key of REPORTED_RUN_PROPERTIES) delete formatting[key];
         if (vertAlign === 'superscript') formatting.superscript = true;
         else if (vertAlign === 'subscript') formatting.subscript = true;
         if (doubleStrike) formatting.strike = true;
@@ -3173,10 +3827,25 @@ class DocxParser {
                 // A positional tab (w:ptab) aligns to a margin Word computes; it is written as a plain tab
                 items.push({ type: 'tab' });
             } else if (localName === 'br') {
+                // A column break starts a new page when no section has more than one column (see
+                // columnBreaksPage), marked so parseParagraph can keep it a line break where the
+                // paragraph has no page of its own to end; in a note it stays a line break
                 const breakType = child.getAttribute('w:type');
-                items.push({ type: breakType === 'page' ? 'pageBreak' : 'break' });
+                if (breakType === 'page') items.push({ type: 'pageBreak' });
+                else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true });
+                else items.push({ type: 'break' });
             } else if (localName === 'cr') {
                 items.push({ type: 'break' });
+            } else if (localName === 'fldChar') {
+                // A legacy form field is written as its current value and reported: it is no
+                // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
+                // Caps doesn't change; a text field's value is its result runs, written as they are.
+                const field = formField(child);
+                if (field) {
+                    const { text, example } = formFieldContent(child, field);
+                    addText(text, field.code === 'FORMCHECKBOX');
+                    this.addFinding('formFields', example);
+                }
             } else if (this.parsingNote) {
                 // In a note, pictures and nested note references are left out (see parseNoteParagraphs)
                 continue;
@@ -3208,10 +3877,7 @@ class DocxParser {
             }
         }
 
-        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) {
-            if (doubleStrike) lost.doubleStrike = true;
-            if (hasStyledUnderline(resolved)) lost.underlineStyle = true;
-        }
+        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) recordLostFormatting(resolved, lost);
         return items;
     }
 
@@ -3224,8 +3890,8 @@ class DocxParser {
      * @param {Element} oMath - The m:oMath element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - See parseRun; set by the equation's hidden runs
-     * @param {{doubleStrike: boolean, underlineStyle: boolean}} [lost] - See parseRun; set by the
-     *   equation's double strikethrough and styled underline
+     * @param {Object} [lost] - See parseRun; set by the equation's double strikethrough, styled
+     *   underline, character spacing, border and text effects
      * @returns {Array<Object>} Empty for an equation with no text, or one all hidden
      */
     parseEquation(oMath, paragraphRun = {}, hidden = null, lost = null) {
@@ -3233,13 +3899,12 @@ class DocxParser {
         if (text.trim() === '') return [];
         const resolved = this.parseRunFormatting(oMath, paragraphRun);
         // hidden, caps, smallCaps, lang and vertAlign don't apply to the equation's text as a whole;
-        // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a run
+        // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a
+        // run; character spacing, position, scale, borders and text effects are only reported, as for a run
         const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, ...formatting } = resolved;
+        for (const key of REPORTED_RUN_PROPERTIES) delete formatting[key];
         if (doubleStrike) formatting.strike = true;
-        if (lost) {
-            if (doubleStrike) lost.doubleStrike = true;
-            if (hasStyledUnderline(resolved)) lost.underlineStyle = true;
-        }
+        if (lost) recordLostFormatting(resolved, lost);
 
         this.addFinding('equations', shortExample(text));
         const items = [];
@@ -3454,13 +4119,16 @@ class DocxParser {
     }
 
     /**
-     * Resolve a run's character formatting in Word's order: built-in defaults, document
-     * defaults, the paragraph style chain, the character style chain (w:rStyle), then
-     * the run's own w:rPr. Later layers override earlier ones, except that the on/off
-     * properties in TOGGLE_PROPERTIES (bold, italic, strike, hidden, caps and small caps)
-     * set by the two style levels toggle: on in both styles is off, and off
-     * in a style leaves the value unchanged (unless the document defaults turn it on).
-     * Direct formatting always sets them outright.
+     * Resolve a run's character formatting in Word's order (ECMA-376 17.7.2): built-in defaults,
+     * document defaults, in a table cell the table style's run properties (see tableRunLayer),
+     * the paragraph style chain, the character style chain (w:rStyle), then the run's own w:rPr.
+     * Later layers override earlier ones, so a paragraph style that sets a property wins over the
+     * table style, the default paragraph style (Normal) included (as for paragraph properties,
+     * see tableParagraphLayer). The on/off properties in TOGGLE_PROPERTIES (bold, italic,
+     * strike, hidden, caps, small caps and the text effects) set by the style levels (table, paragraph and
+     * character) toggle instead (17.7.3): each style level that turns one on flips it, so on in
+     * two of them is off, and off in a style leaves the value unchanged (unless the document
+     * defaults turn it on). Direct formatting always sets them outright.
      * @param {Element} run - The run element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @returns {Object} Text item template (without text)
@@ -3469,25 +4137,29 @@ class DocxParser {
         const rPr = childElement(run, 'rPr');
         const rStyle = rPr && childElement(rPr, 'rStyle');
         const defaults = this.styles.defaults.run;
+        const tableRun = this.tableRun;
         const characterRun = rStyle ? this.resolveStyle('character', rStyle.getAttribute('w:val')).run : {};
         const direct = this.readRunProperties(rPr);
         const formatting = {
             type: 'text',
             ...DEFAULT_RUN_FORMATTING,
             ...defaults,
+            ...tableRun,
             ...paragraphRun,
             ...characterRun,
             ...direct
         };
 
+        const styleLevels = [tableRun, paragraphRun, characterRun];
         for (const key of TOGGLE_PROPERTIES) {
             if (key in direct) continue;
             if (defaults[key] === true) {
                 // On in the document defaults: a style level that leaves it unset counts as on, and
                 // Word shows it on when an even number of levels turn it off (MS-OI29500, 17.7.3)
-                formatting[key] = [paragraphRun[key], characterRun[key]].filter(value => value === false).length % 2 === 0;
+                formatting[key] = styleLevels.filter(level => level[key] === false).length % 2 === 0;
             } else {
-                formatting[key] = (paragraphRun[key] === true) !== (characterRun[key] === true);
+                // 17.7.3: each style level that turns it on toggles it
+                formatting[key] = styleLevels.filter(level => level[key] === true).length % 2 === 1;
             }
         }
         if (!formatting.color) delete formatting.color;
@@ -3530,7 +4202,9 @@ class DocxParser {
         const blips = Array.from(drawing.getElementsByTagNameNS(DRAWING_NS, 'blip'))
             .filter(blip => !this.isInTextBox(blip, drawing) && this.isInReadBranch(blip));
         if (blips.length > 0) {
-            this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            const path = this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            const crop = path ? pictureCrop(blips[0]) : null;
+            if (crop) this.queueCrop(image, path, crop, drawing);
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -3552,7 +4226,9 @@ class DocxParser {
             .find(el => el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
         if (imageData) {
             const image = { type: 'image', ...vmlShapeSize(imageData.parentElement), data: null };
-            this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+            const path = this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+            // A VML crop isn't applied: the whole picture is embedded and reported
+            if (path && isVmlCropped(imageData)) this.queueCrop(image, path, null, element);
             return image;
         }
 
@@ -3575,6 +4251,7 @@ class DocxParser {
      * @param {Object} image - The parsed image
      * @param {string} relationshipId - r:embed of an a:blip, or r:id of a v:imagedata
      * @param {Element} element - The picture's element, for the location hint
+     * @returns {string|null} The embedded picture's part name; null when it is missing
      */
     embedPicture(image, relationshipId, element) {
         // A header's or footer's pictures resolve through that part's relationships
@@ -3586,8 +4263,72 @@ class DocxParser {
             image.data = this.images[path];
             const format = this.imageFormats[path];
             if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.addFinding('unsupportedImage', format);
-        } else {
-            this.addFinding('missingImage', this.nearestParagraphText(element));
+            return path;
+        }
+        this.addFinding('missingImage', this.nearestParagraphText(element));
+        return null;
+    }
+
+    /**
+     * Remember a cropped picture, and where it is, for applyCrops. A picture whose content
+     * isn't converted (in a cell written empty, or in a note) is left out, as its findings are.
+     * @param {Object} image - The parsed image, already holding the whole picture's data
+     * @param {string} path - Its part name
+     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
+     *   pictureCrop; null for a crop that is only reported (a VML picture's)
+     * @param {Element} element - The picture's element, for the location hint
+     */
+    queueCrop(image, path, crop, element) {
+        if (this.inDiscardedCell || this.parsingNote) return;
+        this.croppedPictures.push({
+            image, path, crop,
+            example: this.nearestParagraphText(element),
+            location: copyLocation(this.location)
+        });
+    }
+
+    /**
+     * Replace each cropped picture's data with only its visible part, in its own format, so
+     * what the user cut away in Word isn't filed. Each drawing is cropped on its own, since two
+     * can show one picture with different crops. A crop that can't be applied leaves the whole
+     * picture embedded and is reported (croppedImages) where the picture is: one the cropper
+     * fails on, or there is no cropper; one that isn't PNG or JPEG; one that pads outward or
+     * leaves nothing; and a VML picture's crop. A failing cropper never fails the conversion.
+     */
+    async applyCrops() {
+        const cropped = new Map();
+        for (const { image, path, crop, example, location } of this.croppedPictures) {
+            const format = this.imageFormats[path];
+            let data = null;
+            if (crop && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format) && isApplicableCrop(crop)) {
+                const key = JSON.stringify([path, crop]);
+                if (!cropped.has(key)) cropped.set(key, this.cropPicture(path, format, crop));
+                data = await cropped.get(key);
+            }
+            if (data) image.data = data;
+            else this.addFinding('croppedImages', example, location);
+        }
+        this.croppedPictures = [];
+    }
+
+    /**
+     * One picture's visible part, base64-encoded
+     * @param {string} path - The picture's part name
+     * @param {string} format - 'PNG' or 'JPEG'
+     * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
+     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
+     */
+    async cropPicture(path, format, crop) {
+        try {
+            // Already read once, so this doesn't count against the decompression limits again
+            const bytes = await this.readPart(this.zip.file(path));
+            const result = await this.cropImage(bytes, format, { ...crop });
+            const visible = new Uint8Array(result || []);
+            if (visible.length === 0 || imageFormat(visible) !== format) return null;
+            return arrayBufferToBase64(visible);
+        } catch (error) {
+            console.warn('Could not crop a picture; embedding it whole:', error);
+            return null;
         }
     }
 
@@ -3648,6 +4389,8 @@ class DocxParser {
         const cellElements = [];
         const rowNumbers = [];
         const changedRows = [];
+        // Whether each kept row repeats as a header row (w:trPr/w:tblHeader)
+        const headerRows = [];
         // The numbers of the deleted rows before each kept row, and after the last one
         const deletedRows = [[]];
         let rowNumber = 0;
@@ -3663,8 +4406,11 @@ class DocxParser {
             cellElements.push(tcs);
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
+            const tblHeader = trPr && childElement(trPr, 'tblHeader');
+            headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
-            table.rows.push({ type: 'row', cells: tcs.map(tc => this.parseTableCell(tc)) });
+            const cells = tcs.map(tc => this.parseTableCell(tc));
+            table.rows.push({ type: 'row', cells, ...this.rowGridSkips(trPr, cells, table.columnWidths.length) });
         }
         // A deleted row is reported at its first cell, in document order with the kept rows' findings
         const reportDeleted = rows => rows.forEach(number => {
@@ -3677,6 +4423,14 @@ class DocxParser {
             return null;
         }
 
+        // Each cell's table style formatting, conditional formats included: its shading where the
+        // cell sets none of its own, and the run properties its paragraphs take
+        const formats = this.tableCellFormats(tblPr, table, headerRows);
+        table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
+            const tcPr = childElement(cellElements[i][j], 'tcPr');
+            if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
+        }));
+
         this.resolveCellBorders(table, edges, cellElements);
         if (!table.rows.some(row => row.cells.some(cell => Object.values(cell.borders).some(Boolean)))) {
             table.border = 'borderNone';
@@ -3684,10 +4438,14 @@ class DocxParser {
 
         const merges = verticalMerges(table);
         this.tableDepth = depth;
-        // The cells' paragraphs take this table's style; a nested table's cells take its own, and
-        // the outer table's comes back after it
+        // The cells' paragraphs and runs take this table's style (the runs per cell, with the
+        // conditional formats that apply to it); a nested table's cells take its own, and the
+        // outer table's comes back after it
         const outerParagraph = this.tableParagraph;
+        const outerRun = this.tableRun;
         this.tableParagraph = this.tableParagraphLayer(tblPr);
+        const wholeTableRun = this.tableRunLayer(tblPr);
+        this.tableRun = wholeTableRun;
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         try {
             table.rows.forEach((row, i) => {
@@ -3698,6 +4456,9 @@ class DocxParser {
                     // A cell of a nested table may be in a cell written empty: that stays so
                     const wasDiscarded = this.inDiscardedCell;
                     if (discarded) this.inDiscardedCell = true;
+                    // A flattened table's cells and their shading aren't written, so its text keeps
+                    // only the whole-table layer, as a table in a note does (see noteTableRun)
+                    this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
                     try {
                         cell.blocks = this.parseCellBlocks(cellElements[i][j]);
                         cell.paragraphs = this.flattenToParagraphs(cell.blocks);
@@ -3705,6 +4466,12 @@ class DocxParser {
                         const tcPr = childElement(cellElements[i][j], 'tcPr');
                         if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
                             this.addFinding('trackedChanges', shortExample(firstText(cell.paragraphs)));
+                        }
+                        // Vertical text, written horizontally. A cell a vertical merge empties writes no text.
+                        const direction = tcPr && childElement(tcPr, 'textDirection');
+                        if (!discarded && direction && VERTICAL_TEXT_DIRECTIONS.includes(direction.getAttribute('w:val')) &&
+                            firstText(cell.paragraphs).trim() !== '') {
+                            this.addFinding('verticalText', shortExample(firstText(cell.paragraphs)));
                         }
                     } finally {
                         this.inDiscardedCell = wasDiscarded;
@@ -3729,12 +4496,13 @@ class DocxParser {
             // A table written as a table that Word doesn't draw at the left margin, inline: the
             // <table> has no alignment, indent or position
             if (!flattened && this.tableMoved(tblPr)) tableNote('tablePlacement');
-            // Its table style's header-row, first- or last-column or banded-row formatting, which
-            // the cells aren't written with
-            if (!flattened && this.tableStyleConditional(tblPr, table)) tableNote('tableStyleConditional');
+            // Its table style's header-row, first- or last-column or banded-row formatting that the
+            // cells aren't written with: borders, paragraph and table properties
+            if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
+            this.tableRun = outerRun;
         }
 
         return table;
@@ -3796,16 +4564,19 @@ class DocxParser {
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
-     * indent and paragraph property wins (tab stops and paragraph border edges merge as in
-     * resolveStyle). The conditional formatting types (w:tblStylePr) are the union of the chain's:
-     * a style's type replaces its parent's of the same type, but either way the type is defined.
+     * indent, paragraph property, run property and the cell shading wins (tab stops and paragraph
+     * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
+     * same way per type: the nearest style that sets each of its run properties, and its shading,
+     * wins; it has unapplied parts when any style in the chain gives that type some. The band
+     * sizes are the nearest style's that sets them.
      * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
-     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object,
-     *   conditional: Set<string>}|null} Only what the chain sets (see readBorders,
-     *   readTablePlacement, readParagraphProperties and readConditionalTypes); null without a
-     *   styles part
+     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object, run: Object,
+     *   cellFill: string|null|undefined, conditional: Object<string,Object>,
+     *   bandSizes: {row?: number, col?: number}}|null} Only what the chain sets (see readBorders,
+     *   readTablePlacement, readParagraphProperties, readRunProperties, cellFill,
+     *   readConditionalFormats and readBandSizes); null without a styles part
      */
     resolvedTableStyle(tblPr) {
         if (!this.styles.loaded) return null;
@@ -3824,7 +4595,18 @@ class DocxParser {
                 cells: Object.assign({}, ...chain.map(style => style.cellBorders)),
                 placement: Object.assign({}, ...chain.map(style => style.placement)),
                 paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
-                conditional: new Set(chain.flatMap(style => style.conditional))
+                run: Object.assign({}, ...chain.map(style => style.run)),
+                cellFill: chain.reduce((fill, style) => style.cellFill === undefined ? fill : style.cellFill, undefined),
+                conditional: Object.fromEntries([...new Set(chain.flatMap(style => Object.keys(style.conditional)))]
+                    .map(type => {
+                        const formats = chain.map(style => style.conditional[type]).filter(Boolean);
+                        return [type, {
+                            run: Object.assign({}, ...formats.map(format => format.run)),
+                            cellFill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, undefined),
+                            unapplied: formats.some(format => format.unapplied)
+                        }];
+                    })),
+                bandSizes: Object.assign({}, ...chain.map(style => style.bandSizes))
             });
         }
         return resolved.get(styleId);
@@ -3836,14 +4618,95 @@ class DocxParser {
      * resolvedTableStyle). In the style hierarchy (ECMA-376 17.7.2) they come after the document
      * defaults and before the paragraph style chain, so a paragraph style that sets a property
      * wins, the default paragraph style (Normal) included: no documented Word behavior (MS-OI29500)
-     * says otherwise. The table style's conditional formatting (w:tblStylePr) isn't applied; it is
-     * reported (see tableStyleConditional).
+     * says otherwise. The table style's conditional paragraph properties (w:tblStylePr/w:pPr)
+     * aren't applied; they are reported (see tableStyleConditional).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Object} Only what the chain sets (see readParagraphProperties); {} without a styles part
      */
     tableParagraphLayer(tblPr) {
         const style = this.resolvedTableStyle(tblPr);
         return style ? style.paragraph : {};
+    }
+
+    /**
+     * The run properties a table's style gives the runs in its cells: its table style's w:rPr,
+     * resolved like its paragraph properties (see tableParagraphLayer). They come after the
+     * document defaults and before the paragraph style chain (ECMA-376 17.7.2), and its toggle
+     * properties toggle with the paragraph and character styles' (see parseRunFormatting).
+     * A table cell's runs also take the conditional formats that apply to it (see
+     * tableCellFormats); this whole-table layer is what a table's text written as text keeps
+     * (see noteTableRun).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @returns {Object} Only what the chain sets (see readRunProperties); {} without a styles part
+     */
+    tableRunLayer(tblPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        return style ? style.run : {};
+    }
+
+    /**
+     * The table style formatting of each cell of a parsed table: its style's whole-table run
+     * properties and cell shading (through its w:basedOn chain, see resolvedTableStyle), then the
+     * conditional formats (w:tblStylePr) that apply to the cell, layered in CONDITIONAL_FORMAT_ORDER.
+     * Which apply comes from the table's w:tblLook (see tableLook): firstRow for the first kept row
+     * (deleted rows are already left out) and the header rows (w:tblHeader) right after it, as
+     * Word styles a multi-row header; lastRow for the last kept row; firstCol and lastCol for the
+     * first and last cell of each row; band1Horz and band2Horz alternate over the rows outside an
+     * enabled first and last row, w:tblStyleRowBandSize rows per band, when horizontal banding is
+     * on, band1Vert and band2Vert the same over the grid columns a cell starts at (after the row's
+     * w:gridBefore and the w:gridSpan of the cells before it; w:tblStyleColBandSize); nwCell,
+     * neCell, swCell and seCell where both their row and column apply. A band size of 0 turns that
+     * banding off.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Object} table - The parsed table
+     * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
+     * @returns {Array<Array<{run: Object, fill: string|null, types: string[]}>>} Per row, per cell:
+     *   run, the table style run layer of its paragraphs (see parseRunFormatting); fill, its
+     *   shading where it sets none of its own ('#' and the fill, null for none); types, the
+     *   conditional formats the style defines that apply to it
+     */
+    tableCellFormats(tblPr, table, headerRows = []) {
+        const style = this.resolvedTableStyle(tblPr);
+        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, fill: null, types: [] })));
+        const look = this.tableLook(tblPr);
+        const sizes = Object.assign({ row: 1, col: 1 }, style.bandSizes, this.readBandSizes(tblPr));
+        // Which band an index past the header falls in: 1 or 2, 0 with banding off
+        const band = (index, size) => size > 0 ? Math.floor(index / size) % 2 + 1 : 0;
+        const lastRowIndex = table.rows.length - 1;
+        // The rows firstRow covers: the first, and the header rows that follow it
+        let headers = 1;
+        while (headers < table.rows.length && headerRows[headers - 1] && headerRows[headers]) headers++;
+        return table.rows.map((row, i) => {
+            let column = row.gridBefore || 0;
+            return row.cells.map((cell, j) => {
+                const start = column;
+                column += Math.max(1, cell.colspan || 1);
+                const firstRow = look.firstRow && i < headers;
+                const lastRow = look.lastRow && i === lastRowIndex;
+                const firstCol = look.firstColumn && j === 0;
+                const lastCol = look.lastColumn && j === row.cells.length - 1;
+                const rowBand = look.noHBand || firstRow || lastRow ? 0 : band(i - (look.firstRow ? headers : 0), sizes.row);
+                const colBand = look.noVBand || firstCol || lastCol ? 0 : band(start - (look.firstColumn ? 1 : 0), sizes.col);
+                const applies = {
+                    band1Horz: rowBand === 1,
+                    band2Horz: rowBand === 2,
+                    band1Vert: colBand === 1,
+                    band2Vert: colBand === 2,
+                    firstCol, lastCol, firstRow, lastRow,
+                    nwCell: firstRow && firstCol,
+                    neCell: firstRow && lastCol,
+                    swCell: lastRow && firstCol,
+                    seCell: lastRow && lastCol
+                };
+                const types = CONDITIONAL_FORMAT_ORDER.filter(type => applies[type] && style.conditional[type]);
+                const formats = types.map(type => style.conditional[type]);
+                return {
+                    run: Object.assign({}, style.run, ...formats.map(format => format.run)),
+                    fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
+                    types
+                };
+            });
+        });
     }
 
     /**
@@ -3883,27 +4746,56 @@ class DocxParser {
     }
 
     /**
-     * The conditional formatting types (w:tblStylePr w:type) a table style defines that format
-     * something: a w:tblStylePr with a non-empty w:rPr, w:pPr, w:tcPr or w:tblPr
+     * The conditional formats (w:tblStylePr) a table style defines, by w:type (the first of each
+     * type): the run properties of its w:rPr, the shading of its w:tcPr/w:shd, and whether it
+     * sets anything the converter doesn't apply (a non-empty w:pPr or w:tblPr, or a w:tcPr child
+     * other than w:shd, such as w:tcBorders). One that sets nothing is left out.
      * @param {Element} style - The w:style
-     * @returns {string[]}
+     * @returns {Object<string,{run: Object, cellFill: string|null|undefined, unapplied: boolean}>}
+     *   run: see readRunProperties; cellFill: see cellFill
      */
-    readConditionalTypes(style) {
-        return childElements(style, 'tblStylePr')
-            .filter(tblStylePr => CONDITIONAL_FORMAT_PARTS.some(name => {
-                const part = childElement(tblStylePr, name);
-                return Boolean(part) && part.firstElementChild !== null;
-            }))
-            .map(tblStylePr => tblStylePr.getAttribute('w:type'))
-            .filter(Boolean);
+    readConditionalFormats(style) {
+        const formats = {};
+        for (const tblStylePr of childElements(style, 'tblStylePr')) {
+            const type = tblStylePr.getAttribute('w:type');
+            if (!type || type in formats) continue;
+            const rPr = childElement(tblStylePr, 'rPr');
+            const tcPr = childElement(tblStylePr, 'tcPr');
+            const format = {
+                run: this.readRunProperties(rPr),
+                cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
+                unapplied: UNAPPLIED_CONDITIONAL_PARTS.some(name => {
+                    const part = childElement(tblStylePr, name);
+                    return Boolean(part) && part.firstElementChild !== null;
+                }) || (Boolean(tcPr) && childElements(tcPr).some(child => child.localName !== 'shd'))
+            };
+            if ((rPr && rPr.firstElementChild) || format.cellFill !== undefined || format.unapplied) formats[type] = format;
+        }
+        return formats;
+    }
+
+    /**
+     * How many rows and columns a table style's or table's bands span (w:tblStyleRowBandSize,
+     * w:tblStyleColBandSize in its w:tblPr)
+     * @param {Element|null} tblPr - The w:tblPr
+     * @returns {{row?: number, col?: number}} Only what it sets as a whole number of 0 or more
+     */
+    readBandSizes(tblPr) {
+        const sizes = {};
+        for (const [key, name] of [['row', 'tblStyleRowBandSize'], ['col', 'tblStyleColBandSize']]) {
+            const el = tblPr && childElement(tblPr, name);
+            const val = el && (el.getAttribute('w:val') || '').trim();
+            if (val && /^\d+$/.test(val)) sizes[key] = Number(val);
+        }
+        return sizes;
     }
 
     /**
      * Which of a table style's conditional formats a table turns on (its w:tblLook, ECMA-376
      * 17.4.56): each flag's attribute (w:firstRow, w:lastRow, w:firstColumn, w:lastColumn,
      * w:noHBand, w:noVBand) when present, else its bit in the hex w:val (see TABLE_LOOK_BITS),
-     * else off. A table with no w:tblLook, or one that gives neither, is treated as having every
-     * format on, banding included: over-reporting is safer than a silent loss.
+     * else off. A table with no w:tblLook, or one that gives neither, has Word's default look
+     * 04A0 (MS-OI29500 2.1.160): header row, first column and horizontal banding on.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Object<string,boolean>} Each TABLE_LOOK_BITS flag
      */
@@ -3913,7 +4805,7 @@ class DocxParser {
         const bits = val && /^[0-9A-Fa-f]{1,4}$/.test(val) ? parseInt(val, 16) : null;
         const flags = Object.keys(TABLE_LOOK_BITS);
         if (!look || (bits === null && !flags.some(flag => look.hasAttribute(`w:${flag}`)))) {
-            return Object.fromEntries(flags.map(flag => [flag, !flag.startsWith('no')]));
+            return Object.fromEntries(flags.map(flag => [flag, (WORD_DEFAULT_TABLE_LOOK & TABLE_LOOK_BITS[flag]) !== 0]));
         }
         return Object.fromEntries(flags.map(flag => [flag, look.hasAttribute(`w:${flag}`)
             ? this.isOn(look, `w:${flag}`)
@@ -3921,40 +4813,17 @@ class DocxParser {
     }
 
     /**
-     * Whether a table's style (see resolvedTableStyle) defines conditional formatting that applies
-     * to it, which the converted cells aren't written with (see tableStyleConditional): wholeTable
-     * always; firstRow, lastRow, firstCol and lastCol when its w:tblLook turns them on (see
-     * tableLook); band1Horz and band2Horz when horizontal banding is on and at least one or two
-     * rows are outside an enabled first and last row, band1Vert and band2Vert the same with
-     * columns; nwCell, neCell, swCell and seCell when both their row and column are on. Bands are
-     * taken as one row or column wide (w:tblStyleRowBandSize isn't read).
+     * Whether a conditional format (w:tblStylePr) of a table's style that applies to one of its
+     * cells (see tableCellFormats) sets something the cells aren't written with: borders,
+     * paragraph or table properties (see readConditionalFormats). Its run properties and shading
+     * are applied.
      * @param {Element|null} tblPr - The table's w:tblPr
-     * @param {Object} table - The parsed table
+     * @param {Array<Array<{types: string[]}>>} formats - Its cells' formats (see tableCellFormats)
      * @returns {boolean}
      */
-    tableStyleConditional(tblPr, table) {
+    tableStyleConditional(tblPr, formats) {
         const style = this.resolvedTableStyle(tblPr);
-        if (!style || style.conditional.size === 0) return false;
-        const look = this.tableLook(tblPr);
-        const columns = table.columnWidths.length || Math.max(0, ...table.rows.map(row => row.cells.length));
-        const bodyRows = table.rows.length - (look.firstRow ? 1 : 0) - (look.lastRow ? 1 : 0);
-        const bodyColumns = columns - (look.firstColumn ? 1 : 0) - (look.lastColumn ? 1 : 0);
-        const applies = {
-            wholeTable: true,
-            firstRow: look.firstRow,
-            lastRow: look.lastRow,
-            firstCol: look.firstColumn,
-            lastCol: look.lastColumn,
-            band1Horz: !look.noHBand && bodyRows >= 1,
-            band2Horz: !look.noHBand && bodyRows >= 2,
-            band1Vert: !look.noVBand && bodyColumns >= 1,
-            band2Vert: !look.noVBand && bodyColumns >= 2,
-            nwCell: look.firstRow && look.firstColumn,
-            neCell: look.firstRow && look.lastColumn,
-            swCell: look.lastRow && look.firstColumn,
-            seCell: look.lastRow && look.lastColumn
-        };
-        return [...style.conditional].some(type => applies[type] === true);
+        return Boolean(style) && formats.some(row => row.some(cell => cell.types.some(type => style.conditional[type].unapplied)));
     }
 
     /**
@@ -3964,8 +4833,8 @@ class DocxParser {
      * part the style layer is unknown, so every edge has Word's default line (single, ½ pt,
      * auto) unless the table sets it.
      * The style's cell borders (its w:tcPr/w:tcBorders, through the same chain) are returned
-     * apart: they apply to every cell, over the table's edges. Conditional formatting
-     * (w:tblStylePr) isn't applied; it is reported (see tableStyleConditional).
+     * apart: they apply to every cell, over the table's edges. Conditional borders
+     * (w:tblStylePr/w:tcPr/w:tcBorders) aren't applied; they are reported (see tableStyleConditional).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{top: ?Object, left: ?Object, bottom: ?Object, right: ?Object, insideH: ?Object,
      *   insideV: ?Object, cells: Object<string,?Object>}} Each edge's line (see readBorderLine), or
@@ -3989,6 +4858,29 @@ class DocxParser {
     }
 
     /**
+     * The grid columns a table row leaves out before its first cell (w:trPr/w:gridBefore) and
+     * after its last (w:gridAfter), 0 when not set. They are clamped so the row never claims
+     * more columns than the table grid has (MAX_TABLE_COLUMNS without a grid): gridBefore to the
+     * columns its cells leave free, then gridAfter to what is left after both.
+     * @param {Element|null} trPr - The row's w:trPr
+     * @param {Array<Object>} cells - The row's parsed cells (their colspan is read)
+     * @param {number} gridColumns - The table grid's number of columns, 0 without a grid
+     * @returns {{gridBefore: number, gridAfter: number}}
+     */
+    rowGridSkips(trPr, cells, gridColumns) {
+        const read = name => {
+            const el = trPr && childElement(trPr, name);
+            const value = el ? parseInt(el.getAttribute('w:val'), 10) : 0;
+            return value > 0 ? value : 0;
+        };
+        const columns = gridColumns > 0 ? gridColumns : MAX_TABLE_COLUMNS;
+        const used = cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0);
+        const gridBefore = Math.min(read('gridBefore'), Math.max(0, columns - used));
+        const gridAfter = Math.min(read('gridAfter'), Math.max(0, columns - used - gridBefore));
+        return { gridBefore, gridAfter };
+    }
+
+    /**
      * Give each cell of a parsed table the line each of its four edges draws, as cell.borders
      * (null for no line).
      * A cell's outer edges come from the table's top, bottom, left and right edges and the
@@ -3998,7 +4890,7 @@ class DocxParser {
      * is set on both (see heavierBorderLine). Cells above and below each other share an edge
      * where their grid columns (w:gridSpan included) overlap; such a line is set on a cell only
      * when it runs along that cell's whole edge, so it doesn't reach past a narrower cell along
-     * a wider one.
+     * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
      * @param {Object} table - Parsed table, its rows' cells without borders yet
      * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
      * @param {Array<Array<Element>>} cellElements - The w:tc element of each cell, row by row
@@ -4006,7 +4898,7 @@ class DocxParser {
     resolveCellBorders(table, edges, cellElements) {
         const { rows } = table;
         const columns = rows.map(row => {
-            let column = 0;
+            let column = row.gridBefore || 0;
             return row.cells.map(cell => {
                 const start = column;
                 column += Math.max(1, cell.colspan || 1);
@@ -4048,7 +4940,8 @@ class DocxParser {
     }
 
     /**
-     * Parse a table cell's properties. Its content is added by parseTable.
+     * Parse a table cell's properties. Its content, and the table style's shading where the cell
+     * sets none (see tableCellFormats), are added by parseTable.
      * @param {Element} tc - The table cell element
      * @returns {Object} Parsed cell, without content
      */
@@ -4089,14 +4982,10 @@ class DocxParser {
                 cell.vAlign = vAlign.getAttribute('w:val') || 'top';
             }
 
-            // Background color
-            const shd = childElement(tcPr, 'shd');
-            if (shd) {
-                const fill = shd.getAttribute('w:fill');
-                if (fill && fill !== 'auto') {
-                    cell.bgColor = '#' + fill;
-                }
-            }
+            // Background color: the cell's own shading wins over its table style's (see parseTable);
+            // an "auto" or missing fill is none
+            const fill = cellFill(childElement(tcPr, 'shd'));
+            if (fill !== undefined) cell.bgColor = fill;
         }
 
         return cell;

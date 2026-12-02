@@ -563,3 +563,65 @@ test('with notes, the announcement counts them in TR and EN, and the notes are a
     assert.equal(await region.getAttribute('id'), 'conversionNotes');
     assertClean(problems);
 });
+
+test('a picture cropped in Word is embedded as only its visible part, PNG as PNG and JPEG as JPEG, with no note', async t => {
+    const { page, problems } = await openPage(t);
+
+    // A 200x100 picture, red on the left half and blue on the right, encoded by the page's own canvas
+    const source = async type => Buffer.from(await page.evaluate(async mime => {
+        const canvas = new OffscreenCanvas(200, 100);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ff0000';
+        context.fillRect(0, 0, 100, 100);
+        context.fillStyle = '#0000ff';
+        context.fillRect(100, 0, 100, 100);
+        const blob = await canvas.convertToBlob({ type: mime, quality: 1 });
+        return [...new Uint8Array(await blob.arrayBuffer())];
+    }, type));
+    const png = await source('image/png');
+    const jpeg = await source('image/jpeg');
+
+    const picture = rId => '<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/><a:srcRect r="50000"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill></pic:pic>` +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const docx = await buildDocx(`<w:p><w:r><w:t>Ek-1</w:t></w:r>${picture('rId_left')}</w:p>` +
+        `<w:p><w:r><w:t>Ek-2</w:t></w:r>${picture('rId_scan')}</w:p>`,
+    { media: { 'left.png': png, 'scan.jpg': jpeg } });
+    await convertFile(page, 'kirpilmis.docx', docx);
+    assert.equal(await page.locator('#conversionNotes').isVisible(), false);
+
+    // Decode each embedded picture in the page and count its pixels by colour
+    const pictures = await page.evaluate(async () => {
+        const udf = await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer());
+        const xml = await udf.file('content.xml').async('string');
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        return Promise.all([...doc.querySelectorAll('image')].map(async image => {
+            const bytes = Uint8Array.from(atob(image.getAttribute('imageData')), c => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes]));
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+            let red = 0;
+            let blue = 0;
+            for (let i = 0; i < data.length; i += 4) {
+                if (data[i] > 200 && data[i + 2] < 60) red++;
+                if (data[i + 2] > data[i]) blue++;
+            }
+            return {
+                format: bytes[0] === 0x89 ? 'png' : bytes[0] === 0xFF ? 'jpeg' : 'other',
+                width: bitmap.width, height: bitmap.height,
+                shown: [image.getAttribute('width'), image.getAttribute('height')],
+                red, blue
+            };
+        }));
+    });
+    assert.deepEqual(pictures.map(({ format, width, height, shown, blue }) => ({ format, width, height, shown, blue })), [
+        { format: 'png', width: 100, height: 100, shown: ['75', '75'], blue: 0 },
+        { format: 'jpeg', width: 100, height: 100, shown: ['75', '75'], blue: 0 }
+    ]);
+    assert.equal(pictures[0].red, 100 * 100, 'every pixel of the cropped PNG is red');
+    assert.ok(pictures[1].red > 100 * 100 * 0.9, 'the cropped JPEG is red');
+    assertClean(problems);
+});

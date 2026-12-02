@@ -21,6 +21,7 @@ const FINDING_KEYS = {
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
+    croppedImages: 'notes.croppedImages',
     unconvertedDrawing: 'notes.unconvertedDrawing',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
@@ -30,26 +31,35 @@ const FINDING_KEYS = {
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
     tableStyleConditional: 'notes.tableStyleConditional',
+    verticalText: 'notes.verticalText',
     equations: 'notes.equations',
     embeddedContent: 'notes.embeddedContent',
     trackedChanges: 'notes.trackedChanges',
     sectionLayout: 'notes.sectionLayout',
+    pageDecorations: 'notes.pageDecorations',
     subscript: 'notes.subscript',
     doubleStrikethrough: 'notes.doubleStrikethrough',
     underlineStyles: 'notes.underlineStyles',
     listMarkers: 'notes.listMarkers',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
-    hyperlinks: 'notes.hyperlinks'
+    textFrames: 'notes.textFrames',
+    dropCaps: 'notes.dropCaps',
+    characterSpacing: 'notes.characterSpacing',
+    characterBorders: 'notes.characterBorders',
+    textEffects: 'notes.textEffects',
+    hyperlinks: 'notes.hyperlinks',
+    formFields: 'notes.formFields'
 };
 
 // The conversion's real steps, in order; the bar fills one share per step
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
-    'tablePlacement', 'tableStyleConditional', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript', 'doubleStrikethrough',
-    'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'hyperlinks'];
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
+    'tablePlacement', 'tableStyleConditional', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript',
+    'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'dropCaps', 'characterSpacing',
+    'characterBorders', 'textEffects', 'hyperlinks'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
