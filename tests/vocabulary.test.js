@@ -3,7 +3,7 @@
  * documented UDF format names. A misspelled or invented name passes every other
  * test and only shows up in the UYAP editor, so this test converts a broad corpus
  * through the real parser and generator and checks every element and attribute
- * name in the output (names only, not values).
+ * name in the output, and the values of the attributes whose values it lists (DOCUMENTED_VALUES).
  */
 
 const { test } = require('node:test');
@@ -237,6 +237,13 @@ const FEATURES = [
             p(r('End of cell')) + '</w:tc></w:tr></w:tbl>' + p(r('After the table'))
     },
     {
+        // Its first row repeats at the top of each page (w:tblHeader): Docs.md's rowType="headerRow"
+        name: 'table with a repeating header row',
+        body: `<w:tbl>${grid(2)}` +
+            `<w:tr><w:trPr><w:tblHeader/></w:trPr>${cell('Kalem')}${cell('Tutar')}</w:tr>` +
+            `<w:tr>${cell('Asıl alacak')}${cell('1.000 TL')}</w:tr></w:tbl>` + p(r('After the table'))
+    },
+    {
         name: 'table cell with a tab, a picture and a footnote mark',
         body: `<w:tbl>${grid(1)}<w:tr><w:tc>` +
             p(r('Label') + '<w:r><w:tab/></w:r>' + drawing + r('Noted') + footnoteRef(1)) +
@@ -363,6 +370,36 @@ test('the corpus writes every documented element and attribute the generator is 
     assert.deepEqual(missing, [],
         `the corpus no longer exercises ${missing.join(', ')}: add a feature body that writes it, ` +
         "or move it to `unused` if the generator shouldn't write it");
+});
+
+/**
+ * The values Docs.md gives for an attribute, where it lists them: "Satır" gives rowType as
+ * "dataRow" or "headerRow"
+ */
+const DOCUMENTED_VALUES = {
+    'row rowType': ['dataRow', 'headerRow']
+};
+
+for (const [name, values] of Object.entries(DOCUMENTED_VALUES)) {
+    const [element, attribute] = name.split(' ');
+    test(`every <${element} ${attribute}> written is a documented value, and the corpus writes each one`, async () => {
+        const seen = new Set();
+        for (const { name: item, doc } of await corpus()) {
+            for (const el of doc.getElementsByTagName(element)) {
+                if (!el.hasAttribute(attribute)) continue;
+                const value = el.getAttribute(attribute);
+                assert.ok(values.includes(value), `${item}: <${element} ${attribute}="${value}"> isn't one of ${values.join(', ')}`);
+                seen.add(value);
+            }
+        }
+        assert.deepEqual(values.filter(value => !seen.has(value)), [],
+            `the corpus no longer writes every documented <${element} ${attribute}> value`);
+    });
+}
+
+test('the corpus writes a rowType="headerRow" row from the repeating header row feature', async () => {
+    const { doc } = (await corpus()).find(result => result.name === 'table with a repeating header row');
+    assert.deepEqual([...doc.querySelectorAll('row')].map(row => row.getAttribute('rowType')), ['headerRow', 'dataRow']);
 });
 
 test('the corpus writes an <image> inside <header>, as Docs.md\'s Üstbilgi section shows', async () => {
