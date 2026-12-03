@@ -319,7 +319,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
@@ -458,10 +458,21 @@ const CROP_UNITS = 100000;
 // The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
 const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
 
-// The MIME type a cropped picture is decoded from and written back as, by format, and the
-// quality a cropped JPEG is written at
+// The MIME type a cropped or turned picture is decoded from and written back as, by format,
+// and the quality such a JPEG is written at
 const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
 const CROPPED_JPEG_QUALITY = 0.92;
+
+// A DrawingML angle's units (ST_Angle, 60000ths of a degree), a full turn and a quarter turn in them
+const ANGLE_UNITS = 60000;
+const FULL_TURN = 360 * ANGLE_UNITS;
+const QUARTER_TURN = 90 * ANGLE_UNITS;
+
+// A picture that isn't turned or flipped
+const NO_TURN = Object.freeze({ rotation: 0, flipH: false, flipV: false });
+
+// The cosine and sine of each quarter turn, exactly, so the canvas maps pixel to pixel
+const QUARTER_TURN_COS_SIN = { 0: [1, 0], 90: [0, 1], 180: [-1, 0], 270: [0, -1] };
 
 /**
  * The crop a DrawingML picture shows: the a:srcRect beside its a:blip, as fractions of the
@@ -493,6 +504,56 @@ function isApplicableCrop(crop) {
 }
 
 /**
+ * How a DrawingML picture is turned and mirrored: the a:xfrm of the shape properties that hold
+ * its a:blipFill (pic:pic/pic:spPr/a:xfrm), whose rot is clockwise in 60000ths of a degree and
+ * whose flipH and flipV mirror it within its box. DrawingML flips the picture first, then
+ * turns it about its centre (ECMA-376 Part 1, 20.1.7.6).
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} rotation
+ *   in degrees clockwise, normalised to [0, 360); quarter when it is 0, 90, 180 or 270. null
+ *   when the picture isn't turned or flipped. An unreadable rot counts as 0.
+ */
+function pictureTurn(blip) {
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.parentElement;
+    if (!holder) return null;
+    const children = element => Array.from(element ? element.children : []);
+    // A pic:pic keeps its a:xfrm in its own pic:spPr; a shape filled with a picture keeps the
+    // a:blipFill in its spPr, beside the a:xfrm
+    const shapeProperties = holder.localName === 'spPr' ? holder : children(holder).find(el => el.localName === 'spPr');
+    const xfrm = children(shapeProperties).find(el => el.namespaceURI === DRAWING_NS && el.localName === 'xfrm');
+    if (!xfrm) return null;
+    const rot = (xfrm.getAttribute('rot') || '').trim();
+    const units = /^[+-]?\d+$/.test(rot) ? ((Number(rot) % FULL_TURN) + FULL_TURN) % FULL_TURN : 0;
+    const isOn = name => ['1', 'true', 'on'].includes((xfrm.getAttribute(name) || '').trim().toLowerCase());
+    const turn = { rotation: units / ANGLE_UNITS, quarter: units % QUARTER_TURN === 0, flipH: isOn('flipH'), flipV: isOn('flipV') };
+    return turn.rotation || turn.flipH || turn.flipV ? turn : null;
+}
+
+/**
+ * Whether a VML picture's shape is turned or mirrored: a non-zero rotation (degrees, or
+ * 65536ths of one with an fd suffix, modulo 360) or a flip in its style. These are reported,
+ * not applied.
+ * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
+ * @returns {boolean}
+ */
+function isVmlTurned(shape) {
+    for (const declaration of ((shape && shape.getAttribute('style')) || '').split(';')) {
+        const colon = declaration.indexOf(':');
+        if (colon < 0) continue;
+        const name = declaration.slice(0, colon).trim().toLowerCase();
+        const value = declaration.slice(colon + 1).trim().toLowerCase();
+        if (name === 'flip' && /[xy]/.test(value)) return true;
+        if (name === 'rotation') {
+            const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(fd)?$/.exec(value);
+            const degrees = match ? Number(match[1]) / (match[2] ? 65536 : 1) : 0;
+            if (degrees % 360 !== 0) return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Whether a VML picture is cropped: a v:imagedata crop attribute with a non-zero value
  * @param {Element} imageData - The v:imagedata
  * @returns {boolean}
@@ -505,18 +566,26 @@ function isVmlCropped(imageData) {
 }
 
 /**
- * Cut a PNG or JPEG down to its visible part with the browser's canvas, keeping its format.
+ * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, with
+ * the browser's canvas, in one pass, keeping its format. The crop comes first, as a:srcRect is
+ * in the source picture's coordinates; then the flips, within the picture's box; then the
+ * turn, clockwise about its centre, as DrawingML draws it (see pictureTurn).
  * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
  * @param {Uint8Array} bytes - The picture
  * @param {string} format - 'PNG' or 'JPEG'
  * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
- *   picture to cut off each edge (see pictureCrop)
- * @returns {Promise<Uint8Array>} The visible part, in the same format
- * @throws When the picture can't be decoded or encoded, or the crop leaves no whole pixel
+ *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
+ * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
+ *   270 degrees clockwise; no turn by default
+ * @returns {Promise<Uint8Array>} The visible part, turned, in the same format
+ * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel or the
+ *   rotation isn't a quarter turn
  */
-async function canvasCropImage(bytes, format, crop) {
+async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
+    if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
     const bitmap = await createImageBitmap(new Blob([bytes], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
@@ -525,16 +594,29 @@ async function canvasCropImage(bytes, format, crop) {
         const height = Math.round((1 - crop.bottom) * bitmap.height) - y;
         if (width <= 0 || height <= 0) throw new Error('The crop leaves no whole pixel');
 
+        // A quarter or three-quarter turn swaps the sides
+        const sideways = turn.rotation % 180 !== 0;
+        const canvasWidth = sideways ? height : width;
+        const canvasHeight = sideways ? width : height;
+        const [cos, sin] = turnCosSin;
+        const scaleX = turn.flipH ? -1 : 1;
+        const scaleY = turn.flipV ? -1 : 1;
+        // translate(centre) · rotate · scale(flips): the flips act on the picture first, then the turn
+        const draw = context => {
+            context.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, canvasWidth / 2, canvasHeight / 2);
+            context.drawImage(bitmap, x, y, width, height, -width / 2, -height / 2, width, height);
+        };
+
         let blob;
         if (typeof OffscreenCanvas === 'function') {
-            const canvas = new OffscreenCanvas(width, height);
-            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
+            draw(canvas.getContext('2d'));
             blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
         } else {
             const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            canvas.width = canvasWidth;
+            canvas.height = canvasHeight;
+            draw(canvas.getContext('2d'));
             blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
         }
         if (!blob) throw new Error('The cropped picture could not be encoded');
@@ -1383,11 +1465,13 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
-        // The cropped DrawingML pictures found while parsing, in document order (see applyCrops)
-        this.croppedPictures = [];
-        // Cuts a picture down to its crop: (bytes, format, crop) => Promise<Uint8Array> (see
-        // canvasCropImage). Without one, as outside a browser, a cropped picture is embedded
-        // whole and reported (croppedImages). Tests give their own.
+        // The cropped, turned or flipped pictures found while parsing, in document order (see
+        // applyTransforms)
+        this.transformedPictures = [];
+        // Cuts a picture down to its crop, then flips and turns it:
+        // (bytes, format, crop, turn) => Promise<Uint8Array> (see canvasCropImage). Without one,
+        // as outside a browser, such a picture is embedded as it is stored and reported
+        // (croppedImages, rotatedImages). Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
@@ -1450,7 +1534,7 @@ class DocxParser {
             this.partRelationships = null;
             this.images = {};
             this.imageFormats = {};
-            this.croppedPictures = [];
+            this.transformedPictures = [];
             this.footnotes = {};
             this.endnotes = {};
             this.noteFindings = { footnote: {}, endnote: {} };
@@ -1537,8 +1621,9 @@ class DocxParser {
             await this.extractImages();
             const elements = await this.extractElements();
 
-            // Cut cropped pictures, the header's and footer's included, down to what they show
-            await this.applyCrops();
+            // Cut cropped pictures, the header's and footer's included, down to what they show,
+            // and turn and mirror them as Word does
+            await this.applyTransforms();
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
@@ -4285,7 +4370,8 @@ class DocxParser {
                 this.addFinding('floatingImages', this.nearestParagraphText(drawing));
             }
             const crop = path ? pictureCrop(blips[0]) : null;
-            if (crop) this.queueCrop(image, path, crop, drawing);
+            const turn = path ? pictureTurn(blips[0]) : null;
+            if (crop || turn) this.queueTransform(image, path, { crop, turn }, drawing);
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -4312,8 +4398,13 @@ class DocxParser {
             if (path && isVmlAbsolute(imageData.parentElement, element)) {
                 this.addFinding('floatingImages', this.nearestParagraphText(element));
             }
-            // A VML crop isn't applied: the whole picture is embedded and reported
-            if (path && isVmlCropped(imageData)) this.queueCrop(image, path, null, element);
+            // A VML crop, rotation or flip isn't applied: the picture is embedded as it is
+            // stored and reported
+            const reported = {
+                cropReported: Boolean(path) && isVmlCropped(imageData),
+                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement)
+            };
+            if (reported.cropReported || reported.turnReported) this.queueTransform(image, path, reported, element);
             return image;
         }
 
@@ -4355,64 +4446,92 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped picture, and where it is, for applyCrops. A picture whose content
-     * isn't converted (in a cell written empty, or in a note) is left out, as its findings are.
+     * Remember a cropped, turned or flipped picture, and where it is, for applyTransforms. A
+     * picture whose content isn't converted (in a cell written empty, or in a note) is left
+     * out, as its findings are.
      * @param {Object} image - The parsed image, already holding the whole picture's data
      * @param {string} path - Its part name
-     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
-     *   pictureCrop; null for a crop that is only reported (a VML picture's)
+     * @param {Object} transform
+     * @param {{left: number, top: number, right: number, bottom: number}|null} [transform.crop] -
+     *   See pictureCrop
+     * @param {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} [transform.turn] -
+     *   See pictureTurn
+     * @param {boolean} [transform.cropReported] - A crop that is only reported (a VML picture's)
+     * @param {boolean} [transform.turnReported] - A rotation or flip that is only reported (a VML
+     *   picture's)
      * @param {Element} element - The picture's element, for the location hint
      */
-    queueCrop(image, path, crop, element) {
+    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false }, element) {
         if (this.inDiscardedCell || this.parsingNote) return;
-        this.croppedPictures.push({
-            image, path, crop,
+        this.transformedPictures.push({
+            image, path,
+            // What can be applied: a crop that cuts inward and leaves something, and quarter
+            // turns with any flips. A rotation by another angle isn't applied at all, flips included.
+            crop: crop && isApplicableCrop(crop) ? crop : null,
+            turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
+            cropped: Boolean(crop) || cropReported,
+            turned: Boolean(turn) || turnReported,
             example: this.nearestParagraphText(element),
             location: copyLocation(this.location)
         });
     }
 
     /**
-     * Replace each cropped picture's data with only its visible part, in its own format, so
-     * what the user cut away in Word isn't filed. Each drawing is cropped on its own, since two
-     * can show one picture with different crops. A crop that can't be applied leaves the whole
-     * picture embedded and is reported (croppedImages) where the picture is: one the cropper
-     * fails on, or there is no cropper; one that isn't PNG or JPEG; one that pads outward or
-     * leaves nothing; and a VML picture's crop. A failing cropper never fails the conversion.
+     * Replace each cropped, turned or flipped picture's data with what Word shows, in its own
+     * format: only its visible part, so what the user cut away in Word isn't filed, mirrored
+     * and turned in quarter turns, so a page scanned sideways and turned upright in Word is filed
+     * upright. Each drawing is transformed on its own, since two can show one picture with
+     * different crops and turns, but one transform is applied once. A picture turned sideways
+     * (90 or 270 degrees) is written with its width and height swapped, as wp:extent holds the
+     * unturned shape's size.
+     * What can't be applied leaves the picture embedded as it is stored, at its extent, and is
+     * reported where the picture is: croppedImages for a crop, rotatedImages for a rotation or
+     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
+     * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
+     * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
+     * crop, rotation or flip. A failing cropper never fails the conversion.
      */
-    async applyCrops() {
-        const cropped = new Map();
-        for (const { image, path, crop, example, location } of this.croppedPictures) {
+    async applyTransforms() {
+        const transformed = new Map();
+        for (const { image, path, crop, turn, cropped, turned, example, location } of this.transformedPictures) {
             const format = this.imageFormats[path];
             let data = null;
-            if (crop && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format) && isApplicableCrop(crop)) {
-                const key = JSON.stringify([path, crop]);
-                if (!cropped.has(key)) cropped.set(key, this.cropPicture(path, format, crop));
-                data = await cropped.get(key);
+            if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
+                const key = JSON.stringify([path, crop, turn]);
+                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn));
+                data = await transformed.get(key);
             }
-            if (data) image.data = data;
-            else this.addFinding('croppedImages', example, location);
+            if (data) {
+                image.data = data;
+                if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
+            }
+            if (cropped && !(data && crop)) this.addFinding('croppedImages', example, location);
+            if (turned && !(data && turn)) this.addFinding('rotatedImages', example, location);
         }
-        this.croppedPictures = [];
+        this.transformedPictures = [];
     }
 
     /**
-     * One picture's visible part, base64-encoded
+     * One picture as Word shows it, base64-encoded
      * @param {string} path - The picture's part name
      * @param {string} format - 'PNG' or 'JPEG'
-     * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
+     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
+     *   pictureCrop; null to keep the whole picture
+     * @param {{rotation: number, flipH: boolean, flipV: boolean}|null} turn - A quarter turn and
+     *   flips; null for none
      * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
      */
-    async cropPicture(path, format, crop) {
+    async transformPicture(path, format, crop, turn) {
         try {
             // Already read once, so this doesn't count against the decompression limits again
             const bytes = await this.readPart(this.zip.file(path));
-            const result = await this.cropImage(bytes, format, { ...crop });
+            const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
+                { ...(turn || NO_TURN) });
             const visible = new Uint8Array(result || []);
             if (visible.length === 0 || imageFormat(visible) !== format) return null;
             return arrayBufferToBase64(visible);
         } catch (error) {
-            console.warn('Could not crop a picture; embedding it whole:', error);
+            console.warn('Could not crop or turn a picture; embedding it as stored:', error);
             return null;
         }
     }
