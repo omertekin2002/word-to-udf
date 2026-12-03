@@ -52,7 +52,9 @@ const FINDING_KEYS = {
     characterBorders: 'notes.characterBorders',
     textEffects: 'notes.textEffects',
     hyperlinks: 'notes.hyperlinks',
-    formFields: 'notes.formFields'
+    formFields: 'notes.formFields',
+    fieldResults: 'notes.fieldResults',
+    phoneticGuides: 'notes.phoneticGuides'
 };
 
 // The conversion's real steps, in order; the bar fills one share per step

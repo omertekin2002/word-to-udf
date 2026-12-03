@@ -326,7 +326,8 @@ const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
+    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
+    'fieldResults', 'phoneticGuides'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -343,6 +344,16 @@ const LINK_TEXT_ELEMENTS = ['t', 'sym', 'noBreakHyphen'];
 // Switches of a HYPERLINK field instruction that take an argument (ECMA-376 Part 1, 17.16.5.25): the
 // bookmark (\l), the tooltip (\o) and the target frame (\t). The others (\m, \n) take none.
 const HYPERLINK_SWITCHES_WITH_ARGUMENT = ['\\l', '\\o', '\\t'];
+
+// Field codes (the first word of a field's instruction) whose result Word recalculates, which a body
+// field is reported for (fieldResults): page numbers, cross-references and sequence numbers, which the
+// UYAP editor's own pagination can make wrong, tables of contents, authorities and indexes, and dates
+const RECALCULATED_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION', 'PAGEREF', 'REF', 'NOTEREF', 'STYLEREF', 'SEQ',
+    'TOC', 'TOA', 'INDEX', 'DATE', 'TIME'];
+
+// Run content that isn't content of a field's result (see recalculatedFields): the run's properties, the
+// field's code, and a phonetic guide, whose base text runs count on their own
+const NON_RESULT_ELEMENTS = ['rPr', 'fldChar', 'instrText', 'delInstrText', 'ruby'];
 
 // Vertical alignments a run can have (w:vertAlign w:val, ST_VerticalAlignRun, ECMA-376 Part 1, 17.18.96).
 // Superscript is written; subscript has no UDF attribute, so it stays on the baseline and is reported.
@@ -1111,6 +1122,21 @@ function isInEquation(element, ancestor) {
 }
 
 /**
+ * Whether an element is inside a Word element of this name below an ancestor, e.g. a run inside a
+ * phonetic guide's guide text (w:rt)
+ * @param {Element} element
+ * @param {Element} ancestor - Where to stop looking
+ * @param {string} localName - The Word element's local name
+ * @returns {boolean}
+ */
+function isInWordElement(element, ancestor, localName) {
+    for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
+        if (el.namespaceURI === WORD_NS && el.localName === localName) return true;
+    }
+    return false;
+}
+
+/**
  * A copy of a finding's location, so the caller can't change the one the parser keeps
  * @param {Object} location - See DocxParser.addFinding
  * @returns {Object}
@@ -1505,6 +1531,11 @@ class DocxParser {
         this.location = { kind: 'document' };
         this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
         this.documentParagraphs = null;
+        // The reported fields of each part (see recalculatedFields), whether each run parseRun parsed
+        // shows, and the body's fields met so far with where they are (see reportBodyFields)
+        this.recalculatedFieldsByPart = new WeakMap();
+        this.runShown = new WeakMap();
+        this.bodyFields = [];
         // Each parsed paragraph's resolved paragraph style id and whether it has contextual
         // spacing (see applyContextualSpacing)
         this.contextualSpacing = new WeakMap();
@@ -1555,6 +1586,9 @@ class DocxParser {
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
+            this.recalculatedFieldsByPart = new WeakMap();
+            this.runShown = new WeakMap();
+            this.bodyFields = [];
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
             this.listItems = new WeakMap();
@@ -1624,6 +1658,7 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+            this.reportBodyFields();
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
@@ -2108,8 +2143,9 @@ class DocxParser {
             for (const i of distance === 0 ? [index] : [index - distance, index + distance]) {
                 if (i < 0 || i >= paragraphs.length) continue;
                 const text = shortExample(this.paragraphRuns(paragraphs[i])
-                    .flatMap(run => childElements(run, 't'))
-                    .map(t => t.textContent || '')
+                    .flatMap(run => this.runContent(run))
+                    .filter(({ child }) => child.localName === 't')
+                    .map(({ child }) => child.textContent || '')
                     .join(''));
                 if (text) return text;
             }
@@ -2231,12 +2267,17 @@ class DocxParser {
             let bordered = false;
             let effects = false;
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
-            // are left out, as in the body (see paragraphRuns).
+            // are left out, as in the body (see paragraphRuns). A phonetic guide's guide text (w:rt) is
+            // left out, and its base text's runs (w:rubyBase) are read where the guide stands.
             const runs = Array.from(para.getElementsByTagName('*')).filter(element =>
                 ((element.namespaceURI === WORD_NS && element.localName === 'r') ||
                     (element.namespaceURI === MATH_NS && element.localName === 'oMath')) && !isInEquation(element, para) &&
-                !isDeletedRun(element, para));
-            for (const run of runs) {
+                !isDeletedRun(element, para) && !isInWordElement(element, para, 'rt') && !isInWordElement(element, para, 'rubyBase'));
+            const readRubyBase = ruby => {
+                const base = childElement(ruby, 'rubyBase');
+                for (const baseRun of base ? this.paragraphRuns(base) : []) readRun(baseRun);
+            };
+            const readRun = run => {
                 if (run.namespaceURI === MATH_NS) {
                     // Its hidden runs add their text to hidden
                     const math = this.equationText(run, style.run, hidden);
@@ -2249,45 +2290,67 @@ class DocxParser {
                         if (formatting.characterBorder === true) bordered = true;
                         if (hasTextEffects(formatting)) effects = true;
                     }
-                    continue;
+                    return;
                 }
                 const formatting = this.parseRunFormatting(run, style.run);
+                // Fields Word recalculates and phonetic guides, as in the body (see parseRun)
+                for (const child of run.children) {
+                    if (child.namespaceURI !== WORD_NS) continue;
+                    const example = child.localName === 'fldChar' ? this.recalculatedFieldExample(child)
+                        : child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
+                    if (example !== null) findings.push([child.localName === 'ruby' ? 'phoneticGuides' : 'fieldResults', example]);
+                }
                 if (formatting.hidden) {
                     const { shows, text: hiddenText } = hiddenRunContent(run);
                     if (shows) {
                         hidden.found = true;
                         hidden.text += hiddenText;
                     }
-                    continue;
+                    // A phonetic guide's base text runs show or hide by their own formatting
+                    for (const ruby of childElements(run, 'ruby')) readRubyBase(ruby);
+                    return;
                 }
-                const runStart = text.length;
+                // The run's own text, without a phonetic guide's base text
+                let own = '';
+                const add = added => {
+                    text += added;
+                    own += added;
+                };
                 for (const child of run.getElementsByTagNameNS(WORD_NS, '*')) {
+                    if (child.localName === 'ruby' && child.parentNode === run) {
+                        readRubyBase(child);
+                        continue;
+                    }
+                    // A phonetic guide's text is read from its base text's own runs
+                    if (isInWordElement(child, run, 'ruby')) continue;
                     if (child.localName === 't') {
-                        text += child.textContent || '';
+                        add(child.textContent || '');
                     } else if (child.localName === 'sym' && child.parentNode === run) {
                         const symbol = symbolText(child, formatting.fontFamily);
-                        text += symbol.text;
+                        add(symbol.text);
                         findings.push(['symbols', symbol.example]);
                     } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName) && child.parentNode === run) {
-                        text += ' ';
+                        add(' ');
                     } else if (child.localName === 'fldChar' && child.parentNode === run) {
                         // A legacy form field: its value, as in the body (see parseRun)
                         const field = formField(child);
                         if (field) {
                             const content = formFieldContent(child, field);
-                            text += content.text;
+                            add(content.text);
                             findings.push(['formFields', content.example]);
                         }
                     }
                 }
-                const shown = text.slice(runStart).trim() !== '';
+                const shown = own.trim() !== '';
                 if (formatting.vertAlign === 'subscript' && shown) subscript = true;
                 if (formatting.doubleStrike && shown) doubleStruck = true;
                 if (hasStyledUnderline(formatting) && shown) styledUnderline = true;
                 if (formatting.characterBorder === true && shown) bordered = true;
                 if (hasTextEffects(formatting) && shown) effects = true;
-            }
+            };
+            for (const run of runs) readRun(run);
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
+            for (const example of this.simpleFieldExamples(para)) findings.push(['fieldResults', example]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
                 findings.push(['hyperlinks', example]);
             }
@@ -3521,6 +3584,9 @@ class DocxParser {
      * (hyperlinks, insertions, content controls, smart tags, fields, ...).
      * Deleted and moved-away text is skipped. An equation (m:oMath, also each one in an
      * m:oMathPara) is collected whole in place of its runs: parseRun writes it as linear text.
+     * A run holding a phonetic guide (w:ruby, Home > Phonetic Guide) is followed by the runs of the
+     * guide's base text (w:rubyBase), the text Word shows, so readers of run text see it; parseRun
+     * writes them where the guide stands in that run. The guide text above it (w:rt) isn't collected.
      * @param {Element} container - The paragraph or an inline wrapper
      * @param {Array<Element>} [runs] - Accumulator
      * @returns {Array<Element>} w:r and m:oMath elements in document order
@@ -3541,6 +3607,10 @@ class DocxParser {
                 this.paragraphRuns(child, runs);
             } else if (child.localName === 'r') {
                 runs.push(child);
+                for (const ruby of childElements(child, 'ruby')) {
+                    const base = childElement(ruby, 'rubyBase');
+                    if (base) this.paragraphRuns(base, runs);
+                }
             } else if (!skipped.includes(child.localName)) {
                 this.paragraphRuns(child, runs);
             }
@@ -3698,6 +3768,10 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
+        // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
+        // complex ones are met at their begin (see parseRun)
+        for (const element of this.simpleFields(para)) this.meetBodyField(element);
+
         // A column break written as a page break (see parseRun) ends the page only in the body and its
         // table cells: in a header, footer, text box or frame it stays a line break, as it was before
         const pageOfItsOwn = !frame && para.ownerDocument === this.document && !this.isInTextBox(para, null);
@@ -3836,20 +3910,27 @@ class DocxParser {
         // The complex fields open at this point, outermost first
         const fields = [];
 
-        for (const run of runs) {
-            if (run.namespaceURI !== WORD_NS) continue;
-            // The links of the w:hyperlink and w:fldSimple elements around the run, outermost first
-            const around = [];
-            for (let element = run.parentElement; element && element !== para; element = element.parentElement) {
-                if (element.namespaceURI === WORD_NS && (element.localName === 'hyperlink' || element.localName === 'fldSimple')) {
-                    around.unshift(element);
+        // Each run's links and formatting
+        const runLinks = new Map();
+        const linksOf = run => {
+            if (!runLinks.has(run)) {
+                // The links of the w:hyperlink and w:fldSimple elements around the run, outermost first
+                const around = [];
+                for (let element = run.parentElement; element && element !== para; element = element.parentElement) {
+                    if (element.namespaceURI === WORD_NS && (element.localName === 'hyperlink' || element.localName === 'fldSimple')) {
+                        around.unshift(element);
+                    }
                 }
+                const { hidden, fontFamily } = this.parseRunFormatting(run, styleRun);
+                runLinks.set(run, { wrappers: around.map(wrapperLink).filter(Boolean), hidden, fontFamily });
             }
-            const wrappers = around.map(wrapperLink).filter(Boolean);
-            const { hidden, fontFamily } = this.parseRunFormatting(run, styleRun);
+            return runLinks.get(run);
+        };
 
-            for (const child of run.children) {
-                if (child.namespaceURI !== WORD_NS) continue;
+        for (const outerRun of runs) {
+            // A phonetic guide's base text is read where the guide stands (see runContent)
+            for (const { run, child } of this.runContent(outerRun)) {
+                const { wrappers, hidden, fontFamily } = linksOf(run);
                 const field = fields[fields.length - 1];
                 if (child.localName === 'fldChar') {
                     const type = child.getAttribute('w:fldCharType');
@@ -3881,6 +3962,267 @@ class DocxParser {
         return links
             .filter(({ text, address }) => text.trim() !== '' && !linkShowsAddress(text, address))
             .map(({ text, address }) => shortExample(`${text.trim()} → ${address.replace(LINK_SCHEME, '')}`));
+    }
+
+    /**
+     * The content of a run in reading order, with the run each element is in: the run's own child
+     * elements, with a phonetic guide (w:ruby) replaced by the content of its base text's runs
+     * (w:rubyBase), where Word shows it. A run inside a phonetic guide's base text has none of its
+     * own: it is read where the guide stands. Only Word elements are listed; an equation has none.
+     * @param {Element} run - A run (see paragraphRuns)
+     * @param {boolean} [inRuby] - Whether the run is read where its phonetic guide stands
+     * @returns {Array<{run: Element, child: Element}>}
+     */
+    runContent(run, inRuby = false) {
+        if (run.namespaceURI !== WORD_NS || (!inRuby && isInWordElement(run, null, 'rubyBase'))) return [];
+        return childElements(run).flatMap(child => {
+            if (child.localName !== 'ruby') return [{ run, child }];
+            const base = childElement(child, 'rubyBase');
+            return (base ? this.paragraphRuns(base) : []).flatMap(baseRun => this.runContent(baseRun, true));
+        });
+    }
+
+    /**
+     * The phoneticGuides example of a phonetic guide (w:ruby, Home > Phonetic Guide): its base text
+     * (w:rubyBase), which is written where the guide stands (see paragraphRuns), then an arrow and
+     * its guide text (w:rt), which isn't written, e.g. "漢 → かん". The base text is what its runs
+     * show: hidden runs add nothing, and deleted and moved-away runs aren't among them.
+     * @param {Element} ruby - The w:ruby element
+     * @param {Object} paragraphRun - Run properties from the paragraph's style (see resolveStyle)
+     * @returns {string|null} null when the base text shows nothing, as the guide isn't shown either
+     */
+    phoneticGuideExample(ruby, paragraphRun) {
+        const text = (container, shownOnly) => (container ? this.paragraphRuns(container) : [])
+            .filter(run => run.namespaceURI === WORD_NS && !(shownOnly && this.parseRunFormatting(run, paragraphRun).hidden))
+            .flatMap(run => Array.from(run.children))
+            .map(child => child.namespaceURI !== WORD_NS ? ''
+                : child.localName === 't' ? child.textContent || ''
+                    : child.localName === 'sym' ? symbolText(child).text
+                        : child.localName === 'noBreakHyphen' ? '-' : '')
+            .join('');
+        const base = text(childElement(ruby, 'rubyBase'), true).trim();
+        if (base === '') return null;
+        const guide = text(childElement(ruby, 'rt'), false).trim();
+        return guide ? `${shortExample(base)} → ${shortExample(guide)}` : shortExample(base);
+    }
+
+    /**
+     * The fieldResults example of a complex field Word recalculates, by its w:fldChar begin (see
+     * recalculatedFields)
+     * @param {Element} fldChar - A w:fldChar element
+     * @returns {string|null} null for any other w:fldChar, and for a field that isn't reported
+     */
+    recalculatedFieldExample(fldChar) {
+        if (fldChar.getAttribute('w:fldCharType') !== 'begin') return null;
+        const example = this.recalculatedFields(fldChar.ownerDocument).get(fldChar);
+        return example === undefined ? null : example;
+    }
+
+    /**
+     * The fieldResults examples of the simple fields (w:fldSimple) Word recalculates in a paragraph
+     * (see recalculatedFields), in document order. Those in a text box anchored in it are left to
+     * the text box's own paragraphs.
+     * @param {Element} para - The w:p element
+     * @returns {Array<string>}
+     */
+    simpleFieldExamples(para) {
+        const fields = this.recalculatedFields(para.ownerDocument);
+        return this.simpleFields(para).filter(element => fields.has(element)).map(element => fields.get(element));
+    }
+
+    /**
+     * The simple fields (w:fldSimple) of a paragraph, in document order, without those in a text box
+     * anchored in it
+     * @param {Element} para - The w:p element
+     * @returns {Array<Element>}
+     */
+    simpleFields(para) {
+        return Array.from(para.getElementsByTagNameNS(WORD_NS, 'fldSimple')).filter(element => !isInWordElement(element, para, 'p'));
+    }
+
+    /**
+     * Note a field met in the body, a table cell or a text box, where it is (this.location), for
+     * reportBodyFields. Nothing is noted in a cell the generator writes empty, nor in a note's
+     * paragraphs, whose findings noteText records.
+     * @param {Element} element - The field's w:fldChar begin, or its w:fldSimple
+     */
+    meetBodyField(element) {
+        if (this.inDiscardedCell || this.parsingNote || element.ownerDocument !== this.document) return;
+        this.bodyFields.push({ element, location: copyLocation(this.location) });
+    }
+
+    /**
+     * Report the body's fields Word recalculates (fieldResults, see recalculatedFields) where each
+     * was met. It waits for the whole body to be parsed, so whether a field's result shows is decided
+     * by its runs as they were parsed, through the table style of the cell holding them.
+     */
+    reportBodyFields() {
+        const fields = this.recalculatedFields(this.document);
+        for (const { element, location } of this.bodyFields) {
+            if (fields.has(element)) this.addFinding('fieldResults', fields.get(element), location);
+        }
+        this.bodyFields = [];
+    }
+
+    /**
+     * The fields of a part that Word recalculates and that are written as the result it last showed,
+     * frozen (fieldResults): a complex field (w:fldChar begin, its instruction in one or more
+     * w:instrText, separate, the result, end) or a simple one (w:fldSimple, its instruction in w:instr
+     * and its result in its runs) whose instruction's first word, in any case, is one of
+     * RECALCULATED_FIELDS. Not reported: a field whose result has content but none shown (all hidden
+     * or deleted), and a field nested in another reported field, which that field's note covers.
+     * Fields that are deleted or moved away, in a branch of mc:AlternateContent that isn't read, or
+     * in a phonetic guide's guide text (w:rt) aren't fields here. A field that never ends is
+     * reported as far as it goes.
+     * All of a part's fields are worked out in one pass over it, the first time one is asked for: for
+     * the main document once the body is parsed (see reportBodyFields), for a notes part as its notes are.
+     * @param {Document} doc - A parsed XML part
+     * @returns {Map<Element, string>} The example of each reported field, by its w:fldChar begin or
+     *   its w:fldSimple: its code in capitals, then → and its shown result, e.g. "PAGE → 1",
+     *   "DATE → 01.12.2026"; just the code when the result is empty
+     */
+    recalculatedFields(doc) {
+        if (!this.recalculatedFieldsByPart.has(doc)) this.recalculatedFieldsByPart.set(doc, this.findRecalculatedFields(doc));
+        return this.recalculatedFieldsByPart.get(doc);
+    }
+
+    /**
+     * Work out the reported fields of a part (see recalculatedFields)
+     * @param {Document} doc - A parsed XML part
+     * @returns {Map<Element, string>}
+     */
+    findRecalculatedFields(doc) {
+        // Every field, in the order it begins, so a field comes before the fields nested in it
+        const fields = [];
+        // The fields open at this point in each story, innermost last: a text box (w:txbxContent) is a
+        // story of its own, so a field in a text box anchored in another field's result isn't nested in it
+        const stories = new Map();
+        const openIn = story => {
+            if (!stories.has(story)) stories.set(story, []);
+            return stories.get(story);
+        };
+        const begin = (open, element, instruction, simple) => {
+            const field = { element, instruction, simple, inResult: simple, parent: open[open.length - 1] || null,
+                text: '', content: false, shown: false };
+            fields.push(field);
+            open.push(field);
+        };
+        // Where an element is: where 'ignored' for one in a branch of mc:AlternateContent that isn't read
+        // or in a guide text (w:rt), else 'deleted' for one in deleted or moved-away content, else 'kept';
+        // and its story, the innermost text box holding it, or null
+        const place = element => {
+            let deleted = false;
+            let story = null;
+            for (let el = element.parentElement; el; el = el.parentElement) {
+                if (el.namespaceURI === WORD_NS) {
+                    if (DELETED_RUN_WRAPPERS.includes(el.localName)) deleted = true;
+                    else if (el.localName === 'rt') return { where: 'ignored', story };
+                    else if (el.localName === 'txbxContent' && story === null) story = el;
+                } else if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && (el.localName === 'Choice' || el.localName === 'Fallback') &&
+                    el.parentElement && this.alternateContentBranch(el.parentElement) !== el) {
+                    return { where: 'ignored', story };
+                }
+            }
+            return { where: deleted ? 'deleted' : 'kept', story };
+        };
+        // Whether a result run is hidden: as parseRun found it, else resolved through its paragraph's style
+        // and the whole-table run properties of the innermost table holding it, as a note's runs are (see noteTableRun)
+        const hiddenRuns = new Map();
+        const hidden = run => {
+            if (this.runShown.has(run)) return !this.runShown.get(run);
+            if (!hiddenRuns.has(run)) {
+                let para = run.parentElement;
+                while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+                let table = {};
+                for (let el = para && para.parentElement; el; el = el.parentElement) {
+                    if (el.namespaceURI !== WORD_NS) continue;
+                    if (el.localName === 'txbxContent') break;
+                    if (el.localName === 'tbl') {
+                        table = this.tableRunLayer(childElement(el, 'tblPr'));
+                        break;
+                    }
+                }
+                const tableRun = this.tableRun;
+                this.tableRun = table;
+                try {
+                    const styleRun = para ? this.paragraphStyle(childElement(para, 'pPr')).run : {};
+                    hiddenRuns.set(run, this.parseRunFormatting(run, styleRun).hidden === true);
+                } finally {
+                    this.tableRun = tableRun;
+                }
+            }
+            return hiddenRuns.get(run);
+        };
+
+        for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+            // Simple fields, paragraphs, and a run's field characters, instructions and other content
+            const run = el.parentElement;
+            const inRun = Boolean(run) && run.namespaceURI === WORD_NS && run.localName === 'r';
+            const name = el.localName;
+            if (!(name === 'fldSimple' || name === 'p' ||
+                (inRun && (name === 'fldChar' || name === 'instrText' || !NON_RESULT_ELEMENTS.includes(name))))) {
+                continue;
+            }
+            const { where, story } = place(el);
+            if (where === 'ignored') continue;
+            const open = openIn(story);
+            // A simple field ends with its element
+            for (let i = open.length - 1; i >= 0; i--) {
+                if (open[i].simple && !open[i].element.contains(el)) open.splice(i, 1);
+            }
+            const field = open[open.length - 1];
+            if (el.localName === 'fldSimple') {
+                if (where === 'kept') begin(open, el, el.getAttribute('w:instr') || '', true);
+            } else if (el.localName === 'p') {
+                // A result spanning paragraphs, such as a table of contents, keeps its lines apart
+                for (const outer of open) {
+                    if (outer.inResult) outer.text += ' ';
+                }
+            } else if (el.localName === 'fldChar') {
+                if (where === 'deleted') continue;
+                const type = el.getAttribute('w:fldCharType');
+                if (type === 'begin') {
+                    begin(open, el, '', false);
+                } else if (type === 'separate' && field && !field.simple) {
+                    field.inResult = true;
+                } else if (type === 'end') {
+                    // It ends the innermost complex field
+                    for (let i = open.length - 1; i >= 0; i--) {
+                        if (!open[i].simple) {
+                            open.splice(i, 1);
+                            break;
+                        }
+                    }
+                }
+            } else if (el.localName === 'instrText') {
+                if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
+            } else {
+                // Result content of every open field whose result it is in, a nested field's result included
+                const shown = where === 'kept' && !hidden(run);
+                const text = !shown ? '' : el.localName === 't' ? el.textContent || ''
+                    : el.localName === 'sym' ? symbolText(el).text
+                        : el.localName === 'noBreakHyphen' ? '-' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : '';
+                for (const outer of open) {
+                    if (!outer.inResult) continue;
+                    outer.content = true;
+                    if (shown) outer.shown = true;
+                    outer.text += text;
+                }
+            }
+        }
+
+        const reported = new Map();
+        for (const field of fields) {
+            const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
+            const code = match ? match[1].toUpperCase() : '';
+            if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
+            let nested = false;
+            for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
+            if (nested) continue;
+            const result = shortExample(field.text);
+            reported.set(field.element, result ? `${code} → ${result}` : code);
+        }
+        return reported;
     }
 
     /**
@@ -3932,11 +4274,20 @@ class DocxParser {
      *   a superscript run has superscript: true; text of a subscript run has subscript: true and is
      *   written on the baseline, as the UDF has no subscript. Text of a double-struck run (w:dstrike)
      *   has strike: true, as the UDF has no double strikethrough. A styled underline (w:u other than
-     *   single) is written as underline: true, as the UDF has one underline.
+     *   single) is written as underline: true, as the UDF has one underline. A phonetic guide's base
+     *   text runs (w:rubyBase) are parsed where the guide (w:ruby) stands in the run holding it, each
+     *   with its own formatting, so they add nothing when parsed on their own (see paragraphRuns).
+     * @param {boolean} [inRuby] - Whether the run is parsed where its phonetic guide stands
      */
-    parseRun(run, paragraphRun = {}, hidden = null, lost = null) {
+    parseRun(run, paragraphRun = {}, hidden = null, lost = null, inRuby = false) {
+        if (!inRuby && isInWordElement(run, null, 'rubyBase')) return [];
         if (run.namespaceURI === MATH_NS) return this.parseEquation(run, paragraphRun, hidden, lost);
         const items = [];
+        // The items of a phonetic guide's base text runs, parsed where the guide stands
+        const rubyItems = ruby => {
+            const base = childElement(ruby, 'rubyBase');
+            return (base ? this.paragraphRuns(base) : []).flatMap(baseRun => this.parseRun(baseRun, paragraphRun, hidden, lost, true));
+        };
         const resolved = this.parseRunFormatting(run, paragraphRun);
         // hidden, caps, smallCaps and lang decide how the run's text is written, vertAlign whether
         // it is superscript or subscript, doubleStrike whether it is struck and underlineStyle only
@@ -3948,13 +4299,27 @@ class DocxParser {
         else if (vertAlign === 'subscript') formatting.subscript = true;
         if (doubleStrike) formatting.strike = true;
 
+        // Whether a field's result shows is decided by its runs as parsed here (see recalculatedFields)
+        this.runShown.set(run, !isHidden);
+        // A field Word recalculates is written as its last result and reported where it begins, once the
+        // body is parsed (see reportBodyFields), and a phonetic guide where it stands, whether or not this
+        // run is hidden: what they show is in other runs
+        for (const child of run.children) {
+            if (child.namespaceURI !== WORD_NS) continue;
+            if (child.localName === 'fldChar' && child.getAttribute('w:fldCharType') === 'begin') this.meetBodyField(child);
+            if (child.localName !== 'ruby') continue;
+            const example = this.phoneticGuideExample(child, paragraphRun);
+            if (example !== null) this.addFinding('phoneticGuides', example);
+        }
+
         if (isHidden) {
             const { shows, text } = hiddenRunContent(run);
             if (hidden && shows) {
                 hidden.found = true;
                 hidden.text += text;
             }
-            return items;
+            // A phonetic guide's base text runs show or hide by their own formatting
+            return childElements(run, 'ruby').flatMap(rubyItems);
         }
 
         // All Caps and Small Caps show the text in capitals (the UDF has no small capitals). Word
@@ -3963,15 +4328,19 @@ class DocxParser {
         const turkish = !lang || lang.toLowerCase().startsWith('tr');
         const shown = text => !(caps || smallCaps) ? text
             : turkish ? text.toLocaleUpperCase('tr-TR') : text.toUpperCase();
-        // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change
+        // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change. Text
+        // joins the run's own text item before it, not a phonetic guide's base text item.
+        let ownText = null;
+        let showsText = false;
         const addText = (text, asIs = false) => {
             if (!text) return;
             const written = asIs ? text : shown(text);
-            const last = items[items.length - 1];
-            if (last && last.type === 'text') {
-                last.text += written;
+            if (written.trim() !== '') showsText = true;
+            if (ownText && items[items.length - 1] === ownText) {
+                ownText.text += written;
             } else {
-                items.push({ ...formatting, text: written });
+                ownText = { ...formatting, text: written };
+                items.push(ownText);
             }
         };
 
@@ -4005,6 +4374,9 @@ class DocxParser {
                 else items.push({ type: 'break', ...font });
             } else if (localName === 'cr') {
                 items.push({ type: 'break', ...font });
+            } else if (localName === 'ruby') {
+                // A phonetic guide: its base text where it stands; the guide text isn't written
+                items.push(...rubyItems(child));
             } else if (localName === 'fldChar') {
                 // A legacy form field is written as its current value and reported: it is no
                 // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
@@ -4046,7 +4418,7 @@ class DocxParser {
             }
         }
 
-        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) recordLostFormatting(resolved, lost);
+        if (lost && showsText) recordLostFormatting(resolved, lost);
         return items;
     }
 
