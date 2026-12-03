@@ -625,3 +625,72 @@ test('a picture cropped in Word is embedded as only its visible part, PNG as PNG
     assert.ok(pictures[1].red > 100 * 100 * 0.9, 'the cropped JPEG is red');
     assertClean(problems);
 });
+
+test('a picture turned or mirrored in Word is embedded turned: the flip first, then the turn, with no note', async t => {
+    const { page, problems } = await openPage(t);
+
+    // A picture red on its left half and blue on its right, encoded by the page's own canvas
+    const source = async (type, width, height) => Buffer.from(await page.evaluate(async ([mime, w, h]) => {
+        const canvas = new OffscreenCanvas(w, h);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ff0000';
+        context.fillRect(0, 0, w / 2, h);
+        context.fillStyle = '#0000ff';
+        context.fillRect(w / 2, 0, w / 2, h);
+        const blob = await canvas.convertToBlob({ type: mime, quality: 1 });
+        return [...new Uint8Array(await blob.arrayBuffer())];
+    }, [type, width, height]));
+    const png = await source('image/png', 2, 1);
+    const jpeg = await source('image/jpeg', 40, 20);
+
+    // A 150x75 pt picture with its pic:spPr a:xfrm
+    const picture = (rId, attributes) => '<w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="952500"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+        `<pic:spPr><a:xfrm ${attributes}><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm></pic:spPr></pic:pic>` +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const docx = await buildDocx(`<w:p><w:r><w:t>Ek-1</w:t></w:r>${picture('rId_scan', 'rot="5400000"')}</w:p>` +
+        `<w:p><w:r><w:t>Ek-2</w:t></w:r>${picture('rId_scan', 'rot="5400000" flipH="1"')}</w:p>` +
+        `<w:p><w:r><w:t>Ek-3</w:t></w:r>${picture('rId_photo', 'flipH="1"')}</w:p>`,
+    { media: { 'scan.png': png, 'photo.jpg': jpeg } });
+    await convertFile(page, 'dondurulmus.docx', docx);
+    assert.equal(await page.locator('#conversionNotes').isVisible(), false);
+
+    // Decode each embedded picture in the page and name the colour of its two halves: top and
+    // bottom of a 1x2 picture, left and right of a wider one
+    const pictures = await page.evaluate(async () => {
+        const udf = await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer());
+        const xml = await udf.file('content.xml').async('string');
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        return Promise.all([...doc.querySelectorAll('image')].map(async image => {
+            const bytes = Uint8Array.from(atob(image.getAttribute('imageData')), c => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes]));
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const colour = (x, y) => {
+                const [r, , b] = context.getImageData(x, y, 1, 1).data;
+                return r > 200 && b < 60 ? 'red' : b > 200 && r < 60 ? 'blue' : 'other';
+            };
+            const sample = bitmap.width === 1
+                ? [colour(0, 0), colour(0, 1)]
+                : [colour(Math.floor(bitmap.width / 4), Math.floor(bitmap.height / 2)),
+                    colour(Math.floor(bitmap.width * 3 / 4), Math.floor(bitmap.height / 2))];
+            return {
+                format: bytes[0] === 0x89 ? 'png' : bytes[0] === 0xFF ? 'jpeg' : 'other',
+                width: bitmap.width, height: bitmap.height,
+                shown: [image.getAttribute('width'), image.getAttribute('height')],
+                sample
+            };
+        }));
+    });
+    assert.deepEqual(pictures, [
+        // Turned 90 degrees clockwise: the left half on top
+        { format: 'png', width: 1, height: 2, shown: ['75', '150'], sample: ['red', 'blue'] },
+        // Mirrored first, then turned: the right half on top
+        { format: 'png', width: 1, height: 2, shown: ['75', '150'], sample: ['blue', 'red'] },
+        // Mirrored: the right half on the left
+        { format: 'jpeg', width: 40, height: 20, shown: ['150', '75'], sample: ['blue', 'red'] }
+    ]);
+    assertClean(problems);
+});
