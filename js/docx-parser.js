@@ -327,7 +327,7 @@ const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'fieldResults', 'phoneticGuides'];
+    'placeholderText', 'fieldResults', 'phoneticGuides'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -1586,6 +1586,9 @@ class DocxParser {
         this.recalculatedFieldsByPart = new WeakMap();
         this.runShown = new WeakMap();
         this.bodyFields = [];
+        // The content controls showing their placeholder text met so far, with where each was first
+        // met and the text shown in it (see meetPlaceholders)
+        this.placeholders = new Map();
         // Each parsed paragraph's resolved paragraph style id and whether it has contextual
         // spacing (see applyContextualSpacing)
         this.contextualSpacing = new WeakMap();
@@ -1639,6 +1642,7 @@ class DocxParser {
             this.recalculatedFieldsByPart = new WeakMap();
             this.runShown = new WeakMap();
             this.bodyFields = [];
+            this.placeholders = new Map();
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
             this.listItems = new WeakMap();
@@ -1709,6 +1713,7 @@ class DocxParser {
             await this.extractImages();
             const elements = await this.extractElements();
             this.reportBodyFields();
+            this.reportPlaceholders();
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
@@ -2282,7 +2287,8 @@ class DocxParser {
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
      *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
      *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
-     *   (paragraphShading, see hasParagraphShading),
+     *   (paragraphShading, see hasParagraphShading), for each content control showing its placeholder
+     *   text (placeholderText, see placeholderTexts),
      *   and for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses)
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @returns {string}
@@ -2305,6 +2311,8 @@ class DocxParser {
      */
     noteParagraphsText(note, findings, relationships) {
         let text = '';
+        // The text each content control showing its placeholder shows, in the order they are met
+        const placeholders = new Map();
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
             this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
@@ -2400,6 +2408,10 @@ class DocxParser {
             };
             for (const run of runs) readRun(run);
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
+            for (const { sdt, text: shown } of this.placeholderTexts(para)) {
+                if (!placeholders.has(sdt)) placeholders.set(sdt, []);
+                placeholders.get(sdt).push(shown);
+            }
             for (const example of this.simpleFieldExamples(para)) findings.push(['fieldResults', example]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
                 findings.push(['hyperlinks', example]);
@@ -2418,6 +2430,10 @@ class DocxParser {
                 findings.push(['paragraphShading', shortExample(text.slice(start).trim())]);
             }
             text += ' ';
+        }
+        for (const shown of placeholders.values()) {
+            const example = shortExample(shown.filter(Boolean).join(' '));
+            if (example) findings.push(['placeholderText', example]);
         }
         return text.trim();
     }
@@ -3818,6 +3834,10 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
+        // Content controls still showing their placeholder text, written as Word shows it (see
+        // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
+        if (!(paragraphMarkDeleted(para) && nothingLeft(paragraph.runs))) this.meetPlaceholders(para);
+
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
         // complex ones are met at their begin (see parseRun)
         for (const element of this.simpleFields(para)) this.meetBodyField(element);
@@ -4088,6 +4108,102 @@ class DocxParser {
      */
     simpleFields(para) {
         return Array.from(para.getElementsByTagNameNS(WORD_NS, 'fldSimple')).filter(element => !isInWordElement(element, para, 'p'));
+    }
+
+    /**
+     * The content controls (w:sdt) still showing their placeholder text (w:sdtPr/w:showingPlcHdr, not
+     * switched off) that a paragraph is in or holds, each with the text it shows in this paragraph:
+     * the block ones around it (around paragraphs, a table, a row or a cell), the whole paragraph's
+     * text, outermost first; then the inline ones in it, the text of their runs. A run's visibility
+     * resolves as parseRun's does, through the paragraph's style and the table formatting now in force
+     * (this.tableRun), so call it while the paragraph is parsed. Controls in a text box anchored in the
+     * paragraph, deleted or moved away, or in a branch of mc:AlternateContent that isn't read are left
+     * out: a text box's paragraphs give their own.
+     * @param {Element} para - The w:p element
+     * @returns {Array<{sdt: Element, text: string}>} text is trimmed, and may be empty
+     */
+    placeholderTexts(para) {
+        const showing = sdt => {
+            const flag = childElement(childElement(sdt, 'sdtPr') || sdt, 'showingPlcHdr');
+            return Boolean(flag) && this.isOn(flag);
+        };
+        const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+        // What a run writes, in order: its text, symbols, tabs and phonetic guides' base text where they
+        // stand, or an equation's linear text; a hidden run writes only the base text of its guides that show
+        const runText = run => {
+            if (run.namespaceURI === MATH_NS) return this.equationText(run, styleRun);
+            const hidden = this.parseRunFormatting(run, styleRun).hidden;
+            return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
+                : child.localName === 'ruby' ? rubyText(child)
+                    : hidden ? ''
+                        : child.localName === 't' ? child.textContent || ''
+                            : child.localName === 'sym' ? symbolText(child).text
+                                : child.localName === 'noBreakHyphen' ? '-'
+                                    : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
+        };
+        const rubyText = ruby => {
+            const base = childElement(ruby, 'rubyBase');
+            return base ? this.paragraphRuns(base).filter(run => !isInWordElement(run, base, 'rubyBase'))
+                .map(runText).join('') : '';
+        };
+        // A phonetic guide's base text runs are read where the guide stands (see paragraphRuns)
+        const shownText = container => this.paragraphRuns(container)
+            .filter(run => !isInWordElement(run, container, 'rubyBase'))
+            .map(runText)
+            .join('')
+            .trim();
+
+        const found = [];
+        // Block controls around the paragraph; a text box is a story of its own
+        let paragraphText = null;
+        for (let el = para.parentElement; el; el = el.parentElement) {
+            if (el.namespaceURI !== WORD_NS) continue;
+            if (el.localName === 'txbxContent') break;
+            if (el.localName === 'sdt' && showing(el)) {
+                if (paragraphText === null) paragraphText = shownText(para);
+                found.unshift({ sdt: el, text: paragraphText });
+            }
+        }
+        for (const sdt of para.getElementsByTagNameNS(WORD_NS, 'sdt')) {
+            if (!showing(sdt) || isInWordElement(sdt, para, 'txbxContent') ||
+                DELETED_RUN_WRAPPERS.some(name => isInWordElement(sdt, para, name)) || !this.isInReadBranch(sdt)) {
+                continue;
+            }
+            const content = childElement(sdt, 'sdtContent');
+            found.push({ sdt, text: content ? shownText(content) : '' });
+        }
+        return found;
+    }
+
+    /**
+     * Note the content controls showing their placeholder text in a paragraph being parsed in the
+     * body, a table cell, a text box or the converted header or footer (see placeholderTexts), for
+     * reportPlaceholders: where each was first met (this.location), so a control spanning paragraphs,
+     * a table, a row or a cell is located at its first paragraph that is converted, and the text it
+     * shows. Nothing is noted in a cell the generator writes empty, nor in a note's paragraphs, whose
+     * findings noteText records.
+     * @param {Element} para - The w:p element
+     */
+    meetPlaceholders(para) {
+        if (this.inDiscardedCell || this.parsingNote) return;
+        for (const { sdt, text } of this.placeholderTexts(para)) {
+            if (!this.placeholders.has(sdt)) this.placeholders.set(sdt, { location: copyLocation(this.location), texts: [] });
+            if (text) this.placeholders.get(sdt).texts.push(text);
+        }
+    }
+
+    /**
+     * Report each content control met showing its placeholder text (placeholderText, see
+     * meetPlaceholders) once, where it was first met, with the text it shows as the example. The
+     * placeholder is written as Word shows it; only the note is added. A control whose converted
+     * paragraphs show none of its text isn't reported.
+     */
+    reportPlaceholders() {
+        for (const { location, texts } of this.placeholders.values()) {
+            const example = shortExample(texts.join(' '));
+            if (example) this.addFinding('placeholderText', example, location);
+        }
+        this.placeholders = new Map();
     }
 
     /**
