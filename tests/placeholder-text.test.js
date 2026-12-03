@@ -176,3 +176,26 @@ test('whether a block control\'s placeholder shows follows each paragraph\'s own
         { example: 'Görünür ikinci', location: { kind: 'cell', table: 2, row: 1, cell: 1 } }
     ]);
 });
+
+test('a placeholder hidden by a cell\'s conditional table format is not reported', async () => {
+    const NORMAL = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>';
+    const styles = NORMAL + '<w:style w:type="table" w:styleId="BaslikGizli"><w:name w:val="BaslikGizli"/>' +
+        '<w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr></w:style>';
+    const row = cell => `<w:tr><w:tc>${cell}</w:tc></w:tr>`;
+    const { content, parsed } = await convertBody(
+        '<w:tbl><w:tblPr><w:tblStyle w:val="BaslikGizli"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
+        // An empty first paragraph, then placeholder text the first row's format hides
+        row(unfilled(p('') + p(r('Başlık yer tutucusu')))) +
+        row(unfilled(p('') + p(r(TEXT)))) + '</w:tbl>',
+        { styles });
+    assert.ok(!content.includes('Başlık yer tutucusu') && content.includes(TEXT));
+    assert.deepEqual(occurrences(parsed), [{ example: TEXT, location: { kind: 'cell', table: 1, row: 2, cell: 1 } }]);
+});
+
+test('a block control whose first row is a deleted row is reported at its first converted paragraph', async () => {
+    const deletedRow = `<w:tr><w:trPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr>${tc(p(r('Silinen')))}${tc(p(r('satır')))}</w:tr>`;
+    const { content, parsed } = await convertBody(
+        unfilled(tbl([deletedRow, tr([tc(p(r('Ad'))), tc(p(r('Soyad')))])])));
+    assert.ok(!content.includes('Silinen') && content.includes('Soyad'));
+    assert.deepEqual(occurrences(parsed), [{ example: 'Ad Soyad', location: { kind: 'cell', table: 1, row: 2, cell: 1 } }]);
+});
