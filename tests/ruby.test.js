@@ -123,3 +123,30 @@ test('a guide in deleted runs is neither written nor reported', async () => {
     assert.deepEqual(bodyParagraphs(doc, content), ['Önce sonra']);
     assert.equal(finding(parsed, 'phoneticGuides'), undefined);
 });
+
+test('a guide between other content of the same run is written where it stands', async () => {
+    // One run: text, a guide, a tab and more text. The run's own text keeps the run's formatting,
+    // the base text its own.
+    const mixed = '<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">önce </w:t>' +
+        `<w:ruby><w:rubyPr/><w:rt>${r('かん')}</w:rt><w:rubyBase>${r('漢', '<w:i/>')}</w:rubyBase></w:ruby>` +
+        '<w:t xml:space="preserve"> sonra</w:t></w:r>';
+    const { doc, content, parsed } = await convertBody(p(mixed) + p(r('Dipnot') + footnoteRef(1)),
+        { footnotes: { 1: p(mixed) } });
+    assert.deepEqual(bodyParagraphs(doc, content)[0], 'önce 漢 sonra');
+    const kan = [...doc.querySelectorAll('elements content[startOffset]')].find(el => textOf(el, content) === '漢');
+    assert.equal(kan.getAttribute('italic'), 'true');
+    assert.equal(kan.getAttribute('bold'), null);
+    const after = [...doc.querySelectorAll('elements content[startOffset]')].find(el => textOf(el, content) === ' sonra');
+    assert.equal(after.getAttribute('bold'), 'true');
+    // The footnote, written and as plain text
+    assert.equal(content.split('漢').length - 1, 2);
+    assert.ok(!content.includes('かん'));
+    assert.deepEqual(finding(parsed, 'notesMoved').examples, ['önce 漢 sonra']);
+    assert.equal(finding(parsed, 'phoneticGuides').count, 2);
+});
+
+test('a guide in a hidden run still shows its base text, which has its own formatting', async () => {
+    const { doc, content, parsed } = await convertBody(p(r('A ') + ruby(r('漢'), r('かん'), '<w:vanish/>')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['A 漢']);
+    assert.deepEqual(finding(parsed, 'phoneticGuides').examples, ['漢 → かん']);
+});

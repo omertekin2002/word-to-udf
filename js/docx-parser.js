@@ -2259,13 +2259,17 @@ class DocxParser {
             let bordered = false;
             let effects = false;
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
-            // are left out, as in the body (see paragraphRuns).
-            // A phonetic guide's guide text (w:rt) is left out, as in the body; its base text's runs are runs of their own.
+            // are left out, as in the body (see paragraphRuns). A phonetic guide's guide text (w:rt) is
+            // left out, and its base text's runs (w:rubyBase) are read where the guide stands.
             const runs = Array.from(para.getElementsByTagName('*')).filter(element =>
                 ((element.namespaceURI === WORD_NS && element.localName === 'r') ||
                     (element.namespaceURI === MATH_NS && element.localName === 'oMath')) && !isInEquation(element, para) &&
-                !isDeletedRun(element, para) && !isInWordElement(element, para, 'rt'));
-            for (const run of runs) {
+                !isDeletedRun(element, para) && !isInWordElement(element, para, 'rt') && !isInWordElement(element, para, 'rubyBase'));
+            const readRubyBase = ruby => {
+                const base = childElement(ruby, 'rubyBase');
+                for (const baseRun of base ? this.paragraphRuns(base) : []) readRun(baseRun);
+            };
+            const readRun = run => {
                 if (run.namespaceURI === MATH_NS) {
                     // Its hidden runs add their text to hidden
                     const math = this.equationText(run, style.run, hidden);
@@ -2278,7 +2282,7 @@ class DocxParser {
                         if (formatting.characterBorder === true) bordered = true;
                         if (hasTextEffects(formatting)) effects = true;
                     }
-                    continue;
+                    return;
                 }
                 const formatting = this.parseRunFormatting(run, style.run);
                 // Fields Word recalculates and phonetic guides, as in the body (see parseRun)
@@ -2294,37 +2298,49 @@ class DocxParser {
                         hidden.found = true;
                         hidden.text += hiddenText;
                     }
-                    continue;
+                    // A phonetic guide's base text runs show or hide by their own formatting
+                    for (const ruby of childElements(run, 'ruby')) readRubyBase(ruby);
+                    return;
                 }
-                const runStart = text.length;
+                // The run's own text, without a phonetic guide's base text
+                let own = '';
+                const add = added => {
+                    text += added;
+                    own += added;
+                };
                 for (const child of run.getElementsByTagNameNS(WORD_NS, '*')) {
+                    if (child.localName === 'ruby' && child.parentNode === run) {
+                        readRubyBase(child);
+                        continue;
+                    }
                     // A phonetic guide's text is read from its base text's own runs
                     if (isInWordElement(child, run, 'ruby')) continue;
                     if (child.localName === 't') {
-                        text += child.textContent || '';
+                        add(child.textContent || '');
                     } else if (child.localName === 'sym' && child.parentNode === run) {
                         const symbol = symbolText(child, formatting.fontFamily);
-                        text += symbol.text;
+                        add(symbol.text);
                         findings.push(['symbols', symbol.example]);
                     } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName) && child.parentNode === run) {
-                        text += ' ';
+                        add(' ');
                     } else if (child.localName === 'fldChar' && child.parentNode === run) {
                         // A legacy form field: its value, as in the body (see parseRun)
                         const field = formField(child);
                         if (field) {
                             const content = formFieldContent(child, field);
-                            text += content.text;
+                            add(content.text);
                             findings.push(['formFields', content.example]);
                         }
                     }
                 }
-                const shown = text.slice(runStart).trim() !== '';
+                const shown = own.trim() !== '';
                 if (formatting.vertAlign === 'subscript' && shown) subscript = true;
                 if (formatting.doubleStrike && shown) doubleStruck = true;
                 if (hasStyledUnderline(formatting) && shown) styledUnderline = true;
                 if (formatting.characterBorder === true && shown) bordered = true;
                 if (hasTextEffects(formatting) && shown) effects = true;
-            }
+            };
+            for (const run of runs) readRun(run);
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
             for (const example of this.simpleFieldExamples(para)) findings.push(['fieldResults', example]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
@@ -3561,8 +3577,8 @@ class DocxParser {
      * Deleted and moved-away text is skipped. An equation (m:oMath, also each one in an
      * m:oMathPara) is collected whole in place of its runs: parseRun writes it as linear text.
      * A run holding a phonetic guide (w:ruby, Home > Phonetic Guide) is followed by the runs of the
-     * guide's base text (w:rubyBase), the text Word shows, so they are read like any other runs;
-     * the guide text above it (w:rt) isn't collected.
+     * guide's base text (w:rubyBase), the text Word shows, so readers of run text see it; parseRun
+     * writes them where the guide stands in that run. The guide text above it (w:rt) isn't collected.
      * @param {Element} container - The paragraph or an inline wrapper
      * @param {Array<Element>} [runs] - Accumulator
      * @returns {Array<Element>} w:r and m:oMath elements in document order
@@ -4172,11 +4188,20 @@ class DocxParser {
      *   a superscript run has superscript: true; text of a subscript run has subscript: true and is
      *   written on the baseline, as the UDF has no subscript. Text of a double-struck run (w:dstrike)
      *   has strike: true, as the UDF has no double strikethrough. A styled underline (w:u other than
-     *   single) is written as underline: true, as the UDF has one underline.
+     *   single) is written as underline: true, as the UDF has one underline. A phonetic guide's base
+     *   text runs (w:rubyBase) are parsed where the guide (w:ruby) stands in the run holding it, each
+     *   with its own formatting, so they add nothing when parsed on their own (see paragraphRuns).
+     * @param {boolean} [inRuby] - Whether the run is parsed where its phonetic guide stands
      */
-    parseRun(run, paragraphRun = {}, hidden = null, lost = null) {
+    parseRun(run, paragraphRun = {}, hidden = null, lost = null, inRuby = false) {
+        if (!inRuby && isInWordElement(run, null, 'rubyBase')) return [];
         if (run.namespaceURI === MATH_NS) return this.parseEquation(run, paragraphRun, hidden, lost);
         const items = [];
+        // The items of a phonetic guide's base text runs, parsed where the guide stands
+        const rubyItems = ruby => {
+            const base = childElement(ruby, 'rubyBase');
+            return (base ? this.paragraphRuns(base) : []).flatMap(baseRun => this.parseRun(baseRun, paragraphRun, hidden, lost, true));
+        };
         const resolved = this.parseRunFormatting(run, paragraphRun);
         // hidden, caps, smallCaps and lang decide how the run's text is written, vertAlign whether
         // it is superscript or subscript, doubleStrike whether it is struck and underlineStyle only
@@ -4203,7 +4228,8 @@ class DocxParser {
                 hidden.found = true;
                 hidden.text += text;
             }
-            return items;
+            // A phonetic guide's base text runs show or hide by their own formatting
+            return childElements(run, 'ruby').flatMap(rubyItems);
         }
 
         // All Caps and Small Caps show the text in capitals (the UDF has no small capitals). Word
@@ -4212,15 +4238,19 @@ class DocxParser {
         const turkish = !lang || lang.toLowerCase().startsWith('tr');
         const shown = text => !(caps || smallCaps) ? text
             : turkish ? text.toLocaleUpperCase('tr-TR') : text.toUpperCase();
-        // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change
+        // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change. Text
+        // joins the run's own text item before it, not a phonetic guide's base text item.
+        let ownText = null;
+        let showsText = false;
         const addText = (text, asIs = false) => {
             if (!text) return;
             const written = asIs ? text : shown(text);
-            const last = items[items.length - 1];
-            if (last && last.type === 'text') {
-                last.text += written;
+            if (written.trim() !== '') showsText = true;
+            if (ownText && items[items.length - 1] === ownText) {
+                ownText.text += written;
             } else {
-                items.push({ ...formatting, text: written });
+                ownText = { ...formatting, text: written };
+                items.push(ownText);
             }
         };
 
@@ -4254,6 +4284,9 @@ class DocxParser {
                 else items.push({ type: 'break', ...font });
             } else if (localName === 'cr') {
                 items.push({ type: 'break', ...font });
+            } else if (localName === 'ruby') {
+                // A phonetic guide: its base text where it stands; the guide text isn't written
+                items.push(...rubyItems(child));
             } else if (localName === 'fldChar') {
                 // A legacy form field is written as its current value and reported: it is no
                 // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
@@ -4290,13 +4323,12 @@ class DocxParser {
                     // The note's text is written once per reference, and its findings with it
                     for (const [code, example] of this.noteFindings[kind][id] || []) this.addFinding(code, example, inNote);
                 }
-            } else if (localName !== 'rPr' && localName !== 'ruby') {
-                // A phonetic guide's base text runs follow the run (see paragraphRuns)
+            } else if (localName !== 'rPr') {
                 items.push(...this.parsePictures(child));
             }
         }
 
-        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) recordLostFormatting(resolved, lost);
+        if (lost && showsText) recordLostFormatting(resolved, lost);
         return items;
     }
 
