@@ -1605,6 +1605,8 @@ class DocxParser {
         // The formatted paragraphs of each note (see parseNoteParagraphs), keyed like footnotes and endnotes
         this.noteParagraphs = { footnote: {}, endnote: {} };
         this.numbering = {};
+        // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
+        this.unresolvedLists = new Set();
         // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
@@ -1677,6 +1679,7 @@ class DocxParser {
             this.noteFindings = { footnote: {}, endnote: {} };
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
+            this.unresolvedLists = new Set();
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
@@ -2667,7 +2670,10 @@ class DocxParser {
 
     /**
      * Parse list definitions from the numbering part (word/numbering.xml) into
-     * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel)
+     * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel).
+     * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
+     * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
+     * list without levels and records its numId in this.unresolvedLists, so its paragraphs are reported.
      */
     async parseNumbering() {
         const numberingFile = this.zip.file(this.relatedPart('numbering', 'word/numbering.xml'));
@@ -2677,18 +2683,40 @@ class DocxParser {
             const numberingDoc = parseXml(await this.readXmlPart(numberingFile));
             const root = numberingDoc.documentElement;
 
-            const abstractLevels = {};
+            const abstracts = {};
             for (const abstractNum of childElements(root, 'abstractNum')) {
                 const levels = {};
                 for (const lvl of childElements(abstractNum, 'lvl')) {
                     levels[lvl.getAttribute('w:ilvl') || '0'] = this.parseLevel(lvl);
                 }
-                abstractLevels[abstractNum.getAttribute('w:abstractNumId')] = levels;
+                const numStyleLink = childElement(abstractNum, 'numStyleLink');
+                abstracts[abstractNum.getAttribute('w:abstractNumId')] = {
+                    levels,
+                    numStyleLink: numStyleLink ? numStyleLink.getAttribute('w:val') : null
+                };
             }
 
-            for (const num of childElements(root, 'num')) {
+            const abstractOf = {};
+            const nums = childElements(root, 'num');
+            for (const num of nums) {
                 const abstractNumId = childElement(num, 'abstractNumId');
-                const levels = { ...(abstractNumId && abstractLevels[abstractNumId.getAttribute('w:val')]) };
+                if (abstractNumId) abstractOf[num.getAttribute('w:numId')] = abstractNumId.getAttribute('w:val');
+            }
+
+            // The list styles' lists, read only when a list links to one
+            const linked = Object.values(abstracts).some(a => a.numStyleLink !== null && Object.keys(a.levels).length === 0);
+            const listStyles = linked ? await this.readListStyles() : new Map();
+
+            for (const num of nums) {
+                const numId = num.getAttribute('w:numId');
+                let abstract = abstracts[abstractOf[numId]];
+                let resolved = true;
+                if (abstract && Object.keys(abstract.levels).length === 0 && abstract.numStyleLink !== null) {
+                    abstract = this.listStyleLevels(abstract, abstracts, abstractOf, listStyles);
+                    resolved = abstract !== null;
+                }
+                const levels = { ...(abstract && abstract.levels) };
+                if (!resolved) this.unresolvedLists.add(numId);
 
                 // A level override replaces the whole abstract level, defaults included. A start
                 // override (Word's Restart at or Set Numbering Value) replaces only its start value.
@@ -2700,12 +2728,55 @@ class DocxParser {
                     if (start !== null && levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start };
                 }
 
-                this.numbering[num.getAttribute('w:numId')] = levels;
+                this.numbering[numId] = levels;
             }
         } catch (error) {
             rethrowFatal(error);
             console.warn('Could not parse numbering:', error);
         }
+    }
+
+    /**
+     * The abstract numbering that holds a list style's levels (ECMA-376 Part 1, 17.9.21 and 17.9.27):
+     * the abstract numbering's w:numStyleLink names a numbering style, whose w:pPr/w:numPr/w:numId
+     * is a list whose abstract numbering (the one with the matching w:styleLink) has the levels.
+     * A chain that links again is followed a few hops, so a cycle ends.
+     * @param {{levels: Object, numStyleLink: string}} abstract - The linking abstract numbering
+     * @param {Object} abstracts - Abstract numberings by w:abstractNumId
+     * @param {Object} abstractOf - The w:abstractNumId of each list, by w:numId
+     * @param {Map<string, string>} listStyles - Each numbering style's w:numId, by style id
+     * @returns {{levels: Object}|null} The abstract numbering with levels, or null if the link can't be resolved
+     */
+    listStyleLevels(abstract, abstracts, abstractOf, listStyles) {
+        for (let hop = 0; hop < 4; hop++) {
+            const numId = listStyles.get(abstract.numStyleLink);
+            abstract = numId === undefined ? null : abstracts[abstractOf[numId]];
+            if (!abstract) return null;
+            if (Object.keys(abstract.levels).length > 0) return abstract;
+            if (abstract.numStyleLink === null) return null;
+        }
+        return null;
+    }
+
+    /**
+     * The numbering styles (w:style w:type="numbering") of the styles part, each with the list its
+     * w:pPr/w:numPr/w:numId names
+     * @returns {Promise<Map<string, string>>} numId by style id; empty without a readable styles part
+     */
+    async readListStyles() {
+        const listStyles = new Map();
+        const stylesFile = this.zip.file(this.relatedPart('styles', 'word/styles.xml'));
+        if (!stylesFile) return listStyles;
+
+        const root = parseXml(await this.readXmlPart(stylesFile)).documentElement;
+        if (!root || root.namespaceURI !== WORD_NS || root.localName !== 'styles') return listStyles;
+        for (const style of childElements(root, 'style')) {
+            const id = style.getAttribute('w:styleId');
+            if (style.getAttribute('w:type') !== 'numbering' || !id || listStyles.has(id)) continue;
+            const { numId } = this.readNumberingProperties(childElement(style, 'pPr'));
+            if (numId !== undefined) listStyles.set(id, numId);
+        }
+        return listStyles;
     }
 
     /**
@@ -4033,8 +4104,11 @@ class DocxParser {
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
-            // A list marker the UDF list attributes approximate (see listMarkerApproximated)
-            if (paragraph.numbering && listMarkerApproximated(paragraph.numbering)) {
+            // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
+            // whose list style can't be resolved, written by the numId guess (see parseNumbering)
+            const numbering = paragraph.numbering;
+            if (numbering && (listMarkerApproximated(numbering) ||
+                (numbering.format === undefined && this.unresolvedLists.has(numbering.numId)))) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
