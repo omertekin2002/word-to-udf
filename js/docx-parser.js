@@ -272,6 +272,10 @@ const CELL_EDGES = {
 // Border values (ST_Border) that draw no line
 const NO_BORDER_VALUES = ['none', 'nil'];
 
+// Sentinel for a conditional border's w:val="nil", which suppresses an opposing lower-layer
+// border on a shared edge (MS-OI29500 2.1.169), unlike w:val="none" which lets it show
+const NIL_BORDER = Symbol('nil');
+
 // Text of an equation part that needs no parentheses around it in linear form (see mathOperand):
 // one run of letters or digits, or a decimal number
 const SIMPLE_MATH_OPERAND = /^(?:[\p{L}\p{N}]+|\p{N}+(?:[.,]\p{N}+)+)$/u;
@@ -4771,17 +4775,21 @@ class DocxParser {
      * Read which edges a w:tblBorders or w:tcBorders sets, and the line each draws
      * @param {Element|null} borders - The w:tblBorders or w:tcBorders element
      * @param {Object<string,Array<string>>} edgeNames - Edge -> the element names that set it
-     * @returns {Object<string,Object|null>} Only the edges it sets (an element without w:val sets
-     *   none): null for no line (none, nil), else the line (see readBorderLine)
+     * @param {boolean} [keepNil=false] - Preserve w:val="nil" as NIL_BORDER (for conditional
+     *   borders, so resolveCellBorders can distinguish nil from none on a shared edge)
+     * @returns {Object<string,Object|symbol|null>} Only the edges it sets (an element without
+     *   w:val sets none): null for no line (none, or nil unless keepNil), NIL_BORDER for nil
+     *   when keepNil, else the line (see readBorderLine)
      */
-    readBorders(borders, edgeNames) {
+    readBorders(borders, edgeNames, keepNil = false) {
         const set = {};
         if (!borders) return set;
         for (const [edge, names] of Object.entries(edgeNames)) {
             for (const name of names) {
                 const border = childElement(borders, name);
                 if (border && border.hasAttribute('w:val')) {
-                    set[edge] = this.readBorderLine(border);
+                    set[edge] = keepNil && border.getAttribute('w:val') === 'nil'
+                        ? NIL_BORDER : this.readBorderLine(border);
                 }
             }
         }
@@ -4923,7 +4931,7 @@ class DocxParser {
      */
     tableCellFormats(tblPr, table, headerRows = []) {
         const style = this.resolvedTableStyle(tblPr);
-        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, borders: {}, types: [] })));
+        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, borders: {}, borderLayers: {}, types: [] })));
         const look = this.tableLook(tblPr);
         const sizes = Object.assign({ row: 1, col: 1 }, style.bandSizes, this.readBandSizes(tblPr));
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
@@ -4977,7 +4985,7 @@ class DocxParser {
             });
         });
         cells.forEach((row, i) => row.forEach((cell, j) => {
-            cell.borders = this.conditionalCellBorders(style, cells, i, j);
+            Object.assign(cell, this.conditionalCellBorders(style, cells, i, j));
         }));
         // The regions and grid spans only serve the borders
         cells.forEach(row => row.forEach(cell => {
@@ -4993,7 +5001,10 @@ class DocxParser {
      * edge. A format's top, left, bottom and right are the outer edges of the region it covers,
      * and its insideH and insideV the edges between the cells inside it (ECMA-376 17.4.39 on
      * w:tblBorders, which w:tcBorders in a w:tblStylePr follows for its region): a cell's edge is
-     * inside the region when the cell across it is covered by the same format and the same band.
+     * inside the region when the cells across its whole edge are covered by the same format and
+     * the same band; when only part of a wide cell's horizontal edge is covered, neither insideH
+     * nor the outer edge is set on the wide cell, leaving the partial edge on the narrower covered
+     * cells as in resolveCellBorders.
      * A header row (firstRow, with the header rows after it), a last row and a row band are
      * regions of whole rows: the cell to the left or right of one of its cells is in it, and a
      * cell above or below is when it overlaps its grid columns and is covered too. A first or last
@@ -5005,28 +5016,44 @@ class DocxParser {
      *   columns [start, end)
      * @param {number} i - The cell's row
      * @param {number} j - The cell's index in its row
-     * @returns {Object<string,?Object>} Only the cell edges (top, left, bottom, right) a format
-     *   sets: null for no line, else the line (see readBorderLine)
+     * @returns {{borders: Object<string,Object|symbol|null>, borderLayers: Object<string,number>}}
+     *   Only the cell edges (top, left, bottom, right) a format sets: null for none, NIL_BORDER
+     *   for nil, else the line (see readBorderLine), with each edge's conditional format rank
      */
     conditionalCellBorders(style, cells, i, j) {
         const cell = cells[i][j];
         const covers = (other, type) => Boolean(other) && type in other.regions && other.regions[type] === cell.regions[type];
-        const overlapping = row => (cells[row] || []).filter(other => other.span[0] < cell.span[1] && cell.span[0] < other.span[1]);
+        const [start, end] = cell.span;
+        const horizontal = (row, type) => {
+            let covered = 0;
+            for (const other of cells[row] || []) {
+                if (other.span[0] < end && start < other.span[1] && covers(other, type)) {
+                    covered += Math.min(other.span[1], end) - Math.max(other.span[0], start);
+                }
+            }
+            return covered === end - start ? 'inside' : covered === 0 ? 'outside' : null;
+        };
         const borders = {};
+        const borderLayers = {};
         for (const type of cell.types) {
+            const layer = CONDITIONAL_FORMAT_ORDER.indexOf(type) + 1;
             const set = style.conditional[type].borders;
-            const inside = {
-                top: overlapping(i - 1).some(other => covers(other, type)),
-                bottom: overlapping(i + 1).some(other => covers(other, type)),
-                left: covers(cells[i][j - 1], type),
-                right: covers(cells[i][j + 1], type)
+            const sides = {
+                top: horizontal(i - 1, type),
+                bottom: horizontal(i + 1, type),
+                left: covers(cells[i][j - 1], type) ? 'inside' : 'outside',
+                right: covers(cells[i][j + 1], type) ? 'inside' : 'outside'
             };
             for (const edge of Object.keys(CELL_EDGES)) {
-                const name = inside[edge] ? (edge === 'top' || edge === 'bottom' ? 'insideH' : 'insideV') : edge;
-                if (name in set) borders[edge] = set[name];
+                if (!sides[edge]) continue;
+                const name = sides[edge] === 'inside' ? (edge === 'top' || edge === 'bottom' ? 'insideH' : 'insideV') : edge;
+                if (name in set) {
+                    borders[edge] = set[name];
+                    borderLayers[edge] = layer;
+                }
             }
         }
-        return borders;
+        return { borders, borderLayers };
     }
 
     /**
@@ -5090,7 +5117,7 @@ class DocxParser {
                 run: this.readRunProperties(rPr),
                 paragraph: this.readParagraphProperties(pPr),
                 cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
-                borders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), TABLE_EDGES),
+                borders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), TABLE_EDGES, true),
                 unapplied: UNAPPLIED_CONDITIONAL_PARTS.some(name => {
                     const part = childElement(tblStylePr, name);
                     return Boolean(part) && part.firstElementChild !== null;
@@ -5256,35 +5283,63 @@ class DocxParser {
             });
         });
 
-        rows.forEach((row, i) => row.cells.forEach((cell, j) => {
+        const edgeNames = Object.keys(CELL_EDGES);
+        // Each shared edge is decided from the cells' own resolved edges (before propagation),
+        // tracking each edge's cascade layer (0: table/style cell borders, 1..N: conditional
+        // format order, Infinity: cell w:tcBorders) and whether a conditional w:val="nil" cleared it
+        const own = rows.map((row, i) => row.cells.map((cell, j) => {
             const tcPr = childElement(cellElements[i][j], 'tcPr');
-            cell.borders = Object.assign({
+            const format = formats[i] && formats[i][j];
+            const conditional = format ? format.borders : {};
+            const conditionalLayers = (format && format.borderLayers) || {};
+            const direct = this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
+            const raw = Object.assign({
                 top: i === 0 ? edges.top : edges.insideH,
                 right: j === row.cells.length - 1 ? edges.right : edges.insideV,
                 bottom: i === rows.length - 1 ? edges.bottom : edges.insideH,
                 left: j === 0 ? edges.left : edges.insideV
-            }, edges.cells, formats[i] && formats[i][j] ? formats[i][j].borders : {},
-            this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES));
+            }, edges.cells, conditional, direct);
+            cell.borders = {};
+            const cellOwn = {};
+            for (const edge of edgeNames) {
+                const nil = !(edge in direct) && raw[edge] === NIL_BORDER;
+                const line = nil ? null : raw[edge];
+                const layer = edge in direct ? Infinity : (edge in conditional ? (conditionalLayers[edge] || 1) : 0);
+                cell.borders[edge] = line;
+                cellOwn[edge] = { line, nil, layer };
+            }
+            return cellOwn;
         }));
 
-        // Each shared edge is decided from the cells' own edges, so a line doesn't spread
-        // along a row through a cell that spans several columns
-        const own = rows.map(row => row.cells.map(cell => ({ ...cell.borders })));
+        // A conditional w:val="nil" suppresses a shared edge when it wins the cascade over the
+        // opposing cell's border (MS-OI29500 2.1.169); otherwise the heavier drawn line wins
+        const resolveShared = (a, b) => {
+            if ((a.nil && a.layer > b.layer) || (b.nil && b.layer > a.layer)) return { suppressed: true, line: null };
+            const line = heavierBorderLine(a.line, b.line);
+            return line ? { suppressed: false, line } : null;
+        };
+
         rows.forEach((row, i) => row.cells.forEach((cell, j) => {
             const right = row.cells[j + 1];
-            const shared = right && heavierBorderLine(own[i][j].right, own[i][j + 1].left);
-            if (shared) {
-                cell.borders.right = right.borders.left = shared;
+            const vertical = right && resolveShared(own[i][j].right, own[i][j + 1].left);
+            if (vertical) {
+                cell.borders.right = right.borders.left = vertical.line;
             }
             if (i + 1 === rows.length) return;
             const [start, end] = columns[i][j];
             rows[i + 1].cells.forEach((below, k) => {
                 const [belowStart, belowEnd] = columns[i + 1][k];
-                const shared = belowStart < end && start < belowEnd &&
-                    heavierBorderLine(own[i][j].bottom, own[i + 1][k].top);
-                if (shared) {
-                    if (belowStart <= start && end <= belowEnd) cell.borders.bottom = shared;
-                    if (start <= belowStart && belowEnd <= end) below.borders.top = shared;
+                const horizontal = belowStart < end && start < belowEnd &&
+                    resolveShared(own[i][j].bottom, own[i + 1][k].top);
+                if (!horizontal) return;
+                if (horizontal.suppressed) {
+                    // Clear both sides so a spanning cell doesn't draw over the suppressed segment;
+                    // adjacent non-suppressed narrower cells keep their own edge
+                    cell.borders.bottom = null;
+                    below.borders.top = null;
+                } else {
+                    if (belowStart <= start && end <= belowEnd) cell.borders.bottom = horizontal.line;
+                    if (start <= belowStart && belowEnd <= end) below.borders.top = horizontal.line;
                 }
             });
         }));

@@ -284,3 +284,103 @@ test('a conditional format\'s paragraph properties apply in the cells it covers,
     ]);
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
+
+test('a spanning cell partly adjacent to a conditional region leaves partial borders on the narrower covered cell', async () => {
+    const styles = NORMAL + NORMAL_TABLE + tableStyle('Genis', {
+        conditional: tblStylePr('firstCol', tcBorders([
+            line('top', 'single', 8, 'FF0000'),
+            line('bottom', 'single', 8, 'FF0000'),
+            line('insideH', 'single', 4, '00B050')
+        ]))
+    });
+    const wide = text => `<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${p(r(text))}</w:tc>`;
+    const cell = text => `<w:tc>${p(r(text))}</w:tc>`;
+    const tbl = rows => `<w:tbl><w:tblPr>${style('Genis') + lookOf({ firstColumn: 1 })}</w:tblPr>` +
+        '<w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid>' +
+        rows.map(cells => `<w:tr>${cells}</w:tr>`).join('') + '</w:tbl>';
+
+    // Wide cell above two ordinary cells: only the first column below is inside firstCol, so
+    // insideH stays on A2's top and neither insideH nor outer bottom spreads across Wide to B2
+    const above = await convertBody(tbl([wide('Wide'), cell('A2') + cell('B2')]), { styles });
+    assert.deepEqual(edges(above), [
+        [{ top: RED, right: null, bottom: null, left: null }],
+        [
+            { top: GREEN, right: null, bottom: RED, left: null },
+            { top: null, right: null, bottom: null, left: null }
+        ]
+    ]);
+
+    // Symmetric: wide cell below two ordinary cells
+    const below = await convertBody(tbl([cell('A1') + cell('B1'), wide('Wide')]), { styles });
+    assert.deepEqual(edges(below), [
+        [
+            { top: RED, right: null, bottom: GREEN, left: null },
+            { top: null, right: null, bottom: null, left: null }
+        ],
+        [{ top: null, right: null, bottom: RED, left: null }]
+    ]);
+});
+
+test('a conditional nil border clears a shared table grid line, while none lets it show and a cell\'s own border wins', async () => {
+    const grid = `<w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV']
+        .map(edge => line(edge, 'single', 4, '8EAADB')).join('')}</w:tblBorders>`;
+    const styles = NORMAL + NORMAL_TABLE +
+        tableStyle('NilSutun', {
+            tblPr: grid,
+            conditional: tblStylePr('firstCol', tcBorders([line('right', 'nil')]))
+        }) +
+        tableStyle('NoneSutun', {
+            tblPr: grid,
+            conditional: tblStylePr('firstCol', tcBorders(['<w:right w:val="none"/>']))
+        });
+
+    // firstCol right="nil" suppresses the table's insideV divider on both adjacent cells
+    const cleared = await convertBody(table({
+        tblPr: style('NilSutun') + lookOf({ firstColumn: 1 }),
+        rows: [['A1', 'B1'], ['A2', 'B2']]
+    }), { styles });
+    assert.deepEqual(edges(cleared), [
+        [{ top: LIGHT, right: null, bottom: LIGHT, left: LIGHT }, { top: LIGHT, right: LIGHT, bottom: LIGHT, left: null }],
+        [{ top: LIGHT, right: null, bottom: LIGHT, left: LIGHT }, { top: LIGHT, right: LIGHT, bottom: LIGHT, left: null }]
+    ]);
+
+    // The adjacent cell's own w:tcBorders still wins over firstCol's nil
+    const ownLeft = '<w:tcBorders><w:left w:val="single" w:sz="8" w:space="0" w:color="FF0000"/></w:tcBorders>';
+    const overridden = await convertBody(table({
+        tblPr: style('NilSutun') + lookOf({ firstColumn: 1 }),
+        rows: [['A1', ['B1', ownLeft]]]
+    }), { styles });
+    assert.deepEqual(edges(overridden), [
+        [{ top: LIGHT, right: RED, bottom: LIGHT, left: LIGHT }, { top: LIGHT, right: LIGHT, bottom: LIGHT, left: RED }]
+    ]);
+
+    // firstCol right="none" lets the opposing cell's table grid line show (MS-OI29500 2.1.169)
+    const kept = await convertBody(table({
+        tblPr: style('NoneSutun') + lookOf({ firstColumn: 1 }),
+        rows: [['A1', 'B1']]
+    }), { styles });
+    assert.deepEqual(edges(kept), [
+        [{ top: LIGHT, right: LIGHT, bottom: LIGHT, left: LIGHT }, { top: LIGHT, right: LIGHT, bottom: LIGHT, left: LIGHT }]
+    ]);
+
+    // A conditional insideH="nil" on a narrower cell clears the spanning cell's shared edge too,
+    // while the uncovered neighbour keeps its own table grid line
+    const spanStyles = NORMAL + NORMAL_TABLE + tableStyle('NilIci', {
+        tblPr: grid,
+        conditional: tblStylePr('firstCol', tcBorders([line('insideH', 'nil')]))
+    });
+    const wide = text => `<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${p(r(text))}</w:tc>`;
+    const cell = text => `<w:tc>${p(r(text))}</w:tc>`;
+    const spanTbl = `<w:tbl><w:tblPr>${style('NilIci') + lookOf({ firstColumn: 1 })}</w:tblPr>` +
+        '<w:tblGrid><w:gridCol w:w="1500"/><w:gridCol w:w="1500"/></w:tblGrid>' +
+        `<w:tr>${wide('Wide')}</w:tr><w:tr>${cell('A2')}${cell('B2')}</w:tr></w:tbl>`;
+    const spanResult = await convertBody(spanTbl, { styles: spanStyles });
+    assert.deepEqual(edges(spanResult), [
+        [{ top: LIGHT, right: LIGHT, bottom: null, left: LIGHT }],
+        [
+            { top: null, right: LIGHT, bottom: LIGHT, left: LIGHT },
+            { top: LIGHT, right: LIGHT, bottom: LIGHT, left: LIGHT }
+        ]
+    ]);
+    assert.deepEqual(attributes(spanResult, ['Wide', 'A2', 'B2'], 'cell', ['borderSpec']), [['11'], ['14'], [null]]);
+});
