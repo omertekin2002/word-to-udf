@@ -327,7 +327,7 @@ const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'fieldResults', 'phoneticGuides'];
+    'placeholderText', 'fieldResults', 'phoneticGuides'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -2282,7 +2282,8 @@ class DocxParser {
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
      *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
      *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
-     *   (paragraphShading, see hasParagraphShading),
+     *   (paragraphShading, see hasParagraphShading), for each content control showing its placeholder
+     *   text (placeholderText, see placeholderExamples),
      *   and for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses)
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @returns {string}
@@ -2400,6 +2401,7 @@ class DocxParser {
             };
             for (const run of runs) readRun(run);
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
+            for (const example of this.placeholderExamples(para)) findings.push(['placeholderText', example]);
             for (const example of this.simpleFieldExamples(para)) findings.push(['fieldResults', example]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
                 findings.push(['hyperlinks', example]);
@@ -3818,6 +3820,9 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
+        // Content controls still showing their placeholder text, written as Word shows it (see placeholderExamples)
+        for (const example of this.placeholderExamples(para)) this.addFinding('placeholderText', example);
+
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
         // complex ones are met at their begin (see parseRun)
         for (const element of this.simpleFields(para)) this.meetBodyField(element);
@@ -4088,6 +4093,84 @@ class DocxParser {
      */
     simpleFields(para) {
         return Array.from(para.getElementsByTagNameNS(WORD_NS, 'fldSimple')).filter(element => !isInWordElement(element, para, 'p'));
+    }
+
+    /**
+     * The placeholderText examples of the content controls (w:sdt) still showing their placeholder
+     * text (w:sdtPr/w:showingPlcHdr, not switched off) that a paragraph starts, in document order: the
+     * inline ones in it, and the block ones (around paragraphs, a table, a row or a cell) whose first
+     * paragraph it is, so each control is reported once, where it begins. The placeholder is written as
+     * Word shows it; only the note is added. A control whose placeholder shows no text isn't reported.
+     * Controls in a text box anchored in the paragraph, deleted or moved away, or in a branch of
+     * mc:AlternateContent that isn't read are left out: a text box's paragraphs report their own.
+     * @param {Element} para - The w:p element
+     * @returns {Array<string>} The placeholder text of each control, as a short example
+     */
+    placeholderExamples(para) {
+        const controls = [];
+        // Block controls the paragraph is the first paragraph of, outermost first; a text box ends the search
+        for (let el = para.parentElement; el; el = el.parentElement) {
+            if (el.namespaceURI !== WORD_NS) continue;
+            if (el.localName === 'txbxContent') break;
+            if (el.localName === 'sdt') {
+                if (this.firstParagraph(el) !== para) break;
+                controls.unshift(el);
+            }
+        }
+        controls.push(...Array.from(para.getElementsByTagNameNS(WORD_NS, 'sdt')).filter(sdt => !isInWordElement(sdt, para, 'txbxContent') &&
+            !DELETED_RUN_WRAPPERS.some(name => isInWordElement(sdt, para, name)) && this.isInReadBranch(sdt)));
+
+        const examples = [];
+        for (const sdt of controls) {
+            const showing = childElement(childElement(sdt, 'sdtPr') || sdt, 'showingPlcHdr');
+            if (!showing || !this.isOn(showing)) continue;
+            const text = shortExample(this.placeholderShownText(sdt));
+            if (text) examples.push(text);
+        }
+        return examples;
+    }
+
+    /**
+     * The first paragraph of a block content control, not counting those in its text boxes, in the
+     * branch of mc:AlternateContent that is read
+     * @param {Element} sdt - The w:sdt element
+     * @returns {Element|null}
+     */
+    firstParagraph(sdt) {
+        const content = childElement(sdt, 'sdtContent');
+        if (!content) return null;
+        return Array.from(content.getElementsByTagNameNS(WORD_NS, 'p'))
+            .find(p => !isInWordElement(p, content, 'txbxContent') && this.isInReadBranch(p)) || null;
+    }
+
+    /**
+     * The text a content control shows: its runs' shown text (see paragraphRuns), paragraphs of a
+     * block control joined by a space. Text boxes anchored in it aren't part of it.
+     * @param {Element} sdt - The w:sdt element
+     * @returns {string}
+     */
+    placeholderShownText(sdt) {
+        const content = childElement(sdt, 'sdtContent');
+        if (!content) return '';
+        const runText = (container, styleRun) => this.paragraphRuns(container)
+            .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden)
+            .flatMap(run => Array.from(run.children))
+            .map(child => child.namespaceURI !== WORD_NS ? ''
+                : child.localName === 't' ? child.textContent || ''
+                    : child.localName === 'sym' ? symbolText(child).text
+                        : child.localName === 'noBreakHyphen' ? '-'
+                            : child.localName === 'tab' ? ' ' : '')
+            .join('');
+        const styleOf = p => this.paragraphStyle(childElement(p, 'pPr')).run;
+        const paragraphs = Array.from(content.getElementsByTagNameNS(WORD_NS, 'p'))
+            .filter(p => !isInWordElement(p, content, 'txbxContent') && this.isInReadBranch(p));
+        if (paragraphs.length === 0) {
+            // An inline control: the paragraph holding it gives its runs their style
+            let para = sdt.parentElement;
+            while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+            return runText(content, para ? styleOf(para) : {});
+        }
+        return paragraphs.map(p => runText(p, styleOf(p)).trim()).filter(Boolean).join(' ');
     }
 
     /**

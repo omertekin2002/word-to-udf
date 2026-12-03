@@ -53,6 +53,7 @@ const FINDING_KEYS = {
     textEffects: 'notes.textEffects',
     hyperlinks: 'notes.hyperlinks',
     formFields: 'notes.formFields',
+    placeholderText: 'notes.placeholderText',
     fieldResults: 'notes.fieldResults',
     phoneticGuides: 'notes.phoneticGuides'
 };
@@ -64,7 +65,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing',
-    'characterBorders', 'textEffects', 'hyperlinks'];
+    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
