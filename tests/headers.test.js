@@ -370,7 +370,10 @@ const imagesIn = root => [...root.querySelectorAll('image')].map(image => ({
 }));
 const logo = (width, height) => ({ data: PNG.toString('base64'), width: String(width), height: String(height), length: '1' });
 
-for (const [name, run, size] of [['inline', pictureRun(), [72, 36]], ['anchored', anchoredPictureRun(), [144, 72]]]) {
+// A floating (anchored) logo is written the same way, inline where it is anchored, and reported in the header
+const anchoredLogoFindings = [{ code: 'floatingImages', count: 1, examples: [HEADER_TEXT],
+    occurrences: [{ example: HEADER_TEXT, location: { kind: 'header' } }] }];
+for (const [name, run, size, findings] of [['inline', pictureRun(), [72, 36], []], ['anchored', anchoredPictureRun(), [144, 72], anchoredLogoFindings]]) {
     test(`an ${name} logo in the default header, related through the header's own rels, is written as an <image> in it`, async () => {
         const { doc, content, xml, parsed } = await convertBody(p(r('Gövde')), {
             sectPr: reference('header'),
@@ -388,7 +391,7 @@ for (const [name, run, size] of [['inline', pictureRun(), [72, 36]], ['anchored'
         assert.equal(textOf(image, content), '￼');
         assert.equal(content, '￼' + HEADER_TEXT + 'Gövde');
         assert.match(xml, /<header><paragraph [^>]*><image startOffset="0" length="1" imageData="[^"]+" width="\d+" height="\d+" \/>/);
-        assert.deepEqual(findingSummaries(parsed.findings), []);
+        assert.deepEqual(plain(parsed.findings), findings);
     });
 }
 
@@ -405,7 +408,9 @@ test('grouped pictures in a header keep the first image and report omitted image
     });
     assert.equal(doc.querySelectorAll('header image').length, 1);
     assert.equal(doc.querySelector('header image').getAttribute('imageData'), PNG.toString('base64'));
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+    // The anchored group is also a floating picture
+    assert.deepEqual(findingSummaries(parsed.findings),
+        [{ code: 'headersFooters', count: 1, examples: [] }, { code: 'floatingImages', count: 1, examples: [] }]);
 });
 
 test('a header picture resolves through the header part\'s rels, not a document relationship with the same id', async () => {

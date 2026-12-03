@@ -322,7 +322,7 @@ const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables
     'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
+    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -909,6 +909,25 @@ function vmlStyleLength(element, name) {
         return match ? { value: parseFloat(match[1]), unit: match[2].toLowerCase() } : null;
     }
     return null;
+}
+
+/**
+ * Whether a VML shape floats: its style, or that of a v:group holding it, has position:absolute,
+ * as a picture Word wraps or places behind or in front of the text has in the VML it writes
+ * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
+ * @param {Element} container - The w:pict or w:object holding it, where to stop looking
+ * @returns {boolean}
+ */
+function isVmlAbsolute(shape, container) {
+    for (let el = shape; el && el !== container; el = el.parentElement) {
+        if (el.namespaceURI !== VML_NS) continue;
+        for (const declaration of (el.getAttribute('style') || '').split(';')) {
+            const colon = declaration.indexOf(':');
+            if (colon < 0 || declaration.slice(0, colon).trim().toLowerCase() !== 'position') continue;
+            if (declaration.slice(colon + 1).trim().toLowerCase() === 'absolute') return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -4260,6 +4279,11 @@ class DocxParser {
             .filter(blip => !this.isInTextBox(blip, drawing) && this.isInReadBranch(blip));
         if (blips.length > 0) {
             const path = this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
+            // written inline where it is anchored, as the UDF can't position it
+            if (path && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
+                this.addFinding('floatingImages', this.nearestParagraphText(drawing));
+            }
             const crop = path ? pictureCrop(blips[0]) : null;
             if (crop) this.queueCrop(image, path, crop, drawing);
             if (blips.length > 1) image.omittedPictures = true;
@@ -4284,6 +4308,10 @@ class DocxParser {
         if (imageData) {
             const image = { type: 'image', ...vmlShapeSize(imageData.parentElement), data: null };
             const path = this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+            // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing)
+            if (path && isVmlAbsolute(imageData.parentElement, element)) {
+                this.addFinding('floatingImages', this.nearestParagraphText(element));
+            }
             // A VML crop isn't applied: the whole picture is embedded and reported
             if (path && isVmlCropped(imageData)) this.queueCrop(image, path, null, element);
             return image;
