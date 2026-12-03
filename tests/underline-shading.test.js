@@ -88,12 +88,15 @@ test('single and none underlines, and a shading with an auto fill, a nil pattern
     assert.doesNotMatch(xml, /<paragraph[^>]*background/);
 });
 
-test('shading uses the run shading color rule: the pattern color of a solid pattern, else the fill', async () => {
+// A percentage pattern draws its pattern color mixed into its fill, so one with an auto fill and
+// an auto pattern color still draws a grey and is reported; it used to count as its auto fill alone.
+test('shading uses the run shading color rule: the pattern color of a solid pattern, a percentage pattern mixed into the fill, else the fill', async () => {
     const { parsed } = await convertBody(
         p(r('Dolu'), '<w:shd w:val="solid" w:color="000000" w:fill="auto"/>') +
         p(r('Desen'), '<w:shd w:val="pct25" w:color="auto" w:fill="FFFF00"/>') +
-        p(r('Dolu otomatik'), '<w:shd w:val="solid" w:color="auto" w:fill="auto"/>'));
-    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Dolu', 'Desen']);
+        p(r('Dolu otomatik'), '<w:shd w:val="solid" w:color="auto" w:fill="auto"/>') +
+        p(r('Yüzde otomatik'), '<w:shd w:val="pct10" w:color="auto" w:fill="auto"/>'));
+    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Dolu', 'Desen', 'Yüzde otomatik']);
 });
 
 test('paragraph shading resolves through the paragraph style chain and the document defaults, and nil clears it', async () => {

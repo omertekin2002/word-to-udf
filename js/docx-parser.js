@@ -365,6 +365,21 @@ const VERTICAL_ALIGNMENTS = ['baseline', 'superscript', 'subscript'];
 const STYLED_UNDERLINES = ['words', 'double', 'thick', 'dotted', 'dottedHeavy', 'dash', 'dashedHeavy', 'dashLong',
     'dashLongHeavy', 'dotDash', 'dashDotHeavy', 'dotDotDash', 'dashDotDotHeavy', 'wave', 'wavyHeavy', 'wavyDouble'];
 
+// The share of the pattern color (w:color) in each shading pattern (w:shd w:val, ST_Shd, ECMA-376
+// Part 1, 17.18.78) other than clear, solid and nil: Word draws the pattern as dots or lines of that
+// color over the fill (w:fill), which reads as the two colors mixed at that share (see patternShade).
+// The percentage patterns use their percentage (pct12, pct37, pct62 and pct87 are 12.5%, 37.5%,
+// 62.5% and 87.5%); the stripe and cross patterns use one third, the share LibreOffice's Writer
+// import gives them (CellColorHandler in writerfilter/dmapper).
+const SHADING_PATTERN_SHARES = {
+    pct5: 0.05, pct10: 0.1, pct12: 0.125, pct15: 0.15, pct20: 0.2, pct25: 0.25, pct30: 0.3, pct35: 0.35,
+    pct37: 0.375, pct40: 0.4, pct45: 0.45, pct50: 0.5, pct55: 0.55, pct60: 0.6, pct62: 0.625, pct65: 0.65,
+    pct70: 0.7, pct75: 0.75, pct80: 0.8, pct85: 0.85, pct87: 0.875, pct90: 0.9, pct95: 0.95,
+    horzStripe: 0.333, vertStripe: 0.333, reverseDiagStripe: 0.333, diagStripe: 0.333, horzCross: 0.333,
+    diagCross: 0.333, thinHorzStripe: 0.333, thinVertStripe: 0.333, thinReverseDiagStripe: 0.333,
+    thinDiagStripe: 0.333, thinHorzCross: 0.333, thinDiagCross: 0.333
+};
+
 // The edges of a paragraph's border (w:pBdr, ECMA-376 Part 1, 17.3.1.24): the box's four sides,
 // the line between paragraphs with the same borders, and a bar beside it
 const PARAGRAPH_BORDER_EDGES = ['top', 'left', 'bottom', 'right', 'between', 'bar'];
@@ -760,8 +775,38 @@ function integerValue(element) {
 }
 
 /**
+ * The color a patterned shading (w:shd with a w:val in SHADING_PATTERN_SHARES) shows: each channel
+ * of its pattern color (w:color) mixed into its fill (w:fill) at the pattern's share, as
+ * fill × (1 − share) + color × share, rounded. An "auto" or missing pattern color is black and an
+ * "auto" or missing fill white, as Word draws them; a pattern that comes out white from two "auto"
+ * colors draws nothing.
+ * @param {Element} shd - The w:shd element
+ * @returns {string|null|undefined} '#RRGGBB'; null when it draws nothing; undefined for any other
+ *   pattern, or a color that isn't 6 hex digits, which the caller treats as before
+ */
+function patternShade(shd) {
+    const pattern = shd.getAttribute('w:val');
+    if (!Object.prototype.hasOwnProperty.call(SHADING_PATTERN_SHARES, pattern)) return undefined;
+    const share = SHADING_PATTERN_SHARES[pattern];
+    const color = shd.getAttribute('w:color') || 'auto';
+    const fill = shd.getAttribute('w:fill') || 'auto';
+    const front = color === 'auto' ? '000000' : color;
+    const back = fill === 'auto' ? 'FFFFFF' : fill;
+    if (!/^[0-9A-Fa-f]{6}$/.test(front) || !/^[0-9A-Fa-f]{6}$/.test(back)) return undefined;
+    let shade = '';
+    for (let i = 0; i < 6; i += 2) {
+        const channel = Math.round(parseInt(back.slice(i, i + 2), 16) * (1 - share) +
+            parseInt(front.slice(i, i + 2), 16) * share);
+        shade += channel.toString(16).padStart(2, '0');
+    }
+    shade = shade.toUpperCase();
+    return shade === 'FFFFFF' && color === 'auto' && fill === 'auto' ? null : '#' + shade;
+}
+
+/**
  * The color a shading (w:shd, in a run's w:rPr or a paragraph's w:pPr) draws: a solid pattern is
- * drawn entirely in its pattern color (w:color), any other pattern is approximated by its
+ * drawn entirely in its pattern color (w:color), a percentage, stripe or cross pattern as its
+ * pattern color mixed into its fill (see patternShade), and clear or any other pattern as its
  * background fill (w:fill)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#RRGGBB'; null when it draws nothing ("nil", or an "auto" or
@@ -770,6 +815,8 @@ function integerValue(element) {
  */
 function shadingColor(shd) {
     if (!shd) return undefined;
+    const shade = patternShade(shd);
+    if (shade !== undefined) return shade;
     const pattern = shd.getAttribute('w:val');
     const solidColor = pattern === 'solid' ? shd.getAttribute('w:color') : '';
     const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
@@ -781,13 +828,16 @@ function shadingColor(shd) {
 /**
  * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill,
  * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell, unless
- * that is "auto" (as shadingColor)
+ * that is "auto" (as shadingColor), or for a percentage, stripe or cross pattern its pattern color
+ * mixed into its fill (see patternShade)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#' and the color; null when it is "auto" or missing, which
  *   overrides an earlier layer; undefined without the element
  */
 function cellFill(shd) {
     if (!shd) return undefined;
+    const shade = patternShade(shd);
+    if (shade !== undefined) return shade;
     const solidColor = shd.getAttribute('w:val') === 'solid' ? shd.getAttribute('w:color') : '';
     const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
     return fill && fill !== 'auto' ? '#' + fill : null;
