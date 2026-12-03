@@ -327,7 +327,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
@@ -2049,6 +2049,10 @@ class DocxParser {
      * converted is noted once for the document (headersFooters): text or pictures in a
      * first-page, even-page or other section's header or footer, and fields, text boxes,
      * watermarks and tables in the converted ones. Pictures in the converted ones are kept.
+     * A converted header or footer that Word leaves off the first page (w:titlePg) or off even
+     * pages (w:evenAndOddHeaders), because the page shows an empty first-page or even-page one
+     * or none, is noted once for the document too (headerFooterOnEveryPage): the UDF has a
+     * single header and footer, which the UYAP editor shows on every page.
      * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null}>} Parsed
      *   paragraphs, or null when there is no text or picture to write
      */
@@ -2056,14 +2060,8 @@ class DocxParser {
         const sections = this.bodySections();
         const converted = { header: null, footer: null };
         for (const kind of ['header', 'footer']) {
-            for (let i = sections.length - 1; i >= 0; i--) {
-                const reference = this.headerFooterReferences(sections[i])
-                    .find(ref => ref.kind === kind && ref.type === 'default');
-                if (reference) {
-                    converted[kind] = reference.path;
-                    break;
-                }
-            }
+            const reference = this.inheritedHeaderFooterReference(sections, kind, 'default');
+            if (reference) converted[kind] = reference.path;
         }
 
         const result = { header: null, footer: null };
@@ -2091,7 +2089,59 @@ class DocxParser {
         }
 
         if (lost) this.addFinding('headersFooters', '', { kind: 'document' });
+        if (await this.hidesConvertedHeaderFooter(sections, converted, result)) {
+            this.addFinding('headerFooterOnEveryPage', '', { kind: 'document' });
+        }
         return result;
+    }
+
+    /**
+     * The header or footer reference of one type that applies to the final section: its own,
+     * or else the nearest earlier section's (ECMA-376 Part 1, 17.10.5)
+     * @param {Array<Element|null>} sections - The body's sections, see bodySections
+     * @param {'header'|'footer'} kind - Which reference
+     * @param {'default'|'first'|'even'} type - The reference's w:type
+     * @returns {{kind: string, type: string, path: string|null}|null} null when no section has one
+     */
+    inheritedHeaderFooterReference(sections, kind, type) {
+        for (let i = sections.length - 1; i >= 0; i--) {
+            const reference = this.headerFooterReferences(sections[i]).find(ref => ref.kind === kind && ref.type === type);
+            if (reference) return reference;
+        }
+        return null;
+    }
+
+    /**
+     * Whether Word leaves a converted header or footer off some pages, where the UDF's single
+     * one is shown on every page: the final section has a different first page (w:titlePg), or
+     * the settings part turns on different odd and even pages (w:evenAndOddHeaders), and the
+     * first-page or even-page header or footer that applies to it, inherited like the default
+     * one, is missing or has no text or picture. A first-page or even-page part with content
+     * is lost content instead, reported as headersFooters.
+     * @param {Array<Element|null>} sections - The body's sections, see bodySections
+     * @param {{header: string|null, footer: string|null}} converted - The converted parts' names
+     * @param {{header: Array<Object>|null, footer: Array<Object>|null}} result - What was converted
+     * @returns {Promise<boolean>}
+     */
+    async hidesConvertedHeaderFooter(sections, converted, result) {
+        if (!result.header && !result.footer) return false;
+        const finalSection = sections[sections.length - 1];
+        const titlePg = finalSection && childElement(finalSection, 'titlePg');
+        const types = titlePg && this.isOn(titlePg) ? ['first'] : [];
+        const settings = await this.settingsRoot();
+        const evenAndOdd = settings && childElement(settings, 'evenAndOddHeaders');
+        if (evenAndOdd && this.isOn(evenAndOdd)) types.push('even');
+
+        for (const kind of ['header', 'footer']) {
+            if (!result[kind]) continue;
+            for (const type of types) {
+                const reference = this.inheritedHeaderFooterReference(sections, kind, type);
+                const path = reference && reference.path;
+                if (path === converted[kind]) continue;
+                if (!path || !(await this.partHasContent(path))) return true;
+            }
+        }
+        return false;
     }
 
     /**
