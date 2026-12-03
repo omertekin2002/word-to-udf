@@ -16,6 +16,7 @@ const PARSE_FAILURE_KEYS = {
 // Messages for the conversion findings DocxParser reports, by finding code
 const FINDING_KEYS = {
     headersFooters: 'notes.headersFooters',
+    headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
     nestedTables: 'notes.nestedTables',
