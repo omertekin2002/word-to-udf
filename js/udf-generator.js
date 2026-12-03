@@ -40,6 +40,18 @@ const ROMAN_NUMERALS = [
     [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']
 ];
 
+// Word's chicago note number format: these marks, then each one doubled, tripled, ...
+const CHICAGO_MARKS = ['*', '\u2020', '\u2021', '\u00A7'];
+
+/**
+ * A note start value as the generator uses it: a positive integer, else 1
+ * @param {*} value - The parsed document's footnoteStart or endnoteStart
+ * @returns {number}
+ */
+function noteStart(value) {
+    return Number.isInteger(value) && value > 0 ? value : 1;
+}
+
 class UdfGenerator {
     constructor() {
         this.content = '';
@@ -47,10 +59,13 @@ class UdfGenerator {
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = []; // Store footnotes to append at end
-        this.footnoteCounter = 0; // Track display numbers for footnotes
+        this.footnoteCounter = 0; // How many automatically numbered footnotes have been written
+        this.footnoteFormat = 'decimal';
+        this.footnoteStart = 1;
         this.collectedEndnotes = []; // Endnotes, appended after everything else
         this.endnoteCounter = 0; // Endnotes are numbered on their own
         this.endnoteFormat = 'lowerRoman';
+        this.endnoteStart = 1;
         this.pendingPageBreak = false; // A section break or page break before waiting for what follows it
         this.bodyStart = 0; // How many elements come before the body's (the header)
     }
@@ -69,7 +84,10 @@ class UdfGenerator {
         this.footnoteCounter = 0;
         this.collectedEndnotes = [];
         this.endnoteCounter = 0;
+        this.footnoteFormat = document.footnoteFormat || 'decimal';
+        this.footnoteStart = noteStart(document.footnoteStart);
         this.endnoteFormat = document.endnoteFormat || 'lowerRoman';
+        this.endnoteStart = noteStart(document.endnoteStart);
         this.pageSetup = document.pageSetup || {};
 
         // Header text and pictures come first in the content, before the body (UDF: <header> is the first element)
@@ -191,11 +209,14 @@ class UdfGenerator {
                     paraProps = { ...paragraph, numbering: null, firstLineIndent: 0, spaceBefore: 0 };
                 }
             } else if (run.type === 'footnoteRef' || run.type === 'endnoteRef') {
-                // Only the superscript mark goes in the text; the note is appended later
+                // Only the superscript mark goes in the text; the note is appended later.
+                // A custom-marked note has none: its mark is the run that follows.
                 const mark = this.collectNote(run);
-                paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" family="Times New Roman" size="10" superscript="true" />`);
-                paraContent.push(mark);
-                this.currentOffset += mark.length;
+                if (mark) {
+                    paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" family="Times New Roman" size="10" superscript="true" />`);
+                    paraContent.push(mark);
+                    this.currentOffset += mark.length;
+                }
             }
         }
 
@@ -257,29 +278,38 @@ class UdfGenerator {
     /**
      * Number a footnote or endnote reference and keep its text and paragraphs for the notes section.
      * Footnotes and endnotes are numbered separately, in reference order (w:id can be
-     * non-contiguous): footnotes 1, 2, 3, endnotes in the document's endnote format.
+     * non-contiguous), each from the document's start value in its number format (by default
+     * footnotes 1, 2, 3 and endnotes i, ii, iii). A custom-marked reference (customMark) gets no
+     * number and doesn't advance the count, as in Word: its mark is the body's following run,
+     * and its note's text starts with the mark the note holds.
      * @param {Object} run - A footnoteRef or endnoteRef item
-     * @returns {string} The reference mark
+     * @returns {string} The reference mark; empty for a custom-marked reference
      */
     collectNote(run) {
-        let mark;
-        if (run.type === 'endnoteRef') {
-            mark = this.formatNoteNumber(++this.endnoteCounter, this.endnoteFormat);
-            this.collectedEndnotes.push({ number: mark, text: run.content, paragraphs: run.paragraphs });
-        } else {
-            mark = String(++this.footnoteCounter);
-            this.collectedFootnotes.push({ number: mark, text: run.content, paragraphs: run.paragraphs });
+        const endnote = run.type === 'endnoteRef';
+        let mark = '';
+        if (!run.customMark) {
+            mark = endnote
+                ? this.formatNoteNumber(this.endnoteStart + this.endnoteCounter++, this.endnoteFormat)
+                : this.formatNoteNumber(this.footnoteStart + this.footnoteCounter++, this.footnoteFormat);
         }
+        (endnote ? this.collectedEndnotes : this.collectedFootnotes)
+            .push({ number: mark, text: run.content, paragraphs: run.paragraphs });
         return mark;
     }
 
     /**
      * Write a note number in a Word number format
      * @param {number} number - A positive integer
-     * @param {string} format - decimal, lowerRoman, upperRoman, lowerLetter or upperLetter; anything else is decimal
+     * @param {string} format - decimal, lowerRoman, upperRoman, lowerLetter, upperLetter or chicago;
+     *   anything else is decimal
      * @returns {string}
      */
     formatNoteNumber(number, format) {
+        if (format === 'chicago') {
+            // Word's Chicago Manual of Style marks: *, †, ‡, §, then each doubled, tripled, ...
+            return CHICAGO_MARKS[(number - 1) % CHICAGO_MARKS.length].repeat(Math.ceil(number / CHICAGO_MARKS.length));
+        }
         if (format === 'lowerRoman' || format === 'upperRoman') {
             let roman = '';
             let rest = number;
@@ -301,7 +331,8 @@ class UdfGenerator {
 
     /**
      * Append a notes section: an empty line, the separator line, then each note's paragraphs.
-     * The first starts with the superscript "<mark>. ". Text keeps its run formatting, tabs
+     * The first starts with the superscript "<mark>. ", unless the note is custom-marked (an empty
+     * number): its own text already starts with its mark, as Word shows it. Text keeps its run formatting, tabs
      * become <tab> and line breaks the body's newline; anything else a parsed item holds is
      * skipped. A note without parsed paragraphs (an empty one's placeholder) is its plain text.
      * Note paragraphs are left-aligned, without indents.
@@ -333,7 +364,7 @@ class UdfGenerator {
                 };
 
                 // Superscript number
-                if (index === 0) {
+                if (index === 0 && note.number) {
                     const numPart = note.number + '. ';
                     write(numPart, `<content startOffset="${this.currentOffset}" length="${numPart.length}" family="Times New Roman" size="${NOTE_TEXT_SIZE}" superscript="true" />`);
                 }
@@ -687,9 +718,11 @@ class UdfGenerator {
                     this.currentOffset += 1;
                 } else if (run.type === 'footnoteRef' || run.type === 'endnoteRef') {
                     const mark = this.collectNote(run);
-                    paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" family="Times New Roman" size="10" superscript="true" />`);
-                    this.content += mark;
-                    this.currentOffset += mark.length;
+                    if (mark) {
+                        paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" family="Times New Roman" size="10" superscript="true" />`);
+                        this.content += mark;
+                        this.currentOffset += mark.length;
+                    }
                 }
             }
 
