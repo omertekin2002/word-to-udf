@@ -218,6 +218,10 @@ const MOVED_TABLE_ALIGNMENTS = ['center', 'right', 'end'];
 // that the cell text lines up with the margin.
 const TABLE_INDENT_TOLERANCE = 180;
 
+// The tallest minimum row height (w:trPr/w:trHeight with w:hRule atLeast, or none) not reported
+// as rowHeights, in twips: 1 cm. A row of text already fills a smaller one.
+const ROW_MIN_HEIGHT_TOLERANCE = 567;
+
 // The w:tblLook flags (ECMA-376 17.4.56) and the bit each has in the Word 2007 hex w:val, which
 // Word still writes alongside the attributes and older files have alone
 const TABLE_LOOK_BITS = {
@@ -234,8 +238,17 @@ const TABLE_LOOK_BITS = {
 const WORD_DEFAULT_TABLE_LOOK = 0x04A0;
 
 // The parts of a w:tblStylePr the converter doesn't apply: one with any of them non-empty counts
-// for tableStyleConditional (its w:rPr and w:tcPr/w:shd are applied; any other w:tcPr child isn't)
-const UNAPPLIED_CONDITIONAL_PARTS = ['pPr', 'tblPr'];
+// for tableStyleConditional (its w:rPr, w:pPr, w:tcPr/w:shd and w:tcPr/w:tcBorders are applied;
+// any other w:tcPr child isn't)
+const UNAPPLIED_CONDITIONAL_PARTS = ['tblPr'];
+
+// The w:tcPr children of a w:tblStylePr the converter applies (see readConditionalFormats)
+const APPLIED_CONDITIONAL_CELL_PARTS = ['shd', 'tcBorders'];
+
+// The conditional formats whose region is a group of rows, and those whose region is a group of
+// columns (see conditionalCellBorders); a corner cell's region is the cell itself
+const ROW_REGION_FORMATS = ['firstRow', 'lastRow', 'band1Horz', 'band2Horz'];
+const COLUMN_REGION_FORMATS = ['firstCol', 'lastCol', 'band1Vert', 'band2Vert'];
 
 // The order Word layers a table style's conditional formats (w:tblStylePr w:type) in, each later
 // one overriding the properties set by those before it. ECMA-376 Part 1 17.7.6.6 lists whole
@@ -258,6 +271,10 @@ const CELL_EDGES = {
 
 // Border values (ST_Border) that draw no line
 const NO_BORDER_VALUES = ['none', 'nil'];
+
+// Sentinel for a conditional border's w:val="nil", which suppresses an opposing lower-layer
+// border on a shared edge (MS-OI29500 2.1.169), unlike w:val="none" which lets it show
+const NIL_BORDER = Symbol('nil');
 
 // Text of an equation part that needs no parentheses around it in linear form (see mathOperand):
 // one run of letters or digits, or a decimal number
@@ -306,10 +323,10 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
+    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -445,10 +462,21 @@ const CROP_UNITS = 100000;
 // The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
 const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
 
-// The MIME type a cropped picture is decoded from and written back as, by format, and the
-// quality a cropped JPEG is written at
+// The MIME type a cropped or turned picture is decoded from and written back as, by format,
+// and the quality such a JPEG is written at
 const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
 const CROPPED_JPEG_QUALITY = 0.92;
+
+// A DrawingML angle's units (ST_Angle, 60000ths of a degree), a full turn and a quarter turn in them
+const ANGLE_UNITS = 60000;
+const FULL_TURN = 360 * ANGLE_UNITS;
+const QUARTER_TURN = 90 * ANGLE_UNITS;
+
+// A picture that isn't turned or flipped
+const NO_TURN = Object.freeze({ rotation: 0, flipH: false, flipV: false });
+
+// The cosine and sine of each quarter turn, exactly, so the canvas maps pixel to pixel
+const QUARTER_TURN_COS_SIN = { 0: [1, 0], 90: [0, 1], 180: [-1, 0], 270: [0, -1] };
 
 /**
  * The crop a DrawingML picture shows: the a:srcRect beside its a:blip, as fractions of the
@@ -480,6 +508,56 @@ function isApplicableCrop(crop) {
 }
 
 /**
+ * How a DrawingML picture is turned and mirrored: the a:xfrm of the shape properties that hold
+ * its a:blipFill (pic:pic/pic:spPr/a:xfrm), whose rot is clockwise in 60000ths of a degree and
+ * whose flipH and flipV mirror it within its box. DrawingML flips the picture first, then
+ * turns it about its centre (ECMA-376 Part 1, 20.1.7.6).
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} rotation
+ *   in degrees clockwise, normalised to [0, 360); quarter when it is 0, 90, 180 or 270. null
+ *   when the picture isn't turned or flipped. An unreadable rot counts as 0.
+ */
+function pictureTurn(blip) {
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.parentElement;
+    if (!holder) return null;
+    const children = element => Array.from(element ? element.children : []);
+    // A pic:pic keeps its a:xfrm in its own pic:spPr; a shape filled with a picture keeps the
+    // a:blipFill in its spPr, beside the a:xfrm
+    const shapeProperties = holder.localName === 'spPr' ? holder : children(holder).find(el => el.localName === 'spPr');
+    const xfrm = children(shapeProperties).find(el => el.namespaceURI === DRAWING_NS && el.localName === 'xfrm');
+    if (!xfrm) return null;
+    const rot = (xfrm.getAttribute('rot') || '').trim();
+    const units = /^[+-]?\d+$/.test(rot) ? ((Number(rot) % FULL_TURN) + FULL_TURN) % FULL_TURN : 0;
+    const isOn = name => ['1', 'true', 'on'].includes((xfrm.getAttribute(name) || '').trim().toLowerCase());
+    const turn = { rotation: units / ANGLE_UNITS, quarter: units % QUARTER_TURN === 0, flipH: isOn('flipH'), flipV: isOn('flipV') };
+    return turn.rotation || turn.flipH || turn.flipV ? turn : null;
+}
+
+/**
+ * Whether a VML picture's shape is turned or mirrored: a non-zero rotation (degrees, or
+ * 65536ths of one with an fd suffix, modulo 360) or a flip in its style. These are reported,
+ * not applied.
+ * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
+ * @returns {boolean}
+ */
+function isVmlTurned(shape) {
+    for (const declaration of ((shape && shape.getAttribute('style')) || '').split(';')) {
+        const colon = declaration.indexOf(':');
+        if (colon < 0) continue;
+        const name = declaration.slice(0, colon).trim().toLowerCase();
+        const value = declaration.slice(colon + 1).trim().toLowerCase();
+        if (name === 'flip' && /[xy]/.test(value)) return true;
+        if (name === 'rotation') {
+            const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(fd)?$/.exec(value);
+            const degrees = match ? Number(match[1]) / (match[2] ? 65536 : 1) : 0;
+            if (degrees % 360 !== 0) return true;
+        }
+    }
+    return false;
+}
+
+/**
  * Whether a VML picture is cropped: a v:imagedata crop attribute with a non-zero value
  * @param {Element} imageData - The v:imagedata
  * @returns {boolean}
@@ -492,18 +570,26 @@ function isVmlCropped(imageData) {
 }
 
 /**
- * Cut a PNG or JPEG down to its visible part with the browser's canvas, keeping its format.
+ * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, with
+ * the browser's canvas, in one pass, keeping its format. The crop comes first, as a:srcRect is
+ * in the source picture's coordinates; then the flips, within the picture's box; then the
+ * turn, clockwise about its centre, as DrawingML draws it (see pictureTurn).
  * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
  * @param {Uint8Array} bytes - The picture
  * @param {string} format - 'PNG' or 'JPEG'
  * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
- *   picture to cut off each edge (see pictureCrop)
- * @returns {Promise<Uint8Array>} The visible part, in the same format
- * @throws When the picture can't be decoded or encoded, or the crop leaves no whole pixel
+ *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
+ * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
+ *   270 degrees clockwise; no turn by default
+ * @returns {Promise<Uint8Array>} The visible part, turned, in the same format
+ * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel or the
+ *   rotation isn't a quarter turn
  */
-async function canvasCropImage(bytes, format, crop) {
+async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
+    if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
     const bitmap = await createImageBitmap(new Blob([bytes], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
@@ -512,16 +598,29 @@ async function canvasCropImage(bytes, format, crop) {
         const height = Math.round((1 - crop.bottom) * bitmap.height) - y;
         if (width <= 0 || height <= 0) throw new Error('The crop leaves no whole pixel');
 
+        // A quarter or three-quarter turn swaps the sides
+        const sideways = turn.rotation % 180 !== 0;
+        const canvasWidth = sideways ? height : width;
+        const canvasHeight = sideways ? width : height;
+        const [cos, sin] = turnCosSin;
+        const scaleX = turn.flipH ? -1 : 1;
+        const scaleY = turn.flipV ? -1 : 1;
+        // translate(centre) · rotate · scale(flips): the flips act on the picture first, then the turn
+        const draw = context => {
+            context.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, canvasWidth / 2, canvasHeight / 2);
+            context.drawImage(bitmap, x, y, width, height, -width / 2, -height / 2, width, height);
+        };
+
         let blob;
         if (typeof OffscreenCanvas === 'function') {
-            const canvas = new OffscreenCanvas(width, height);
-            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
+            draw(canvas.getContext('2d'));
             blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
         } else {
             const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            canvas.getContext('2d').drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+            canvas.width = canvasWidth;
+            canvas.height = canvasHeight;
+            draw(canvas.getContext('2d'));
             blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
         }
         if (!blob) throw new Error('The cropped picture could not be encoded');
@@ -896,6 +995,25 @@ function vmlStyleLength(element, name) {
         return match ? { value: parseFloat(match[1]), unit: match[2].toLowerCase() } : null;
     }
     return null;
+}
+
+/**
+ * Whether a VML shape floats: its style, or that of a v:group holding it, has position:absolute,
+ * as a picture Word wraps or places behind or in front of the text has in the VML it writes
+ * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
+ * @param {Element} container - The w:pict or w:object holding it, where to stop looking
+ * @returns {boolean}
+ */
+function isVmlAbsolute(shape, container) {
+    for (let el = shape; el && el !== container; el = el.parentElement) {
+        if (el.namespaceURI !== VML_NS) continue;
+        for (const declaration of (el.getAttribute('style') || '').split(';')) {
+            const colon = declaration.indexOf(':');
+            if (colon < 0 || declaration.slice(0, colon).trim().toLowerCase() !== 'position') continue;
+            if (declaration.slice(colon + 1).trim().toLowerCase() === 'absolute') return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -1351,11 +1469,13 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
-        // The cropped DrawingML pictures found while parsing, in document order (see applyCrops)
-        this.croppedPictures = [];
-        // Cuts a picture down to its crop: (bytes, format, crop) => Promise<Uint8Array> (see
-        // canvasCropImage). Without one, as outside a browser, a cropped picture is embedded
-        // whole and reported (croppedImages). Tests give their own.
+        // The cropped, turned or flipped pictures found while parsing, in document order (see
+        // applyTransforms)
+        this.transformedPictures = [];
+        // Cuts a picture down to its crop, then flips and turns it:
+        // (bytes, format, crop, turn) => Promise<Uint8Array> (see canvasCropImage). Without one,
+        // as outside a browser, such a picture is embedded as it is stored and reported
+        // (croppedImages, rotatedImages). Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
@@ -1390,6 +1510,9 @@ class DocxParser {
         this.contextualSpacing = new WeakMap();
         // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
         this.autoSpacing = new WeakMap();
+        // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
+        // rather than its paragraph style (see applyAutoSpacing)
+        this.listItems = new WeakMap();
         // Whether HTML auto spacing follows Word's HTML rules, which the compatibility option
         // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
         this.htmlAutoSpacing = true;
@@ -1415,7 +1538,7 @@ class DocxParser {
             this.partRelationships = null;
             this.images = {};
             this.imageFormats = {};
-            this.croppedPictures = [];
+            this.transformedPictures = [];
             this.footnotes = {};
             this.endnotes = {};
             this.noteFindings = { footnote: {}, endnote: {} };
@@ -1434,6 +1557,7 @@ class DocxParser {
             this.documentParagraphs = null;
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
+            this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
             this.columnBreaksPage = false;
@@ -1501,8 +1625,9 @@ class DocxParser {
             await this.extractImages();
             const elements = await this.extractElements();
 
-            // Cut cropped pictures, the header's and footer's included, down to what they show
-            await this.applyCrops();
+            // Cut cropped pictures, the header's and footer's included, down to what they show,
+            // and turn and mirror them as Word does
+            await this.applyTransforms();
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
@@ -2738,8 +2863,12 @@ class DocxParser {
 
         const ind = childElement(pPr, 'ind');
         if (ind) {
-            if (ind.hasAttribute('w:left')) props.leftIndent = this.twipsToPoints(ind.getAttribute('w:left'));
-            if (ind.hasAttribute('w:right')) props.rightIndent = this.twipsToPoints(ind.getAttribute('w:right'));
+            // ECMA-376 names the side indents both w:left/w:right and w:start/w:end; LibreOffice's
+            // Word 2010–365 filter writes the newer names. When a w:ind carries both, w:left/w:right win.
+            for (const [key, names] of [['leftIndent', ['w:left', 'w:start']], ['rightIndent', ['w:right', 'w:end']]]) {
+                const name = names.find(attribute => ind.hasAttribute(attribute));
+                if (name) props[key] = this.twipsToPoints(ind.getAttribute(name));
+            }
             // A hanging indent is a negative first-line indent (see hangingIndent). It replaces an
             // inherited first-line indent, and wins over w:firstLine on the same w:ind (ECMA-376 17.3.1.12).
             if (ind.hasAttribute('w:hanging')) {
@@ -3034,7 +3163,7 @@ class DocxParser {
                 const heading = headingOf();
                 const parsed = this.parseTable(child, (row, cell) => {
                     this.location = { kind: 'cell', table, row, cell, ...heading };
-                });
+                }, true);
                 if (parsed) elements.push(parsed);
             } else if (child.localName === 'altChunk') {
                 sequence.push(null);
@@ -3195,8 +3324,17 @@ class DocxParser {
      * paragraphs, as between two HTML paragraphs, whose margins collapse, the auto spaces don't add
      * up: when the first has auto space after and the second auto space before, the second's is
      * dropped, so the gap is one auto space, unless contextual spacing will drop the first's (see
-     * applyContextualSpacing), which leaves the second's as the gap. With the compatibility option
-     * the fixed spaces aren't adjusted.
+     * applyContextualSpacing), which leaves the second's as the gap. Between two items of the same
+     * list, as between two HTML list items, there is no auto space at all: the first's auto space
+     * after and the second's auto space before are both dropped, so a pasted numbered list keeps
+     * one auto space above and below it and none between its items (DomainMapper_Impl::
+     * finishParagraph, tdf#133363, pinned by testTdf133363 in sw/qa/extras/ooxmlexport). As there,
+     * a paragraph numbered by its own w:numPr is in the same list as a numbered paragraph before it
+     * with the same w:numId, and one numbered through its paragraph style (see parseParagraph) is
+     * in the same list as any numbered paragraph before it ("even for mixed list styles"). Only
+     * sides with auto spacing change: LibreOffice also drops a w:before of the second paragraph's
+     * own when the first has auto space before and the same style, which isn't followed here, so
+     * an explicit space stays. With the compatibility option the fixed spaces aren't adjusted.
      * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
      *   a table (or other block) stands between two of them
      * @param {{start?: boolean, end?: boolean}} [edges] - Whether the sequence starts the document,
@@ -3208,6 +3346,11 @@ class DocxParser {
         for (let i = 1; i < sequence.length; i++) {
             const previous = sequence[i - 1];
             const next = sequence[i];
+            if (this.sameList(previous, next)) {
+                if (auto(previous).after) previous.spaceAfter = 0;
+                if (auto(next).before) next.spaceBefore = 0;
+                continue;
+            }
             if (!auto(previous).after || !auto(next).before) continue;
             const before = this.contextualSpacing.get(previous);
             const after = this.contextualSpacing.get(next);
@@ -3218,6 +3361,21 @@ class DocxParser {
         if (start && auto(first).before) first.spaceBefore = 0;
         const last = sequence[sequence.length - 1];
         if (end && auto(last).after && !last.numbering) last.spaceAfter = 0;
+    }
+
+    /**
+     * Whether two adjacent paragraphs are items of the same list for HTML auto spacing (see
+     * applyAutoSpacing): both are numbered, and the second is numbered through its paragraph
+     * style or has the first's w:numId.
+     * @param {Object|null} previous - The first paragraph, or null for a table between them
+     * @param {Object|null} next - The paragraph after it
+     * @returns {boolean}
+     */
+    sameList(previous, next) {
+        const first = previous && this.listItems.get(previous);
+        const second = next && this.listItems.get(next);
+        if (!first || !second) return false;
+        return !second.direct || second.numId === first.numId;
     }
 
     /**
@@ -3508,9 +3666,11 @@ class DocxParser {
 
         // Numbering: the paragraph style chain, then the paragraph's own w:numPr, each value
         // on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
-        const { numId, level = 0 } = { ...style.numPr, ...this.readNumberingProperties(pPr) };
+        const ownNumPr = this.readNumberingProperties(pPr);
+        const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
         if (numId !== undefined && numId !== '0') {
             paragraph.numbering = { level, numId };
+            this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
             const definition = (this.numbering[numId] || {})[level];
             if (definition) {
@@ -3524,6 +3684,11 @@ class DocxParser {
         }
 
         this.hangingIndent(paragraph);
+
+        // The paragraph mark's font and size, which set an empty paragraph's height: resolved as a
+        // run's are, with the mark's own w:pPr/w:rPr (a w:rStyle in it included) as the run's w:rPr
+        const mark = this.parseRunFormatting(pPr || para, style.run);
+        paragraph.markRun = { fontFamily: mark.fontFamily, fontSize: mark.fontSize };
 
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
         const hidden = { found: false, text: '' };
@@ -3810,6 +3975,10 @@ class DocxParser {
             }
         };
 
+        // A line break is as high as the run's font and size; a page break carries them too, for
+        // where it is written as a line break (in a table cell, or a column break outside the body)
+        const font = { fontFamily: formatting.fontFamily, fontSize: formatting.fontSize };
+
         for (const child of run.children) {
             const localName = child.localName;
 
@@ -3831,11 +4000,11 @@ class DocxParser {
                 // columnBreaksPage), marked so parseParagraph can keep it a line break where the
                 // paragraph has no page of its own to end; in a note it stays a line break
                 const breakType = child.getAttribute('w:type');
-                if (breakType === 'page') items.push({ type: 'pageBreak' });
-                else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true });
-                else items.push({ type: 'break' });
+                if (breakType === 'page') items.push({ type: 'pageBreak', ...font });
+                else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true, ...font });
+                else items.push({ type: 'break', ...font });
             } else if (localName === 'cr') {
-                items.push({ type: 'break' });
+                items.push({ type: 'break', ...font });
             } else if (localName === 'fldChar') {
                 // A legacy form field is written as its current value and reported: it is no
                 // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
@@ -3911,7 +4080,7 @@ class DocxParser {
         const parent = oMath.parentElement;
         if (parent && parent.namespaceURI === MATH_NS && parent.localName === 'oMathPara' &&
             childElements(parent, 'oMath', MATH_NS)[0] !== oMath) {
-            items.push({ type: 'break' });
+            items.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
         }
         items.push({ ...formatting, text });
         return items;
@@ -4129,7 +4298,7 @@ class DocxParser {
      * character) toggle instead (17.7.3): each style level that turns one on flips it, so on in
      * two of them is off, and off in a style leaves the value unchanged (unless the document
      * defaults turn it on). Direct formatting always sets them outright.
-     * @param {Element} run - The run element
+     * @param {Element} run - The run element, or a paragraph's w:pPr, whose w:rPr formats its mark
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @returns {Object} Text item template (without text)
      */
@@ -4203,8 +4372,14 @@ class DocxParser {
             .filter(blip => !this.isInTextBox(blip, drawing) && this.isInReadBranch(blip));
         if (blips.length > 0) {
             const path = this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
+            // written inline where it is anchored, as the UDF can't position it
+            if (path && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
+                this.addFinding('floatingImages', this.nearestParagraphText(drawing));
+            }
             const crop = path ? pictureCrop(blips[0]) : null;
-            if (crop) this.queueCrop(image, path, crop, drawing);
+            const turn = path ? pictureTurn(blips[0]) : null;
+            if (crop || turn) this.queueTransform(image, path, { crop, turn }, drawing);
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -4227,8 +4402,17 @@ class DocxParser {
         if (imageData) {
             const image = { type: 'image', ...vmlShapeSize(imageData.parentElement), data: null };
             const path = this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
-            // A VML crop isn't applied: the whole picture is embedded and reported
-            if (path && isVmlCropped(imageData)) this.queueCrop(image, path, null, element);
+            // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing)
+            if (path && isVmlAbsolute(imageData.parentElement, element)) {
+                this.addFinding('floatingImages', this.nearestParagraphText(element));
+            }
+            // A VML crop, rotation or flip isn't applied: the picture is embedded as it is
+            // stored and reported
+            const reported = {
+                cropReported: Boolean(path) && isVmlCropped(imageData),
+                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement)
+            };
+            if (reported.cropReported || reported.turnReported) this.queueTransform(image, path, reported, element);
             return image;
         }
 
@@ -4270,64 +4454,92 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped picture, and where it is, for applyCrops. A picture whose content
-     * isn't converted (in a cell written empty, or in a note) is left out, as its findings are.
+     * Remember a cropped, turned or flipped picture, and where it is, for applyTransforms. A
+     * picture whose content isn't converted (in a cell written empty, or in a note) is left
+     * out, as its findings are.
      * @param {Object} image - The parsed image, already holding the whole picture's data
      * @param {string} path - Its part name
-     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
-     *   pictureCrop; null for a crop that is only reported (a VML picture's)
+     * @param {Object} transform
+     * @param {{left: number, top: number, right: number, bottom: number}|null} [transform.crop] -
+     *   See pictureCrop
+     * @param {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} [transform.turn] -
+     *   See pictureTurn
+     * @param {boolean} [transform.cropReported] - A crop that is only reported (a VML picture's)
+     * @param {boolean} [transform.turnReported] - A rotation or flip that is only reported (a VML
+     *   picture's)
      * @param {Element} element - The picture's element, for the location hint
      */
-    queueCrop(image, path, crop, element) {
+    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false }, element) {
         if (this.inDiscardedCell || this.parsingNote) return;
-        this.croppedPictures.push({
-            image, path, crop,
+        this.transformedPictures.push({
+            image, path,
+            // What can be applied: a crop that cuts inward and leaves something, and quarter
+            // turns with any flips. A rotation by another angle isn't applied at all, flips included.
+            crop: crop && isApplicableCrop(crop) ? crop : null,
+            turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
+            cropped: Boolean(crop) || cropReported,
+            turned: Boolean(turn) || turnReported,
             example: this.nearestParagraphText(element),
             location: copyLocation(this.location)
         });
     }
 
     /**
-     * Replace each cropped picture's data with only its visible part, in its own format, so
-     * what the user cut away in Word isn't filed. Each drawing is cropped on its own, since two
-     * can show one picture with different crops. A crop that can't be applied leaves the whole
-     * picture embedded and is reported (croppedImages) where the picture is: one the cropper
-     * fails on, or there is no cropper; one that isn't PNG or JPEG; one that pads outward or
-     * leaves nothing; and a VML picture's crop. A failing cropper never fails the conversion.
+     * Replace each cropped, turned or flipped picture's data with what Word shows, in its own
+     * format: only its visible part, so what the user cut away in Word isn't filed, mirrored
+     * and turned in quarter turns, so a page scanned sideways and turned upright in Word is filed
+     * upright. Each drawing is transformed on its own, since two can show one picture with
+     * different crops and turns, but one transform is applied once. A picture turned sideways
+     * (90 or 270 degrees) is written with its width and height swapped, as wp:extent holds the
+     * unturned shape's size.
+     * What can't be applied leaves the picture embedded as it is stored, at its extent, and is
+     * reported where the picture is: croppedImages for a crop, rotatedImages for a rotation or
+     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
+     * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
+     * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
+     * crop, rotation or flip. A failing cropper never fails the conversion.
      */
-    async applyCrops() {
-        const cropped = new Map();
-        for (const { image, path, crop, example, location } of this.croppedPictures) {
+    async applyTransforms() {
+        const transformed = new Map();
+        for (const { image, path, crop, turn, cropped, turned, example, location } of this.transformedPictures) {
             const format = this.imageFormats[path];
             let data = null;
-            if (crop && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format) && isApplicableCrop(crop)) {
-                const key = JSON.stringify([path, crop]);
-                if (!cropped.has(key)) cropped.set(key, this.cropPicture(path, format, crop));
-                data = await cropped.get(key);
+            if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
+                const key = JSON.stringify([path, crop, turn]);
+                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn));
+                data = await transformed.get(key);
             }
-            if (data) image.data = data;
-            else this.addFinding('croppedImages', example, location);
+            if (data) {
+                image.data = data;
+                if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
+            }
+            if (cropped && !(data && crop)) this.addFinding('croppedImages', example, location);
+            if (turned && !(data && turn)) this.addFinding('rotatedImages', example, location);
         }
-        this.croppedPictures = [];
+        this.transformedPictures = [];
     }
 
     /**
-     * One picture's visible part, base64-encoded
+     * One picture as Word shows it, base64-encoded
      * @param {string} path - The picture's part name
      * @param {string} format - 'PNG' or 'JPEG'
-     * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
+     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
+     *   pictureCrop; null to keep the whole picture
+     * @param {{rotation: number, flipH: boolean, flipV: boolean}|null} turn - A quarter turn and
+     *   flips; null for none
      * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
      */
-    async cropPicture(path, format, crop) {
+    async transformPicture(path, format, crop, turn) {
         try {
             // Already read once, so this doesn't count against the decompression limits again
             const bytes = await this.readPart(this.zip.file(path));
-            const result = await this.cropImage(bytes, format, { ...crop });
+            const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
+                { ...(turn || NO_TURN) });
             const visible = new Uint8Array(result || []);
             if (visible.length === 0 || imageFormat(visible) !== format) return null;
             return arrayBufferToBase64(visible);
         } catch (error) {
-            console.warn('Could not crop a picture; embedding it whole:', error);
+            console.warn('Could not crop or turn a picture; embedding it as stored:', error);
             return null;
         }
     }
@@ -4354,10 +4566,13 @@ class DocxParser {
      * @param {Element} tbl - The table element
      * @param {function(number, number): void} [enterCell] - Called with a cell's 1-based row and
      *   w:tc position in that row before its content is parsed (see parseBodyBlocks)
+     * @param {boolean} [bodyLevel] - Whether the table is a table of the document body (not
+     *   nested in a cell or in a text box), the only kind whose header rows Word repeats
      * @returns {Object} Parsed table; each cell has its content as blocks (paragraphs and
-     *   written nested tables, in document order) and as paragraphs (see flattenToParagraphs)
+     *   written nested tables, in document order) and as paragraphs (see flattenToParagraphs).
+     *   A row Word repeats at the top of each page has header: true (see repeatedHeaderRows).
      */
-    parseTable(tbl, enterCell = null) {
+    parseTable(tbl, enterCell = null, bodyLevel = false) {
         const depth = this.tableDepth + 1;
         const flattened = depth > MAX_TABLE_DEPTH;
         const table = {
@@ -4389,6 +4604,8 @@ class DocxParser {
         const cellElements = [];
         const rowNumbers = [];
         const changedRows = [];
+        // Whether each kept row has a height the converted row doesn't keep (see rowHeightLost)
+        const tallRows = [];
         // Whether each kept row repeats as a header row (w:trPr/w:tblHeader)
         const headerRows = [];
         // The numbers of the deleted rows before each kept row, and after the last one
@@ -4406,6 +4623,7 @@ class DocxParser {
             cellElements.push(tcs);
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
+            tallRows.push(this.rowHeightLost(trPr));
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
@@ -4426,24 +4644,29 @@ class DocxParser {
         // Each cell's table style formatting, conditional formats included: its shading where the
         // cell sets none of its own, and the run properties its paragraphs take
         const formats = this.tableCellFormats(tblPr, table, headerRows);
+        if (bodyLevel) {
+            const repeated = this.repeatedHeaderRows(tblPr, headerRows);
+            for (let i = 0; i < repeated; i++) table.rows[i].header = true;
+        }
         table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
             const tcPr = childElement(cellElements[i][j], 'tcPr');
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
         }));
 
-        this.resolveCellBorders(table, edges, cellElements);
+        this.resolveCellBorders(table, edges, cellElements, formats);
         if (!table.rows.some(row => row.cells.some(cell => Object.values(cell.borders).some(Boolean)))) {
             table.border = 'borderNone';
         }
 
         const merges = verticalMerges(table);
         this.tableDepth = depth;
-        // The cells' paragraphs and runs take this table's style (the runs per cell, with the
-        // conditional formats that apply to it); a nested table's cells take its own, and the
-        // outer table's comes back after it
+        // The cells' paragraphs and runs take this table's style (per cell, with the conditional
+        // formats that apply to it); a nested table's cells take its own, and the outer table's
+        // comes back after it
         const outerParagraph = this.tableParagraph;
         const outerRun = this.tableRun;
-        this.tableParagraph = this.tableParagraphLayer(tblPr);
+        const wholeTableParagraph = this.tableParagraphLayer(tblPr);
+        this.tableParagraph = wholeTableParagraph;
         const wholeTableRun = this.tableRunLayer(tblPr);
         this.tableRun = wholeTableRun;
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
@@ -4459,6 +4682,7 @@ class DocxParser {
                     // A flattened table's cells and their shading aren't written, so its text keeps
                     // only the whole-table layer, as a table in a note does (see noteTableRun)
                     this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
+                    this.tableParagraph = flattened ? wholeTableParagraph : formats[i][j].paragraph;
                     try {
                         cell.blocks = this.parseCellBlocks(cellElements[i][j]);
                         cell.paragraphs = this.flattenToParagraphs(cell.blocks);
@@ -4479,6 +4703,12 @@ class DocxParser {
                     // A flattened table's borders aren't written
                     if (!flattened && table.border !== 'borderNone') this.checkCellBorders(cell, merges[i][j], discarded);
                 });
+                // A row with an exact or tall minimum height, written at the height of its contents,
+                // located at its first cell
+                if (!flattened && tallRows[i]) {
+                    if (enterCell) enterCell(rowNumbers[i], 1);
+                    this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
+                }
                 // An inserted row, or a row formatting change, located at its first cell
                 if (changedRows[i]) {
                     if (enterCell) enterCell(rowNumbers[i], 1);
@@ -4497,7 +4727,8 @@ class DocxParser {
             // <table> has no alignment, indent or position
             if (!flattened && this.tableMoved(tblPr)) tableNote('tablePlacement');
             // Its table style's header-row, first- or last-column or banded-row formatting that the
-            // cells aren't written with: borders, paragraph and table properties
+            // cells aren't written with: table properties and cell properties other than shading
+            // and borders
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
         } finally {
             this.tableDepth = depth - 1;
@@ -4506,6 +4737,23 @@ class DocxParser {
         }
 
         return table;
+    }
+
+    /**
+     * How many rows Word repeats at the top of each page a table runs onto (Repeat as header row,
+     * w:trPr/w:tblHeader): the kept rows (rows deleted as tracked changes are already left out)
+     * from the first onwards while each has w:tblHeader on; a w:tblHeader row after a row without
+     * one is an ordinary row. A floating table (w:tblpPr, text wrapping Around) repeats none, as
+     * Word doesn't repeat its header rows.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {boolean[]} headerRows - Whether each kept row has w:tblHeader on
+     * @returns {number}
+     */
+    repeatedHeaderRows(tblPr, headerRows) {
+        if (tblPr && childElement(tblPr, 'tblpPr')) return 0;
+        let count = 0;
+        while (count < headerRows.length && headerRows[count]) count++;
+        return count;
     }
 
     /**
@@ -4527,17 +4775,21 @@ class DocxParser {
      * Read which edges a w:tblBorders or w:tcBorders sets, and the line each draws
      * @param {Element|null} borders - The w:tblBorders or w:tcBorders element
      * @param {Object<string,Array<string>>} edgeNames - Edge -> the element names that set it
-     * @returns {Object<string,Object|null>} Only the edges it sets (an element without w:val sets
-     *   none): null for no line (none, nil), else the line (see readBorderLine)
+     * @param {boolean} [keepNil=false] - Preserve w:val="nil" as NIL_BORDER (for conditional
+     *   borders, so resolveCellBorders can distinguish nil from none on a shared edge)
+     * @returns {Object<string,Object|symbol|null>} Only the edges it sets (an element without
+     *   w:val sets none): null for no line (none, or nil unless keepNil), NIL_BORDER for nil
+     *   when keepNil, else the line (see readBorderLine)
      */
-    readBorders(borders, edgeNames) {
+    readBorders(borders, edgeNames, keepNil = false) {
         const set = {};
         if (!borders) return set;
         for (const [edge, names] of Object.entries(edgeNames)) {
             for (const name of names) {
                 const border = childElement(borders, name);
                 if (border && border.hasAttribute('w:val')) {
-                    set[edge] = this.readBorderLine(border);
+                    set[edge] = keepNil && border.getAttribute('w:val') === 'nil'
+                        ? NIL_BORDER : this.readBorderLine(border);
                 }
             }
         }
@@ -4566,8 +4818,9 @@ class DocxParser {
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
      * indent, paragraph property, run property and the cell shading wins (tab stops and paragraph
      * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
-     * same way per type: the nearest style that sets each of its run properties, and its shading,
-     * wins; it has unapplied parts when any style in the chain gives that type some. The band
+     * same way per type: the nearest style that sets each of its run properties, paragraph
+     * properties, border edges, and its shading, wins; it has unapplied parts when any style in
+     * the chain gives that type some. The band
      * sizes are the nearest style's that sets them.
      * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
@@ -4602,7 +4855,9 @@ class DocxParser {
                         const formats = chain.map(style => style.conditional[type]).filter(Boolean);
                         return [type, {
                             run: Object.assign({}, ...formats.map(format => format.run)),
+                            paragraph: mergeParagraphLayers(formats.map(format => format.paragraph)),
                             cellFill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, undefined),
+                            borders: Object.assign({}, ...formats.map(format => format.borders)),
                             unapplied: formats.some(format => format.unapplied)
                         }];
                     })),
@@ -4618,8 +4873,9 @@ class DocxParser {
      * resolvedTableStyle). In the style hierarchy (ECMA-376 17.7.2) they come after the document
      * defaults and before the paragraph style chain, so a paragraph style that sets a property
      * wins, the default paragraph style (Normal) included: no documented Word behavior (MS-OI29500)
-     * says otherwise. The table style's conditional paragraph properties (w:tblStylePr/w:pPr)
-     * aren't applied; they are reported (see tableStyleConditional).
+     * says otherwise. A table cell's paragraphs also take the conditional formats' paragraph
+     * properties (w:tblStylePr/w:pPr) that apply to it (see tableCellFormats); this whole-table
+     * layer is what a flattened table's text keeps.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Object} Only what the chain sets (see readParagraphProperties); {} without a styles part
      */
@@ -4660,14 +4916,22 @@ class DocxParser {
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Object} table - The parsed table
      * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
-     * @returns {Array<Array<{run: Object, fill: string|null, types: string[]}>>} Per row, per cell:
-     *   run, the table style run layer of its paragraphs (see parseRunFormatting); fill, its
-     *   shading where it sets none of its own ('#' and the fill, null for none); types, the
-     *   conditional formats the style defines that apply to it
+     * The conditional formats' paragraph properties layer over the style's whole-table ones the
+     * same way, and their borders give the cell's edges by region (see conditionalCellBorders).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Object} table - The parsed table
+     * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
+     * @returns {Array<Array<{run: Object, paragraph: Object, fill: string|null,
+     *   borders: Object<string,?Object>, types: string[]}>>} Per row, per cell: run, the table
+     *   style run layer of its paragraphs (see parseRunFormatting); paragraph, the table style
+     *   paragraph layer of its paragraphs (see parseParagraph); fill, its shading where it sets
+     *   none of its own ('#' and the fill, null for none); borders, the cell edges its conditional
+     *   formats set (see conditionalCellBorders); types, the conditional formats the style defines
+     *   that apply to it
      */
     tableCellFormats(tblPr, table, headerRows = []) {
         const style = this.resolvedTableStyle(tblPr);
-        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, fill: null, types: [] })));
+        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, borders: {}, borderLayers: {}, types: [] })));
         const look = this.tableLook(tblPr);
         const sizes = Object.assign({ row: 1, col: 1 }, style.bandSizes, this.readBandSizes(tblPr));
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
@@ -4676,7 +4940,9 @@ class DocxParser {
         // The rows firstRow covers: the first, and the header rows that follow it
         let headers = 1;
         while (headers < table.rows.length && headerRows[headers - 1] && headerRows[headers]) headers++;
-        return table.rows.map((row, i) => {
+        // Which band instance an index past the header falls in (see conditionalCellBorders)
+        const bandIndex = (index, size) => Math.floor(index / size);
+        const cells = table.rows.map((row, i) => {
             let column = row.gridBefore || 0;
             return row.cells.map((cell, j) => {
                 const start = column;
@@ -4700,13 +4966,94 @@ class DocxParser {
                 };
                 const types = CONDITIONAL_FORMAT_ORDER.filter(type => applies[type] && style.conditional[type]);
                 const formats = types.map(type => style.conditional[type]);
+                // The region of each format that applies: the cells with the same key share it
+                const rowBandKey = rowBand ? bandIndex(i - (look.firstRow ? headers : 0), sizes.row) : null;
+                const colBandKey = colBand ? bandIndex(start - (look.firstColumn ? 1 : 0), sizes.col) : null;
+                const regions = Object.fromEntries(types.map(type => [type,
+                    type === 'band1Horz' || type === 'band2Horz' ? rowBandKey
+                        : type === 'band1Vert' || type === 'band2Vert' ? colBandKey
+                            : ROW_REGION_FORMATS.includes(type) || COLUMN_REGION_FORMATS.includes(type) ? 0
+                                : `${i},${j}`]));
                 return {
                     run: Object.assign({}, style.run, ...formats.map(format => format.run)),
+                    paragraph: mergeParagraphLayers([style.paragraph, ...formats.map(format => format.paragraph)]),
                     fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
-                    types
+                    types,
+                    regions,
+                    span: [start, column]
                 };
             });
         });
+        cells.forEach((row, i) => row.forEach((cell, j) => {
+            Object.assign(cell, this.conditionalCellBorders(style, cells, i, j));
+        }));
+        // The regions and grid spans only serve the borders
+        cells.forEach(row => row.forEach(cell => {
+            delete cell.regions;
+            delete cell.span;
+        }));
+        return cells;
+    }
+
+    /**
+     * The edges of a table cell that the borders (w:tcPr/w:tcBorders) of its table style's
+     * conditional formats set, layered in CONDITIONAL_FORMAT_ORDER, a later format winning edge by
+     * edge. A format's top, left, bottom and right are the outer edges of the region it covers,
+     * and its insideH and insideV the edges between the cells inside it (ECMA-376 17.4.39 on
+     * w:tblBorders, which w:tcBorders in a w:tblStylePr follows for its region): a cell's edge is
+     * inside the region when the cells across its whole edge are covered by the same format and
+     * the same band; when only part of a wide cell's horizontal edge is covered, neither insideH
+     * nor the outer edge is set on the wide cell, leaving the partial edge on the narrower covered
+     * cells as in resolveCellBorders.
+     * A header row (firstRow, with the header rows after it), a last row and a row band are
+     * regions of whole rows: the cell to the left or right of one of its cells is in it, and a
+     * cell above or below is when it overlaps its grid columns and is covered too. A first or last
+     * column and a column band are regions down the whole table, of the cells covered. A corner
+     * cell is a region of its own, so all its edges are outer edges.
+     * @param {Object} style - The resolved table style (see resolvedTableStyle)
+     * @param {Array<Array<{types: string[], regions: Object<string,*>, span: number[]}>>} cells -
+     *   Each cell's formats, the region of each (a key the cells of one region share) and its grid
+     *   columns [start, end)
+     * @param {number} i - The cell's row
+     * @param {number} j - The cell's index in its row
+     * @returns {{borders: Object<string,Object|symbol|null>, borderLayers: Object<string,number>}}
+     *   Only the cell edges (top, left, bottom, right) a format sets: null for none, NIL_BORDER
+     *   for nil, else the line (see readBorderLine), with each edge's conditional format rank
+     */
+    conditionalCellBorders(style, cells, i, j) {
+        const cell = cells[i][j];
+        const covers = (other, type) => Boolean(other) && type in other.regions && other.regions[type] === cell.regions[type];
+        const [start, end] = cell.span;
+        const horizontal = (row, type) => {
+            let covered = 0;
+            for (const other of cells[row] || []) {
+                if (other.span[0] < end && start < other.span[1] && covers(other, type)) {
+                    covered += Math.min(other.span[1], end) - Math.max(other.span[0], start);
+                }
+            }
+            return covered === end - start ? 'inside' : covered === 0 ? 'outside' : null;
+        };
+        const borders = {};
+        const borderLayers = {};
+        for (const type of cell.types) {
+            const layer = CONDITIONAL_FORMAT_ORDER.indexOf(type) + 1;
+            const set = style.conditional[type].borders;
+            const sides = {
+                top: horizontal(i - 1, type),
+                bottom: horizontal(i + 1, type),
+                left: covers(cells[i][j - 1], type) ? 'inside' : 'outside',
+                right: covers(cells[i][j + 1], type) ? 'inside' : 'outside'
+            };
+            for (const edge of Object.keys(CELL_EDGES)) {
+                if (!sides[edge]) continue;
+                const name = sides[edge] === 'inside' ? (edge === 'top' || edge === 'bottom' ? 'insideH' : 'insideV') : edge;
+                if (name in set) {
+                    borders[edge] = set[name];
+                    borderLayers[edge] = layer;
+                }
+            }
+        }
+        return { borders, borderLayers };
     }
 
     /**
@@ -4747,12 +5094,16 @@ class DocxParser {
 
     /**
      * The conditional formats (w:tblStylePr) a table style defines, by w:type (the first of each
-     * type): the run properties of its w:rPr, the shading of its w:tcPr/w:shd, and whether it
-     * sets anything the converter doesn't apply (a non-empty w:pPr or w:tblPr, or a w:tcPr child
-     * other than w:shd, such as w:tcBorders). One that sets nothing is left out.
+     * type): the run properties of its w:rPr, the paragraph properties of its w:pPr, the shading
+     * of its w:tcPr/w:shd, the borders of its w:tcPr/w:tcBorders (all six edges: insideH and
+     * insideV are the edges between the cells of the region it covers, see conditionalCellBorders),
+     * and whether it sets anything the converter doesn't apply (a non-empty w:tblPr, or a w:tcPr
+     * child other than w:shd and w:tcBorders, such as w:vAlign or w:tcMar). One that sets nothing
+     * is left out.
      * @param {Element} style - The w:style
-     * @returns {Object<string,{run: Object, cellFill: string|null|undefined, unapplied: boolean}>}
-     *   run: see readRunProperties; cellFill: see cellFill
+     * @returns {Object<string,{run: Object, paragraph: Object, cellFill: string|null|undefined,
+     *   borders: Object<string,?Object>, unapplied: boolean}>} run: see readRunProperties;
+     *   paragraph: see readParagraphProperties; cellFill: see cellFill; borders: see readBorders
      */
     readConditionalFormats(style) {
         const formats = {};
@@ -4760,16 +5111,20 @@ class DocxParser {
             const type = tblStylePr.getAttribute('w:type');
             if (!type || type in formats) continue;
             const rPr = childElement(tblStylePr, 'rPr');
+            const pPr = childElement(tblStylePr, 'pPr');
             const tcPr = childElement(tblStylePr, 'tcPr');
             const format = {
                 run: this.readRunProperties(rPr),
+                paragraph: this.readParagraphProperties(pPr),
                 cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
+                borders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), TABLE_EDGES, true),
                 unapplied: UNAPPLIED_CONDITIONAL_PARTS.some(name => {
                     const part = childElement(tblStylePr, name);
                     return Boolean(part) && part.firstElementChild !== null;
-                }) || (Boolean(tcPr) && childElements(tcPr).some(child => child.localName !== 'shd'))
+                }) || (Boolean(tcPr) && childElements(tcPr).some(child => !APPLIED_CONDITIONAL_CELL_PARTS.includes(child.localName)))
             };
-            if ((rPr && rPr.firstElementChild) || format.cellFill !== undefined || format.unapplied) formats[type] = format;
+            if ((rPr && rPr.firstElementChild) || (pPr && pPr.firstElementChild) || format.cellFill !== undefined ||
+                Object.keys(format.borders).length > 0 || format.unapplied) formats[type] = format;
         }
         return formats;
     }
@@ -4814,9 +5169,10 @@ class DocxParser {
 
     /**
      * Whether a conditional format (w:tblStylePr) of a table's style that applies to one of its
-     * cells (see tableCellFormats) sets something the cells aren't written with: borders,
-     * paragraph or table properties (see readConditionalFormats). Its run properties and shading
-     * are applied.
+     * cells (see tableCellFormats) sets something the cells aren't written with: table
+     * properties, or cell properties other than shading and borders, such as w:vAlign or w:tcMar
+     * (see readConditionalFormats). Its run and paragraph properties, shading and borders are
+     * applied.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Array<Array<{types: string[]}>>} formats - Its cells' formats (see tableCellFormats)
      * @returns {boolean}
@@ -4834,7 +5190,7 @@ class DocxParser {
      * auto) unless the table sets it.
      * The style's cell borders (its w:tcPr/w:tcBorders, through the same chain) are returned
      * apart: they apply to every cell, over the table's edges. Conditional borders
-     * (w:tblStylePr/w:tcPr/w:tcBorders) aren't applied; they are reported (see tableStyleConditional).
+     * (w:tblStylePr/w:tcPr/w:tcBorders) apply over both, per cell (see conditionalCellBorders).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{top: ?Object, left: ?Object, bottom: ?Object, right: ?Object, insideH: ?Object,
      *   insideV: ?Object, cells: Object<string,?Object>}} Each edge's line (see readBorderLine), or
@@ -4855,6 +5211,24 @@ class DocxParser {
         for (const edge of Object.keys(TABLE_EDGES)) edges[edge] = edges[edge] || null;
         edges.cells = cells;
         return edges;
+    }
+
+    /**
+     * Whether a table row has a height the converted row doesn't keep (see rowHeights): its
+     * w:trPr/w:trHeight has w:hRule exact and a w:val more than 0, or w:hRule atLeast (the default
+     * when there is none) and a w:val more than ROW_MIN_HEIGHT_TOLERANCE twips. auto, and a
+     * missing, 0 or malformed w:val, are not. The UDF's <row> is written without a height.
+     * @param {Element|null} trPr - The row's w:trPr
+     * @returns {boolean}
+     */
+    rowHeightLost(trPr) {
+        const trHeight = trPr && childElement(trPr, 'trHeight');
+        if (!trHeight) return false;
+        const points = this.measureToPoints(trHeight.getAttribute('w:val'));
+        if (points === null || !(points > 0)) return false;
+        const rule = trHeight.getAttribute('w:hRule') || 'atLeast';
+        if (rule === 'exact') return true;
+        return rule === 'atLeast' && points * 20 > ROW_MIN_HEIGHT_TOLERANCE;
     }
 
     /**
@@ -4885,7 +5259,8 @@ class DocxParser {
      * (null for no line).
      * A cell's outer edges come from the table's top, bottom, left and right edges and the
      * edges between cells from insideH and insideV; an edge the table style's cell borders
-     * set overrides that, and an edge the cell's own w:tcBorders sets overrides both. An edge two
+     * set overrides that, an edge its conditional formats set overrides those (see
+     * conditionalCellBorders), and an edge the cell's own w:tcBorders sets overrides all. An edge two
      * cells share then has a line when either cell's edge does, and the heavier of their lines
      * is set on both (see heavierBorderLine). Cells above and below each other share an edge
      * where their grid columns (w:gridSpan included) overlap; such a line is set on a cell only
@@ -4894,8 +5269,10 @@ class DocxParser {
      * @param {Object} table - Parsed table, its rows' cells without borders yet
      * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
      * @param {Array<Array<Element>>} cellElements - The w:tc element of each cell, row by row
+     * @param {Array<Array<{borders: Object<string,?Object>}>>} [formats] - Each cell's table style
+     *   formats (see tableCellFormats): the edges its conditional formats set
      */
-    resolveCellBorders(table, edges, cellElements) {
+    resolveCellBorders(table, edges, cellElements, formats = []) {
         const { rows } = table;
         const columns = rows.map(row => {
             let column = row.gridBefore || 0;
@@ -4906,34 +5283,63 @@ class DocxParser {
             });
         });
 
-        rows.forEach((row, i) => row.cells.forEach((cell, j) => {
+        const edgeNames = Object.keys(CELL_EDGES);
+        // Each shared edge is decided from the cells' own resolved edges (before propagation),
+        // tracking each edge's cascade layer (0: table/style cell borders, 1..N: conditional
+        // format order, Infinity: cell w:tcBorders) and whether a conditional w:val="nil" cleared it
+        const own = rows.map((row, i) => row.cells.map((cell, j) => {
             const tcPr = childElement(cellElements[i][j], 'tcPr');
-            cell.borders = Object.assign({
+            const format = formats[i] && formats[i][j];
+            const conditional = format ? format.borders : {};
+            const conditionalLayers = (format && format.borderLayers) || {};
+            const direct = this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
+            const raw = Object.assign({
                 top: i === 0 ? edges.top : edges.insideH,
                 right: j === row.cells.length - 1 ? edges.right : edges.insideV,
                 bottom: i === rows.length - 1 ? edges.bottom : edges.insideH,
                 left: j === 0 ? edges.left : edges.insideV
-            }, edges.cells, this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES));
+            }, edges.cells, conditional, direct);
+            cell.borders = {};
+            const cellOwn = {};
+            for (const edge of edgeNames) {
+                const nil = !(edge in direct) && raw[edge] === NIL_BORDER;
+                const line = nil ? null : raw[edge];
+                const layer = edge in direct ? Infinity : (edge in conditional ? (conditionalLayers[edge] || 1) : 0);
+                cell.borders[edge] = line;
+                cellOwn[edge] = { line, nil, layer };
+            }
+            return cellOwn;
         }));
 
-        // Each shared edge is decided from the cells' own edges, so a line doesn't spread
-        // along a row through a cell that spans several columns
-        const own = rows.map(row => row.cells.map(cell => ({ ...cell.borders })));
+        // A conditional w:val="nil" suppresses a shared edge when it wins the cascade over the
+        // opposing cell's border (MS-OI29500 2.1.169); otherwise the heavier drawn line wins
+        const resolveShared = (a, b) => {
+            if ((a.nil && a.layer > b.layer) || (b.nil && b.layer > a.layer)) return { suppressed: true, line: null };
+            const line = heavierBorderLine(a.line, b.line);
+            return line ? { suppressed: false, line } : null;
+        };
+
         rows.forEach((row, i) => row.cells.forEach((cell, j) => {
             const right = row.cells[j + 1];
-            const shared = right && heavierBorderLine(own[i][j].right, own[i][j + 1].left);
-            if (shared) {
-                cell.borders.right = right.borders.left = shared;
+            const vertical = right && resolveShared(own[i][j].right, own[i][j + 1].left);
+            if (vertical) {
+                cell.borders.right = right.borders.left = vertical.line;
             }
             if (i + 1 === rows.length) return;
             const [start, end] = columns[i][j];
             rows[i + 1].cells.forEach((below, k) => {
                 const [belowStart, belowEnd] = columns[i + 1][k];
-                const shared = belowStart < end && start < belowEnd &&
-                    heavierBorderLine(own[i][j].bottom, own[i + 1][k].top);
-                if (shared) {
-                    if (belowStart <= start && end <= belowEnd) cell.borders.bottom = shared;
-                    if (start <= belowStart && belowEnd <= end) below.borders.top = shared;
+                const horizontal = belowStart < end && start < belowEnd &&
+                    resolveShared(own[i][j].bottom, own[i + 1][k].top);
+                if (!horizontal) return;
+                if (horizontal.suppressed) {
+                    // Clear both sides so a spanning cell doesn't draw over the suppressed segment;
+                    // adjacent non-suppressed narrower cells keep their own edge
+                    cell.borders.bottom = null;
+                    below.borders.top = null;
+                } else {
+                    if (belowStart <= start && end <= belowEnd) cell.borders.bottom = horizontal.line;
+                    if (start <= belowStart && belowEnd <= end) below.borders.top = horizontal.line;
                 }
             });
         }));

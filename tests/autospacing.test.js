@@ -38,6 +38,9 @@ const header = inner => ({ name: 'header1.xml', root: 'hdr', type: 'header', id:
 const NUMBERING = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
     '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
 const NUMBERED = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+// A second list on the same list definition, which Word numbers separately
+const TWO_LISTS = NUMBERING + '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>';
+const numberedIn = numId => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>`;
 
 /** [SpaceAbove, SpaceBelow] of the one UDF paragraph holding this text */
 function spacingOf(doc, content, text) {
@@ -111,11 +114,80 @@ test('in a table cell, the first paragraph has no auto space before and the last
     ]);
 });
 
-test('a numbered last paragraph in a cell keeps its auto space after', async () => {
-    const result = await convertBody(p(r('Başlık')) + tbl([[web('Bir', NUMBERED) + web('İki', NUMBERED)]]),
+test('a numbered last paragraph in a cell keeps its auto space after, with no gap between the items', async () => {
+    const result = await convertBody(p(r('Başlık')) + tbl([[web('Bir', NUMBERED) + web('İki', NUMBERED) + web('Üç', NUMBERED)]]),
         { styles: STYLES, numbering: NUMBERING });
 
-    assert.deepEqual(spacings(result, ['Bir', 'İki']).map(([, below]) => below), ['14.0', '14.0']);
+    // The way LibreOffice's testTdf133363 pins it: no auto space between items of the same list
+    assert.deepEqual(spacings(result, ['Bir', 'İki', 'Üç']), [[null, null], [null, null], [null, '14.0']]);
+});
+
+test('items of the same numbered list have no auto space between them, and the list keeps it above and below', async () => {
+    const texts = ['Dilekçe', 'Bir', 'İki', 'Üç', 'Sonuç'];
+    const result = await convertBody(p(r('Dilekçe')) + web('Bir', NUMBERED) + web('İki', NUMBERED) + web('Üç', NUMBERED) +
+        p(r('Sonuç')), { styles: STYLES, numbering: NUMBERING });
+
+    assert.deepEqual(spacings(result, texts), [
+        [null, '8.0'],
+        ['14.0', null],
+        [null, null],
+        [null, '14.0'],
+        [null, '8.0']
+    ]);
+    assert.deepEqual(findingSummaries(result.parsed.findings), []);
+});
+
+test('numbering through the paragraph style puts the items in one list, as direct w:numPr does', async () => {
+    const styles = STYLES + style('Madde', NUMBERED, { basedOn: 'NormalWeb' });
+    const result = await convertBody(p(r('Dilekçe')) + styled('Madde', 'Bir') + styled('Madde', 'İki') +
+        styled('Madde', 'Üç') + p(r('Sonuç')), { styles, numbering: NUMBERING });
+
+    assert.deepEqual(spacings(result, ['Bir', 'İki', 'Üç']), [['14.0', null], [null, null], [null, '14.0']]);
+});
+
+test('directly numbered paragraphs of different lists keep one auto space between them', async () => {
+    const result = await convertBody(p(r('Giriş')) + web('Bir', numberedIn(1)) + web('Başka', numberedIn(2)) +
+        web('Yine', numberedIn(2)), { styles: STYLES, numbering: TWO_LISTS });
+
+    // A w:numId of its own starts a new list, so the auto spaces between the two lists only
+    // collapse into one gap; inside the second list there is none
+    assert.deepEqual(spacings(result, ['Bir', 'Başka', 'Yine']), [['14.0', '14.0'], [null, null], [null, '14.0']]);
+});
+
+test('a paragraph numbered through its style is in the same list as any numbered paragraph before it', async () => {
+    const styles = STYLES + style('Madde', numberedIn(2), { basedOn: 'NormalWeb' });
+    const result = await convertBody(p(r('Giriş')) + web('Doğrudan', numberedIn(1)) + styled('Madde', 'Stilden') +
+        web('Yeniden', numberedIn(1)), { styles, numbering: TWO_LISTS });
+
+    // LibreOffice drops the auto space "even for mixed list styles" when the second paragraph's
+    // numbering comes from its style; a direct w:numId must match the paragraph before it
+    assert.deepEqual(spacings(result, ['Doğrudan', 'Stilden', 'Yeniden']), [['14.0', null], [null, '14.0'], [null, '14.0']]);
+});
+
+test('an explicit space on a list item stays next to another item of the same list', async () => {
+    const result = await convertBody(p(r('Giriş')) + web('Bir', NUMBERED + '<w:spacing w:after="60"/>') +
+        web('İki', NUMBERED + '<w:spacing w:before="120"/>') + web('Üç', NUMBERED) + p(r('Son')),
+        { styles: STYLES, numbering: NUMBERING });
+
+    assert.deepEqual(spacings(result, ['Bir', 'İki', 'Üç']), [
+        // Its own w:after has no auto flag; the next item's auto space before is dropped
+        ['14.0', '3.0'],
+        // Its own w:before stays; its auto space after is dropped
+        ['6.0', null],
+        [null, '14.0']
+    ]);
+});
+
+test('a list item next to an unnumbered auto-spaced paragraph keeps its auto spaces on that side', async () => {
+    const result = await convertBody(p(r('Giriş')) + web('Önce') + web('Bir', NUMBERED) + web('İki', NUMBERED) + web('Sonra'),
+        { styles: STYLES, numbering: NUMBERING });
+
+    assert.deepEqual(spacings(result, ['Önce', 'Bir', 'İki', 'Sonra']), [
+        ['14.0', '14.0'],
+        [null, null],
+        [null, '14.0'],
+        [null, '14.0']
+    ]);
 });
 
 test('a table style\'s w:pPr can set auto spacing in its cells', async () => {
@@ -199,6 +271,13 @@ test('with w:doNotUseHTMLParagraphAutoSpacing, auto spacing is a fixed 5 pt befo
         ['5.0', '10.0'],
         ['5.0', '10.0']
     ]);
+});
+
+test('with w:doNotUseHTMLParagraphAutoSpacing, items of one list keep their fixed auto spaces', async () => {
+    const result = await convertBody(web('Bir', NUMBERED) + web('İki', NUMBERED),
+        { styles: STYLES, numbering: NUMBERING, settings: DO_NOT_USE_HTML });
+
+    assert.deepEqual(spacings(result, ['Bir', 'İki']), [['5.0', '10.0'], ['5.0', '10.0']]);
 });
 
 test('w:doNotUseHTMLParagraphAutoSpacing turned off keeps the HTML rules', async () => {

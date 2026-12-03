@@ -22,6 +22,7 @@ const FINDING_KEYS = {
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
     croppedImages: 'notes.croppedImages',
+    rotatedImages: 'notes.rotatedImages',
     unconvertedDrawing: 'notes.unconvertedDrawing',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
@@ -31,6 +32,7 @@ const FINDING_KEYS = {
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
     tableStyleConditional: 'notes.tableStyleConditional',
+    rowHeights: 'notes.rowHeights',
     verticalText: 'notes.verticalText',
     equations: 'notes.equations',
     embeddedContent: 'notes.embeddedContent',
@@ -44,6 +46,7 @@ const FINDING_KEYS = {
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
     textFrames: 'notes.textFrames',
+    floatingImages: 'notes.floatingImages',
     dropCaps: 'notes.dropCaps',
     characterSpacing: 'notes.characterSpacing',
     characterBorders: 'notes.characterBorders',
@@ -56,9 +59,9 @@ const FINDING_KEYS = {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
-    'tablePlacement', 'tableStyleConditional', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout', 'subscript',
-    'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'dropCaps', 'characterSpacing',
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks'];
 
 // What separates the parts of a location line
