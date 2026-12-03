@@ -56,7 +56,10 @@ test('"none" or an unknown highlight value writes no background', async () => {
         [['yok', null], ['bilinmeyen', null], ['boş', null]]);
 });
 
-test('run shading writes its fill, a solid pattern its pattern color, and nil or auto shading none', async () => {
+// A percentage pattern such as pct25 is written as its pattern color mixed into its fill, the color
+// Word shows (see tests/shading-patterns.test.js): 000000 at 25% over C6D9F1 is 95A3B5. It used to be
+// approximated by the fill alone.
+test('run shading writes its fill, a solid pattern its pattern color, a percentage pattern the two mixed, and nil or auto shading none', async () => {
     const { doc, content } = await convertBody(p(
         r('gri', '<w:shd w:val="clear" w:color="auto" w:fill="D9D9D9"/>') +
         r('desen', '<w:shd w:val="pct25" w:color="000000" w:fill="c6d9f1"/>') +
@@ -69,7 +72,7 @@ test('run shading writes its fill, a solid pattern its pattern color, and nil or
 
     assert.deepEqual(backgrounds(doc.querySelector('elements'), content), [
         ['gri', String(argb('D9D9D9'))],
-        ['desen', String(argb('C6D9F1'))],
+        ['desen', String(argb('95A3B5'))],
         ['otomatik', null],
         ['dolgusuz', null],
         ['nil', null],
