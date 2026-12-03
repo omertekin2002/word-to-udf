@@ -313,7 +313,7 @@ test('every finding code the parser reports has a TR and an EN message, and app.
     assert.deepEqual([...codes], ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
         'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
         'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-        'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+        'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
         'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
         'placeholderText', 'fieldResults', 'phoneticGuides']);
     const keys = run('FINDING_KEYS');

@@ -39,6 +39,7 @@ const FINDING_KEYS = {
     embeddedContent: 'notes.embeddedContent',
     trackedChanges: 'notes.trackedChanges',
     sectionLayout: 'notes.sectionLayout',
+    paperSize: 'notes.paperSize',
     pageDecorations: 'notes.pageDecorations',
     subscript: 'notes.subscript',
     doubleStrikethrough: 'notes.doubleStrikethrough',
