@@ -3834,8 +3834,9 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
-        // Content controls still showing their placeholder text, written as Word shows it (see meetPlaceholders)
-        this.meetPlaceholders(para);
+        // Content controls still showing their placeholder text, written as Word shows it (see
+        // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
+        if (!(paragraphMarkDeleted(para) && nothingLeft(paragraph.runs))) this.meetPlaceholders(para);
 
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
         // complex ones are met at their begin (see parseRun)
@@ -4127,14 +4128,28 @@ class DocxParser {
             return Boolean(flag) && this.isOn(flag);
         };
         const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+        // What a run writes, in order: its text, symbols, tabs and phonetic guides' base text where they
+        // stand, or an equation's linear text; a hidden run writes only the base text of its guides that show
+        const runText = run => {
+            if (run.namespaceURI === MATH_NS) return this.equationText(run, styleRun);
+            const hidden = this.parseRunFormatting(run, styleRun).hidden;
+            return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
+                : child.localName === 'ruby' ? rubyText(child)
+                    : hidden ? ''
+                        : child.localName === 't' ? child.textContent || ''
+                            : child.localName === 'sym' ? symbolText(child).text
+                                : child.localName === 'noBreakHyphen' ? '-'
+                                    : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
+        };
+        const rubyText = ruby => {
+            const base = childElement(ruby, 'rubyBase');
+            return base ? this.paragraphRuns(base).filter(run => !isInWordElement(run, base, 'rubyBase'))
+                .map(runText).join('') : '';
+        };
+        // A phonetic guide's base text runs are read where the guide stands (see paragraphRuns)
         const shownText = container => this.paragraphRuns(container)
-            .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden)
-            .flatMap(run => Array.from(run.children))
-            .map(child => child.namespaceURI !== WORD_NS ? ''
-                : child.localName === 't' ? child.textContent || ''
-                    : child.localName === 'sym' ? symbolText(child).text
-                        : child.localName === 'noBreakHyphen' ? '-'
-                            : child.localName === 'tab' ? ' ' : '')
+            .filter(run => !isInWordElement(run, container, 'rubyBase'))
+            .map(runText)
             .join('')
             .trim();
 

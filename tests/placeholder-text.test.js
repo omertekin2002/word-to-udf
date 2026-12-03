@@ -199,3 +199,30 @@ test('a block control whose first row is a deleted row is reported at its first 
     assert.ok(!content.includes('Silinen') && content.includes('Soyad'));
     assert.deepEqual(occurrences(parsed), [{ example: 'Ad Soyad', location: { kind: 'cell', table: 1, row: 2, cell: 1 } }]);
 });
+
+test('a placeholder\'s example is the text it writes: equations as linear text, phonetic guides\' base text in place', async () => {
+    const equation = '<m:oMath><m:r><m:t>x+1</m:t></m:r></m:oMath>';
+    const guided = '<w:r><w:t xml:space="preserve">önce </w:t>' +
+        `<w:ruby><w:rubyPr/><w:rt>${r('かん')}</w:rt><w:rubyBase>${r('漢')}</w:rubyBase></w:ruby>` +
+        '<w:t xml:space="preserve"> sonra</w:t></w:r>';
+    const { content, parsed } = await convertBody(p(r('Formül: ') + unfilled(equation)) + p(unfilled(guided)) + unfilled(p(guided)));
+    assert.ok(content.includes('x+1') && content.includes('önce 漢 sonra'));
+    assert.deepEqual(occurrences(parsed), [
+        { example: 'x+1', location: { kind: 'paragraph', paragraph: 1 } },
+        { example: 'önce 漢 sonra', location: { kind: 'paragraph', paragraph: 2 } },
+        { example: 'önce 漢 sonra', location: { kind: 'paragraph', paragraph: 3 } }
+    ]);
+});
+
+test('a block control whose first paragraph is deleted whole is located at its first paragraph left', async () => {
+    const REV = 'w:author="A" w:date="2026-01-01T00:00:00Z"';
+    const deletedParagraph = p(`<w:del w:id="2" ${REV}><w:r><w:delText>Silinen</w:delText></w:r></w:del>`,
+        `<w:rPr><w:del w:id="5" ${REV}/></w:rPr>`);
+    const { content, parsed } = await convertBody(p(r('Giriş')) + unfilled(deletedParagraph + p(r(DATE))) + unfilled(p('') + p(r(TEXT))));
+    assert.ok(!content.includes('Silinen') && content.includes(DATE));
+    // An empty paragraph that is converted still locates its control
+    assert.deepEqual(occurrences(parsed), [
+        { example: DATE, location: { kind: 'paragraph', paragraph: 3 } },
+        { example: TEXT, location: { kind: 'paragraph', paragraph: 4 } }
+    ]);
+});
