@@ -330,7 +330,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'fieldResults', 'phoneticGuides'];
 
@@ -429,6 +429,18 @@ const PARITY_SECTION_STARTS = ['oddPage', 'evenPage'];
 // The w:pgSz and w:pgMar attributes a section's page setup is compared on (see sectionLayoutDiffers)
 const PAGE_SIZE_ATTRIBUTES = ['w:w', 'w:h'];
 const PAGE_MARGIN_ATTRIBUTES = ['w:top', 'w:right', 'w:bottom', 'w:left'];
+
+// A4 in twips, width and height (210 × 297 mm): the only paper size the UDF documents
+// (<pageFormat mediaSizeName="1">), so the only one the generator writes. A final section whose page
+// differs from it, either way round, by more than PAPER_SIZE_TOLERANCE twips (about 1 mm, so other
+// writers' rounding of A4 still counts as A4) is reported (paperSize).
+const A4_TWIPS = [11906, 16838];
+const PAPER_SIZE_TOLERANCE = 57;
+// Paper sizes a paperSize example names, width and height in twips, matched either way round within
+// PAPER_SIZE_TOLERANCE: US Letter (8.5 × 11 in), Legal (8.5 × 14 in), A3 (297 × 420 mm),
+// A5 (148 × 210 mm), JIS B5 (182 × 257 mm) and Executive (7.25 × 10.5 in)
+const NAMED_PAPER_SIZES = [['Letter', 12240, 15840], ['Legal', 12240, 20160], ['A3', 16838, 23811],
+    ['A5', 8391, 11906], ['B5 (JIS)', 10318, 14570], ['Executive', 10440, 15120]];
 
 // Track Changes revision marks inside a paragraph, its runs and its paragraph mark: inserted, deleted
 // and moved content (w:ins, w:del, w:moveTo, w:moveFrom, which also mark a paragraph mark in
@@ -894,6 +906,34 @@ function recordLostFormatting(formatting, lost) {
     if (hasCharacterSpacing(formatting)) lost.characterSpacing = true;
     if (formatting.characterBorder === true) lost.characterBorder = true;
     if (hasTextEffects(formatting)) lost.textEffects = true;
+}
+
+/**
+ * Whether a page of the given size is A4, either way round, within PAPER_SIZE_TOLERANCE
+ * @param {number} width - In twips
+ * @param {number} height - In twips
+ * @param {Array<number>} [size] - The size to compare with, width and height in twips; A4 by default
+ * @returns {boolean}
+ */
+function samePaperSize(width, height, size = A4_TWIPS) {
+    const [a, b] = size;
+    const near = (x, y) => Math.abs(x - y) <= PAPER_SIZE_TOLERANCE;
+    return (near(width, a) && near(height, b)) || (near(width, b) && near(height, a));
+}
+
+/**
+ * The paperSize example for a page that isn't A4: its name where it is one of NAMED_PAPER_SIZES,
+ * then its width and height in cm, e.g. 'Letter (21.59 × 27.94 cm)'; just '14 × 20 cm' otherwise
+ * @param {number} width - In twips
+ * @param {number} height - In twips
+ * @returns {string}
+ */
+function paperSizeName(width, height) {
+    // Rounded to 0.01 cm: hundredths of a cm are twips × 254 / 1440, exact for whole twips
+    const cm = twips => String(Math.round(twips * 254 / 1440) / 100);
+    const dimensions = `${cm(width)} × ${cm(height)} cm`;
+    const named = NAMED_PAPER_SIZES.find(([, w, h]) => samePaperSize(width, height, [w, h]));
+    return named ? `${named[0]} (${dimensions})` : dimensions;
 }
 
 /**
@@ -3340,6 +3380,9 @@ class DocxParser {
 
         // The final section's columns: the <pageFormat> is written from its page setup, but not its columns
         if (finalSection && hasColumns(finalSection)) this.addFinding('sectionLayout', '', { kind: 'document' });
+        // The final section's paper size: the <pageFormat> is always written as A4
+        const paperSize = this.finalPaperSize(finalSection);
+        if (paperSize) this.addFinding('paperSize', paperSize, { kind: 'document' });
         // Page borders and line numbers, in any section: the UDF has neither
         if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
 
@@ -3360,6 +3403,26 @@ class DocxParser {
         const layers = [this.readParagraphProperties(pPr), this.paragraphStyle(pPr).paragraph, this.styles.defaults.paragraph];
         const layer = layers.find(props => props.pageBreakBefore !== undefined);
         return layer ? layer.pageBreakBefore : false;
+    }
+
+    /**
+     * The final section's paper size when it isn't A4 (see samePaperSize), as its paperSize example
+     * (see paperSizeName). Orientation doesn't count: landscape A4 is A4. Nothing when the section
+     * has no w:pgSz, or its width or height can't be read or isn't above zero: Word's default size
+     * then depends on the install, so it isn't guessed.
+     * @param {Element|null} finalSection - The body's final w:sectPr
+     * @returns {string|null}
+     */
+    finalPaperSize(finalSection) {
+        const pgSz = finalSection && childElement(finalSection, 'pgSz');
+        if (!pgSz) return null;
+        // To the twip, as sectionLayoutDiffers reads them
+        const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => {
+            const points = this.measureToPoints(pgSz.getAttribute(attribute));
+            return points === null ? null : Math.round(points * 20);
+        });
+        if (!(width > 0 && height > 0) || samePaperSize(width, height)) return null;
+        return paperSizeName(width, height);
     }
 
     /**
