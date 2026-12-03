@@ -168,10 +168,15 @@ const SYMBOL_FONTS = {
     }
 };
 
-// Endnote number formats (w:endnotePr/w:numFmt) the generator can write. Word numbers
-// endnotes in lower-case Roman numerals unless the document says otherwise.
-const ENDNOTE_FORMATS = ['decimal', 'lowerRoman', 'upperRoman', 'lowerLetter', 'upperLetter'];
-const DEFAULT_ENDNOTE_FORMAT = 'lowerRoman';
+// Note number formats (w:footnotePr/w:numFmt, w:endnotePr/w:numFmt) the generator can write.
+// Word numbers footnotes in Arabic numerals and endnotes in lower-case Roman numerals unless
+// the document says otherwise.
+const NOTE_FORMATS = ['decimal', 'lowerRoman', 'upperRoman', 'lowerLetter', 'upperLetter', 'chicago'];
+const DEFAULT_NOTE_FORMATS = { footnote: 'decimal', endnote: 'lowerRoman' };
+
+// Largest note start value (w:numStart) read; a larger one is treated as malformed. Word's own
+// Start at box stops well below it, and it keeps a damaged value from writing a huge mark.
+const MAX_NOTE_START = 32767;
 
 // Signature of an OLE compound file: a Word 97-2003 .doc, or a password-protected .docx
 // UDF TabSet alignment codes for Word's w:tab w:val (left, center, right, decimal).
@@ -323,7 +328,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -1601,6 +1606,10 @@ class DocxParser {
         // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
         this.htmlAutoSpacing = true;
         this.endnotesMoved = false;
+        // How each kind of note is numbered (see parseNoteNumbering), and the kinds whose
+        // unsupported number format has been reported
+        this.noteNumbering = { footnote: null, endnote: null };
+        this.noteNumberingReported = new Set();
         // Whether a column break (w:br w:type="column") starts a new page: when no section of the
         // document has more than one column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -1648,6 +1657,8 @@ class DocxParser {
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
+            this.noteNumbering = { footnote: null, endnote: null };
+            this.noteNumberingReported = new Set();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -1709,6 +1720,13 @@ class DocxParser {
             // each converted endnote reference then gets a finding
             this.endnotesMoved = await this.endnotesAreMoved();
 
+            // How footnotes and endnotes are numbered; an automatic reference in a format the
+            // generator can't write gets a finding
+            this.noteNumbering = {
+                footnote: await this.parseNoteNumbering('footnote'),
+                endnote: await this.parseNoteNumbering('endnote')
+            };
+
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
@@ -1733,7 +1751,10 @@ class DocxParser {
                 images: this.images,
                 footnotes: this.footnotes,
                 endnotes: this.endnotes,
-                endnoteFormat: await this.parseEndnoteFormat(),
+                footnoteFormat: this.noteNumbering.footnote.format,
+                footnoteStart: this.noteNumbering.footnote.start,
+                endnoteFormat: this.noteNumbering.endnote.format,
+                endnoteStart: this.noteNumbering.endnote.start,
                 pageSetup: await this.parsePageSetup(),
                 findings: this.listFindings()
             };
@@ -2491,22 +2512,37 @@ class DocxParser {
     }
 
     /**
-     * Number format of the endnote reference marks: w:endnotePr/w:numFmt in the body's
-     * final w:sectPr, then in the settings part. Word's default is lower-case Roman
-     * numerals; a format the generator can't write falls back to decimal.
-     * @returns {Promise<string>} An ENDNOTE_FORMATS value
+     * How the automatic reference marks of footnotes or endnotes are numbered: the number format
+     * (w:footnotePr/w:numFmt or w:endnotePr/w:numFmt) and the first number (w:numStart), each
+     * read from the body's final w:sectPr, then from the settings part. Word's default format is
+     * decimal for footnotes and lower-case Roman numerals for endnotes; a format the generator
+     * can't write is decimal, and named in unsupported. The default start is 1, and so is a
+     * malformed, non-positive or implausibly large (over MAX_NOTE_START) one.
+     * @param {'footnote'|'endnote'} kind - The kind of note
+     * @returns {Promise<{format: string, start: number, unsupported: ?string}>} format is a NOTE_FORMATS
+     *   value; unsupported is the document's format when it isn't one, else null
      */
-    async parseEndnoteFormat() {
-        const numFmt = parent => {
-            const endnotePr = parent && childElement(parent, 'endnotePr');
-            const format = endnotePr && childElement(endnotePr, 'numFmt');
-            return format && format.hasAttribute('w:val') ? format.getAttribute('w:val') : null;
+    async parseNoteNumbering(kind) {
+        const value = (parent, name) => {
+            const notePr = parent && childElement(parent, `${kind}Pr`);
+            const property = notePr && childElement(notePr, name);
+            return property && property.hasAttribute('w:val') ? property.getAttribute('w:val') : null;
         };
 
         const body = this.document.getElementsByTagNameNS(WORD_NS, 'body')[0];
-        const format = numFmt(body && childElements(body, 'sectPr').pop()) ?? numFmt(await this.settingsRoot());
-        if (format === null) return DEFAULT_ENDNOTE_FORMAT;
-        return ENDNOTE_FORMATS.includes(format) ? format : 'decimal';
+        const finalSection = body && childElements(body, 'sectPr').pop();
+        const settings = await this.settingsRoot();
+        const read = name => value(finalSection, name) ?? value(settings, name);
+
+        const format = read('numFmt');
+        const supported = format === null || NOTE_FORMATS.includes(format);
+        const startText = (read('numStart') || '').trim();
+        const start = /^\d+$/.test(startText) ? Number(startText) : 1;
+        return {
+            format: format === null ? DEFAULT_NOTE_FORMATS[kind] : supported ? format : 'decimal',
+            start: start >= 1 && start <= MAX_NOTE_START ? start : 1,
+            unsupported: supported ? null : format
+        };
     }
 
     /**
@@ -4564,12 +4600,25 @@ class DocxParser {
                 if (id && Object.prototype.hasOwnProperty.call(notes, id)) {
                     // The formatted paragraphs go with a note that has text; an empty one keeps its placeholder
                     const paragraphs = notes[id] ? this.noteParagraphs[kind][id] : null;
-                    items.push({
+                    const item = {
                         type: `${kind}Ref`,
                         id: id,
                         content: notes[id] || `[Empty ${kind}]`,
                         paragraphs: paragraphs || null
-                    });
+                    };
+                    // A custom mark (Insert Footnote › Custom mark) is the run after the
+                    // reference: Word shows no number for it and doesn't count it
+                    const customMark = this.isOn(child, 'w:customMarkFollows', false);
+                    if (customMark) item.customMark = true;
+                    items.push(item);
+                    // An automatic number in a format the generator can't write is written as
+                    // decimal, which is a setting of the whole document: reported once per kind
+                    const numbering = this.noteNumbering[kind];
+                    if (!customMark && numbering && numbering.unsupported && !this.inDiscardedCell &&
+                        !this.noteNumberingReported.has(kind)) {
+                        this.noteNumberingReported.add(kind);
+                        this.addFinding('noteNumbering', numbering.unsupported, { kind: 'document' });
+                    }
                     // Located at the reference, and marked as being in the note's text
                     const inNote = { ...this.location, note: { kind } };
                     // Footnotes always leave their page; endnotes only when Word places or numbers

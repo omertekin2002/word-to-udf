@@ -26,6 +26,7 @@ const FINDING_KEYS = {
     unconvertedDrawing: 'notes.unconvertedDrawing',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
+    noteNumbering: 'notes.noteNumbering',
     lineSpacing: 'notes.lineSpacing',
     tabStops: 'notes.tabStops',
     symbols: 'notes.symbols',

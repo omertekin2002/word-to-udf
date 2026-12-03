@@ -379,7 +379,7 @@ test('endnote numbers follow w:endnotePr/w:numFmt in the final sectPr, then in s
         [{ sectPr: endnotePr('upperRoman') }, ['I', 'II']],
         [{ sectPr: endnotePr('lowerLetter') }, ['a', 'b']],
         [{ sectPr: endnotePr('upperLetter') }, ['A', 'B']],
-        [{ sectPr: endnotePr('chicago') }, ['1', '2']],
+        [{ sectPr: endnotePr('chicago') }, ['*', '\u2020']],
         [{ sectPr: '<w:pgSz w:w="11906" w:h="16838"/>', settings: endnotePr('decimal') }, ['1', '2']],
         [{ settings: endnotePr('upperRoman') }, ['I', 'II']],
         [{ sectPr: endnotePr('upperRoman'), settings: endnotePr('decimal') }, ['I', 'II']],
