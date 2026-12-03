@@ -155,3 +155,24 @@ test('a placeholder in the converted header or footer is located there', async (
         { example: DATE, location: { kind: 'footer' } }
     ]);
 });
+
+test('whether a block control\'s placeholder shows follows each paragraph\'s own table formatting', async () => {
+    const NORMAL = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>';
+    const tableStyle = (id, inner) => `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>${inner}</w:style>`;
+    const styles = NORMAL + tableStyle('Gizli', '<w:rPr><w:vanish/></w:rPr>');
+    const hiddenTable = cell => '<w:tbl><w:tblPr><w:tblStyle w:val="Gizli"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
+        `<w:tr><w:tc>${cell}</w:tc></w:tr></w:tbl>`;
+    const { content, parsed } = await convertBody(
+        // A table hidden by its style, then a paragraph after it, in the same control: reported at the
+        // table's cell, with the paragraph's visible text
+        unfilled(hiddenTable(p(r('gizli'))) + p(r(TEXT))) +
+        // A control in a hidden table's cell, around a visible table's cell and a paragraph after it,
+        // which the hidden table's style hides
+        hiddenTable(unfilled(tbl([tr([tc(p(r('Görünür'))), tc(p(r('ikinci')))])]) + p(r('saklı')))),
+        { styles });
+    assert.ok(content.includes(TEXT) && !content.includes('gizli'));
+    assert.deepEqual(occurrences(parsed), [
+        { example: TEXT, location: { kind: 'cell', table: 1, row: 1, cell: 1 } },
+        { example: 'Görünür ikinci', location: { kind: 'cell', table: 2, row: 1, cell: 1 } }
+    ]);
+});

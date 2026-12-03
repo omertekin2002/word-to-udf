@@ -4124,7 +4124,7 @@ class DocxParser {
         for (const sdt of controls) {
             const showing = childElement(childElement(sdt, 'sdtPr') || sdt, 'showingPlcHdr');
             if (!showing || !this.isOn(showing)) continue;
-            const text = shortExample(this.placeholderShownText(sdt));
+            const text = shortExample(this.placeholderShownText(sdt, para));
             if (text) examples.push(text);
         }
         return examples;
@@ -4145,32 +4145,58 @@ class DocxParser {
 
     /**
      * The text a content control shows: its runs' shown text (see paragraphRuns), paragraphs of a
-     * block control joined by a space. Text boxes anchored in it aren't part of it.
+     * block control joined by a space. Text boxes anchored in it aren't part of it. Whether a run is
+     * hidden resolves through its paragraph's style and the table formatting around that paragraph:
+     * the one being parsed (this.tableRun) for the paragraph being parsed and the paragraphs sharing
+     * its table context, else the whole-table run properties of the innermost table holding it (see
+     * tableRunLayer), as a note's runs are (see noteTableRun).
      * @param {Element} sdt - The w:sdt element
+     * @param {Element} para - The w:p element being parsed, which starts or holds the control
      * @returns {string}
      */
-    placeholderShownText(sdt) {
+    placeholderShownText(sdt, para) {
         const content = childElement(sdt, 'sdtContent');
         if (!content) return '';
-        const runText = (container, styleRun) => this.paragraphRuns(container)
-            .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden)
-            .flatMap(run => Array.from(run.children))
-            .map(child => child.namespaceURI !== WORD_NS ? ''
-                : child.localName === 't' ? child.textContent || ''
-                    : child.localName === 'sym' ? symbolText(child).text
-                        : child.localName === 'noBreakHyphen' ? '-'
-                            : child.localName === 'tab' ? ' ' : '')
-            .join('');
+        // The innermost table holding an element, below a given ancestor; null at a text box or the ancestor
+        const tableOf = (element, stop) => {
+            for (let el = element.parentElement; el && el !== stop; el = el.parentElement) {
+                if (el.namespaceURI !== WORD_NS) continue;
+                if (el.localName === 'txbxContent') return null;
+                if (el.localName === 'tbl') return el;
+            }
+            return null;
+        };
+        const layer = table => (table ? this.tableRunLayer(childElement(table, 'tblPr')) : {});
+        const runText = (container, styleRun, tableRun) => {
+            const current = this.tableRun;
+            this.tableRun = tableRun;
+            try {
+                return this.paragraphRuns(container)
+                    .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden)
+                    .flatMap(run => Array.from(run.children))
+                    .map(child => child.namespaceURI !== WORD_NS ? ''
+                        : child.localName === 't' ? child.textContent || ''
+                            : child.localName === 'sym' ? symbolText(child).text
+                                : child.localName === 'noBreakHyphen' ? '-'
+                                    : child.localName === 'tab' ? ' ' : '')
+                    .join('');
+            } finally {
+                this.tableRun = current;
+            }
+        };
         const styleOf = p => this.paragraphStyle(childElement(p, 'pPr')).run;
         const paragraphs = Array.from(content.getElementsByTagNameNS(WORD_NS, 'p'))
             .filter(p => !isInWordElement(p, content, 'txbxContent') && this.isInReadBranch(p));
-        if (paragraphs.length === 0) {
-            // An inline control: the paragraph holding it gives its runs their style
-            let para = sdt.parentElement;
-            while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
-            return runText(content, para ? styleOf(para) : {});
-        }
-        return paragraphs.map(p => runText(p, styleOf(p)).trim()).filter(Boolean).join(' ');
+        // An inline control: the paragraph being parsed holds it
+        if (paragraphs.length === 0) return runText(content, styleOf(para), this.tableRun);
+        // The table formatting of the control's own context, for its paragraphs outside a table in it
+        const outside = content.contains(para) && tableOf(para, content) !== null
+            ? layer(tableOf(sdt, null)) : this.tableRun;
+        return paragraphs.map(p => {
+            const table = tableOf(p, content);
+            const tableRun = p === para ? this.tableRun : table ? layer(table) : outside;
+            return runText(p, styleOf(p), tableRun).trim();
+        }).filter(Boolean).join(' ');
     }
 
     /**
