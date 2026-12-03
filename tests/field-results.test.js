@@ -210,3 +210,27 @@ test('a field in a branch of mc:AlternateContent that isn\'t read is not reporte
     const { parsed } = await convertBody(p(r('Sayfa ') + alternate));
     assert.equal(examples(parsed).length, 1);
 });
+
+test('whether a result in a table cell shows follows the cell\'s table style, conditional formats included', async () => {
+    const NORMAL = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>';
+    const tableStyle = (id, inner) => `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>${inner}</w:style>`;
+    const styles = NORMAL +
+        tableStyle('Gizli', '<w:rPr><w:vanish/></w:rPr>') +
+        tableStyle('BaslikGizli', '<w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr>') +
+        '<w:style w:type="paragraph" w:styleId="Goster"><w:name w:val="Goster"/><w:basedOn w:val="Normal"/><w:rPr><w:vanish/></w:rPr></w:style>';
+    const table = (style, rows) => `<w:tbl><w:tblPr><w:tblStyle w:val="${style}"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>` +
+        rows.map(cell => `<w:tr><w:tc>${cell}</w:tc></w:tr>`).join('') + '</w:tbl>';
+    const { content, parsed } = await convertBody(
+        // Hidden by the table style; shown again where the paragraph style toggles it back off
+        table('Gizli', [p(r('A ') + field(' PAGE ', r('1'))), p(r('B ') + field(' NUMPAGES ', r('2')), '<w:pStyle w:val="Goster"/>')]) +
+        p(r('ara')) +
+        // Hidden in the first row only, by its conditional format
+        table('BaslikGizli', [p(r('C ') + field(' SEQ Ek ', r('3'))), p(r('D ') + field(' DATE ', r('4')))]),
+        { styles });
+    assert.ok(!content.includes('A 1') && content.includes('B 2'));
+    assert.ok(!content.includes('C 3') && content.includes('D 4'));
+    assert.deepEqual(finding(parsed, 'fieldResults').occurrences, [
+        { example: 'NUMPAGES → 2', location: { kind: 'cell', table: 1, row: 2, cell: 1 } },
+        { example: 'DATE → 4', location: { kind: 'cell', table: 2, row: 2, cell: 1 } }
+    ]);
+});

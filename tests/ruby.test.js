@@ -150,3 +150,15 @@ test('a guide in a hidden run still shows its base text, which has its own forma
     assert.deepEqual(bodyParagraphs(doc, content), ['A 漢']);
     assert.deepEqual(finding(parsed, 'phoneticGuides').examples, ['漢 → かん']);
 });
+
+test('a link whose text holds a guide between other text of one run reads it in place', async () => {
+    const linkRun = '<w:r><w:t xml:space="preserve">https://</w:t>' +
+        `<w:ruby><w:rubyPr/><w:rt>${r('ex')}</w:rt><w:rubyBase>${r('example')}</w:rubyBase></w:ruby>` +
+        '<w:t xml:space="preserve">.org</w:t></w:r>';
+    const { doc, content, parsed } = await convertBody(p(`<w:hyperlink r:id="rIdLink">${linkRun}</w:hyperlink>`),
+        { links: { 'document.xml': { rIdLink: 'https://example.org' } } });
+    assert.deepEqual(bodyParagraphs(doc, content), ['https://example.org']);
+    // The text shows the address, so nothing is lost
+    assert.equal(finding(parsed, 'hyperlinks'), undefined);
+    assert.deepEqual(finding(parsed, 'phoneticGuides').examples, ['example → ex']);
+});
