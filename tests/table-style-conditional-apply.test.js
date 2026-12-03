@@ -188,7 +188,10 @@ test('a merged cell stays empty, and a nested table takes only its own table\'s 
             [['Gizli', '<w:vMerge/>'], 'İki']
         ] }), { styles: STYLES });
 
-    assert.deepEqual(runs(result, ['Dış önce', 'İç 1', 'İç 2', 'Dış sonra']), [HEADER, BODY, BODY, HEADER]);
+    // The nested cells take none of the outer header's bold or white color, but have no fill of
+    // their own, so their automatic-color text sits on the header's dark blue and is drawn white
+    const onHeaderFill = [null, argb('FFFFFF')];
+    assert.deepEqual(runs(result, ['Dış önce', 'İç 1', 'İç 2', 'Dış sonra']), [HEADER, onHeaderFill, onHeaderFill, HEADER]);
     assert.deepEqual(fills(result, ['İç 1', 'İç 2', 'Bir', 'İki']), [null, null, argb('D9E2F3'), null]);
     assert.ok(!result.content.includes('Gizli'));
     assert.deepEqual(findingSummaries(result.parsed.findings), []);

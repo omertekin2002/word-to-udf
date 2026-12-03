@@ -514,11 +514,15 @@ class UdfGenerator {
     }
 
     /**
-     * Build content element attributes
+     * Build content element attributes. Automatic-color text (no run color) on a dark background
+     * is written white, as Word shows it: the background is the run's own (highlighting or
+     * shading), else the one it sits on (see isDarkColor).
      * @param {Object} run - Run data
+     * @param {?string} [backdrop] - The fill the run is drawn on when it has no background of its
+     *   own: its table cell's written fill, '#RRGGBB'
      * @returns {string} Attributes string
      */
-    buildContentAttrs(run) {
+    buildContentAttrs(run, backdrop = null) {
         const attrs = [];
 
         attrs.push(`family="${escapeXml(run.fontFamily || 'Times New Roman')}"`);
@@ -535,6 +539,8 @@ class UdfGenerator {
             // Convert hex color to RGB integer
             const rgb = this.hexToRgbInt(run.color);
             attrs.push(`foreground="${rgb}"`);
+        } else if (isDarkColor(run.background || backdrop)) {
+            attrs.push(`foreground="${this.hexToRgbInt('#FFFFFF')}"`);
         }
 
         // Highlighting or run shading, the documented content background color
@@ -555,9 +561,11 @@ class UdfGenerator {
      * The <table> element of a parsed table, its cells' text added to the content in reading
      * order. A table nested in a cell is written the same way, in its place in the cell.
      * @param {Object} table - Parsed table
+     * @param {?string} [backdrop] - The fill of the cell a nested table sits in, which shows
+     *   through its cells that have no fill of their own
      * @returns {string} The element
      */
-    tableElement(table) {
+    tableElement(table, backdrop = null) {
         const firstRow = table.rows[0];
         const hasGridSkips = table.rows.some(row => row.gridBefore > 0 || row.gridAfter > 0);
         const columnCount = table.columnWidths.length || (hasGridSkips
@@ -607,19 +615,19 @@ class UdfGenerator {
             for (let j = 0; j < row.cells.length; j++) {
                 const cell = row.cells[j];
                 const merge = merges[i][j];
+                // A merged area is shaded the way its first cell is
+                const fill = merge.first.bgColor;
 
                 // A continued vertical merge keeps its grid column with an empty cell,
                 // since the format has no rowspan. It adds nothing to the content.
                 const cellContent = merge.joinsAbove
                     ? this.emptyCellContent()
-                    : this.processTableCell(cell);
+                    : this.processTableCell(cell, fill || backdrop);
 
                 let cellAttrs = '';
                 if (cell.colspan > 1) {
                     cellAttrs += ` colspan="${cell.colspan}"`;
                 }
-                // A merged area is shaded the way its first cell is
-                const fill = merge.first.bgColor;
                 if (fill) {
                     cellAttrs += ` fillColor="${this.hexToRgbInt(fill)}"`;
                 }
@@ -680,16 +688,18 @@ class UdfGenerator {
     /**
      * Process a table cell: its paragraphs, and the tables nested in it, in document order
      * @param {Object} cell - Parsed cell: its blocks (paragraphs and tables), else its paragraphs
+     * @param {?string} [backdrop] - The fill its text is drawn on: its own, else that of the cell
+     *   its table is nested in
      * @returns {string} Cell content elements
      */
-    processTableCell(cell) {
+    processTableCell(cell, backdrop = null) {
         const cellElements = [];
         const blocks = cell.blocks || cell.paragraphs;
 
         for (let i = 0; i < blocks.length; i++) {
             // A nested table's cells add their own text; no line break follows the table
             if (blocks[i].type === 'table') {
-                cellElements.push(this.tableElement(blocks[i]));
+                cellElements.push(this.tableElement(blocks[i], backdrop));
                 continue;
             }
 
@@ -699,7 +709,7 @@ class UdfGenerator {
             for (const run of paragraph.runs) {
                 if (run.type === 'text') {
                     const text = run.text;
-                    const attrs = this.buildContentAttrs(run);
+                    const attrs = this.buildContentAttrs(run, backdrop);
                     paraElements.push(`<content startOffset="${this.currentOffset}" length="${text.length}" ${attrs} />`);
                     this.content += text;
                     this.currentOffset += text.length;
