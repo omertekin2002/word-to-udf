@@ -2859,8 +2859,12 @@ class DocxParser {
 
         const ind = childElement(pPr, 'ind');
         if (ind) {
-            if (ind.hasAttribute('w:left')) props.leftIndent = this.twipsToPoints(ind.getAttribute('w:left'));
-            if (ind.hasAttribute('w:right')) props.rightIndent = this.twipsToPoints(ind.getAttribute('w:right'));
+            // ECMA-376 names the side indents both w:left/w:right and w:start/w:end; LibreOffice's
+            // Word 2010–365 filter writes the newer names. When a w:ind carries both, w:left/w:right win.
+            for (const [key, names] of [['leftIndent', ['w:left', 'w:start']], ['rightIndent', ['w:right', 'w:end']]]) {
+                const name = names.find(attribute => ind.hasAttribute(attribute));
+                if (name) props[key] = this.twipsToPoints(ind.getAttribute(name));
+            }
             // A hanging indent is a negative first-line indent (see hangingIndent). It replaces an
             // inherited first-line indent, and wins over w:firstLine on the same w:ind (ECMA-376 17.3.1.12).
             if (ind.hasAttribute('w:hanging')) {
