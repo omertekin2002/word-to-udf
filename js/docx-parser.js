@@ -351,8 +351,9 @@ const HYPERLINK_SWITCHES_WITH_ARGUMENT = ['\\l', '\\o', '\\t'];
 const RECALCULATED_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION', 'PAGEREF', 'REF', 'NOTEREF', 'STYLEREF', 'SEQ',
     'TOC', 'TOA', 'INDEX', 'DATE', 'TIME'];
 
-// Run content that is part of a field's code, not its result (see recalculatedFields)
-const FIELD_CODE_ELEMENTS = ['rPr', 'fldChar', 'instrText', 'delInstrText'];
+// Run content that isn't content of a field's result (see recalculatedFields): the run's properties, the
+// field's code, and a phonetic guide, whose base text runs count on their own
+const NON_RESULT_ELEMENTS = ['rPr', 'fldChar', 'instrText', 'delInstrText', 'ruby'];
 
 // Vertical alignments a run can have (w:vertAlign w:val, ST_VerticalAlignRun, ECMA-376 Part 1, 17.18.96).
 // Superscript is written; subscript has no UDF attribute, so it stays on the baseline and is reported.
@@ -4093,29 +4094,36 @@ class DocxParser {
     findRecalculatedFields(doc) {
         // Every field, in the order it begins, so a field comes before the fields nested in it
         const fields = [];
-        // The fields open at this point, innermost last
-        const open = [];
-        const begin = (element, instruction, simple) => {
+        // The fields open at this point in each story, innermost last: a text box (w:txbxContent) is a
+        // story of its own, so a field in a text box anchored in another field's result isn't nested in it
+        const stories = new Map();
+        const openIn = story => {
+            if (!stories.has(story)) stories.set(story, []);
+            return stories.get(story);
+        };
+        const begin = (open, element, instruction, simple) => {
             const field = { element, instruction, simple, inResult: simple, parent: open[open.length - 1] || null,
                 text: '', content: false, shown: false };
             fields.push(field);
             open.push(field);
-            return field;
         };
-        // 'ignored' for an element in a branch of mc:AlternateContent that isn't read or in a guide text
-        // (w:rt), else 'deleted' for one in deleted or moved-away content, else 'kept'
+        // Where an element is: where 'ignored' for one in a branch of mc:AlternateContent that isn't read
+        // or in a guide text (w:rt), else 'deleted' for one in deleted or moved-away content, else 'kept';
+        // and its story, the innermost text box holding it, or null
         const place = element => {
             let deleted = false;
+            let story = null;
             for (let el = element.parentElement; el; el = el.parentElement) {
                 if (el.namespaceURI === WORD_NS) {
                     if (DELETED_RUN_WRAPPERS.includes(el.localName)) deleted = true;
-                    else if (el.localName === 'rt') return 'ignored';
+                    else if (el.localName === 'rt') return { where: 'ignored', story };
+                    else if (el.localName === 'txbxContent' && story === null) story = el;
                 } else if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && (el.localName === 'Choice' || el.localName === 'Fallback') &&
                     el.parentElement && this.alternateContentBranch(el.parentElement) !== el) {
-                    return 'ignored';
+                    return { where: 'ignored', story };
                 }
             }
-            return deleted ? 'deleted' : 'kept';
+            return { where: deleted ? 'deleted' : 'kept', story };
         };
         // Whether a result run is hidden: as parseRun found it, else resolved through its paragraph's style
         // and the whole-table run properties of the innermost table holding it, as a note's runs are (see noteTableRun)
@@ -4147,31 +4155,34 @@ class DocxParser {
         };
 
         for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+            // Simple fields, paragraphs, and a run's field characters, instructions and other content
+            const run = el.parentElement;
+            const inRun = Boolean(run) && run.namespaceURI === WORD_NS && run.localName === 'r';
+            const name = el.localName;
+            if (!(name === 'fldSimple' || name === 'p' ||
+                (inRun && (name === 'fldChar' || name === 'instrText' || !NON_RESULT_ELEMENTS.includes(name))))) {
+                continue;
+            }
+            const { where, story } = place(el);
+            if (where === 'ignored') continue;
+            const open = openIn(story);
             // A simple field ends with its element
             for (let i = open.length - 1; i >= 0; i--) {
                 if (open[i].simple && !open[i].element.contains(el)) open.splice(i, 1);
             }
+            const field = open[open.length - 1];
             if (el.localName === 'fldSimple') {
-                if (place(el) === 'kept') begin(el, el.getAttribute('w:instr') || '', true);
-                continue;
-            }
-            if (el.localName === 'p') {
+                if (where === 'kept') begin(open, el, el.getAttribute('w:instr') || '', true);
+            } else if (el.localName === 'p') {
                 // A result spanning paragraphs, such as a table of contents, keeps its lines apart
                 for (const outer of open) {
                     if (outer.inResult) outer.text += ' ';
                 }
-                continue;
-            }
-            const run = el.parentElement;
-            if (!run || run.namespaceURI !== WORD_NS || run.localName !== 'r') continue;
-            const where = place(el);
-            if (where === 'ignored') continue;
-            const field = open[open.length - 1];
-            if (el.localName === 'fldChar') {
+            } else if (el.localName === 'fldChar') {
                 if (where === 'deleted') continue;
                 const type = el.getAttribute('w:fldCharType');
                 if (type === 'begin') {
-                    begin(el, '', false);
+                    begin(open, el, '', false);
                 } else if (type === 'separate' && field && !field.simple) {
                     field.inResult = true;
                 } else if (type === 'end') {
@@ -4185,7 +4196,7 @@ class DocxParser {
                 }
             } else if (el.localName === 'instrText') {
                 if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
-            } else if (!FIELD_CODE_ELEMENTS.includes(el.localName)) {
+            } else {
                 // Result content of every open field whose result it is in, a nested field's result included
                 const shown = where === 'kept' && !hidden(run);
                 const text = !shown ? '' : el.localName === 't' ? el.textContent || ''

@@ -234,3 +234,21 @@ test('whether a result in a table cell shows follows the cell\'s table style, co
         { example: 'DATE → 4', location: { kind: 'cell', table: 2, row: 2, cell: 1 } }
     ]);
 });
+
+test('a text box anchored in a field\'s result is a story of its own: its fields are reported on their own', async () => {
+    const { content, parsed } = await convertBody(
+        p(r('bkz. ') + field(' REF _Ref1 \\h ', r('Madde 3') + textBox(p(r('Tarih ') + field(' DATE ', r('03.12.2026')))))));
+    assert.ok(content.includes('Tarih 03.12.2026'));
+    assert.deepEqual(finding(parsed, 'fieldResults').occurrences, [
+        { example: 'REF → Madde 3', location: { kind: 'paragraph', paragraph: 1 } },
+        { example: 'DATE → 03.12.2026', location: { kind: 'paragraph', paragraph: 1 } }
+    ]);
+});
+
+test('a result that is a phonetic guide shows by its base text', async () => {
+    const ruby = (base, guide) => `<w:r><w:ruby><w:rubyPr/><w:rt>${r(guide)}</w:rt><w:rubyBase>${base}</w:rubyBase></w:ruby></w:r>`;
+    const { parsed } = await convertBody(
+        p(r('gizli okunuş için bkz. ') + field(' REF _Ref1 ', ruby(r('漢', '<w:vanish/>'), r('かん')))) +
+        p(r('görünür okunuş için bkz. ') + field(' REF _Ref2 ', ruby(r('字'), r('じ')))));
+    assert.deepEqual(finding(parsed, 'fieldResults').occurrences, [{ example: 'REF → 字', location: { kind: 'paragraph', paragraph: 2 } }]);
+});
