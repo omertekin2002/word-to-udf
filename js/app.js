@@ -65,6 +65,80 @@ const FINDING_KEYS = {
     unrecognizedContent: 'notes.unrecognizedContent'
 };
 
+// How much each finding matters to the reader, from capability 4 of the vision: `content` when
+// text or content was left out or changed (what the court reads), `layout` when structure or
+// layout changed, `formatting` when formatting was approximated. The notes list the tiers in
+// NOTE_TIERS order. A code missing here is shown with `content`, so a new finding is never
+// listed lower than it may belong.
+const FINDING_TIERS = {
+    headersFooters: 'content',
+    comments: 'content',
+    hiddenText: 'content',
+    missingImage: 'content',
+    unsupportedImage: 'content',
+    croppedImages: 'content',
+    unconvertedDrawing: 'content',
+    equations: 'content',
+    embeddedContent: 'content',
+    trackedChanges: 'content',
+    formFields: 'content',
+    placeholderText: 'content',
+    fieldResults: 'content',
+    phoneticGuides: 'content',
+    unrecognizedContent: 'content',
+    hyperlinks: 'content',
+    symbols: 'content',
+    noteNumbering: 'content',
+    // The list's number text, such as "MADDE 1:" or "(1)", can change, like noteNumbering's
+    listMarkers: 'content',
+    headerFooterOnEveryPage: 'layout',
+    nestedTables: 'layout',
+    notesMoved: 'layout',
+    endnotesMoved: 'layout',
+    lineSpacing: 'layout',
+    tabStops: 'layout',
+    tablePlacement: 'layout',
+    tableStyleConditional: 'layout',
+    rowHeights: 'layout',
+    cellLayout: 'layout',
+    verticalText: 'layout',
+    sectionLayout: 'layout',
+    paperSize: 'layout',
+    pageLayout: 'layout',
+    textFrames: 'layout',
+    floatingImages: 'layout',
+    dropCaps: 'layout',
+    joinedParagraphs: 'layout',
+    rotatedImages: 'layout',
+    tableBorders: 'formatting',
+    subscript: 'formatting',
+    doubleStrikethrough: 'formatting',
+    underlineStyles: 'formatting',
+    paragraphBorders: 'formatting',
+    paragraphShading: 'formatting',
+    characterSpacing: 'formatting',
+    characterBorders: 'formatting',
+    textEffects: 'formatting',
+    pageDecorations: 'formatting'
+};
+
+// The tiers, in the order the notes list them, with the heading each group of notes gets
+const NOTE_TIERS = [
+    { tier: 'content', key: 'notes.tierContent' },
+    { tier: 'layout', key: 'notes.tierLayout' },
+    { tier: 'formatting', key: 'notes.tierFormatting' }
+];
+
+/**
+ * The tier a finding's note is listed under: its FINDING_TIERS entry, else `content`
+ * @param {string} code
+ * @returns {string} One of NOTE_TIERS' tiers
+ */
+function findingTier(code) {
+    const tier = Object.prototype.hasOwnProperty.call(FINDING_TIERS, code) ? FINDING_TIERS[code] : null;
+    return NOTE_TIERS.some(entry => entry.tier === tier) ? tier : 'content';
+}
+
 // The conversion's real steps, in order; the bar fills one share per step
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
@@ -488,10 +562,12 @@ class WordToUdfApp {
     }
 
     /**
-     * List the parser's findings under the download button; hidden when there are none. A finding
-     * located somewhere in particular lists where, one line per place with its example; otherwise
-     * its examples are listed. Examples and headings are document text, so they only ever go in
-     * through textContent.
+     * List the parser's findings under the download button; hidden when there are none. The notes
+     * are grouped by tier (see FINDING_TIERS): content first, then layout, then formatting, each
+     * group under its heading, keeping the parser's order within it; a tier with no notes has no
+     * group. A finding located somewhere in particular lists where, one line per place with its
+     * example; otherwise its examples are listed. Examples and headings are document text, so they
+     * only ever go in through textContent.
      * @param {Array<{code: string, count: number, examples: Array<string>,
      *   occurrences?: Array<{example: string, location: Object}>}>} findings
      * @returns {number} How many notes are listed
@@ -500,6 +576,22 @@ class WordToUdfApp {
         this.clearNotes();
         const known = findings.filter(finding => Object.prototype.hasOwnProperty.call(FINDING_KEYS, finding.code));
         if (known.length === 0) return 0;
+
+        const lists = new Map();
+        for (const { tier, key } of NOTE_TIERS) {
+            if (!known.some(finding => findingTier(finding.code) === tier)) continue;
+            const group = document.createElement('div');
+            group.className = `conversion-notes-tier conversion-notes-tier-${tier}`;
+            group.dataset.tier = tier;
+            const heading = document.createElement('h5');
+            heading.className = 'conversion-notes-tier-title';
+            setTranslatedText(heading, key);
+            const list = document.createElement('ul');
+            list.className = 'conversion-notes-tier-list';
+            group.append(heading, list);
+            this.conversionNotesList.appendChild(group);
+            lists.set(tier, list);
+        }
 
         let located = false;
         for (const { code, count, examples, occurrences = [] } of known) {
@@ -555,7 +647,7 @@ class WordToUdfApp {
                 item.appendChild(list);
             }
 
-            this.conversionNotesList.appendChild(item);
+            lists.get(findingTier(code)).appendChild(item);
         }
         this.conversionNotesHelp.classList.toggle('hidden', !located);
         this.conversionNotes.classList.remove('hidden');

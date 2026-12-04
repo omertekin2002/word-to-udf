@@ -200,7 +200,7 @@ test('a whole petition converts and downloads as a .udf holding its text', async
 
     // The EKLER check boxes get the symbols note, one location line per box with its conversion
     // as an unquoted example, in both languages
-    const symbolsNote = page.locator('#conversionNotesList > li.conversion-note[data-code="symbols"]');
+    const symbolsNote = page.locator('#conversionNotesList li.conversion-note[data-code="symbols"]');
     assert.equal(await symbolsNote.count(), 1);
     const lines = symbolsNote.locator('.conversion-note-examples > li');
     const expectedLines = {
@@ -229,7 +229,7 @@ test('an unfilled content control is written as its placeholder text and shows o
         `<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>${placeholder}</w:t></w:r></w:sdtContent></w:sdt></w:p>`);
     await convertFile(page, 'yer-tutucu.docx', docx);
     await page.locator('#conversionNotes').waitFor({ state: 'visible' });
-    const notes = page.locator('#conversionNotesList > li.conversion-note');
+    const notes = page.locator('#conversionNotesList li.conversion-note');
     assert.equal(await notes.count(), 1);
     assert.equal(await notes.first().getAttribute('data-code'), 'placeholderText');
     const expectedLines = { tr: [`Paragraf 1 · “${placeholder}”`], en: [`Paragraph 1 · “${placeholder}”`] };
@@ -244,6 +244,32 @@ test('an unfilled content control is written as its placeholder text and shows o
         (await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer())).file('content.xml').async('string'));
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.querySelector('template > content').textContent, `Davacı: ${placeholder}`);
+    assertClean(problems);
+});
+
+test('the notes are ranked: a content note under its heading comes before a layout note and a formatting note, in TR and EN', async t => {
+    const { page, problems } = await openPage(t);
+    const REV = 'w:author="Avukat" w:date="2026-01-01T00:00:00Z"';
+    // In the parser's order the line spacing comes first; the tracked change still leads
+    const docx = await buildDocx(
+        '<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:t>Tam satır</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:rPr><w:u w:val="double"/></w:rPr><w:t>Çift çizgili</w:t></w:r></w:p>' +
+        `<w:p><w:r><w:t xml:space="preserve">Metin </w:t></w:r><w:ins w:id="1" ${REV}><w:r><w:t>eklendi</w:t></w:r></w:ins></w:p>`);
+    await convertFile(page, 'sirali.docx', docx);
+    await page.locator('#conversionNotes').waitFor({ state: 'visible' });
+
+    const codes = await page.locator('#conversionNotesList li.conversion-note').evaluateAll(items => items.map(item => item.dataset.code));
+    assert.deepEqual(codes, ['trackedChanges', 'lineSpacing', 'underlineStyles']);
+    const groups = page.locator('#conversionNotesList > .conversion-notes-tier');
+    assert.deepEqual(await groups.evaluateAll(els => els.map(el => el.dataset.tier)), ['content', 'layout', 'formatting']);
+    for (const lang of ['en', 'tr']) {
+        await page.locator(`[data-set-lang="${lang}"]`).click();
+        assert.deepEqual(await page.locator('.conversion-notes-tier-title').allTextContents(),
+            await page.evaluate(() => [t('notes.tierContent'), t('notes.tierLayout'), t('notes.tierFormatting')]), lang);
+    }
+    // The content note is above the layout note on the page too
+    const top = async code => (await page.locator(`li.conversion-note[data-code="${code}"]`).boundingBox()).y;
+    assert.ok(await top('trackedChanges') < await top('lineSpacing'));
     assertClean(problems);
 });
 
@@ -263,7 +289,7 @@ test('a header is written into the .udf; a page number in the footer shows one c
     });
     await convertFile(page, 'ust-bilgi.docx', withHeader);
     await page.locator('#conversionNotes').waitFor({ state: 'visible' });
-    const notes = page.locator('#conversionNotesList > li.conversion-note');
+    const notes = page.locator('#conversionNotesList li.conversion-note');
     assert.equal(await notes.count(), 1);
     assert.equal(await notes.first().getAttribute('data-code'), 'headersFooters');
     assert.equal(await notes.first().locator('.conversion-note-text').textContent(),
@@ -281,7 +307,7 @@ test('a header is written into the .udf; a page number in the footer shows one c
     await page.locator('#convertAnother').click();
     await convertFile(page, 'duz.docx', await plainDocx());
     assert.equal(await page.locator('#conversionNotes').isVisible(), false);
-    assert.equal(await page.locator('#conversionNotesList > li').count(), 0);
+    assert.equal(await page.locator('#conversionNotesList li.conversion-note').count(), 0);
     assertClean(problems);
 });
 
@@ -573,7 +599,7 @@ test('with notes, the announcement counts them in TR and EN, and the notes are a
     await page.locator('#downloadSection').waitFor({ state: 'visible' });
     assert.equal(await activeId(page), 'downloadBtn');
 
-    const count = await page.locator('#conversionNotesList > li.conversion-note').count();
+    const count = await page.locator('#conversionNotesList li.conversion-note').count();
     assert.ok(count >= 1, 'the petition has conversion notes');
     const expected = await page.evaluate(n => (n === 1 ? t('result.announceOneNote') : t('result.announceNotes', { count: n })), count);
     assert.match(expected, new RegExp(`^Dönüştürme tamamlandı\\. Bu dönüşümle ilgili ${count} not var\\.$`));
