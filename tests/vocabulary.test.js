@@ -3,7 +3,8 @@
  * documented UDF format names. A misspelled or invented name passes every other
  * test and only shows up in the UYAP editor, so this test converts a broad corpus
  * through the real parser and generator and checks every element and attribute
- * name in the output, and the values of the attributes whose values it lists (DOCUMENTED_VALUES).
+ * name in the output, and every attribute value: against the values the documentation lists
+ * (DOCUMENTED_VALUES) or the shape it gives (VALUE_FORMATS: booleans, colors, numbers, TabSet, ...).
  */
 
 const { test } = require('node:test');
@@ -135,6 +136,25 @@ const picture = rId => '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="45
     '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
 const drawing = picture('rId_image1');
 const footnoteRef = id => `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
+// [w:numFmt, w:lvlText, text] of the list levels that write the NumberType and BulletType values
+// the other features don't, and a `1-` level (the undocumented NUMBER_TYPE_NUMBER_TRE)
+const LIST_TYPES = [
+    ['decimal', '%1-', 'NUMBER_TYPE_NUMBER_TRE'],
+    ['lowerLetter', '%1.', 'NUMBER_TYPE_CHAR_SMALL_DOT'],
+    ['upperLetter', '%1.', 'NUMBER_TYPE_CHAR_BIG_DOT'],
+    ['upperLetter', '%1)', 'NUMBER_TYPE_CHAR_BIG_PARENTHESIS'],
+    ['lowerRoman', '%1.', 'NUMBER_TYPE_ROMAN_SMALL_DOT'],
+    ['lowerRoman', '%1)', 'NUMBER_TYPE_ROMAN_SMALL_PARENTHESIS'],
+    ['upperRoman', '%1)', 'NUMBER_TYPE_ROMAN_BIG_PARENTHESIS'],
+    ['bullet', '■', 'BULLET_TYPE_RECTANGLE'],
+    ['bullet', '➤', 'BULLET_TYPE_ARROW'],
+    ['bullet', '◆', 'BULLET_TYPE_DIAMOND'],
+    ['bullet', '◊', 'BULLET_TYPE_DIAMOND_2'],
+    ['bullet', '▲', 'BULLET_TYPE_TRIANGLE'],
+    ['bullet', '□', 'BULLET_TYPE_RECTANGLE_D'],
+    // A bullet with no documented BulletType is written as BULLET_TYPE_ELLIPSE
+    ['bullet', '-', 'Dash bullet']
+];
 const part = (kind, inner, rels) => ({
     name: `${kind}1.xml`, root: kind === 'header' ? 'hdr' : 'ftr', type: kind, id: `rId_${kind}1`, inner, rels
 });
@@ -187,6 +207,27 @@ const FEATURES = [
                 '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>' +
                 '<w:num w:numId="4"><w:abstractNumId w:val="2"/></w:num>'
         }
+    },
+    {
+        // Every other documented NumberType and BulletType, one list each (Docs.md's "Numara
+        // Türleri" and "Madde İşareti Türleri" tables), a `1-` list, an undocumented bullet, and
+        // a list missing from numbering.xml whose even numId makes it a guessed bullet list
+        name: 'every documented number and bullet type',
+        body: LIST_TYPES.map(([, , text], i) => p(r(text), numPr(10 + i))).join('') + p(r('Guessed bullet'), numPr(8)),
+        options: {
+            numbering: LIST_TYPES.map(([format, lvlText], i) =>
+                `<w:abstractNum w:abstractNumId="${10 + i}">${level(0, format, lvlText)}</w:abstractNum>`).join('') +
+                LIST_TYPES.map((_, i) => `<w:num w:numId="${10 + i}"><w:abstractNumId w:val="${10 + i}"/></w:num>`).join('')
+        }
+    },
+    {
+        // One table per line style, each drawing all its edges in it: the cell writes it as
+        // borderStyle ("Hücre"). A single line is Word's default unless it is coloured or wider.
+        name: 'tables with solid, dotted and dashed border lines',
+        body: [['single', 'FF0000'], ['dotted', 'auto'], ['dashed', 'auto']].map(([val, color]) =>
+            '<w:tbl><w:tblPr><w:tblBorders>' +
+            ALL_EDGES.map(edge => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="${color}"/>`).join('') +
+            `</w:tblBorders></w:tblPr>${grid(1)}<w:tr>${cell(val)}</w:tr></w:tbl>` + p(r('After the table'))).join('')
     },
     {
         name: 'table with merged, shaded and aligned cells',
@@ -373,29 +414,263 @@ test('the corpus writes every documented element and attribute the generator is 
 });
 
 /**
- * The values Docs.md gives for an attribute, where it lists them: "Satır" gives rowType as
- * "dataRow" or "headerRow"
+ * The values Docs.md (at 15496404, as above) lists for an attribute, keyed `element attribute`,
+ * with the section that lists them. As in DOCUMENTED, `written` are the values the generator is
+ * meant to write, each of which the corpus must write somewhere; `unused` are documented values
+ * it intentionally doesn't write. To allow a new value, add it here with its Docs.md section, or,
+ * if Docs.md doesn't list it, to UNDOCUMENTED_VALUE_EXCEPTIONS with the reason.
  */
 const DOCUMENTED_VALUES = {
-    'row rowType': ['dataRow', 'headerRow']
+    // "Kök Eleman": format_id is "her zaman 1.8"
+    'template format_id': { written: ['1.8'] },
+    // "Elemanlar Bölümü"
+    'elements resolver': { written: ['hvl-default'] },
+    // "<pageFormat> Elemanı": mediaSizeName 1 = A4, the only size documented; paperOrientation
+    // 0 = landscape (yatay), 1 = portrait (dikey)
+    'pageFormat mediaSizeName': { written: ['1'] },
+    'pageFormat paperOrientation': { written: ['0', '1'] },
+    // "Paragraf": 0 left, 1 centre, 2 right, 3 justified
+    'paragraph Alignment': { written: ['0', '1', '2', '3'] },
+    // "Liste Özellikleri", "Numara Türleri"
+    'paragraph NumberType': {
+        written: ['NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_NUMBER_PARENTHESIS',
+            'NUMBER_TYPE_CHAR_SMALL_DOT', 'NUMBER_TYPE_CHAR_SMALL_PARENTHESIS',
+            'NUMBER_TYPE_CHAR_BIG_DOT', 'NUMBER_TYPE_CHAR_BIG_PARENTHESIS',
+            'NUMBER_TYPE_ROMAN_SMALL_DOT', 'NUMBER_TYPE_ROMAN_SMALL_PARENTHESIS',
+            'NUMBER_TYPE_ROMAN_BIG_DOT', 'NUMBER_TYPE_ROMAN_BIG_PARENTHESIS']
+    },
+    // "Liste Özellikleri", "Madde İşareti Türleri"
+    'paragraph BulletType': {
+        written: ['BULLET_TYPE_ELLIPSE', 'BULLET_TYPE_RECTANGLE', 'BULLET_TYPE_ARROW', 'BULLET_TYPE_DIAMOND',
+            'BULLET_TYPE_DIAMOND_2', 'BULLET_TYPE_TRIANGLE', 'BULLET_TYPE_RECTANGLE_D']
+    },
+    // "Resim" and "Sekme": length is "her zaman 1"
+    'image length': { written: ['1'] },
+    'tab length': { written: ['1'] },
+    // "Tablo": a table with edges is borderCell, its cells' borderSpec saying which they draw;
+    // borderTable isn't written
+    'table border': { written: ['borderCell'], unused: ['borderTable'] },
+    // "Satır"
+    'row rowType': { written: ['dataRow', 'headerRow'] },
+    // "Hücre": a cell takes its table's border unless it draws no edge (borderNone), so
+    // borderCell isn't written on a cell; top is the default vertical alignment, so it is left out
+    'cell border': { written: ['borderNone'], unused: ['borderCell'] },
+    'cell align': { written: ['vcenter', 'bottom'], unused: ['top'] },
+    'cell borderStyle': {
+        written: ['borderStyle-solid', 'borderStyle-dotted', 'borderStyle-dashed', 'borderStyle-double']
+    }
 };
 
-for (const [name, values] of Object.entries(DOCUMENTED_VALUES)) {
-    const [element, attribute] = name.split(' ');
-    test(`every <${element} ${attribute}> written is a documented value, and the corpus writes each one`, async () => {
-        const seen = new Set();
-        for (const { name: item, doc } of await corpus()) {
-            for (const el of doc.getElementsByTagName(element)) {
-                if (!el.hasAttribute(attribute)) continue;
-                const value = el.getAttribute(attribute);
-                assert.ok(values.includes(value), `${item}: <${element} ${attribute}="${value}"> isn't one of ${values.join(', ')}`);
-                seen.add(value);
+/**
+ * Known exceptions: values the generator writes for an attribute in DOCUMENTED_VALUES that
+ * Docs.md doesn't list. Both predate the agents (the initial commit 8327a95) and may come from
+ * real UYAP files, so they're kept, not changed: they stay unverified until checked in the
+ * official UYAP editor (decision #11). Each must still be written somewhere in the corpus.
+ */
+const UNDOCUMENTED_VALUE_EXCEPTIONS = {
+    // A `1-` list level (decimal, "%1-") and a list paragraph whose list isn't in numbering.xml and
+    // whose numId is odd (js/udf-generator.js numberType and buildListAttrs). "Numara Türleri"
+    // lists ten NUMBER_TYPE_* values, and this isn't one.
+    'paragraph NumberType': ['NUMBER_TYPE_NUMBER_TRE'],
+    // A table with no visible edge (js/udf-generator.js tableElement, `const border = ...`).
+    // "Tablo" gives a table's border as borderCell or borderTable; borderNone is documented only on <cell>.
+    'table border': ['borderNone']
+};
+
+/**
+ * The shapes Docs.md gives the attributes whose values it doesn't list. Each returns a reason
+ * the value is wrong, or null.
+ */
+const NUMBER = /^\d+(\.\d+)?$/;
+const SIGNED_NUMBER = /^-?\d+(\.\d+)?$/;
+const FORMATS = {
+    // "true"/"false" ("İçerik", "Altbilgi")
+    boolean: value => (value === 'true' || value === 'false' ? null : 'not true or false'),
+    // "Renk Kodlama Sistemi": a signed 32-bit ARGB integer
+    color: value => (/^-?\d+$/.test(value) && Number(value) >= -(2 ** 31) && Number(value) < 2 ** 31
+        ? null : 'not a signed 32-bit integer'),
+    // A size or distance in points: a finite decimal number, not negative
+    points: value => (NUMBER.test(value) ? null : 'not a non-negative decimal number'),
+    // A first-line indent may be negative (a hanging indent)
+    signedPoints: value => (SIGNED_NUMBER.test(value) ? null : 'not a decimal number'),
+    integer: value => (/^\d+$/.test(value) ? null : 'not a non-negative integer'),
+    // "Hücre": the edge bits, 1 top, 2 right, 4 bottom, 8 left. The generator writes 0 (no edge)
+    // as border="borderNone" and 15 (all four) as no borderSpec, so neither is written here.
+    borderSpec: value => (/^\d+$/.test(value) && Number(value) >= 1 && Number(value) <= 14
+        ? null : 'not an integer from 1 to 14'),
+    // "TabSet formatı": position:alignment:leader stops, comma-separated; alignment 0 left,
+    // 1 centre, 2 right, 3 decimal; leader 0 none, 1 dots, 2 dashes
+    tabSet: value => (value.split(',').every(stop => /^-?\d+(\.\d+)?:[0-3]:[0-2]$/.test(stop))
+        ? null : 'not comma-separated position:alignment:leader stops (a number, 0-3, 0-2)'),
+    // "Resim": base64 image data
+    base64: value => (value.length > 0 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)
+        ? null : 'not base64'),
+    // "Tablo": column widths, comma-separated, in points
+    columnSpans: value => (value.split(',').every(span => NUMBER.test(span))
+        ? null : 'not comma-separated non-negative decimal numbers')
+};
+
+/** The FORMATS check of each attribute Docs.md gives a shape, keyed `element attribute` */
+const VALUE_FORMATS = {
+    'content bold': 'boolean',
+    'content italic': 'boolean',
+    'content underline': 'boolean',
+    'content strikethrough': 'boolean',
+    'content superscript': 'boolean',
+    'style bold': 'boolean',
+    'style italic': 'boolean',
+    'paragraph Numbered': 'boolean',
+    'paragraph Bulleted': 'boolean',
+    'content foreground': 'color',
+    'content background': 'color',
+    'style foreground': 'color',
+    'cell fillColor': 'color',
+    'cell borderColor': 'color',
+    'content size': 'points',
+    'style size': 'points',
+    'pageFormat leftMargin': 'points',
+    'pageFormat rightMargin': 'points',
+    'pageFormat topMargin': 'points',
+    'pageFormat bottomMargin': 'points',
+    'pageFormat headerFOffset': 'points',
+    'pageFormat footerFOffset': 'points',
+    'paragraph LeftIndent': 'points',
+    'paragraph RightIndent': 'points',
+    'paragraph SpaceAbove': 'points',
+    'paragraph SpaceBelow': 'points',
+    'paragraph LineSpacing': 'points',
+    'paragraph FirstLineIndent': 'signedPoints',
+    'cell borderWidth': 'points',
+    'image width': 'points',
+    'image height': 'points',
+    'content startOffset': 'integer',
+    'content length': 'integer',
+    'image startOffset': 'integer',
+    'tab startOffset': 'integer',
+    'paragraph ListLevel': 'integer',
+    'table columnCount': 'integer',
+    'cell colspan': 'integer',
+    'cell borderSpec': 'borderSpec',
+    'paragraph TabSet': 'tabSet',
+    'image imageData': 'base64',
+    'table columnSpans': 'columnSpans'
+};
+
+// Attributes whose value is free text: names, font families, the style's Swing font key and the
+// list id (the document's own w:numId). Every other attribute written needs a value check above.
+const FREE_TEXT = new Set(['content family', 'style family', 'style name', 'style description',
+    'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId']);
+
+/** The values an attribute in DOCUMENTED_VALUES may take: documented, or a known exception */
+const allowedValues = name => [
+    ...DOCUMENTED_VALUES[name].written,
+    ...(DOCUMENTED_VALUES[name].unused || []),
+    ...(UNDOCUMENTED_VALUE_EXCEPTIONS[name] || [])
+];
+
+/**
+ * Attribute values in a document that are neither documented nor a known exception, or don't
+ * have their documented shape, and tables whose column counts don't add up
+ * @param {Document} doc
+ * @returns {string[]} One message per offending value, naming the element, attribute and value
+ */
+function valueOffenders(doc) {
+    const bad = [];
+    for (const el of [doc.documentElement, ...doc.documentElement.getElementsByTagName('*')]) {
+        for (const { name: attribute, value } of el.attributes) {
+            const name = `${el.tagName} ${attribute}`;
+            const written = `<${el.tagName} ${attribute}="${value.length > 40 ? `${value.slice(0, 40)}…` : value}">`;
+            if (Object.hasOwn(DOCUMENTED_VALUES, name)) {
+                if (!allowedValues(name).includes(value)) bad.push(`${written}: not one of ${allowedValues(name).join(', ')}`);
+            } else if (Object.hasOwn(VALUE_FORMATS, name)) {
+                const reason = FORMATS[VALUE_FORMATS[name]](value);
+                if (reason) bad.push(`${written}: ${reason}`);
             }
         }
-        assert.deepEqual(values.filter(value => !seen.has(value)), [],
-            `the corpus no longer writes every documented <${element} ${attribute}> value`);
+    }
+
+    // "Tablo": columnSpans gives one width per column, and no row spans more columns than the table has
+    for (const table of doc.getElementsByTagName('table')) {
+        const columns = Number(table.getAttribute('columnCount'));
+        const spans = (table.getAttribute('columnSpans') || '').split(',');
+        if (spans.length !== columns) {
+            bad.push(`<table columnCount="${table.getAttribute('columnCount')}" columnSpans="${table.getAttribute('columnSpans')}">: ` +
+                `${spans.length} column widths for ${columns} columns`);
+        }
+        for (const row of table.children) {
+            if (row.tagName !== 'row') continue;
+            const used = [...row.children].filter(child => child.tagName === 'cell')
+                .reduce((sum, cell) => sum + Number(cell.getAttribute('colspan') || 1), 0);
+            if (used > columns) {
+                bad.push(`<row rowName="${row.getAttribute('rowName')}">: its cells span ${used} columns of a ${columns}-column table`);
+            }
+        }
+    }
+    return bad;
+}
+
+for (const item of CORPUS) {
+    test(`${item.name}: every value written is documented or a known exception, and has its documented shape`, async () => {
+        const { doc } = (await corpus()).find(result => result.name === item.name);
+        const bad = [...new Set(valueOffenders(doc))];
+        assert.deepEqual(bad, [],
+            `${item.name}: the generator wrote ${bad.join('; ')}. Fix the generator, or, if the value is right, ` +
+            'add it to DOCUMENTED_VALUES with its Docs.md section (Docs.md at 15496404) or to ' +
+            'UNDOCUMENTED_VALUE_EXCEPTIONS with the reason.');
     });
 }
+
+test('the corpus writes every documented value the generator is meant to write, and every known value exception', async () => {
+    const seen = new Set();
+    for (const { doc } of await corpus()) {
+        for (const el of [doc.documentElement, ...doc.documentElement.getElementsByTagName('*')]) {
+            for (const { name, value } of el.attributes) seen.add(`<${el.tagName} ${name}="${value}">`);
+        }
+    }
+
+    const expected = [];
+    for (const values of [DOCUMENTED_VALUES, UNDOCUMENTED_VALUE_EXCEPTIONS]) {
+        for (const [name, entry] of Object.entries(values)) {
+            const [element, attribute] = name.split(' ');
+            for (const value of Array.isArray(entry) ? entry : entry.written) expected.push(`<${element} ${attribute}="${value}">`);
+        }
+    }
+
+    const missing = expected.filter(value => !seen.has(value));
+    assert.deepEqual(missing, [],
+        `the corpus no longer writes ${missing.join(', ')}: add a feature body that writes it, ` +
+        "move it to `unused` if the generator shouldn't write it, or drop an exception the generator no longer writes");
+});
+
+test('every attribute the corpus writes has a value check, or is free text', async () => {
+    const unchecked = new Set();
+    for (const { doc } of await corpus()) {
+        for (const el of [doc.documentElement, ...doc.documentElement.getElementsByTagName('*')]) {
+            for (const { name: attribute } of el.attributes) {
+                const name = `${el.tagName} ${attribute}`;
+                if (!Object.hasOwn(DOCUMENTED_VALUES, name) && !Object.hasOwn(VALUE_FORMATS, name) && !FREE_TEXT.has(name)) {
+                    unchecked.add(`<${name}>`);
+                }
+            }
+        }
+    }
+    assert.deepEqual([...unchecked], [],
+        'add these to DOCUMENTED_VALUES, VALUE_FORMATS or FREE_TEXT, with the Docs.md section that gives their values');
+});
+
+test('the value lists are consistent: no exception is documented, and every format check exists', () => {
+    for (const [name, values] of Object.entries(UNDOCUMENTED_VALUE_EXCEPTIONS)) {
+        assert.ok(Object.hasOwn(DOCUMENTED_VALUES, name), `${name} has value exceptions but no documented values`);
+        for (const value of values) {
+            assert.ok(!DOCUMENTED_VALUES[name].written.includes(value) && !(DOCUMENTED_VALUES[name].unused || []).includes(value),
+                `${name}="${value}" is both documented and an exception`);
+        }
+    }
+    for (const [name, format] of Object.entries(VALUE_FORMATS)) {
+        assert.ok(Object.hasOwn(FORMATS, format), `${name}: no format check named ${format}`);
+        assert.ok(!Object.hasOwn(DOCUMENTED_VALUES, name), `${name} is in both DOCUMENTED_VALUES and VALUE_FORMATS`);
+    }
+});
 
 test('the corpus writes a rowType="headerRow" row from the repeating header row feature', async () => {
     const { doc } = (await corpus()).find(result => result.name === 'table with a repeating header row');
@@ -414,4 +689,30 @@ test('the vocabulary check names an undocumented element or attribute', () => {
         '<table superscript="true" /></elements></template>', 'application/xml');
     assert.deepEqual(offenders(doc),
         ['<template > content bold>', '<paragraph Shading>', '<note>', '<table superscript>']);
+});
+
+test('the value check names each kind of bad value', () => {
+    const doc = new DOMParser().parseFromString(
+        '<template format_id="1.9"><properties><pageFormat mediaSizeName="1" leftMargin="NaN" paperOrientation="1" /></properties>' +
+        '<elements resolver="hvl-default">' +
+        '<paragraph Alignment="0" LeftIndent="0.0" RightIndent="0.0" FirstLineIndent="-18.0" Bulleted="yes" ' +
+        'BulletType="BULLET_TYPE_RECTANGEL" ListId="1" ListLevel="0" TabSet="36.0:0:0,72.0:4:0">' +
+        '<content startOffset="0" length="1" family="Arial" size="12" foreground="#FF0000" background="-1" bold="true" />' +
+        '<image startOffset="1" length="1" imageData="not base64!" width="72" height="-36" /></paragraph>' +
+        '<table tableName="Table" columnCount="2" columnSpans="150,150,150" border="borderCell">' +
+        '<row rowName="row1" rowType="dataRow"><cell colspan="2" borderSpec="16" /><cell borderSpec="9" /></row></table>' +
+        '</elements></template>', 'application/xml');
+    assert.deepEqual(valueOffenders(doc), [
+        '<template format_id="1.9">: not one of 1.8',
+        '<pageFormat leftMargin="NaN">: not a non-negative decimal number',
+        '<paragraph Bulleted="yes">: not true or false',
+        '<paragraph BulletType="BULLET_TYPE_RECTANGEL">: not one of ' + allowedValues('paragraph BulletType').join(', '),
+        '<paragraph TabSet="36.0:0:0,72.0:4:0">: not comma-separated position:alignment:leader stops (a number, 0-3, 0-2)',
+        '<content foreground="#FF0000">: not a signed 32-bit integer',
+        '<image imageData="not base64!">: not base64',
+        '<image height="-36">: not a non-negative decimal number',
+        '<cell borderSpec="16">: not an integer from 1 to 14',
+        '<table columnCount="2" columnSpans="150,150,150">: 3 column widths for 2 columns',
+        '<row rowName="row1">: its cells span 3 columns of a 2-column table'
+    ]);
 });
