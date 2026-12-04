@@ -168,10 +168,15 @@ const SYMBOL_FONTS = {
     }
 };
 
-// Endnote number formats (w:endnotePr/w:numFmt) the generator can write. Word numbers
-// endnotes in lower-case Roman numerals unless the document says otherwise.
-const ENDNOTE_FORMATS = ['decimal', 'lowerRoman', 'upperRoman', 'lowerLetter', 'upperLetter'];
-const DEFAULT_ENDNOTE_FORMAT = 'lowerRoman';
+// Note number formats (w:footnotePr/w:numFmt, w:endnotePr/w:numFmt) the generator can write.
+// Word numbers footnotes in Arabic numerals and endnotes in lower-case Roman numerals unless
+// the document says otherwise.
+const NOTE_FORMATS = ['decimal', 'lowerRoman', 'upperRoman', 'lowerLetter', 'upperLetter', 'chicago'];
+const DEFAULT_NOTE_FORMATS = { footnote: 'decimal', endnote: 'lowerRoman' };
+
+// Largest note start value (w:numStart) read; a larger one is treated as malformed. Word's own
+// Start at box stops well below it, and it keeps a damaged value from writing a huge mark.
+const MAX_NOTE_START = 32767;
 
 // Signature of an OLE compound file: a Word 97-2003 .doc, or a password-protected .docx
 // UDF TabSet alignment codes for Word's w:tab w:val (left, center, right, decimal).
@@ -322,11 +327,12 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['headersFooters', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields'];
+    'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
+    'placeholderText', 'fieldResults', 'phoneticGuides'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -344,6 +350,16 @@ const LINK_TEXT_ELEMENTS = ['t', 'sym', 'noBreakHyphen'];
 // bookmark (\l), the tooltip (\o) and the target frame (\t). The others (\m, \n) take none.
 const HYPERLINK_SWITCHES_WITH_ARGUMENT = ['\\l', '\\o', '\\t'];
 
+// Field codes (the first word of a field's instruction) whose result Word recalculates, which a body
+// field is reported for (fieldResults): page numbers, cross-references and sequence numbers, which the
+// UYAP editor's own pagination can make wrong, tables of contents, authorities and indexes, and dates
+const RECALCULATED_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION', 'PAGEREF', 'REF', 'NOTEREF', 'STYLEREF', 'SEQ',
+    'TOC', 'TOA', 'INDEX', 'DATE', 'TIME'];
+
+// Run content that isn't content of a field's result (see recalculatedFields): the run's properties, the
+// field's code, and a phonetic guide, whose base text runs count on their own
+const NON_RESULT_ELEMENTS = ['rPr', 'fldChar', 'instrText', 'delInstrText', 'ruby'];
+
 // Vertical alignments a run can have (w:vertAlign w:val, ST_VerticalAlignRun, ECMA-376 Part 1, 17.18.96).
 // Superscript is written; subscript has no UDF attribute, so it stays on the baseline and is reported.
 const VERTICAL_ALIGNMENTS = ['baseline', 'superscript', 'subscript'];
@@ -353,6 +369,21 @@ const VERTICAL_ALIGNMENTS = ['baseline', 'superscript', 'subscript'];
 // underline, and reported (underlineStyles).
 const STYLED_UNDERLINES = ['words', 'double', 'thick', 'dotted', 'dottedHeavy', 'dash', 'dashedHeavy', 'dashLong',
     'dashLongHeavy', 'dotDash', 'dashDotHeavy', 'dotDotDash', 'dashDotDotHeavy', 'wave', 'wavyHeavy', 'wavyDouble'];
+
+// The share of the pattern color (w:color) in each shading pattern (w:shd w:val, ST_Shd, ECMA-376
+// Part 1, 17.18.78) other than clear, solid and nil: Word draws the pattern as dots or lines of that
+// color over the fill (w:fill), which reads as the two colors mixed at that share (see patternShade).
+// The percentage patterns use their percentage (pct12, pct37, pct62 and pct87 are 12.5%, 37.5%,
+// 62.5% and 87.5%); the stripe and cross patterns use one third, the share LibreOffice's Writer
+// import gives them (CellColorHandler in writerfilter/dmapper).
+const SHADING_PATTERN_SHARES = {
+    pct5: 0.05, pct10: 0.1, pct12: 0.125, pct15: 0.15, pct20: 0.2, pct25: 0.25, pct30: 0.3, pct35: 0.35,
+    pct37: 0.375, pct40: 0.4, pct45: 0.45, pct50: 0.5, pct55: 0.55, pct60: 0.6, pct62: 0.625, pct65: 0.65,
+    pct70: 0.7, pct75: 0.75, pct80: 0.8, pct85: 0.85, pct87: 0.875, pct90: 0.9, pct95: 0.95,
+    horzStripe: 0.333, vertStripe: 0.333, reverseDiagStripe: 0.333, diagStripe: 0.333, horzCross: 0.333,
+    diagCross: 0.333, thinHorzStripe: 0.333, thinVertStripe: 0.333, thinReverseDiagStripe: 0.333,
+    thinDiagStripe: 0.333, thinHorzCross: 0.333, thinDiagCross: 0.333
+};
 
 // The edges of a paragraph's border (w:pBdr, ECMA-376 Part 1, 17.3.1.24): the box's four sides,
 // the line between paragraphs with the same borders, and a bar beside it
@@ -398,6 +429,18 @@ const PARITY_SECTION_STARTS = ['oddPage', 'evenPage'];
 // The w:pgSz and w:pgMar attributes a section's page setup is compared on (see sectionLayoutDiffers)
 const PAGE_SIZE_ATTRIBUTES = ['w:w', 'w:h'];
 const PAGE_MARGIN_ATTRIBUTES = ['w:top', 'w:right', 'w:bottom', 'w:left'];
+
+// A4 in twips, width and height (210 × 297 mm): the only paper size the UDF documents
+// (<pageFormat mediaSizeName="1">), so the only one the generator writes. A final section whose page
+// differs from it, either way round, by more than PAPER_SIZE_TOLERANCE twips (about 1 mm, so other
+// writers' rounding of A4 still counts as A4) is reported (paperSize).
+const A4_TWIPS = [11906, 16838];
+const PAPER_SIZE_TOLERANCE = 57;
+// Paper sizes a paperSize example names, width and height in twips, matched either way round within
+// PAPER_SIZE_TOLERANCE: US Letter (8.5 × 11 in), Legal (8.5 × 14 in), A3 (297 × 420 mm),
+// A5 (148 × 210 mm), JIS B5 (182 × 257 mm) and Executive (7.25 × 10.5 in)
+const NAMED_PAPER_SIZES = [['Letter', 12240, 15840], ['Legal', 12240, 20160], ['A3', 16838, 23811],
+    ['A5', 8391, 11906], ['B5 (JIS)', 10318, 14570], ['Executive', 10440, 15120]];
 
 // Track Changes revision marks inside a paragraph, its runs and its paragraph mark: inserted, deleted
 // and moved content (w:ins, w:del, w:moveTo, w:moveFrom, which also mark a paragraph mark in
@@ -749,8 +792,38 @@ function integerValue(element) {
 }
 
 /**
+ * The color a patterned shading (w:shd with a w:val in SHADING_PATTERN_SHARES) shows: each channel
+ * of its pattern color (w:color) mixed into its fill (w:fill) at the pattern's share, as
+ * fill × (1 − share) + color × share, rounded. An "auto" or missing pattern color is black and an
+ * "auto" or missing fill white, as Word draws them; a pattern that comes out white from two "auto"
+ * colors draws nothing.
+ * @param {Element} shd - The w:shd element
+ * @returns {string|null|undefined} '#RRGGBB'; null when it draws nothing; undefined for any other
+ *   pattern, or a color that isn't 6 hex digits, which the caller treats as before
+ */
+function patternShade(shd) {
+    const pattern = shd.getAttribute('w:val');
+    if (!Object.prototype.hasOwnProperty.call(SHADING_PATTERN_SHARES, pattern)) return undefined;
+    const share = SHADING_PATTERN_SHARES[pattern];
+    const color = shd.getAttribute('w:color') || 'auto';
+    const fill = shd.getAttribute('w:fill') || 'auto';
+    const front = color === 'auto' ? '000000' : color;
+    const back = fill === 'auto' ? 'FFFFFF' : fill;
+    if (!/^[0-9A-Fa-f]{6}$/.test(front) || !/^[0-9A-Fa-f]{6}$/.test(back)) return undefined;
+    let shade = '';
+    for (let i = 0; i < 6; i += 2) {
+        const channel = Math.round(parseInt(back.slice(i, i + 2), 16) * (1 - share) +
+            parseInt(front.slice(i, i + 2), 16) * share);
+        shade += channel.toString(16).padStart(2, '0');
+    }
+    shade = shade.toUpperCase();
+    return shade === 'FFFFFF' && color === 'auto' && fill === 'auto' ? null : '#' + shade;
+}
+
+/**
  * The color a shading (w:shd, in a run's w:rPr or a paragraph's w:pPr) draws: a solid pattern is
- * drawn entirely in its pattern color (w:color), any other pattern is approximated by its
+ * drawn entirely in its pattern color (w:color), a percentage, stripe or cross pattern as its
+ * pattern color mixed into its fill (see patternShade), and clear or any other pattern as its
  * background fill (w:fill)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#RRGGBB'; null when it draws nothing ("nil", or an "auto" or
@@ -759,6 +832,8 @@ function integerValue(element) {
  */
 function shadingColor(shd) {
     if (!shd) return undefined;
+    const shade = patternShade(shd);
+    if (shade !== undefined) return shade;
     const pattern = shd.getAttribute('w:val');
     const solidColor = pattern === 'solid' ? shd.getAttribute('w:color') : '';
     const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
@@ -770,13 +845,16 @@ function shadingColor(shd) {
 /**
  * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill,
  * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell, unless
- * that is "auto" (as shadingColor)
+ * that is "auto" (as shadingColor), or for a percentage, stripe or cross pattern its pattern color
+ * mixed into its fill (see patternShade)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#' and the color; null when it is "auto" or missing, which
  *   overrides an earlier layer; undefined without the element
  */
 function cellFill(shd) {
     if (!shd) return undefined;
+    const shade = patternShade(shd);
+    if (shade !== undefined) return shade;
     const solidColor = shd.getAttribute('w:val') === 'solid' ? shd.getAttribute('w:color') : '';
     const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
     return fill && fill !== 'auto' ? '#' + fill : null;
@@ -828,6 +906,34 @@ function recordLostFormatting(formatting, lost) {
     if (hasCharacterSpacing(formatting)) lost.characterSpacing = true;
     if (formatting.characterBorder === true) lost.characterBorder = true;
     if (hasTextEffects(formatting)) lost.textEffects = true;
+}
+
+/**
+ * Whether a page of the given size is A4, either way round, within PAPER_SIZE_TOLERANCE
+ * @param {number} width - In twips
+ * @param {number} height - In twips
+ * @param {Array<number>} [size] - The size to compare with, width and height in twips; A4 by default
+ * @returns {boolean}
+ */
+function samePaperSize(width, height, size = A4_TWIPS) {
+    const [a, b] = size;
+    const near = (x, y) => Math.abs(x - y) <= PAPER_SIZE_TOLERANCE;
+    return (near(width, a) && near(height, b)) || (near(width, b) && near(height, a));
+}
+
+/**
+ * The paperSize example for a page that isn't A4: its name where it is one of NAMED_PAPER_SIZES,
+ * then its width and height in cm, e.g. 'Letter (21.59 × 27.94 cm)'; just '14 × 20 cm' otherwise
+ * @param {number} width - In twips
+ * @param {number} height - In twips
+ * @returns {string}
+ */
+function paperSizeName(width, height) {
+    // Rounded to 0.01 cm: hundredths of a cm are twips × 254 / 1440, exact for whole twips
+    const cm = twips => String(Math.round(twips * 254 / 1440) / 100);
+    const dimensions = `${cm(width)} × ${cm(height)} cm`;
+    const named = NAMED_PAPER_SIZES.find(([, w, h]) => samePaperSize(width, height, [w, h]));
+    return named ? `${named[0]} (${dimensions})` : dimensions;
 }
 
 /**
@@ -1106,6 +1212,21 @@ function mathCharacter(element, properties, name, fallback) {
 function isInEquation(element, ancestor) {
     for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
         if (el.namespaceURI === MATH_NS && el.localName === 'oMath') return true;
+    }
+    return false;
+}
+
+/**
+ * Whether an element is inside a Word element of this name below an ancestor, e.g. a run inside a
+ * phonetic guide's guide text (w:rt)
+ * @param {Element} element
+ * @param {Element} ancestor - Where to stop looking
+ * @param {string} localName - The Word element's local name
+ * @returns {boolean}
+ */
+function isInWordElement(element, ancestor, localName) {
+    for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
+        if (el.namespaceURI === WORD_NS && el.localName === localName) return true;
     }
     return false;
 }
@@ -1484,6 +1605,8 @@ class DocxParser {
         // The formatted paragraphs of each note (see parseNoteParagraphs), keyed like footnotes and endnotes
         this.noteParagraphs = { footnote: {}, endnote: {} };
         this.numbering = {};
+        // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
+        this.unresolvedLists = new Set();
         // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
@@ -1505,6 +1628,14 @@ class DocxParser {
         this.location = { kind: 'document' };
         this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
         this.documentParagraphs = null;
+        // The reported fields of each part (see recalculatedFields), whether each run parseRun parsed
+        // shows, and the body's fields met so far with where they are (see reportBodyFields)
+        this.recalculatedFieldsByPart = new WeakMap();
+        this.runShown = new WeakMap();
+        this.bodyFields = [];
+        // The content controls showing their placeholder text met so far, with where each was first
+        // met and the text shown in it (see meetPlaceholders)
+        this.placeholders = new Map();
         // Each parsed paragraph's resolved paragraph style id and whether it has contextual
         // spacing (see applyContextualSpacing)
         this.contextualSpacing = new WeakMap();
@@ -1517,6 +1648,10 @@ class DocxParser {
         // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
         this.htmlAutoSpacing = true;
         this.endnotesMoved = false;
+        // How each kind of note is numbered (see parseNoteNumbering), and the kinds whose
+        // unsupported number format has been reported
+        this.noteNumbering = { footnote: null, endnote: null };
+        this.noteNumberingReported = new Set();
         // Whether a column break (w:br w:type="column") starts a new page: when no section of the
         // document has more than one column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -1544,6 +1679,7 @@ class DocxParser {
             this.noteFindings = { footnote: {}, endnote: {} };
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
+            this.unresolvedLists = new Set();
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
@@ -1555,11 +1691,17 @@ class DocxParser {
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
+            this.recalculatedFieldsByPart = new WeakMap();
+            this.runShown = new WeakMap();
+            this.bodyFields = [];
+            this.placeholders = new Map();
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
+            this.noteNumbering = { footnote: null, endnote: null };
+            this.noteNumberingReported = new Set();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -1621,9 +1763,18 @@ class DocxParser {
             // each converted endnote reference then gets a finding
             this.endnotesMoved = await this.endnotesAreMoved();
 
+            // How footnotes and endnotes are numbered; an automatic reference in a format the
+            // generator can't write gets a finding
+            this.noteNumbering = {
+                footnote: await this.parseNoteNumbering('footnote'),
+                endnote: await this.parseNoteNumbering('endnote')
+            };
+
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+            this.reportBodyFields();
+            this.reportPlaceholders();
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
@@ -1643,7 +1794,10 @@ class DocxParser {
                 images: this.images,
                 footnotes: this.footnotes,
                 endnotes: this.endnotes,
-                endnoteFormat: await this.parseEndnoteFormat(),
+                footnoteFormat: this.noteNumbering.footnote.format,
+                footnoteStart: this.noteNumbering.footnote.start,
+                endnoteFormat: this.noteNumbering.endnote.format,
+                endnoteStart: this.noteNumbering.endnote.start,
                 pageSetup: await this.parsePageSetup(),
                 findings: this.listFindings()
             };
@@ -1898,6 +2052,10 @@ class DocxParser {
      * converted is noted once for the document (headersFooters): text or pictures in a
      * first-page, even-page or other section's header or footer, and fields, text boxes,
      * watermarks and tables in the converted ones. Pictures in the converted ones are kept.
+     * A converted header or footer that Word leaves off the first page (w:titlePg) or off even
+     * pages (w:evenAndOddHeaders), because the page shows an empty first-page or even-page one
+     * or none, is noted once for the document too (headerFooterOnEveryPage): the UDF has a
+     * single header and footer, which the UYAP editor shows on every page.
      * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null}>} Parsed
      *   paragraphs, or null when there is no text or picture to write
      */
@@ -1905,14 +2063,8 @@ class DocxParser {
         const sections = this.bodySections();
         const converted = { header: null, footer: null };
         for (const kind of ['header', 'footer']) {
-            for (let i = sections.length - 1; i >= 0; i--) {
-                const reference = this.headerFooterReferences(sections[i])
-                    .find(ref => ref.kind === kind && ref.type === 'default');
-                if (reference) {
-                    converted[kind] = reference.path;
-                    break;
-                }
-            }
+            const reference = this.inheritedHeaderFooterReference(sections, kind, 'default');
+            if (reference) converted[kind] = reference.path;
         }
 
         const result = { header: null, footer: null };
@@ -1940,7 +2092,59 @@ class DocxParser {
         }
 
         if (lost) this.addFinding('headersFooters', '', { kind: 'document' });
+        if (await this.hidesConvertedHeaderFooter(sections, converted, result)) {
+            this.addFinding('headerFooterOnEveryPage', '', { kind: 'document' });
+        }
         return result;
+    }
+
+    /**
+     * The header or footer reference of one type that applies to the final section: its own,
+     * or else the nearest earlier section's (ECMA-376 Part 1, 17.10.5)
+     * @param {Array<Element|null>} sections - The body's sections, see bodySections
+     * @param {'header'|'footer'} kind - Which reference
+     * @param {'default'|'first'|'even'} type - The reference's w:type
+     * @returns {{kind: string, type: string, path: string|null}|null} null when no section has one
+     */
+    inheritedHeaderFooterReference(sections, kind, type) {
+        for (let i = sections.length - 1; i >= 0; i--) {
+            const reference = this.headerFooterReferences(sections[i]).find(ref => ref.kind === kind && ref.type === type);
+            if (reference) return reference;
+        }
+        return null;
+    }
+
+    /**
+     * Whether Word leaves a converted header or footer off some pages, where the UDF's single
+     * one is shown on every page: the final section has a different first page (w:titlePg), or
+     * the settings part turns on different odd and even pages (w:evenAndOddHeaders), and the
+     * first-page or even-page header or footer that applies to it, inherited like the default
+     * one, is missing or has no text or picture. A first-page or even-page part with content
+     * is lost content instead, reported as headersFooters.
+     * @param {Array<Element|null>} sections - The body's sections, see bodySections
+     * @param {{header: string|null, footer: string|null}} converted - The converted parts' names
+     * @param {{header: Array<Object>|null, footer: Array<Object>|null}} result - What was converted
+     * @returns {Promise<boolean>}
+     */
+    async hidesConvertedHeaderFooter(sections, converted, result) {
+        if (!result.header && !result.footer) return false;
+        const finalSection = sections[sections.length - 1];
+        const titlePg = finalSection && childElement(finalSection, 'titlePg');
+        const types = titlePg && this.isOn(titlePg) ? ['first'] : [];
+        const settings = await this.settingsRoot();
+        const evenAndOdd = settings && childElement(settings, 'evenAndOddHeaders');
+        if (evenAndOdd && this.isOn(evenAndOdd)) types.push('even');
+
+        for (const kind of ['header', 'footer']) {
+            if (!result[kind]) continue;
+            for (const type of types) {
+                const reference = this.inheritedHeaderFooterReference(sections, kind, type);
+                const path = reference && reference.path;
+                if (path === converted[kind]) continue;
+                if (!path || !(await this.partHasContent(path))) return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2108,8 +2312,9 @@ class DocxParser {
             for (const i of distance === 0 ? [index] : [index - distance, index + distance]) {
                 if (i < 0 || i >= paragraphs.length) continue;
                 const text = shortExample(this.paragraphRuns(paragraphs[i])
-                    .flatMap(run => childElements(run, 't'))
-                    .map(t => t.textContent || '')
+                    .flatMap(run => this.runContent(run))
+                    .filter(({ child }) => child.localName === 't')
+                    .map(({ child }) => child.textContent || '')
                     .join(''));
                 if (text) return text;
             }
@@ -2196,7 +2401,8 @@ class DocxParser {
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
      *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
      *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
-     *   (paragraphShading, see hasParagraphShading),
+     *   (paragraphShading, see hasParagraphShading), for each content control showing its placeholder
+     *   text (placeholderText, see placeholderTexts),
      *   and for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses)
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @returns {string}
@@ -2219,6 +2425,8 @@ class DocxParser {
      */
     noteParagraphsText(note, findings, relationships) {
         let text = '';
+        // The text each content control showing its placeholder shows, in the order they are met
+        const placeholders = new Map();
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
             this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
@@ -2231,12 +2439,17 @@ class DocxParser {
             let bordered = false;
             let effects = false;
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
-            // are left out, as in the body (see paragraphRuns).
+            // are left out, as in the body (see paragraphRuns). A phonetic guide's guide text (w:rt) is
+            // left out, and its base text's runs (w:rubyBase) are read where the guide stands.
             const runs = Array.from(para.getElementsByTagName('*')).filter(element =>
                 ((element.namespaceURI === WORD_NS && element.localName === 'r') ||
                     (element.namespaceURI === MATH_NS && element.localName === 'oMath')) && !isInEquation(element, para) &&
-                !isDeletedRun(element, para));
-            for (const run of runs) {
+                !isDeletedRun(element, para) && !isInWordElement(element, para, 'rt') && !isInWordElement(element, para, 'rubyBase'));
+            const readRubyBase = ruby => {
+                const base = childElement(ruby, 'rubyBase');
+                for (const baseRun of base ? this.paragraphRuns(base) : []) readRun(baseRun);
+            };
+            const readRun = run => {
                 if (run.namespaceURI === MATH_NS) {
                     // Its hidden runs add their text to hidden
                     const math = this.equationText(run, style.run, hidden);
@@ -2249,45 +2462,71 @@ class DocxParser {
                         if (formatting.characterBorder === true) bordered = true;
                         if (hasTextEffects(formatting)) effects = true;
                     }
-                    continue;
+                    return;
                 }
                 const formatting = this.parseRunFormatting(run, style.run);
+                // Fields Word recalculates and phonetic guides, as in the body (see parseRun)
+                for (const child of run.children) {
+                    if (child.namespaceURI !== WORD_NS) continue;
+                    const example = child.localName === 'fldChar' ? this.recalculatedFieldExample(child)
+                        : child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
+                    if (example !== null) findings.push([child.localName === 'ruby' ? 'phoneticGuides' : 'fieldResults', example]);
+                }
                 if (formatting.hidden) {
                     const { shows, text: hiddenText } = hiddenRunContent(run);
                     if (shows) {
                         hidden.found = true;
                         hidden.text += hiddenText;
                     }
-                    continue;
+                    // A phonetic guide's base text runs show or hide by their own formatting
+                    for (const ruby of childElements(run, 'ruby')) readRubyBase(ruby);
+                    return;
                 }
-                const runStart = text.length;
+                // The run's own text, without a phonetic guide's base text
+                let own = '';
+                const add = added => {
+                    text += added;
+                    own += added;
+                };
                 for (const child of run.getElementsByTagNameNS(WORD_NS, '*')) {
+                    if (child.localName === 'ruby' && child.parentNode === run) {
+                        readRubyBase(child);
+                        continue;
+                    }
+                    // A phonetic guide's text is read from its base text's own runs
+                    if (isInWordElement(child, run, 'ruby')) continue;
                     if (child.localName === 't') {
-                        text += child.textContent || '';
+                        add(child.textContent || '');
                     } else if (child.localName === 'sym' && child.parentNode === run) {
                         const symbol = symbolText(child, formatting.fontFamily);
-                        text += symbol.text;
+                        add(symbol.text);
                         findings.push(['symbols', symbol.example]);
                     } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName) && child.parentNode === run) {
-                        text += ' ';
+                        add(' ');
                     } else if (child.localName === 'fldChar' && child.parentNode === run) {
                         // A legacy form field: its value, as in the body (see parseRun)
                         const field = formField(child);
                         if (field) {
                             const content = formFieldContent(child, field);
-                            text += content.text;
+                            add(content.text);
                             findings.push(['formFields', content.example]);
                         }
                     }
                 }
-                const shown = text.slice(runStart).trim() !== '';
+                const shown = own.trim() !== '';
                 if (formatting.vertAlign === 'subscript' && shown) subscript = true;
                 if (formatting.doubleStrike && shown) doubleStruck = true;
                 if (hasStyledUnderline(formatting) && shown) styledUnderline = true;
                 if (formatting.characterBorder === true && shown) bordered = true;
                 if (hasTextEffects(formatting) && shown) effects = true;
-            }
+            };
+            for (const run of runs) readRun(run);
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
+            for (const { sdt, text: shown } of this.placeholderTexts(para)) {
+                if (!placeholders.has(sdt)) placeholders.set(sdt, []);
+                placeholders.get(sdt).push(shown);
+            }
+            for (const example of this.simpleFieldExamples(para)) findings.push(['fieldResults', example]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
                 findings.push(['hyperlinks', example]);
             }
@@ -2305,6 +2544,10 @@ class DocxParser {
                 findings.push(['paragraphShading', shortExample(text.slice(start).trim())]);
             }
             text += ' ';
+        }
+        for (const shown of placeholders.values()) {
+            const example = shortExample(shown.filter(Boolean).join(' '));
+            if (example) findings.push(['placeholderText', example]);
         }
         return text.trim();
     }
@@ -2362,22 +2605,37 @@ class DocxParser {
     }
 
     /**
-     * Number format of the endnote reference marks: w:endnotePr/w:numFmt in the body's
-     * final w:sectPr, then in the settings part. Word's default is lower-case Roman
-     * numerals; a format the generator can't write falls back to decimal.
-     * @returns {Promise<string>} An ENDNOTE_FORMATS value
+     * How the automatic reference marks of footnotes or endnotes are numbered: the number format
+     * (w:footnotePr/w:numFmt or w:endnotePr/w:numFmt) and the first number (w:numStart), each
+     * read from the body's final w:sectPr, then from the settings part. Word's default format is
+     * decimal for footnotes and lower-case Roman numerals for endnotes; a format the generator
+     * can't write is decimal, and named in unsupported. The default start is 1, and so is a
+     * malformed, non-positive or implausibly large (over MAX_NOTE_START) one.
+     * @param {'footnote'|'endnote'} kind - The kind of note
+     * @returns {Promise<{format: string, start: number, unsupported: ?string}>} format is a NOTE_FORMATS
+     *   value; unsupported is the document's format when it isn't one, else null
      */
-    async parseEndnoteFormat() {
-        const numFmt = parent => {
-            const endnotePr = parent && childElement(parent, 'endnotePr');
-            const format = endnotePr && childElement(endnotePr, 'numFmt');
-            return format && format.hasAttribute('w:val') ? format.getAttribute('w:val') : null;
+    async parseNoteNumbering(kind) {
+        const value = (parent, name) => {
+            const notePr = parent && childElement(parent, `${kind}Pr`);
+            const property = notePr && childElement(notePr, name);
+            return property && property.hasAttribute('w:val') ? property.getAttribute('w:val') : null;
         };
 
         const body = this.document.getElementsByTagNameNS(WORD_NS, 'body')[0];
-        const format = numFmt(body && childElements(body, 'sectPr').pop()) ?? numFmt(await this.settingsRoot());
-        if (format === null) return DEFAULT_ENDNOTE_FORMAT;
-        return ENDNOTE_FORMATS.includes(format) ? format : 'decimal';
+        const finalSection = body && childElements(body, 'sectPr').pop();
+        const settings = await this.settingsRoot();
+        const read = name => value(finalSection, name) ?? value(settings, name);
+
+        const format = read('numFmt');
+        const supported = format === null || NOTE_FORMATS.includes(format);
+        const startText = (read('numStart') || '').trim();
+        const start = /^\d+$/.test(startText) ? Number(startText) : 1;
+        return {
+            format: format === null ? DEFAULT_NOTE_FORMATS[kind] : supported ? format : 'decimal',
+            start: start >= 1 && start <= MAX_NOTE_START ? start : 1,
+            unsupported: supported ? null : format
+        };
     }
 
     /**
@@ -2412,7 +2670,10 @@ class DocxParser {
 
     /**
      * Parse list definitions from the numbering part (word/numbering.xml) into
-     * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel)
+     * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel).
+     * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
+     * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
+     * list without levels and records its numId in this.unresolvedLists, so its paragraphs are reported.
      */
     async parseNumbering() {
         const numberingFile = this.zip.file(this.relatedPart('numbering', 'word/numbering.xml'));
@@ -2422,18 +2683,40 @@ class DocxParser {
             const numberingDoc = parseXml(await this.readXmlPart(numberingFile));
             const root = numberingDoc.documentElement;
 
-            const abstractLevels = {};
+            const abstracts = {};
             for (const abstractNum of childElements(root, 'abstractNum')) {
                 const levels = {};
                 for (const lvl of childElements(abstractNum, 'lvl')) {
                     levels[lvl.getAttribute('w:ilvl') || '0'] = this.parseLevel(lvl);
                 }
-                abstractLevels[abstractNum.getAttribute('w:abstractNumId')] = levels;
+                const numStyleLink = childElement(abstractNum, 'numStyleLink');
+                abstracts[abstractNum.getAttribute('w:abstractNumId')] = {
+                    levels,
+                    numStyleLink: numStyleLink ? numStyleLink.getAttribute('w:val') : null
+                };
             }
 
-            for (const num of childElements(root, 'num')) {
+            const abstractOf = {};
+            const nums = childElements(root, 'num');
+            for (const num of nums) {
                 const abstractNumId = childElement(num, 'abstractNumId');
-                const levels = { ...(abstractNumId && abstractLevels[abstractNumId.getAttribute('w:val')]) };
+                if (abstractNumId) abstractOf[num.getAttribute('w:numId')] = abstractNumId.getAttribute('w:val');
+            }
+
+            // The list styles' lists, read only when a list links to one
+            const linked = Object.values(abstracts).some(a => a.numStyleLink !== null && Object.keys(a.levels).length === 0);
+            const listStyles = linked ? await this.readListStyles() : new Map();
+
+            for (const num of nums) {
+                const numId = num.getAttribute('w:numId');
+                let abstract = abstracts[abstractOf[numId]];
+                let resolved = true;
+                if (abstract && Object.keys(abstract.levels).length === 0 && abstract.numStyleLink !== null) {
+                    abstract = this.listStyleLevels(abstract, abstracts, abstractOf, listStyles);
+                    resolved = abstract !== null;
+                }
+                const levels = { ...(abstract && abstract.levels) };
+                if (!resolved) this.unresolvedLists.add(numId);
 
                 // A level override replaces the whole abstract level, defaults included. A start
                 // override (Word's Restart at or Set Numbering Value) replaces only its start value.
@@ -2445,12 +2728,55 @@ class DocxParser {
                     if (start !== null && levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start };
                 }
 
-                this.numbering[num.getAttribute('w:numId')] = levels;
+                this.numbering[numId] = levels;
             }
         } catch (error) {
             rethrowFatal(error);
             console.warn('Could not parse numbering:', error);
         }
+    }
+
+    /**
+     * The abstract numbering that holds a list style's levels (ECMA-376 Part 1, 17.9.21 and 17.9.27):
+     * the abstract numbering's w:numStyleLink names a numbering style, whose w:pPr/w:numPr/w:numId
+     * is a list whose abstract numbering (the one with the matching w:styleLink) has the levels.
+     * A chain that links again is followed a few hops, so a cycle ends.
+     * @param {{levels: Object, numStyleLink: string}} abstract - The linking abstract numbering
+     * @param {Object} abstracts - Abstract numberings by w:abstractNumId
+     * @param {Object} abstractOf - The w:abstractNumId of each list, by w:numId
+     * @param {Map<string, string>} listStyles - Each numbering style's w:numId, by style id
+     * @returns {{levels: Object}|null} The abstract numbering with levels, or null if the link can't be resolved
+     */
+    listStyleLevels(abstract, abstracts, abstractOf, listStyles) {
+        for (let hop = 0; hop < 4; hop++) {
+            const numId = listStyles.get(abstract.numStyleLink);
+            abstract = numId === undefined ? null : abstracts[abstractOf[numId]];
+            if (!abstract) return null;
+            if (Object.keys(abstract.levels).length > 0) return abstract;
+            if (abstract.numStyleLink === null) return null;
+        }
+        return null;
+    }
+
+    /**
+     * The numbering styles (w:style w:type="numbering") of the styles part, each with the list its
+     * w:pPr/w:numPr/w:numId names
+     * @returns {Promise<Map<string, string>>} numId by style id; empty without a readable styles part
+     */
+    async readListStyles() {
+        const listStyles = new Map();
+        const stylesFile = this.zip.file(this.relatedPart('styles', 'word/styles.xml'));
+        if (!stylesFile) return listStyles;
+
+        const root = parseXml(await this.readXmlPart(stylesFile)).documentElement;
+        if (!root || root.namespaceURI !== WORD_NS || root.localName !== 'styles') return listStyles;
+        for (const style of childElements(root, 'style')) {
+            const id = style.getAttribute('w:styleId');
+            if (style.getAttribute('w:type') !== 'numbering' || !id || listStyles.has(id)) continue;
+            const { numId } = this.readNumberingProperties(childElement(style, 'pPr'));
+            if (numId !== undefined) listStyles.set(id, numId);
+        }
+        return listStyles;
     }
 
     /**
@@ -3175,6 +3501,9 @@ class DocxParser {
 
         // The final section's columns: the <pageFormat> is written from its page setup, but not its columns
         if (finalSection && hasColumns(finalSection)) this.addFinding('sectionLayout', '', { kind: 'document' });
+        // The final section's paper size: the <pageFormat> is always written as A4
+        const paperSize = this.finalPaperSize(finalSection);
+        if (paperSize) this.addFinding('paperSize', paperSize, { kind: 'document' });
         // Page borders and line numbers, in any section: the UDF has neither
         if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
 
@@ -3195,6 +3524,26 @@ class DocxParser {
         const layers = [this.readParagraphProperties(pPr), this.paragraphStyle(pPr).paragraph, this.styles.defaults.paragraph];
         const layer = layers.find(props => props.pageBreakBefore !== undefined);
         return layer ? layer.pageBreakBefore : false;
+    }
+
+    /**
+     * The final section's paper size when it isn't A4 (see samePaperSize), as its paperSize example
+     * (see paperSizeName). Orientation doesn't count: landscape A4 is A4. Nothing when the section
+     * has no w:pgSz, or its width or height can't be read or isn't above zero: Word's default size
+     * then depends on the install, so it isn't guessed.
+     * @param {Element|null} finalSection - The body's final w:sectPr
+     * @returns {string|null}
+     */
+    finalPaperSize(finalSection) {
+        const pgSz = finalSection && childElement(finalSection, 'pgSz');
+        if (!pgSz) return null;
+        // To the twip, as sectionLayoutDiffers reads them
+        const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => {
+            const points = this.measureToPoints(pgSz.getAttribute(attribute));
+            return points === null ? null : Math.round(points * 20);
+        });
+        if (!(width > 0 && height > 0) || samePaperSize(width, height)) return null;
+        return paperSizeName(width, height);
     }
 
     /**
@@ -3521,6 +3870,9 @@ class DocxParser {
      * (hyperlinks, insertions, content controls, smart tags, fields, ...).
      * Deleted and moved-away text is skipped. An equation (m:oMath, also each one in an
      * m:oMathPara) is collected whole in place of its runs: parseRun writes it as linear text.
+     * A run holding a phonetic guide (w:ruby, Home > Phonetic Guide) is followed by the runs of the
+     * guide's base text (w:rubyBase), the text Word shows, so readers of run text see it; parseRun
+     * writes them where the guide stands in that run. The guide text above it (w:rt) isn't collected.
      * @param {Element} container - The paragraph or an inline wrapper
      * @param {Array<Element>} [runs] - Accumulator
      * @returns {Array<Element>} w:r and m:oMath elements in document order
@@ -3541,6 +3893,10 @@ class DocxParser {
                 this.paragraphRuns(child, runs);
             } else if (child.localName === 'r') {
                 runs.push(child);
+                for (const ruby of childElements(child, 'ruby')) {
+                    const base = childElement(ruby, 'rubyBase');
+                    if (base) this.paragraphRuns(base, runs);
+                }
             } else if (!skipped.includes(child.localName)) {
                 this.paragraphRuns(child, runs);
             }
@@ -3698,6 +4054,14 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
+        // Content controls still showing their placeholder text, written as Word shows it (see
+        // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
+        if (!(paragraphMarkDeleted(para) && nothingLeft(paragraph.runs))) this.meetPlaceholders(para);
+
+        // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
+        // complex ones are met at their begin (see parseRun)
+        for (const element of this.simpleFields(para)) this.meetBodyField(element);
+
         // A column break written as a page break (see parseRun) ends the page only in the body and its
         // table cells: in a header, footer, text box or frame it stays a line break, as it was before
         const pageOfItsOwn = !frame && para.ownerDocument === this.document && !this.isInTextBox(para, null);
@@ -3740,8 +4104,11 @@ class DocxParser {
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
-            // A list marker the UDF list attributes approximate (see listMarkerApproximated)
-            if (paragraph.numbering && listMarkerApproximated(paragraph.numbering)) {
+            // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
+            // whose list style can't be resolved, written by the numId guess (see parseNumbering)
+            const numbering = paragraph.numbering;
+            if (numbering && (listMarkerApproximated(numbering) ||
+                (numbering.format === undefined && this.unresolvedLists.has(numbering.numId)))) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
@@ -3836,20 +4203,27 @@ class DocxParser {
         // The complex fields open at this point, outermost first
         const fields = [];
 
-        for (const run of runs) {
-            if (run.namespaceURI !== WORD_NS) continue;
-            // The links of the w:hyperlink and w:fldSimple elements around the run, outermost first
-            const around = [];
-            for (let element = run.parentElement; element && element !== para; element = element.parentElement) {
-                if (element.namespaceURI === WORD_NS && (element.localName === 'hyperlink' || element.localName === 'fldSimple')) {
-                    around.unshift(element);
+        // Each run's links and formatting
+        const runLinks = new Map();
+        const linksOf = run => {
+            if (!runLinks.has(run)) {
+                // The links of the w:hyperlink and w:fldSimple elements around the run, outermost first
+                const around = [];
+                for (let element = run.parentElement; element && element !== para; element = element.parentElement) {
+                    if (element.namespaceURI === WORD_NS && (element.localName === 'hyperlink' || element.localName === 'fldSimple')) {
+                        around.unshift(element);
+                    }
                 }
+                const { hidden, fontFamily } = this.parseRunFormatting(run, styleRun);
+                runLinks.set(run, { wrappers: around.map(wrapperLink).filter(Boolean), hidden, fontFamily });
             }
-            const wrappers = around.map(wrapperLink).filter(Boolean);
-            const { hidden, fontFamily } = this.parseRunFormatting(run, styleRun);
+            return runLinks.get(run);
+        };
 
-            for (const child of run.children) {
-                if (child.namespaceURI !== WORD_NS) continue;
+        for (const outerRun of runs) {
+            // A phonetic guide's base text is read where the guide stands (see runContent)
+            for (const { run, child } of this.runContent(outerRun)) {
+                const { wrappers, hidden, fontFamily } = linksOf(run);
                 const field = fields[fields.length - 1];
                 if (child.localName === 'fldChar') {
                     const type = child.getAttribute('w:fldCharType');
@@ -3881,6 +4255,363 @@ class DocxParser {
         return links
             .filter(({ text, address }) => text.trim() !== '' && !linkShowsAddress(text, address))
             .map(({ text, address }) => shortExample(`${text.trim()} → ${address.replace(LINK_SCHEME, '')}`));
+    }
+
+    /**
+     * The content of a run in reading order, with the run each element is in: the run's own child
+     * elements, with a phonetic guide (w:ruby) replaced by the content of its base text's runs
+     * (w:rubyBase), where Word shows it. A run inside a phonetic guide's base text has none of its
+     * own: it is read where the guide stands. Only Word elements are listed; an equation has none.
+     * @param {Element} run - A run (see paragraphRuns)
+     * @param {boolean} [inRuby] - Whether the run is read where its phonetic guide stands
+     * @returns {Array<{run: Element, child: Element}>}
+     */
+    runContent(run, inRuby = false) {
+        if (run.namespaceURI !== WORD_NS || (!inRuby && isInWordElement(run, null, 'rubyBase'))) return [];
+        return childElements(run).flatMap(child => {
+            if (child.localName !== 'ruby') return [{ run, child }];
+            const base = childElement(child, 'rubyBase');
+            return (base ? this.paragraphRuns(base) : []).flatMap(baseRun => this.runContent(baseRun, true));
+        });
+    }
+
+    /**
+     * The phoneticGuides example of a phonetic guide (w:ruby, Home > Phonetic Guide): its base text
+     * (w:rubyBase), which is written where the guide stands (see paragraphRuns), then an arrow and
+     * its guide text (w:rt), which isn't written, e.g. "漢 → かん". The base text is what its runs
+     * show: hidden runs add nothing, and deleted and moved-away runs aren't among them.
+     * @param {Element} ruby - The w:ruby element
+     * @param {Object} paragraphRun - Run properties from the paragraph's style (see resolveStyle)
+     * @returns {string|null} null when the base text shows nothing, as the guide isn't shown either
+     */
+    phoneticGuideExample(ruby, paragraphRun) {
+        const text = (container, shownOnly) => (container ? this.paragraphRuns(container) : [])
+            .filter(run => run.namespaceURI === WORD_NS && !(shownOnly && this.parseRunFormatting(run, paragraphRun).hidden))
+            .flatMap(run => Array.from(run.children))
+            .map(child => child.namespaceURI !== WORD_NS ? ''
+                : child.localName === 't' ? child.textContent || ''
+                    : child.localName === 'sym' ? symbolText(child).text
+                        : child.localName === 'noBreakHyphen' ? '-' : '')
+            .join('');
+        const base = text(childElement(ruby, 'rubyBase'), true).trim();
+        if (base === '') return null;
+        const guide = text(childElement(ruby, 'rt'), false).trim();
+        return guide ? `${shortExample(base)} → ${shortExample(guide)}` : shortExample(base);
+    }
+
+    /**
+     * The fieldResults example of a complex field Word recalculates, by its w:fldChar begin (see
+     * recalculatedFields)
+     * @param {Element} fldChar - A w:fldChar element
+     * @returns {string|null} null for any other w:fldChar, and for a field that isn't reported
+     */
+    recalculatedFieldExample(fldChar) {
+        if (fldChar.getAttribute('w:fldCharType') !== 'begin') return null;
+        const example = this.recalculatedFields(fldChar.ownerDocument).get(fldChar);
+        return example === undefined ? null : example;
+    }
+
+    /**
+     * The fieldResults examples of the simple fields (w:fldSimple) Word recalculates in a paragraph
+     * (see recalculatedFields), in document order. Those in a text box anchored in it are left to
+     * the text box's own paragraphs.
+     * @param {Element} para - The w:p element
+     * @returns {Array<string>}
+     */
+    simpleFieldExamples(para) {
+        const fields = this.recalculatedFields(para.ownerDocument);
+        return this.simpleFields(para).filter(element => fields.has(element)).map(element => fields.get(element));
+    }
+
+    /**
+     * The simple fields (w:fldSimple) of a paragraph, in document order, without those in a text box
+     * anchored in it
+     * @param {Element} para - The w:p element
+     * @returns {Array<Element>}
+     */
+    simpleFields(para) {
+        return Array.from(para.getElementsByTagNameNS(WORD_NS, 'fldSimple')).filter(element => !isInWordElement(element, para, 'p'));
+    }
+
+    /**
+     * The content controls (w:sdt) still showing their placeholder text (w:sdtPr/w:showingPlcHdr, not
+     * switched off) that a paragraph is in or holds, each with the text it shows in this paragraph:
+     * the block ones around it (around paragraphs, a table, a row or a cell), the whole paragraph's
+     * text, outermost first; then the inline ones in it, the text of their runs. A run's visibility
+     * resolves as parseRun's does, through the paragraph's style and the table formatting now in force
+     * (this.tableRun), so call it while the paragraph is parsed. Controls in a text box anchored in the
+     * paragraph, deleted or moved away, or in a branch of mc:AlternateContent that isn't read are left
+     * out: a text box's paragraphs give their own.
+     * @param {Element} para - The w:p element
+     * @returns {Array<{sdt: Element, text: string}>} text is trimmed, and may be empty
+     */
+    placeholderTexts(para) {
+        const showing = sdt => {
+            const flag = childElement(childElement(sdt, 'sdtPr') || sdt, 'showingPlcHdr');
+            return Boolean(flag) && this.isOn(flag);
+        };
+        const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+        // What a run writes, in order: its text, symbols, tabs and phonetic guides' base text where they
+        // stand, or an equation's linear text; a hidden run writes only the base text of its guides that show
+        const runText = run => {
+            if (run.namespaceURI === MATH_NS) return this.equationText(run, styleRun);
+            const hidden = this.parseRunFormatting(run, styleRun).hidden;
+            return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
+                : child.localName === 'ruby' ? rubyText(child)
+                    : hidden ? ''
+                        : child.localName === 't' ? child.textContent || ''
+                            : child.localName === 'sym' ? symbolText(child).text
+                                : child.localName === 'noBreakHyphen' ? '-'
+                                    : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
+        };
+        const rubyText = ruby => {
+            const base = childElement(ruby, 'rubyBase');
+            return base ? this.paragraphRuns(base).filter(run => !isInWordElement(run, base, 'rubyBase'))
+                .map(runText).join('') : '';
+        };
+        // A phonetic guide's base text runs are read where the guide stands (see paragraphRuns)
+        const shownText = container => this.paragraphRuns(container)
+            .filter(run => !isInWordElement(run, container, 'rubyBase'))
+            .map(runText)
+            .join('')
+            .trim();
+
+        const found = [];
+        // Block controls around the paragraph; a text box is a story of its own
+        let paragraphText = null;
+        for (let el = para.parentElement; el; el = el.parentElement) {
+            if (el.namespaceURI !== WORD_NS) continue;
+            if (el.localName === 'txbxContent') break;
+            if (el.localName === 'sdt' && showing(el)) {
+                if (paragraphText === null) paragraphText = shownText(para);
+                found.unshift({ sdt: el, text: paragraphText });
+            }
+        }
+        for (const sdt of para.getElementsByTagNameNS(WORD_NS, 'sdt')) {
+            if (!showing(sdt) || isInWordElement(sdt, para, 'txbxContent') ||
+                DELETED_RUN_WRAPPERS.some(name => isInWordElement(sdt, para, name)) || !this.isInReadBranch(sdt)) {
+                continue;
+            }
+            const content = childElement(sdt, 'sdtContent');
+            found.push({ sdt, text: content ? shownText(content) : '' });
+        }
+        return found;
+    }
+
+    /**
+     * Note the content controls showing their placeholder text in a paragraph being parsed in the
+     * body, a table cell, a text box or the converted header or footer (see placeholderTexts), for
+     * reportPlaceholders: where each was first met (this.location), so a control spanning paragraphs,
+     * a table, a row or a cell is located at its first paragraph that is converted, and the text it
+     * shows. Nothing is noted in a cell the generator writes empty, nor in a note's paragraphs, whose
+     * findings noteText records.
+     * @param {Element} para - The w:p element
+     */
+    meetPlaceholders(para) {
+        if (this.inDiscardedCell || this.parsingNote) return;
+        for (const { sdt, text } of this.placeholderTexts(para)) {
+            if (!this.placeholders.has(sdt)) this.placeholders.set(sdt, { location: copyLocation(this.location), texts: [] });
+            if (text) this.placeholders.get(sdt).texts.push(text);
+        }
+    }
+
+    /**
+     * Report each content control met showing its placeholder text (placeholderText, see
+     * meetPlaceholders) once, where it was first met, with the text it shows as the example. The
+     * placeholder is written as Word shows it; only the note is added. A control whose converted
+     * paragraphs show none of its text isn't reported.
+     */
+    reportPlaceholders() {
+        for (const { location, texts } of this.placeholders.values()) {
+            const example = shortExample(texts.join(' '));
+            if (example) this.addFinding('placeholderText', example, location);
+        }
+        this.placeholders = new Map();
+    }
+
+    /**
+     * Note a field met in the body, a table cell or a text box, where it is (this.location), for
+     * reportBodyFields. Nothing is noted in a cell the generator writes empty, nor in a note's
+     * paragraphs, whose findings noteText records.
+     * @param {Element} element - The field's w:fldChar begin, or its w:fldSimple
+     */
+    meetBodyField(element) {
+        if (this.inDiscardedCell || this.parsingNote || element.ownerDocument !== this.document) return;
+        this.bodyFields.push({ element, location: copyLocation(this.location) });
+    }
+
+    /**
+     * Report the body's fields Word recalculates (fieldResults, see recalculatedFields) where each
+     * was met. It waits for the whole body to be parsed, so whether a field's result shows is decided
+     * by its runs as they were parsed, through the table style of the cell holding them.
+     */
+    reportBodyFields() {
+        const fields = this.recalculatedFields(this.document);
+        for (const { element, location } of this.bodyFields) {
+            if (fields.has(element)) this.addFinding('fieldResults', fields.get(element), location);
+        }
+        this.bodyFields = [];
+    }
+
+    /**
+     * The fields of a part that Word recalculates and that are written as the result it last showed,
+     * frozen (fieldResults): a complex field (w:fldChar begin, its instruction in one or more
+     * w:instrText, separate, the result, end) or a simple one (w:fldSimple, its instruction in w:instr
+     * and its result in its runs) whose instruction's first word, in any case, is one of
+     * RECALCULATED_FIELDS. Not reported: a field whose result has content but none shown (all hidden
+     * or deleted), and a field nested in another reported field, which that field's note covers.
+     * Fields that are deleted or moved away, in a branch of mc:AlternateContent that isn't read, or
+     * in a phonetic guide's guide text (w:rt) aren't fields here. A field that never ends is
+     * reported as far as it goes.
+     * All of a part's fields are worked out in one pass over it, the first time one is asked for: for
+     * the main document once the body is parsed (see reportBodyFields), for a notes part as its notes are.
+     * @param {Document} doc - A parsed XML part
+     * @returns {Map<Element, string>} The example of each reported field, by its w:fldChar begin or
+     *   its w:fldSimple: its code in capitals, then → and its shown result, e.g. "PAGE → 1",
+     *   "DATE → 01.12.2026"; just the code when the result is empty
+     */
+    recalculatedFields(doc) {
+        if (!this.recalculatedFieldsByPart.has(doc)) this.recalculatedFieldsByPart.set(doc, this.findRecalculatedFields(doc));
+        return this.recalculatedFieldsByPart.get(doc);
+    }
+
+    /**
+     * Work out the reported fields of a part (see recalculatedFields)
+     * @param {Document} doc - A parsed XML part
+     * @returns {Map<Element, string>}
+     */
+    findRecalculatedFields(doc) {
+        // Every field, in the order it begins, so a field comes before the fields nested in it
+        const fields = [];
+        // The fields open at this point in each story, innermost last: a text box (w:txbxContent) is a
+        // story of its own, so a field in a text box anchored in another field's result isn't nested in it
+        const stories = new Map();
+        const openIn = story => {
+            if (!stories.has(story)) stories.set(story, []);
+            return stories.get(story);
+        };
+        const begin = (open, element, instruction, simple) => {
+            const field = { element, instruction, simple, inResult: simple, parent: open[open.length - 1] || null,
+                text: '', content: false, shown: false };
+            fields.push(field);
+            open.push(field);
+        };
+        // Where an element is: where 'ignored' for one in a branch of mc:AlternateContent that isn't read
+        // or in a guide text (w:rt), else 'deleted' for one in deleted or moved-away content, else 'kept';
+        // and its story, the innermost text box holding it, or null
+        const place = element => {
+            let deleted = false;
+            let story = null;
+            for (let el = element.parentElement; el; el = el.parentElement) {
+                if (el.namespaceURI === WORD_NS) {
+                    if (DELETED_RUN_WRAPPERS.includes(el.localName)) deleted = true;
+                    else if (el.localName === 'rt') return { where: 'ignored', story };
+                    else if (el.localName === 'txbxContent' && story === null) story = el;
+                } else if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && (el.localName === 'Choice' || el.localName === 'Fallback') &&
+                    el.parentElement && this.alternateContentBranch(el.parentElement) !== el) {
+                    return { where: 'ignored', story };
+                }
+            }
+            return { where: deleted ? 'deleted' : 'kept', story };
+        };
+        // Whether a result run is hidden: as parseRun found it, else resolved through its paragraph's style
+        // and the whole-table run properties of the innermost table holding it, as a note's runs are (see noteTableRun)
+        const hiddenRuns = new Map();
+        const hidden = run => {
+            if (this.runShown.has(run)) return !this.runShown.get(run);
+            if (!hiddenRuns.has(run)) {
+                let para = run.parentElement;
+                while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+                let table = {};
+                for (let el = para && para.parentElement; el; el = el.parentElement) {
+                    if (el.namespaceURI !== WORD_NS) continue;
+                    if (el.localName === 'txbxContent') break;
+                    if (el.localName === 'tbl') {
+                        table = this.tableRunLayer(childElement(el, 'tblPr'));
+                        break;
+                    }
+                }
+                const tableRun = this.tableRun;
+                this.tableRun = table;
+                try {
+                    const styleRun = para ? this.paragraphStyle(childElement(para, 'pPr')).run : {};
+                    hiddenRuns.set(run, this.parseRunFormatting(run, styleRun).hidden === true);
+                } finally {
+                    this.tableRun = tableRun;
+                }
+            }
+            return hiddenRuns.get(run);
+        };
+
+        for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+            // Simple fields, paragraphs, and a run's field characters, instructions and other content
+            const run = el.parentElement;
+            const inRun = Boolean(run) && run.namespaceURI === WORD_NS && run.localName === 'r';
+            const name = el.localName;
+            if (!(name === 'fldSimple' || name === 'p' ||
+                (inRun && (name === 'fldChar' || name === 'instrText' || !NON_RESULT_ELEMENTS.includes(name))))) {
+                continue;
+            }
+            const { where, story } = place(el);
+            if (where === 'ignored') continue;
+            const open = openIn(story);
+            // A simple field ends with its element
+            for (let i = open.length - 1; i >= 0; i--) {
+                if (open[i].simple && !open[i].element.contains(el)) open.splice(i, 1);
+            }
+            const field = open[open.length - 1];
+            if (el.localName === 'fldSimple') {
+                if (where === 'kept') begin(open, el, el.getAttribute('w:instr') || '', true);
+            } else if (el.localName === 'p') {
+                // A result spanning paragraphs, such as a table of contents, keeps its lines apart
+                for (const outer of open) {
+                    if (outer.inResult) outer.text += ' ';
+                }
+            } else if (el.localName === 'fldChar') {
+                if (where === 'deleted') continue;
+                const type = el.getAttribute('w:fldCharType');
+                if (type === 'begin') {
+                    begin(open, el, '', false);
+                } else if (type === 'separate' && field && !field.simple) {
+                    field.inResult = true;
+                } else if (type === 'end') {
+                    // It ends the innermost complex field
+                    for (let i = open.length - 1; i >= 0; i--) {
+                        if (!open[i].simple) {
+                            open.splice(i, 1);
+                            break;
+                        }
+                    }
+                }
+            } else if (el.localName === 'instrText') {
+                if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
+            } else {
+                // Result content of every open field whose result it is in, a nested field's result included
+                const shown = where === 'kept' && !hidden(run);
+                const text = !shown ? '' : el.localName === 't' ? el.textContent || ''
+                    : el.localName === 'sym' ? symbolText(el).text
+                        : el.localName === 'noBreakHyphen' ? '-' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : '';
+                for (const outer of open) {
+                    if (!outer.inResult) continue;
+                    outer.content = true;
+                    if (shown) outer.shown = true;
+                    outer.text += text;
+                }
+            }
+        }
+
+        const reported = new Map();
+        for (const field of fields) {
+            const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
+            const code = match ? match[1].toUpperCase() : '';
+            if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
+            let nested = false;
+            for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
+            if (nested) continue;
+            const result = shortExample(field.text);
+            reported.set(field.element, result ? `${code} → ${result}` : code);
+        }
+        return reported;
     }
 
     /**
@@ -3932,11 +4663,20 @@ class DocxParser {
      *   a superscript run has superscript: true; text of a subscript run has subscript: true and is
      *   written on the baseline, as the UDF has no subscript. Text of a double-struck run (w:dstrike)
      *   has strike: true, as the UDF has no double strikethrough. A styled underline (w:u other than
-     *   single) is written as underline: true, as the UDF has one underline.
+     *   single) is written as underline: true, as the UDF has one underline. A phonetic guide's base
+     *   text runs (w:rubyBase) are parsed where the guide (w:ruby) stands in the run holding it, each
+     *   with its own formatting, so they add nothing when parsed on their own (see paragraphRuns).
+     * @param {boolean} [inRuby] - Whether the run is parsed where its phonetic guide stands
      */
-    parseRun(run, paragraphRun = {}, hidden = null, lost = null) {
+    parseRun(run, paragraphRun = {}, hidden = null, lost = null, inRuby = false) {
+        if (!inRuby && isInWordElement(run, null, 'rubyBase')) return [];
         if (run.namespaceURI === MATH_NS) return this.parseEquation(run, paragraphRun, hidden, lost);
         const items = [];
+        // The items of a phonetic guide's base text runs, parsed where the guide stands
+        const rubyItems = ruby => {
+            const base = childElement(ruby, 'rubyBase');
+            return (base ? this.paragraphRuns(base) : []).flatMap(baseRun => this.parseRun(baseRun, paragraphRun, hidden, lost, true));
+        };
         const resolved = this.parseRunFormatting(run, paragraphRun);
         // hidden, caps, smallCaps and lang decide how the run's text is written, vertAlign whether
         // it is superscript or subscript, doubleStrike whether it is struck and underlineStyle only
@@ -3948,13 +4688,27 @@ class DocxParser {
         else if (vertAlign === 'subscript') formatting.subscript = true;
         if (doubleStrike) formatting.strike = true;
 
+        // Whether a field's result shows is decided by its runs as parsed here (see recalculatedFields)
+        this.runShown.set(run, !isHidden);
+        // A field Word recalculates is written as its last result and reported where it begins, once the
+        // body is parsed (see reportBodyFields), and a phonetic guide where it stands, whether or not this
+        // run is hidden: what they show is in other runs
+        for (const child of run.children) {
+            if (child.namespaceURI !== WORD_NS) continue;
+            if (child.localName === 'fldChar' && child.getAttribute('w:fldCharType') === 'begin') this.meetBodyField(child);
+            if (child.localName !== 'ruby') continue;
+            const example = this.phoneticGuideExample(child, paragraphRun);
+            if (example !== null) this.addFinding('phoneticGuides', example);
+        }
+
         if (isHidden) {
             const { shows, text } = hiddenRunContent(run);
             if (hidden && shows) {
                 hidden.found = true;
                 hidden.text += text;
             }
-            return items;
+            // A phonetic guide's base text runs show or hide by their own formatting
+            return childElements(run, 'ruby').flatMap(rubyItems);
         }
 
         // All Caps and Small Caps show the text in capitals (the UDF has no small capitals). Word
@@ -3963,15 +4717,19 @@ class DocxParser {
         const turkish = !lang || lang.toLowerCase().startsWith('tr');
         const shown = text => !(caps || smallCaps) ? text
             : turkish ? text.toLocaleUpperCase('tr-TR') : text.toUpperCase();
-        // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change
+        // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change. Text
+        // joins the run's own text item before it, not a phonetic guide's base text item.
+        let ownText = null;
+        let showsText = false;
         const addText = (text, asIs = false) => {
             if (!text) return;
             const written = asIs ? text : shown(text);
-            const last = items[items.length - 1];
-            if (last && last.type === 'text') {
-                last.text += written;
+            if (written.trim() !== '') showsText = true;
+            if (ownText && items[items.length - 1] === ownText) {
+                ownText.text += written;
             } else {
-                items.push({ ...formatting, text: written });
+                ownText = { ...formatting, text: written };
+                items.push(ownText);
             }
         };
 
@@ -4005,6 +4763,9 @@ class DocxParser {
                 else items.push({ type: 'break', ...font });
             } else if (localName === 'cr') {
                 items.push({ type: 'break', ...font });
+            } else if (localName === 'ruby') {
+                // A phonetic guide: its base text where it stands; the guide text isn't written
+                items.push(...rubyItems(child));
             } else if (localName === 'fldChar') {
                 // A legacy form field is written as its current value and reported: it is no
                 // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
@@ -4026,12 +4787,25 @@ class DocxParser {
                 if (id && Object.prototype.hasOwnProperty.call(notes, id)) {
                     // The formatted paragraphs go with a note that has text; an empty one keeps its placeholder
                     const paragraphs = notes[id] ? this.noteParagraphs[kind][id] : null;
-                    items.push({
+                    const item = {
                         type: `${kind}Ref`,
                         id: id,
                         content: notes[id] || `[Empty ${kind}]`,
                         paragraphs: paragraphs || null
-                    });
+                    };
+                    // A custom mark (Insert Footnote › Custom mark) is the run after the
+                    // reference: Word shows no number for it and doesn't count it
+                    const customMark = this.isOn(child, 'w:customMarkFollows', false);
+                    if (customMark) item.customMark = true;
+                    items.push(item);
+                    // An automatic number in a format the generator can't write is written as
+                    // decimal, which is a setting of the whole document: reported once per kind
+                    const numbering = this.noteNumbering[kind];
+                    if (!customMark && numbering && numbering.unsupported && !this.inDiscardedCell &&
+                        !this.noteNumberingReported.has(kind)) {
+                        this.noteNumberingReported.add(kind);
+                        this.addFinding('noteNumbering', numbering.unsupported, { kind: 'document' });
+                    }
                     // Located at the reference, and marked as being in the note's text
                     const inNote = { ...this.location, note: { kind } };
                     // Footnotes always leave their page; endnotes only when Word places or numbers
@@ -4046,7 +4820,7 @@ class DocxParser {
             }
         }
 
-        if (lost && items.some(item => item.type === 'text' && item.text.trim() !== '')) recordLostFormatting(resolved, lost);
+        if (lost && showsText) recordLostFormatting(resolved, lost);
         return items;
     }
 

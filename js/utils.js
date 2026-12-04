@@ -237,6 +237,26 @@ function hexToRgbInt(hex) {
   return rgb | 0; // Convert to signed 32-bit
 }
 
+/**
+ * Whether a color is dark enough that white text reads better on it than black: its relative
+ * luminance (WCAG 2.x, sRGB) is below about 0.179, where white and black contrast with it equally.
+ * Word draws automatic-color text white on a dark background, but its exact threshold isn't
+ * documented, so a color near this one may come out differently from Word.
+ * @param {?string} hex - '#RRGGBB' or 'RRGGBB'
+ * @returns {boolean} false for a missing color or one that isn't 6 hex digits
+ */
+function isDarkColor(hex) {
+  const digits = (hex || '').replace('#', '');
+  if (!/^[0-9A-Fa-f]{6}$/.test(digits)) return false;
+  const linear = i => {
+    const channel = parseInt(digits.substring(i, i + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+  };
+  const luminance = 0.2126 * linear(0) + 0.7152 * linear(2) + 0.0722 * linear(4);
+  // White contrasts better while (1 + 0.05) / (L + 0.05) > (L + 0.05) / (0 + 0.05)
+  return luminance < Math.sqrt(1.05 * 0.05) - 0.05;
+}
+
 // <cell borderStyle> for the Word border styles (ST_Border w:val) that have a documented
 // equivalent. Any other line style (triple, thinThick*, wave, 3-D and art borders...) is
 // approximated as solid.

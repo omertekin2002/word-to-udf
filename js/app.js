@@ -16,6 +16,7 @@ const PARSE_FAILURE_KEYS = {
 // Messages for the conversion findings DocxParser reports, by finding code
 const FINDING_KEYS = {
     headersFooters: 'notes.headersFooters',
+    headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
     nestedTables: 'notes.nestedTables',
@@ -26,6 +27,7 @@ const FINDING_KEYS = {
     unconvertedDrawing: 'notes.unconvertedDrawing',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
+    noteNumbering: 'notes.noteNumbering',
     lineSpacing: 'notes.lineSpacing',
     tabStops: 'notes.tabStops',
     symbols: 'notes.symbols',
@@ -38,6 +40,7 @@ const FINDING_KEYS = {
     embeddedContent: 'notes.embeddedContent',
     trackedChanges: 'notes.trackedChanges',
     sectionLayout: 'notes.sectionLayout',
+    paperSize: 'notes.paperSize',
     pageDecorations: 'notes.pageDecorations',
     subscript: 'notes.subscript',
     doubleStrikethrough: 'notes.doubleStrikethrough',
@@ -52,7 +55,10 @@ const FINDING_KEYS = {
     characterBorders: 'notes.characterBorders',
     textEffects: 'notes.textEffects',
     hyperlinks: 'notes.hyperlinks',
-    formFields: 'notes.formFields'
+    formFields: 'notes.formFields',
+    placeholderText: 'notes.placeholderText',
+    fieldResults: 'notes.fieldResults',
+    phoneticGuides: 'notes.phoneticGuides'
 };
 
 // The conversion's real steps, in order; the bar fills one share per step
@@ -62,7 +68,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing',
-    'characterBorders', 'textEffects', 'hyperlinks'];
+    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

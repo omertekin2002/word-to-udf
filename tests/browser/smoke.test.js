@@ -222,6 +222,31 @@ test('a whole petition converts and downloads as a .udf holding its text', async
     assertClean(problems);
 });
 
+test('an unfilled content control is written as its placeholder text and shows one placeholderText note', async t => {
+    const { page, problems } = await openPage(t);
+    const placeholder = 'Metin girmek için buraya tıklayın.';
+    const docx = await buildDocx('<w:p><w:r><w:t xml:space="preserve">Davacı: </w:t></w:r>' +
+        `<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>${placeholder}</w:t></w:r></w:sdtContent></w:sdt></w:p>`);
+    await convertFile(page, 'yer-tutucu.docx', docx);
+    await page.locator('#conversionNotes').waitFor({ state: 'visible' });
+    const notes = page.locator('#conversionNotesList > li.conversion-note');
+    assert.equal(await notes.count(), 1);
+    assert.equal(await notes.first().getAttribute('data-code'), 'placeholderText');
+    const expectedLines = { tr: [`Paragraf 1 · “${placeholder}”`], en: [`Paragraph 1 · “${placeholder}”`] };
+    for (const lang of ['en', 'tr']) {
+        await page.locator(`[data-set-lang="${lang}"]`).click();
+        assert.equal(await notes.first().locator('.conversion-note-text').textContent(),
+            await page.evaluate(() => t('notes.placeholderText')), lang);
+        assert.deepEqual(await notes.first().locator('.conversion-note-examples > li').allTextContents(), expectedLines[lang], lang);
+    }
+
+    const xml = await page.evaluate(async () =>
+        (await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer())).file('content.xml').async('string'));
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    assert.equal(doc.querySelector('template > content').textContent, `Davacı: ${placeholder}`);
+    assertClean(problems);
+});
+
 test('a header is written into the .udf; a page number in the footer shows one conversion note; a file with no findings shows none', async t => {
     const { page, problems } = await openPage(t);
 
