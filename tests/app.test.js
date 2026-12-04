@@ -58,7 +58,7 @@ function assertEmptyUploadState(document) {
     assert.ok(!visible(document.getElementById('progressContainer')), 'progress hidden');
     assert.ok(!visible(document.getElementById('downloadSection')), 'no download section');
     assert.ok(!visible(document.getElementById('conversionNotes')), 'no notes');
-    assert.equal(document.querySelectorAll('#conversionNotesList > li').length, 0);
+    assert.equal(document.querySelectorAll('#conversionNotesList *').length, 0);
     assert.ok(!visible(document.getElementById('errorMessage')), 'no error');
     const convertBtn = document.getElementById('convertBtn');
     assert.ok(visible(convertBtn), 'convert button visible');
@@ -495,7 +495,7 @@ test('success is announced once: the result status is revealed empty and filled 
     assert.ok(document.getElementById('downloadSection').contains(status));
     assert.deepEqual(atReveal, [''], 'empty when revealed');
     assert.equal(status.textContent, 'Dönüştürme tamamlandı. Bu dönüşümle ilgili 3 not var.');
-    assert.equal(document.querySelectorAll('#conversionNotesList > li').length, 3);
+    assert.equal(document.querySelectorAll('#conversionNotesList li.conversion-note').length, 3);
     assert.equal(document.activeElement, document.getElementById('downloadBtn'));
 
     // The language toggle rewrites the sentence in one step, never emptying the region
@@ -697,7 +697,7 @@ test('"replace source" with a same-name revision drops the old download and note
     assert.ok(!visible(document.getElementById('downloadSection')), 'old download gone');
     assert.equal(window.app.convertedBlob, null);
     assert.ok(!visible(document.getElementById('conversionNotes')), 'old notes gone');
-    assert.equal(document.querySelectorAll('#conversionNotesList > li').length, 0);
+    assert.equal(document.querySelectorAll('#conversionNotesList *').length, 0);
     assert.deepEqual(sourceLines(document), ['', '', ''], 'old source line gone');
     assert.ok(visible(document.getElementById('progressContainer')), 'the new conversion runs with its progress');
     assert.ok(!visible(document.getElementById('convertBtn')));
@@ -877,7 +877,7 @@ test('the replace button is a keyboard-reachable button named in TR and EN', asy
 
 /** Each conversion note's code, list label and listed lines */
 function noteLines(document) {
-    return [...document.querySelectorAll('#conversionNotesList > li')].map(item => ({
+    return [...document.querySelectorAll('#conversionNotesList li.conversion-note')].map(item => ({
         code: item.dataset.code,
         label: item.querySelector('.conversion-note-examples-label')?.textContent ?? null,
         lines: [...item.querySelectorAll('.conversion-note-examples > li')].map(li => li.textContent)

@@ -666,7 +666,24 @@ p {
   font: 12px/1.4 var(--font-body);
 }
 
-.conversion-notes-list {
+/* One group per tier, content first: a flat tinted label over its notes */
+.conversion-notes-tier + .conversion-notes-tier {
+  margin-top: 10px;
+}
+
+.conversion-notes-tier-title {
+  margin: 0 0 4px;
+  padding: 2px 6px;
+  border: 1px solid var(--ink);
+  font: 700 11px/1.3 var(--font-ui);
+  text-transform: uppercase;
+}
+
+.conversion-notes-tier-content .conversion-notes-tier-title { background: var(--tint-salmon); }
+.conversion-notes-tier-layout .conversion-notes-tier-title { background: var(--tint-peach); }
+.conversion-notes-tier-formatting .conversion-notes-tier-title { background: var(--tint-lime); }
+
+.conversion-notes-tier-list {
   margin: 0;
   padding-left: 18px;
 }
