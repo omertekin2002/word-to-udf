@@ -137,6 +137,16 @@ test('deleted, moved-away and hidden content, and the branch of mc:AlternateCont
     assert.ok(content.includes('yedek'));
 });
 
+test('in a run, the branch of mc:AlternateContent that is read is looked in, and the other isn\'t', async () => {
+    const alternate = (choice, fallback) => `<mc:AlternateContent><mc:Choice Requires="w99">${choice}</mc:Choice>` +
+        `<mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent>`;
+    const { parsed } = await convertBody(
+        p(r('A') + run(alternate('<w:dayLong/>', '<w:pgNum/>'))) +
+        p(r('B') + run('<w:rPr><w:vanish/></w:rPr>' + alternate('<w:t>x</w:t>', '<w:yearLong/>'))));
+    assert.deepEqual(unrecognized(parsed).occurrences, [{ example: 'w:pgNum', location: { kind: 'paragraph', paragraph: 1 } }]);
+    assert.equal(unrecognized(parsed).count, 1);
+});
+
 test('a run hidden by its character style gives no note either', async () => {
     const styles = '<w:style w:type="character" w:styleId="Gizli"><w:name w:val="Gizli"/><w:rPr><w:vanish/></w:rPr></w:style>';
     const { parsed } = await convertBody(p(r('A') + run('<w:rPr><w:rStyle w:val="Gizli"/></w:rPr><w:pgNum/>')), { styles });

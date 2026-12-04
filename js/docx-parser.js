@@ -3965,8 +3965,8 @@ class DocxParser {
      * text. Deleted and moved-away content and hidden runs (w:vanish), which Word doesn't show
      * either, aren't looked in, nor are properties, a phonetic guide's guide text (w:rt) or what a
      * picture holds: a text box's paragraphs are parsed, and looked in, on their own. Only the
-     * branch of mc:AlternateContent that is read counts. An element that isn't recognised isn't
-     * looked into.
+     * branch of mc:AlternateContent that is read counts, in a paragraph or in a run. An element
+     * that isn't recognised isn't looked into.
      * @param {Element} para - The w:p element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle),
      *   for whether a run is hidden
@@ -3974,6 +3974,14 @@ class DocxParser {
      */
     unrecognizedInline(para, paragraphRun = {}) {
         const found = [];
+        // A run's w: children, looking through the branch of mc:AlternateContent that is read
+        const runContent = container => Array.from(container.children).flatMap(el => {
+            if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && el.localName === 'AlternateContent') {
+                const branch = this.alternateContentBranch(el);
+                return branch ? runContent(branch) : [];
+            }
+            return el.namespaceURI === WORD_NS ? [el] : [];
+        });
         const walk = container => {
             for (const child of container.children) {
                 if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
@@ -3984,12 +3992,13 @@ class DocxParser {
                 } else if (!PARAGRAPH_CONTENT_ELEMENTS.includes(child.localName)) {
                     found.push(child.localName);
                 } else if (child.localName === 'r') {
-                    const unknown = childElements(child).filter(el => !RUN_CONTENT_ELEMENTS.includes(el.localName));
+                    const content = runContent(child);
+                    const unknown = content.filter(el => !RUN_CONTENT_ELEMENTS.includes(el.localName));
                     // Whether the run is hidden is resolved only for a run that has something to report
                     if (unknown.length > 0 && !this.parseRunFormatting(child, paragraphRun).hidden) {
                         found.push(...unknown.map(el => el.localName));
                     }
-                    for (const ruby of childElements(child, 'ruby')) {
+                    for (const ruby of content.filter(el => el.localName === 'ruby')) {
                         const base = childElement(ruby, 'rubyBase');
                         if (base) walk(base);
                     }
