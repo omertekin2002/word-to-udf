@@ -331,7 +331,7 @@ const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
+    'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
@@ -2280,21 +2280,41 @@ class DocxParser {
 
         // Every paragraph is written, as in a table cell (see paragraphIsWritten), except one
         // Word's Accept All removes (see parseParagraphBlocks). A table, which isn't converted,
-        // still separates the paragraphs on either side of it for contextual spacing.
+        // still separates the paragraphs on either side of it for contextual spacing. A paragraph
+        // whose mark is hidden is joined to the next one, as in the body (see parseParagraphAt).
         const parsed = [];
         const sequence = [];
+        // A paragraph whose mark is hidden, waiting for the paragraph it is joined to, and whether
+        // it holds a join already: a chain of joins is reported once, when it is written
+        let carried = null;
+        let joined = false;
+        const write = paragraph => {
+            if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
+            carried = null;
+            joined = false;
+            parsed.push(paragraph);
+            sequence.push(paragraph);
+        };
         for (const block of blocks) {
             if (block.localName !== 'p') {
+                if (carried) write(carried);
                 if (block.localName === 'tbl' || block.localName === 'altChunk') sequence.push(null);
                 continue;
             }
-            const paragraph = this.parseParagraph(block, this.paragraphRuns(block), true);
+            let paragraph = this.parseParagraph(block, this.paragraphRuns(block), true);
             if (paragraphMarkDeleted(block) && nothingLeft(paragraph.runs)) continue;
             if (paragraph.runs.some(run => run.omittedPictures)) dropped = true;
             paragraph.runs = paragraph.runs.filter(run => HEADER_FOOTER_RUN_TYPES.includes(run.type));
-            parsed.push(paragraph);
-            sequence.push(paragraph);
+            // One that shows nothing else adds nothing
+            if (carried && !nothingLeft(carried.runs)) {
+                paragraph = this.joinParagraphs(carried, paragraph);
+                joined = true;
+            }
+            carried = null;
+            if (this.paragraphMarkHidden(block)) carried = paragraph;
+            else write(paragraph);
         }
+        if (carried) write(carried);
         this.applyAutoSpacing(sequence);
         this.applyContextualSpacing(sequence);
         // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
@@ -2502,6 +2522,8 @@ class DocxParser {
         let text = '';
         // The text each content control showing its placeholder shows, in the order they are met
         const placeholders = new Map();
+        // Where the text of paragraphs joined to a paragraph starts (see parseNoteParagraphs), keyed by that paragraph
+        const joinedFrom = new Map();
         for (const example of this.noteUnrecognized(note)) findings.push(['unrecognizedContent', example]);
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
             this.tableRun = this.noteTableRun(para, note);
@@ -2619,6 +2641,18 @@ class DocxParser {
             if (this.hasParagraphShading(style.paragraph, own)) {
                 findings.push(['paragraphShading', shortExample(text.slice(start).trim())]);
             }
+            // A paragraph whose mark is hidden is joined to the next one, as parseNoteParagraphs
+            // joins them, and so is what was joined to a paragraph Accept All removes. One that
+            // shows nothing else adds nothing, and isn't reported.
+            const ownText = text.slice(start).trim() !== '';
+            const from = joinedFrom.has(para) ? joinedFrom.get(para) : null;
+            const removed = paragraphMarkDeleted(para) && !ownText;
+            const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
+            if (next) {
+                if (from !== null || ownText) joinedFrom.set(next, from !== null ? from : start);
+                continue;
+            }
+            if (from !== null && (ownText || !removed)) findings.push(['joinedParagraphs', shortExample(text.slice(from).trim())]);
             text += ' ';
         }
         for (const shown of placeholders.values()) {
@@ -2644,6 +2678,9 @@ class DocxParser {
         const paragraphs = [];
         const { parsingNote, tableRun } = this;
         this.parsingNote = true;
+        // The items of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed by the
+        // paragraph they are joined to, in front of its own
+        const carried = new Map();
         try {
             for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
                 this.tableRun = this.noteTableRun(para, note);
@@ -2651,10 +2688,19 @@ class DocxParser {
                 // The fallback size is for a run nothing sizes: a table style's size comes first
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
-                const items = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
-                // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out
-                if (paragraphMarkDeleted(para) && nothingLeft(items)) continue;
-                paragraphs.push(items.filter(item => NOTE_RUN_TYPES.includes(item.type)));
+                const parsed = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
+                // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
+                // what was joined to it goes on to the paragraph after it
+                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
+                const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
+                const items = [...(carried.get(para) || []), ...own];
+                const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
+                if (next) {
+                    if (!nothingLeft(items)) carried.set(next, items);
+                    continue;
+                }
+                if (removed && nothingLeft(items)) continue;
+                paragraphs.push(items);
             }
         } finally {
             this.parsingNote = parsingNote;
@@ -3534,16 +3580,17 @@ class DocxParser {
         for (let i = 0; i < children.length; i++) {
             const child = children[i];
             if (child.localName === 'p') {
-                // A drop cap and the paragraph it is joined to (see parseParagraphAt) count as one
+                // Paragraphs joined into one (a drop cap and the paragraph after it, or a paragraph
+                // with a hidden mark and the one after it, see parseParagraphAt) count as one
                 // paragraph; last is the one whose mark ends it, which holds its section break
                 this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
-                const { paragraph, blocks, last, next } = this.parseParagraphAt(children, i);
+                const { paragraph, blocks, last, props, paras, next } = this.parseParagraphAt(children, i);
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
-                // generator writes one only when something follows it, and never two in a row. A joined
-                // drop cap starts a new page when either of its two paragraphs does.
-                if (paragraph && (this.bodyPageBreakBefore(child) || (last !== child && this.bodyPageBreakBefore(last)))) {
+                // generator writes one only when something follows it, and never two in a row. Joined
+                // paragraphs start a new page when any of them does.
+                if (paragraph && paras.some(para => this.bodyPageBreakBefore(para))) {
                     elements.push({ type: 'pageBreak' });
                 }
                 elements.push(...blocks);
@@ -3557,7 +3604,8 @@ class DocxParser {
                     }
                 }
                 // A heading names the places after it, not its own. A paragraph left out isn't one.
-                const kind = paragraph && this.headingKind(last, paragraph);
+                // Joined paragraphs are a heading when the paragraph whose properties they keep is.
+                const kind = paragraph && this.headingKind(props, paragraph);
                 if (kind) this.body.headings[kind] = shortExample(paragraphText(paragraph));
             } else if (child.localName === 'tbl') {
                 sequence.push(null);
@@ -3722,7 +3770,8 @@ class DocxParser {
             const localName = child.localName;
 
             if (localName === 'p') {
-                // A drop cap takes the paragraph after it along (see parseParagraphAt)
+                // A drop cap, or a paragraph with a hidden mark, takes the paragraph after it along
+                // (see parseParagraphAt)
                 const { paragraph, blocks, next } = this.parseParagraphAt(children, i, inCell);
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
@@ -3786,7 +3835,7 @@ class DocxParser {
                 continue;
             }
             if (!auto(previous).after || !auto(next).before) continue;
-            const before = this.contextualSpacing.get(previous);
+            const before = this.contextAfter(previous);
             const after = this.contextualSpacing.get(next);
             if (before.on && before.style === after.style) continue;
             next.spaceBefore = 0;
@@ -3826,12 +3875,139 @@ class DocxParser {
         for (let i = 1; i < sequence.length; i++) {
             const previous = sequence[i - 1];
             const next = sequence[i];
-            const before = previous && this.contextualSpacing.get(previous);
+            const before = previous && this.contextAfter(previous);
             const after = next && this.contextualSpacing.get(next);
             if (!before || !after || before.style !== after.style) continue;
             if (before.on && previous.spaceAfter) previous.spaceAfter = 0;
             if (after.on && next.spaceBefore) next.spaceBefore = 0;
         }
+    }
+
+    /**
+     * A parsed paragraph's contextual spacing (see applyContextualSpacing) on its after side: for
+     * paragraphs joined into one (see joinParagraphs), the last one's, whose spacing after it keeps
+     * @param {Object} paragraph - A parsed paragraph
+     * @returns {{style: string|null, on: boolean}|undefined}
+     */
+    contextAfter(paragraph) {
+        const context = this.contextualSpacing.get(paragraph);
+        return context && (context.end || context);
+    }
+
+    /**
+     * Parse the paragraph children[i] of a body, cell or text box, with its text boxes, joining
+     * the paragraphs Word shows as one: a drop cap and the paragraph after it (see
+     * parseDropCapAt), and a paragraph whose mark is hidden (see paragraphMarkHidden: a hidden
+     * paragraph mark, or Word's Style Separator) and the paragraph after it, as Word displays its
+     * contents as part of the following paragraph (ECMA-376 Part 1, 17.3.1.37). The joined
+     * paragraph's items are the first's, then the next's, each with its own formatting; it keeps
+     * the first paragraph's properties, but takes the last one's spacing after (see
+     * joinParagraphs), and is reported (joinedParagraphs) with its text. Joins chain: several
+     * hidden marks in a row make one paragraph, reported once. A paragraph left out between them
+     * (a deleted mark with nothing left, see parseParagraphBlocks) doesn't stop the join. A
+     * paragraph with a hidden mark that shows nothing else adds nothing: the next paragraph is
+     * written as it is, without a note. Nothing is joined when no paragraph follows in the container (it ends, or a
+     * table or embedded content comes next), or across a section break: the paragraph is
+     * written as it is.
+     * @param {Array<Element>} children - The container's children (see contentChildren)
+     * @param {number} i - The index of the w:p to parse
+     * @param {boolean} [inCell] - Whether the content ends up in a table cell
+     * @param {boolean} [inChain] - Whether a paragraph before it is joined to it, which reports the
+     *   whole chain's join
+     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, props: Element,
+     *   paras: Array<Element>, joined?: boolean, next: number}} The paragraph and blocks (see
+     *   parseParagraphBlocks), the last w:p parsed, the w:p whose properties the paragraph keeps,
+     *   the w:p elements written in it, whether a hidden mark joined any of them, and the index of
+     *   the child after the last
+     */
+    parseParagraphAt(children, i, inCell = false, inChain = false) {
+        const result = this.parseDropCapAt(children, i, inCell);
+        const { paragraph, last } = result;
+        if (!paragraph || sectionBreakOf(last) || !this.paragraphMarkHidden(last)) return result;
+
+        // Blocks of the paragraphs left out on the way: their text boxes
+        const skipped = [];
+        let next = result.next;
+        while (children[next] && children[next].localName === 'p') {
+            const rest = this.parseParagraphAt(children, next, inCell, true);
+            next = rest.next;
+            if (!rest.paragraph) {
+                skipped.push(...rest.blocks);
+                if (sectionBreakOf(rest.last)) break;
+                continue;
+            }
+            const shown = !nothingLeft(paragraph.runs);
+            const written = shown ? this.joinParagraphs(paragraph, rest.paragraph) : rest.paragraph;
+            const joined = shown || rest.joined === true;
+            if (joined && !inChain) this.addFinding('joinedParagraphs', shortExample(paragraphText(written)));
+            return {
+                paragraph: written,
+                blocks: [written, ...result.blocks.slice(1), ...skipped, ...rest.blocks.slice(1)],
+                last: rest.last,
+                props: shown ? result.props : rest.props,
+                paras: shown ? [...result.paras, ...rest.paras] : rest.paras,
+                joined,
+                next
+            };
+        }
+        return { ...result, blocks: [...result.blocks, ...skipped], next };
+    }
+
+    /**
+     * Join a parsed paragraph to the one after it, which Word shows as part of it (see
+     * parseParagraphAt): the second's items follow the first's. The first paragraph's properties
+     * stay (its numbering, alignment, indents, tab stops, line and space before: where the line
+     * starts in Word); the spacing after, its HTML auto spacing and contextual spacing, and the
+     * mark's font and size, which end the paragraph, are the second's.
+     * @param {Object} first - The parsed paragraph whose mark is hidden; it is changed and returned
+     * @param {Object} second - The parsed paragraph after it
+     * @returns {Object} first
+     */
+    joinParagraphs(first, second) {
+        first.runs.push(...second.runs);
+        if (second.spaceAfter === undefined) delete first.spaceAfter;
+        else first.spaceAfter = second.spaceAfter;
+        first.markRun = second.markRun;
+        const auto = { before: (this.autoSpacing.get(first) || {}).before === true, after: (this.autoSpacing.get(second) || {}).after === true };
+        if (auto.before || auto.after) this.autoSpacing.set(first, auto);
+        else this.autoSpacing.delete(first);
+        this.contextualSpacing.set(first, { ...this.contextualSpacing.get(first), end: this.contextAfter(second) });
+        return first;
+    }
+
+    /**
+     * Whether a paragraph's mark is hidden, so Word shows the paragraph as part of the next one
+     * (ECMA-376 Part 1, 17.3.1.37): w:specVanish on the mark (Word's Style Separator, which always
+     * hides it), or w:vanish resolved as a run's is (see parseRunFormatting), with the mark's own
+     * w:pPr/w:rPr as the run's w:rPr, through the paragraph style chain, the document defaults
+     * and a cell's table style. An explicit w:vanish w:val="0" on the mark turns an inherited one off.
+     * @param {Element} para - The w:p element
+     * @returns {boolean}
+     */
+    paragraphMarkHidden(para) {
+        const pPr = childElement(para, 'pPr');
+        const rPr = pPr && childElement(pPr, 'rPr');
+        const specVanish = rPr && childElement(rPr, 'specVanish');
+        if (specVanish && this.isOn(specVanish)) return true;
+        return this.parseRunFormatting(pPr || para, this.paragraphStyle(pPr).run).hidden === true;
+    }
+
+    /**
+     * The paragraph after a paragraph in its container (a header, footer, note, table cell or text
+     * box), looking through content controls, custom XML and mc:AlternateContent (see
+     * contentChildren), or null when the container ends or a table or other block comes next
+     * @param {Element} para - The w:p element
+     * @returns {Element|null}
+     */
+    nextBlockParagraph(para) {
+        let container = para.parentElement;
+        while (container && (container.namespaceURI !== WORD_NS || ['sdt', 'sdtContent', 'customXml'].includes(container.localName))) {
+            container = container.parentElement;
+        }
+        if (!container) return null;
+        const children = this.contentChildren(container);
+        const next = children[children.indexOf(para) + 1];
+        return next && next.localName === 'p' && children.includes(para) ? next : null;
     }
 
     /**
@@ -3848,21 +4024,19 @@ class DocxParser {
      * @param {Array<Element>} children - The container's children (see contentChildren)
      * @param {number} i - The index of the w:p to parse
      * @param {boolean} [inCell] - Whether the content ends up in a table cell
-     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, next: number}} The
-     *   paragraph and blocks (see parseParagraphBlocks), the last w:p parsed, and the index of the
-     *   child after it
+     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, props: Element,
+     *   paras: Array<Element>, next: number}} See parseParagraphAt
      */
-    parseParagraphAt(children, i, inCell = false) {
+    parseDropCapAt(children, i, inCell = false) {
         const para = children[i];
         const first = this.parseParagraphBlocks(para, inCell);
-        if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') {
-            return { ...first, last: para, next: i + 1 };
-        }
+        const alone = { ...first, last: para, props: para, paras: [para], next: i + 1 };
+        if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') return alone;
 
         const following = children[i + 1];
         if (!following || following.localName !== 'p' || sectionBreakOf(para) || paragraphMarkDeleted(following)) {
             this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
-            return { ...first, last: para, next: i + 1 };
+            return alone;
         }
 
         const second = this.parseParagraphBlocks(following, inCell);
@@ -3879,6 +4053,8 @@ class DocxParser {
             paragraph,
             blocks: [paragraph, ...first.blocks.slice(1), ...second.blocks.slice(1)],
             last: following,
+            props: following,
+            paras: [para, following],
             next: i + 2
         };
     }

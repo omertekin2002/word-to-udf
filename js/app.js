@@ -51,6 +51,7 @@ const FINDING_KEYS = {
     textFrames: 'notes.textFrames',
     floatingImages: 'notes.floatingImages',
     dropCaps: 'notes.dropCaps',
+    joinedParagraphs: 'notes.joinedParagraphs',
     characterSpacing: 'notes.characterSpacing',
     characterBorders: 'notes.characterBorders',
     textEffects: 'notes.textEffects',
@@ -68,7 +69,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
 
 // What separates the parts of a location line
