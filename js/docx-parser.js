@@ -3223,9 +3223,13 @@ class DocxParser {
                         borders: this.readBorders(tblPr && childElement(tblPr, 'tblBorders'), TABLE_EDGES),
                         cellBorders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES),
                         placement: this.readTablePlacement(tblPr),
-                        // The cell margins and cell spacing for the whole table, which are only reported (cellLayout)
+                        // The cell layout for the whole table, which is only reported (cellLayout): its
+                        // cell margins, cell spacing and layout (w:tblLayout), and its cells' own margins
+                        // and no-wrap and fit-text options (its w:tcPr)
                         cellMargins: this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')),
                         cellSpacing: this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')),
+                        tableLayout: this.readTableLayout(tblPr),
+                        cellOptions: this.readCellOptions(tcPr),
                         // The paragraph properties for the whole table (its direct w:pPr)
                         paragraph: this.readParagraphProperties(childElement(style, 'pPr')),
                         // The run properties and cell shading for the whole table (its direct w:rPr
@@ -6096,7 +6100,7 @@ class DocxParser {
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
-     * indent, cell margin side, cell spacing, paragraph property, run property and the cell shading wins (tab stops and paragraph
+     * indent, cell margin side, cell spacing, table layout, cell option (see readCellOptions), paragraph property, run property and the cell shading wins (tab stops and paragraph
      * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
      * same way per type: the nearest style that sets each of its run properties, paragraph
      * properties, border edges, and its shading, wins; it has unapplied parts when any style in
@@ -6106,10 +6110,11 @@ class DocxParser {
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
      *   placement: {jc?: string, ind?: {w: number, type: string}}, cellMargins: Object<string,number>,
-     *   cellSpacing: number|undefined, paragraph: Object, run: Object,
+     *   cellSpacing: number|undefined, tableLayout: string|undefined,
+     *   cellOptions: {margins: Object<string,number>, noWrap?: boolean, fitText?: boolean}, paragraph: Object, run: Object,
      *   cellFill: string|null|undefined, conditional: Object<string,Object>,
      *   bandSizes: {row?: number, col?: number}}|null} Only what the chain sets (see readBorders,
-     *   readTablePlacement, readCellMargins, readTableWidth, readParagraphProperties, readRunProperties, cellFill,
+     *   readTablePlacement, readCellMargins, readTableWidth, readTableLayout, readCellOptions, readParagraphProperties, readRunProperties, cellFill,
      *   readConditionalFormats and readBandSizes); null without a styles part
      */
     resolvedTableStyle(tblPr) {
@@ -6130,6 +6135,12 @@ class DocxParser {
                 placement: Object.assign({}, ...chain.map(style => style.placement)),
                 cellMargins: Object.assign({}, ...chain.map(style => style.cellMargins)),
                 cellSpacing: chain.reduce((spacing, style) => style.cellSpacing ?? spacing, undefined),
+                tableLayout: chain.reduce((layout, style) => style.tableLayout ?? layout, undefined),
+                cellOptions: {
+                    margins: Object.assign({}, ...chain.map(style => style.cellOptions.margins)),
+                    ...Object.fromEntries(['noWrap', 'fitText'].map(key =>
+                        [key, chain.reduce((on, style) => style.cellOptions[key] ?? on, undefined)]))
+                },
                 paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
                 run: Object.assign({}, ...chain.map(style => style.run)),
                 cellFill: chain.reduce((fill, style) => style.cellFill === undefined ? fill : style.cellFill, undefined),
@@ -6531,14 +6542,45 @@ class DocxParser {
     }
 
     /**
+     * A table's layout algorithm (w:tblLayout w:type): fixed or autofit
+     * @param {Element|null} tblPr - The w:tblPr of a table or table style
+     * @returns {string|undefined} Nothing when it sets none
+     */
+    readTableLayout(tblPr) {
+        const layout = tblPr && childElement(tblPr, 'tblLayout');
+        const type = layout && layout.getAttribute('w:type');
+        return type === 'fixed' || type === 'autofit' ? type : undefined;
+    }
+
+    /**
+     * The cell layout a w:tcPr sets that is only reported (cellLayout): its margins (w:tcMar, see
+     * readCellMargins), and whether Don't wrap text (w:noWrap) and Fit text (w:tcFitText) are on
+     * @param {Element|null} tcPr - The w:tcPr of a cell or a table style
+     * @returns {{margins: Object<string,number>, noWrap?: boolean, fitText?: boolean}} noWrap and
+     *   fitText only when it sets them
+     */
+    readCellOptions(tcPr) {
+        const options = { margins: this.readCellMargins(tcPr && childElement(tcPr, 'tcMar')) };
+        for (const [key, name] of [['noWrap', 'noWrap'], ['fitText', 'tcFitText']]) {
+            const flag = tcPr && childElement(tcPr, name);
+            if (flag) options[key] = this.isOn(flag);
+        }
+        return options;
+    }
+
+    /**
      * Whether a table's cells are laid out in a way the UDF's cells can't be (see cellLayout):
      * - a cell's margin on a side differs from Word's default (DEFAULT_CELL_MARGINS) by more than
      *   CELL_MARGIN_TOLERANCE twips. Each side resolves through the table style chain's
-     *   w:tblCellMar (see resolvedTableStyle), then the table's own, then the cell's w:tcMar,
-     *   the nearest that sets it winning, so a cell's own margin at the default overrides the table's;
+     *   w:tblCellMar (see resolvedTableStyle), then the table's own, then the style chain's cell
+     *   margins (its w:tcPr/w:tcMar), then the cell's own w:tcMar, the nearest that sets it
+     *   winning, so a cell's own margin at the default overrides the table's;
      * - a row has cell spacing above 0: its own w:trPr/w:tblCellSpacing, else the table's, else
      *   its table style chain's;
-     * - a cell has w:noWrap (Don't wrap text) or w:tcFitText (Fit text) on.
+     * - a cell has Fit text (w:tcFitText) on, or Don't wrap text (w:noWrap) in a table whose
+     *   layout (w:tblLayout, the table's own, else its style chain's) isn't fixed: Word applies
+     *   no-wrap only when it fits the columns to their contents. Each is the cell's own, else its
+     *   table style chain's (w:tcPr).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Array<Element|null>} rowProperties - Its kept rows' w:trPr
      * @param {Array<Element>} cells - Its kept rows' w:tc elements
@@ -6551,18 +6593,18 @@ class DocxParser {
         if (rowProperties.some(trPr => (this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
             return true;
         }
+        const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
+        const styleCells = style ? style.cellOptions : { margins: {} };
         const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
-            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')));
+            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')), styleCells.margins);
         return cells.some(tc => {
-            const tcPr = childElement(tc, 'tcPr');
-            const margins = Object.assign({}, tableMargins, this.readCellMargins(tcPr && childElement(tcPr, 'tcMar')));
+            const own = this.readCellOptions(childElement(tc, 'tcPr'));
+            const margins = Object.assign({}, tableMargins, own.margins);
             if (Object.keys(DEFAULT_CELL_MARGINS).some(side => Math.abs(margins[side] - DEFAULT_CELL_MARGINS[side]) > CELL_MARGIN_TOLERANCE)) {
                 return true;
             }
-            return ['noWrap', 'tcFitText'].some(name => {
-                const flag = tcPr && childElement(tcPr, name);
-                return Boolean(flag) && this.isOn(flag);
-            });
+            const on = key => own[key] ?? styleCells[key] ?? false;
+            return on('fitText') || (!fixed && on('noWrap'));
         });
     }
 

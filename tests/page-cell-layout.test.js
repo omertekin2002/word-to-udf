@@ -222,3 +222,37 @@ test('a cell in a nested table is reported at the outer cell that holds it', asy
         [{ code: 'cellLayout', count: 1, examples: ['Taraf'] }]);
     assert.deepEqual(occurrences(parsed, 'cellLayout').map(o => o.location), [{ kind: 'cell', table: 1, row: 1, cell: 1 }]);
 });
+
+test('cell margins and options a table style\'s w:tcPr sets are reported, and a cell\'s own setting overrides them', async () => {
+    const cellStyle = (id, tcPr) => `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/><w:tcPr>${tcPr}</w:tcPr></w:style>`;
+    const styles = NORMAL_TABLE +
+        cellStyle('UstBosluk', margins('tcMar', { top: 720 })) +
+        cellStyle('Kaydirmaz', '<w:noWrap/>') +
+        cellStyle('Sigdir', '<w:tcFitText/>') +
+        tableStyle('KaydirmazAlt', '', 'Kaydirmaz');
+    for (const id of ['UstBosluk', 'Kaydirmaz', 'Sigdir', 'KaydirmazAlt']) {
+        const { parsed } = await convertBody(twoCells({ tblPr: `<w:tblStyle w:val="${id}"/>` }), { styles });
+        assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'cellLayout', count: 1, examples: ['Taraf'] }], id);
+    }
+    const cells = (id, tcPr) => table({ tblPr: `<w:tblStyle w:val="${id}"/>`,
+        rows: [{ cells: [{ tcPr, text: 'A' }, { tcPr, text: 'B' }] }] });
+    for (const [id, tcPr] of [['UstBosluk', margins('tcMar', { top: 0 })], ['Kaydirmaz', '<w:noWrap w:val="0"/>'],
+        ['Sigdir', '<w:tcFitText w:val="0"/>']]) {
+        const { parsed } = await convertBody(cells(id, tcPr), { styles });
+        assert.deepEqual(findingSummaries(parsed.findings), [], id);
+    }
+});
+
+test('no-wrap is not reported in a fixed-layout table, where Word ignores it; fit text still is', async () => {
+    const fixed = '<w:tblLayout w:type="fixed"/>';
+    assert.deepEqual(findingSummaries((await convertBody(twoCells({ tblPr: fixed, tcPr: '<w:noWrap/>' }))).parsed.findings), []);
+    assert.deepEqual(findingSummaries((await convertBody(twoCells({ tblPr: '<w:tblLayout w:type="autofit"/>', tcPr: '<w:noWrap/>' }))).parsed.findings),
+        [{ code: 'cellLayout', count: 1, examples: ['Taraf'] }]);
+    assert.deepEqual(findingSummaries((await convertBody(twoCells({ tblPr: fixed, tcPr: '<w:tcFitText/>' }))).parsed.findings),
+        [{ code: 'cellLayout', count: 1, examples: ['Taraf'] }]);
+    // A fixed layout from the table style counts, and the table's own autofit overrides it
+    const styles = tableStyle('Sabit', fixed);
+    assert.deepEqual(findingSummaries((await convertBody(twoCells({ tblPr: '<w:tblStyle w:val="Sabit"/>', tcPr: '<w:noWrap/>' }), { styles })).parsed.findings), []);
+    assert.deepEqual(findingSummaries((await convertBody(twoCells({ tblPr: '<w:tblStyle w:val="Sabit"/><w:tblLayout w:type="autofit"/>', tcPr: '<w:noWrap/>' }), { styles })).parsed.findings),
+        [{ code: 'cellLayout', count: 1, examples: ['Taraf'] }]);
+});
