@@ -332,7 +332,7 @@ const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'placeholderText', 'fieldResults', 'phoneticGuides'];
+    'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -455,6 +455,33 @@ const CELL_REVISION_ELEMENTS = ['cellIns', 'cellDel', 'cellMerge', 'tcPrChange']
 const DELETED_MARK_ELEMENTS = ['del', 'moveFrom'];
 // Inline wrappers whose runs a document with every change accepted doesn't have
 const DELETED_RUN_WRAPPERS = ['del', 'moveFrom'];
+
+// The WordprocessingML elements the converter knows at each content level, from ECMA-376 Part 1's
+// content models. Any other w: element where content is written is reported (unrecognizedContent):
+// the legacy date and page number blocks (w:dayLong, w:pgNum, ...), a master document's
+// subdocument (w:subDoc), ink (w:contentPart), and whatever nobody has met yet.
+// Range markup (EG_RangeMarkupElements): bookmarks, comment and move ranges, custom XML revision ranges
+const RANGE_MARKUP_ELEMENTS = ['bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd',
+    'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd',
+    'customXmlInsRangeStart', 'customXmlInsRangeEnd', 'customXmlDelRangeStart', 'customXmlDelRangeEnd',
+    'customXmlMoveFromRangeStart', 'customXmlMoveFromRangeEnd', 'customXmlMoveToRangeStart', 'customXmlMoveToRangeEnd'];
+// EG_RunLevelElements, allowed at block and paragraph level: proofing and permission marks, range
+// markup and revisions (an equation, m:oMath, is in another namespace)
+const RUN_LEVEL_ELEMENTS = ['proofErr', 'permStart', 'permEnd', ...RANGE_MARKUP_ELEMENTS, 'ins', 'del', 'moveFrom', 'moveTo'];
+// Block level (EG_BlockLevelElts) in a body, cell, text box, header, footer or note, as contentChildren
+// passes them on: with a cell's w:tcPr, the body's w:sectPr and a custom XML wrapper's w:customXmlPr
+const BLOCK_CONTENT_ELEMENTS = ['p', 'tbl', 'sdt', 'customXml', 'altChunk', 'sectPr', 'tcPr', 'customXmlPr', ...RUN_LEVEL_ELEMENTS];
+// Paragraph level (EG_PContent), with the paragraph's w:pPr and the properties of its wrappers
+const PARAGRAPH_CONTENT_ELEMENTS = ['pPr', 'r', 'hyperlink', 'fldSimple', 'fldData', 'smartTag', 'smartTagPr', 'customXml',
+    'customXmlPr', 'sdt', 'sdtPr', 'sdtEndPr', 'sdtContent', 'dir', 'bdo', ...RUN_LEVEL_ELEMENTS];
+// Paragraph-level wrappers whose runs are written (see paragraphRuns): links, simple fields, smart
+// tags, custom XML, content controls, text direction, and inserted or moved-here text
+const PARAGRAPH_WRAPPER_ELEMENTS = ['hyperlink', 'fldSimple', 'smartTag', 'customXml', 'sdt', 'sdtContent', 'dir', 'bdo', 'ins', 'moveTo'];
+// Run level (EG_RunInnerContent), with the run's w:rPr
+const RUN_CONTENT_ELEMENTS = ['rPr', 't', 'delText', 'instrText', 'delInstrText', 'tab', 'ptab', 'br', 'cr', 'sym',
+    'noBreakHyphen', 'softHyphen', 'fldChar', 'ruby', 'drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference',
+    'footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator', 'annotationRef', 'commentReference',
+    'lastRenderedPageBreak'];
 
 // How many location hints a finding keeps, and how long each may be
 const MAX_FINDING_EXAMPLES = 3;
@@ -1611,6 +1638,8 @@ class DocxParser {
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
         this.findings = {};
+        // The elements reported as unrecognizedContent, so what is inside one isn't reported again
+        this.unrecognizedElements = new WeakSet();
         this.inDiscardedCell = false;
         // How many tables deep the content being parsed is (see parseTable): 0 outside any table
         this.tableDepth = 0;
@@ -1683,6 +1712,7 @@ class DocxParser {
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
+            this.unrecognizedElements = new WeakSet();
             this.inDiscardedCell = false;
             this.tableDepth = 0;
             this.tableParagraph = {};
@@ -2219,6 +2249,11 @@ class DocxParser {
             }
         }
 
+        // What isn't recognised, outside the fields left out, is reported even when nothing is left to write
+        const unrecognized = [...this.unrecognizedBlocks(blocks), ...paragraphs.flatMap(para =>
+            this.unrecognizedInline(para, this.paragraphStyle(childElement(para, 'pPr')).run))];
+        for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
+
         const hasText = paragraphs.some(para => this.paragraphRuns(para)
             .some(run => run.namespaceURI === MATH_NS ? this.mathText(run).trim() !== ''
                 : childElements(run, 'sym').length > 0 || childElements(run, 't').some(t => (t.textContent || '').trim() !== '')));
@@ -2417,6 +2452,46 @@ class DocxParser {
     }
 
     /**
+     * What a note holds that the converter doesn't recognise (see unrecognizedInline and
+     * unrecognizedBlocks), as unrecognizedContent examples in document order: in its own blocks,
+     * its paragraphs, and the blocks of its table cells and text boxes. A paragraph, cell or text
+     * box in deleted or moved-away content, in a phonetic guide's guide text, in the branch of
+     * mc:AlternateContent that isn't read, or in an element already reported isn't looked in.
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {Array<string>}
+     */
+    noteUnrecognized(note) {
+        const tableRun = this.tableRun;
+        const excluded = element => {
+            for (let el = element.parentElement; el && el !== note; el = el.parentElement) {
+                if (this.unrecognizedElements.has(el)) return true;
+                if (el.namespaceURI === WORD_NS && (DELETED_RUN_WRAPPERS.includes(el.localName) || el.localName === 'rt')) return true;
+            }
+            return !this.isInReadBranch(element);
+        };
+        const examples = [];
+        try {
+            const places = Array.from(note.getElementsByTagNameNS(WORD_NS, '*'))
+                .filter(el => ['p', 'tc', 'txbxContent'].includes(el.localName));
+            // Document order, so an element is reported before what is inside it is looked at
+            for (const place of [note, ...places]) {
+                if (place !== note && excluded(place)) continue;
+                let found;
+                if (place.localName === 'p') {
+                    this.tableRun = this.noteTableRun(place, note);
+                    found = this.unrecognizedInline(place, this.paragraphStyle(childElement(place, 'pPr')).run);
+                } else {
+                    found = this.unrecognizedBlocks(this.contentChildren(place));
+                }
+                examples.push(...this.unrecognizedExamples(found));
+            }
+        } finally {
+            this.tableRun = tableRun;
+        }
+        return examples;
+    }
+
+    /**
      * The text of a note's paragraphs, recording their findings (see noteText)
      * @param {Element} note - The w:footnote or w:endnote element
      * @param {Array<[string, string]>} findings - See noteText
@@ -2427,6 +2502,7 @@ class DocxParser {
         let text = '';
         // The text each content control showing its placeholder shows, in the order they are met
         const placeholders = new Map();
+        for (const example of this.noteUnrecognized(note)) findings.push(['unrecognizedContent', example]);
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
             this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
@@ -3496,6 +3572,13 @@ class DocxParser {
                 // Embedded content takes a body paragraph's place: Word shows it where its first paragraph would be
                 this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
                 this.reportEmbeddedChunk(child);
+            } else if (!BLOCK_CONTENT_ELEMENTS.includes(child.localName)) {
+                // Not counted as a place of its own: it is located at the paragraph or cell before it,
+                // else at the first paragraph
+                if (this.location.kind !== 'paragraph' && this.location.kind !== 'cell') {
+                    this.location = { kind: 'paragraph', paragraph: 1, ...headingOf() };
+                }
+                for (const example of this.unrecognizedExamples([child])) this.addFinding('unrecognizedContent', example);
             }
         }
 
@@ -3651,6 +3734,8 @@ class DocxParser {
             } else if (localName === 'altChunk') {
                 sequence.push(null);
                 this.reportEmbeddedChunk(child);
+            } else if (!BLOCK_CONTENT_ELEMENTS.includes(localName)) {
+                for (const example of this.unrecognizedExamples([child])) this.addFinding('unrecognizedContent', example);
             }
         }
 
@@ -3822,6 +3907,8 @@ class DocxParser {
      */
     parseParagraphBlocks(para, inCell = false) {
         const runs = this.paragraphRuns(para);
+        const unrecognized = this.unrecognizedInline(para, this.paragraphStyle(childElement(para, 'pPr')).run);
+        for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
@@ -3903,6 +3990,88 @@ class DocxParser {
         }
 
         return runs;
+    }
+
+    /**
+     * The w: elements of a paragraph the converter doesn't recognise (see unrecognizedExamples),
+     * in document order: at paragraph level (see
+     * PARAGRAPH_CONTENT_ELEMENTS) and in its runs (see RUN_CONTENT_ELEMENTS), looking through the
+     * wrappers whose runs are written (see PARAGRAPH_WRAPPER_ELEMENTS) and a phonetic guide's base
+     * text. Deleted and moved-away content and hidden runs (w:vanish), which Word doesn't show
+     * either, aren't looked in, nor are properties, a phonetic guide's guide text (w:rt) or what a
+     * picture holds: a text box's paragraphs are parsed, and looked in, on their own. Only the
+     * branch of mc:AlternateContent that is read counts, in a paragraph or in a run. An element
+     * that isn't recognised isn't looked into.
+     * @param {Element} para - The w:p element
+     * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle),
+     *   for whether a run is hidden
+     * @returns {Array<Element>}
+     */
+    unrecognizedInline(para, paragraphRun = {}) {
+        const found = [];
+        // A run's w: children, looking through the branch of mc:AlternateContent that is read
+        const runContent = container => Array.from(container.children).flatMap(el => {
+            if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && el.localName === 'AlternateContent') {
+                const branch = this.alternateContentBranch(el);
+                return branch ? runContent(branch) : [];
+            }
+            return el.namespaceURI === WORD_NS ? [el] : [];
+        });
+        const walk = container => {
+            for (const child of container.children) {
+                if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
+                    const branch = this.alternateContentBranch(child);
+                    if (branch) walk(branch);
+                } else if (child.namespaceURI !== WORD_NS) {
+                    continue;
+                } else if (!PARAGRAPH_CONTENT_ELEMENTS.includes(child.localName)) {
+                    found.push(child);
+                } else if (child.localName === 'r') {
+                    const content = runContent(child);
+                    const unknown = content.filter(el => !RUN_CONTENT_ELEMENTS.includes(el.localName));
+                    // Whether the run is hidden is resolved only for a run that has something to report
+                    if (unknown.length > 0 && !this.parseRunFormatting(child, paragraphRun).hidden) {
+                        found.push(...unknown);
+                    }
+                    for (const ruby of content.filter(el => el.localName === 'ruby')) {
+                        const base = childElement(ruby, 'rubyBase');
+                        if (base) walk(base);
+                    }
+                } else if (PARAGRAPH_WRAPPER_ELEMENTS.includes(child.localName)) {
+                    walk(child);
+                }
+            }
+        };
+        walk(para);
+        return found;
+    }
+
+    /**
+     * The block-level elements of a body, cell, text box, header, footer or note the converter
+     * doesn't recognise (see BLOCK_CONTENT_ELEMENTS)
+     * @param {Array<Element>} blocks - Its children (see contentChildren)
+     * @returns {Array<Element>}
+     */
+    unrecognizedBlocks(blocks) {
+        return blocks.filter(block => !BLOCK_CONTENT_ELEMENTS.includes(block.localName));
+    }
+
+    /**
+     * The unrecognizedContent examples (`w:pgNum`) of elements found not to be recognised, leaving
+     * out each one inside an element already reported (a text box in it, say), and recording them
+     * @param {Array<Element>} elements - See unrecognizedInline and unrecognizedBlocks
+     * @returns {Array<string>}
+     */
+    unrecognizedExamples(elements) {
+        const inReported = element => {
+            for (let el = element.parentElement; el; el = el.parentElement) {
+                if (this.unrecognizedElements.has(el)) return true;
+            }
+            return false;
+        };
+        const fresh = elements.filter(element => !inReported(element));
+        for (const element of fresh) this.unrecognizedElements.add(element);
+        return fresh.map(element => `w:${element.localName}`);
     }
 
     /**
