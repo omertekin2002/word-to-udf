@@ -52,9 +52,9 @@ const TEXT_EFFECT_PROPERTIES = ['emboss', 'imprint', 'outline', 'shadow'];
 const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
 
 // The run properties that decide only whether a run is reported, never how its text is written:
-// character spacing, position and scale (characterSpacing), a character border (characterBorders),
+// character spacing, position, scale and fit text (characterSpacing), a character border (characterBorders),
 // and the text effects and emphasis mark (textEffects)
-const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'characterBorder', 'emphasisMark',
+const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
     ...TEXT_EFFECT_PROPERTIES];
 
 // Run children that hold a picture, text box, chart or shape: DrawingML w:drawing, and the
@@ -227,6 +227,16 @@ const TABLE_INDENT_TOLERANCE = 180;
 // as rowHeights, in twips: 1 cm. A row of text already fills a smaller one.
 const ROW_MIN_HEIGHT_TOLERANCE = 567;
 
+// The cell margins Word gives a table that sets none (Word's Normal Table style), in twips, by side:
+// 0.19 cm left and right, none top and bottom. A cell whose margin on a side, resolved through its
+// w:tcMar, the table's w:tblCellMar and the table style chain's, differs from this by more than
+// CELL_MARGIN_TOLERANCE twips (about 0.5 mm) is reported (cellLayout): the UDF has no cell padding.
+const DEFAULT_CELL_MARGINS = { top: 0, left: 108, bottom: 0, right: 108 };
+const CELL_MARGIN_TOLERANCE = 28;
+// The sides of a cell margin (w:tcMar, w:tblCellMar), each under the names Word writes for it
+// (start and end are the newer names of left and right)
+const CELL_MARGIN_SIDES = { top: ['top'], left: ['left', 'start'], bottom: ['bottom'], right: ['right', 'end'] };
+
 // The w:tblLook flags (ECMA-376 17.4.56) and the bit each has in the Word 2007 hex w:val, which
 // Word still writes alongside the attributes and older files have alone
 const TABLE_LOOK_BITS = {
@@ -329,8 +339,8 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent'];
 
@@ -412,6 +422,11 @@ const INVISIBLE_BORDER_STYLES = ['nil', 'none'];
 
 // The edges of a page border (w:pgBorders, ECMA-376 Part 1, 17.6.10)
 const PAGE_BORDER_EDGES = ['top', 'left', 'bottom', 'right'];
+
+// A section's vertical alignment of the text on its pages (w:sectPr/w:vAlign w:val, ST_VerticalJc,
+// ECMA-376 Part 1, 17.18.101) other than top, the default: the UDF has none, so the text of such a
+// section starts at the top of the page and is reported (pageLayout)
+const MOVED_PAGE_ALIGNMENTS = ['center', 'bottom', 'both'];
 
 // Cell text directions (w:tcPr/w:textDirection w:val, ST_TextDirection, ECMA-376 Part 1, 17.18.93) that
 // run the text vertically, by their transitional names and their later (strict) ones: top to bottom
@@ -902,15 +917,17 @@ function hasStyledUnderline(formatting) {
 
 /**
  * Whether resolved run formatting (see parseRunFormatting) has character spacing, a baseline
- * position or a scale the UDF can't write (characterSpacing): spacing of at least
- * MIN_REPORTED_CHARACTER_SPACING either way, a raised or lowered position, or a scale other than 100%
+ * position, a scale or fit text the UDF can't write (characterSpacing): spacing of at least
+ * MIN_REPORTED_CHARACTER_SPACING either way, a raised or lowered position, a scale other than 100%,
+ * or text fitted to a width (w:fitText)
  * @param {Object} formatting
  * @returns {boolean}
  */
 function hasCharacterSpacing(formatting) {
     return Math.abs(formatting.letterSpacing || 0) >= MIN_REPORTED_CHARACTER_SPACING ||
         (formatting.baselineShift || 0) !== 0 ||
-        (formatting.textScale !== undefined && formatting.textScale !== 100);
+        (formatting.textScale !== undefined && formatting.textScale !== 100) ||
+        formatting.fitText === true;
 }
 
 /**
@@ -983,6 +1000,16 @@ function hasPageDecorations(sectPr) {
     }
     const lineNumbers = childElement(sectPr, 'lnNumType');
     return Boolean(lineNumbers) && parseInt(lineNumbers.getAttribute('w:countBy'), 10) >= 1;
+}
+
+/**
+ * Whether a section aligns the text on its pages other than at the top (see MOVED_PAGE_ALIGNMENTS)
+ * @param {Element} sectPr - The section's w:sectPr
+ * @returns {boolean}
+ */
+function pageTextMoved(sectPr) {
+    const vAlign = childElement(sectPr, 'vAlign');
+    return Boolean(vAlign) && MOVED_PAGE_ALIGNMENTS.includes(vAlign.getAttribute('w:val'));
 }
 
 /**
@@ -1857,6 +1884,8 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+            const pageSetup = await this.parsePageSetup();
+            if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
             this.reportPlaceholders();
 
@@ -1882,7 +1911,7 @@ class DocxParser {
                 footnoteStart: this.noteNumbering.footnote.start,
                 endnoteFormat: this.noteNumbering.endnote.format,
                 endnoteStart: this.noteNumbering.endnote.start,
-                pageSetup: await this.parsePageSetup(),
+                pageSetup,
                 findings: this.listFindings()
             };
         } catch (error) {
@@ -3012,6 +3041,26 @@ class DocxParser {
     }
 
     /**
+     * Whether the document lays its pages out in a way the UDF's single <pageFormat> can't
+     * (pageLayout): a body section aligns its text vertically on the page (see pageTextMoved), or
+     * the settings part turns on mirror margins (w:mirrorMargins), which swap the left and right
+     * margins on even pages, and the final section's left margin (with its gutter, see
+     * parsePageSetup) differs from its right one, to the twip. Mirror margins with equal margins
+     * change nothing, nor do they when the page setup leaves either margin out.
+     * @param {Object} pageSetup - The final section's page setup (see parsePageSetup)
+     * @returns {Promise<boolean>}
+     */
+    async pageLayoutLost(pageSetup) {
+        if (this.bodySections().some(sectPr => sectPr && pageTextMoved(sectPr))) return true;
+        const { leftMargin, rightMargin } = pageSetup;
+        if (leftMargin === undefined || rightMargin === undefined ||
+            Math.round(leftMargin * 20) === Math.round(rightMargin * 20)) return false;
+        const settings = await this.settingsRoot();
+        const mirrorMargins = settings && childElement(settings, 'mirrorMargins');
+        return Boolean(mirrorMargins) && this.isOn(mirrorMargins);
+    }
+
+    /**
      * Whether the settings part (word/settings.xml) puts the gutter at the top of the
      * page (w:gutterAtTop)
      * @returns {Promise<boolean>}
@@ -3174,6 +3223,9 @@ class DocxParser {
                         borders: this.readBorders(tblPr && childElement(tblPr, 'tblBorders'), TABLE_EDGES),
                         cellBorders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES),
                         placement: this.readTablePlacement(tblPr),
+                        // The cell margins and cell spacing for the whole table, which are only reported (cellLayout)
+                        cellMargins: this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')),
+                        cellSpacing: this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')),
                         // The paragraph properties for the whole table (its direct w:pPr)
                         paragraph: this.readParagraphProperties(childElement(style, 'pPr')),
                         // The run properties and cell shading for the whole table (its direct w:rPr
@@ -3339,6 +3391,14 @@ class DocxParser {
         const scale = childElement(rPr, 'w');
         const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
         if (Number.isFinite(textScale)) props.textScale = textScale;
+        // Fit text (w:fitText, Home › Paragraph › Asian Layout › Fit Text): Word squeezes or spreads
+        // the run's letters to fill the width its w:val gives, in twips. It is on with a width above
+        // 0; a 0 or unreadable width is off, which turns an inherited one off.
+        const fitText = childElement(rPr, 'fitText');
+        if (fitText) {
+            const width = this.measureToPoints(fitText.getAttribute('w:val'));
+            props.fitText = width !== null && width > 0;
+        }
 
         // A character border (w:bdr) and an emphasis mark (w:em), which the UDF can't write either: they
         // are only reported (characterBorders, textEffects). A border whose w:val is nil or none, and
@@ -5810,6 +5870,8 @@ class DocxParser {
         const tallRows = [];
         // Whether each kept row repeats as a header row (w:trPr/w:tblHeader)
         const headerRows = [];
+        // Each kept row's w:trPr, for its cell spacing (see cellLayoutLost)
+        const rowProperties = [];
         // The numbers of the deleted rows before each kept row, and after the last one
         const deletedRows = [[]];
         let rowNumber = 0;
@@ -5828,6 +5890,7 @@ class DocxParser {
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
             tallRows.push(this.rowHeightLost(trPr));
+            rowProperties.push(trPr);
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
@@ -5945,6 +6008,8 @@ class DocxParser {
             // cells aren't written with: table properties and cell properties other than shading
             // and borders
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
+            // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them
+            if (!flattened && this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2))) tableNote('cellLayout');
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
@@ -6031,7 +6096,7 @@ class DocxParser {
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
-     * indent, paragraph property, run property and the cell shading wins (tab stops and paragraph
+     * indent, cell margin side, cell spacing, paragraph property, run property and the cell shading wins (tab stops and paragraph
      * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
      * same way per type: the nearest style that sets each of its run properties, paragraph
      * properties, border edges, and its shading, wins; it has unapplied parts when any style in
@@ -6040,10 +6105,11 @@ class DocxParser {
      * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
-     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object, run: Object,
+     *   placement: {jc?: string, ind?: {w: number, type: string}}, cellMargins: Object<string,number>,
+     *   cellSpacing: number|undefined, paragraph: Object, run: Object,
      *   cellFill: string|null|undefined, conditional: Object<string,Object>,
      *   bandSizes: {row?: number, col?: number}}|null} Only what the chain sets (see readBorders,
-     *   readTablePlacement, readParagraphProperties, readRunProperties, cellFill,
+     *   readTablePlacement, readCellMargins, readTableWidth, readParagraphProperties, readRunProperties, cellFill,
      *   readConditionalFormats and readBandSizes); null without a styles part
      */
     resolvedTableStyle(tblPr) {
@@ -6062,6 +6128,8 @@ class DocxParser {
                 borders: Object.assign({}, ...chain.map(style => style.borders)),
                 cells: Object.assign({}, ...chain.map(style => style.cellBorders)),
                 placement: Object.assign({}, ...chain.map(style => style.placement)),
+                cellMargins: Object.assign({}, ...chain.map(style => style.cellMargins)),
+                cellSpacing: chain.reduce((spacing, style) => style.cellSpacing ?? spacing, undefined),
                 paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
                 run: Object.assign({}, ...chain.map(style => style.run)),
                 cellFill: chain.reduce((fill, style) => style.cellFill === undefined ? fill : style.cellFill, undefined),
@@ -6426,6 +6494,76 @@ class DocxParser {
         for (const edge of Object.keys(TABLE_EDGES)) edges[edge] = edges[edge] || null;
         edges.cells = cells;
         return edges;
+    }
+
+    /**
+     * The margins a w:tcMar or w:tblCellMar sets, in twips, by side (see CELL_MARGIN_SIDES): each
+     * side's width as readTableWidth reads it. A side it leaves out, or whose width can't be read, isn't set.
+     * @param {Element|null} margins - The w:tcMar or w:tblCellMar
+     * @returns {Object<string,number>} Only the sides it sets
+     */
+    readCellMargins(margins) {
+        const set = {};
+        if (!margins) return set;
+        for (const [side, names] of Object.entries(CELL_MARGIN_SIDES)) {
+            for (const name of names) {
+                const width = this.readTableWidth(childElement(margins, name));
+                if (width !== undefined) set[side] = width;
+            }
+        }
+        return set;
+    }
+
+    /**
+     * A table measurement (ST_TblWidth: a cell margin, w:tblCellSpacing), in twips: its w:w when
+     * its w:type is dxa or missing, 0 when its w:type is nil. A pct or auto width, and a w:w that
+     * can't be read, give nothing.
+     * @param {Element|null} el - The element, with w:w and w:type
+     * @returns {number|undefined}
+     */
+    readTableWidth(el) {
+        if (!el) return undefined;
+        const type = el.getAttribute('w:type') || 'dxa';
+        if (type === 'nil') return 0;
+        if (type !== 'dxa') return undefined;
+        const points = this.measureToPoints(el.getAttribute('w:w'));
+        return points === null ? undefined : Math.round(points * 20);
+    }
+
+    /**
+     * Whether a table's cells are laid out in a way the UDF's cells can't be (see cellLayout):
+     * - a cell's margin on a side differs from Word's default (DEFAULT_CELL_MARGINS) by more than
+     *   CELL_MARGIN_TOLERANCE twips. Each side resolves through the table style chain's
+     *   w:tblCellMar (see resolvedTableStyle), then the table's own, then the cell's w:tcMar,
+     *   the nearest that sets it winning, so a cell's own margin at the default overrides the table's;
+     * - a row has cell spacing above 0: its own w:trPr/w:tblCellSpacing, else the table's, else
+     *   its table style chain's;
+     * - a cell has w:noWrap (Don't wrap text) or w:tcFitText (Fit text) on.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Array<Element|null>} rowProperties - Its kept rows' w:trPr
+     * @param {Array<Element>} cells - Its kept rows' w:tc elements
+     * @returns {boolean}
+     */
+    cellLayoutLost(tblPr, rowProperties, cells) {
+        const style = this.resolvedTableStyle(tblPr);
+        const tableSpacing = this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+            (style ? style.cellSpacing : undefined) ?? 0;
+        if (rowProperties.some(trPr => (this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
+            return true;
+        }
+        const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
+            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')));
+        return cells.some(tc => {
+            const tcPr = childElement(tc, 'tcPr');
+            const margins = Object.assign({}, tableMargins, this.readCellMargins(tcPr && childElement(tcPr, 'tcMar')));
+            if (Object.keys(DEFAULT_CELL_MARGINS).some(side => Math.abs(margins[side] - DEFAULT_CELL_MARGINS[side]) > CELL_MARGIN_TOLERANCE)) {
+                return true;
+            }
+            return ['noWrap', 'tcFitText'].some(name => {
+                const flag = tcPr && childElement(tcPr, name);
+                return Boolean(flag) && this.isOn(flag);
+            });
+        });
     }
 
     /**

@@ -35,6 +35,7 @@ const FINDING_KEYS = {
     tablePlacement: 'notes.tablePlacement',
     tableStyleConditional: 'notes.tableStyleConditional',
     rowHeights: 'notes.rowHeights',
+    cellLayout: 'notes.cellLayout',
     verticalText: 'notes.verticalText',
     equations: 'notes.equations',
     embeddedContent: 'notes.embeddedContent',
@@ -42,6 +43,7 @@ const FINDING_KEYS = {
     sectionLayout: 'notes.sectionLayout',
     paperSize: 'notes.paperSize',
     pageDecorations: 'notes.pageDecorations',
+    pageLayout: 'notes.pageLayout',
     subscript: 'notes.subscript',
     doubleStrikethrough: 'notes.doubleStrikethrough',
     underlineStyles: 'notes.underlineStyles',
@@ -68,7 +70,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
 
