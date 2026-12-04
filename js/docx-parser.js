@@ -1340,6 +1340,17 @@ function nothingLeft(items) {
 }
 
 /**
+ * Whether a parsed paragraph shows nothing at all: no items, or only empty text. Unlike
+ * nothingLeft, a space counts: in a paragraph joined to the next (see parseParagraphAt) it
+ * separates the words on either side.
+ * @param {Array<Object>} items - Its parsed items (see parseRun)
+ * @returns {boolean}
+ */
+function showsNothing(items) {
+    return items.every(item => item.type === 'text' && item.text === '');
+}
+
+/**
  * Whether an element is inside deleted or moved-away content (w:del, w:moveFrom) of a paragraph
  * @param {Element} element - A run
  * @param {Element} ancestor - The paragraph to stop at
@@ -2306,7 +2317,7 @@ class DocxParser {
             if (paragraph.runs.some(run => run.omittedPictures)) dropped = true;
             paragraph.runs = paragraph.runs.filter(run => HEADER_FOOTER_RUN_TYPES.includes(run.type));
             // One that shows nothing else adds nothing
-            if (carried && !nothingLeft(carried.runs)) {
+            if (carried && !showsNothing(carried.runs)) {
                 paragraph = this.joinParagraphs(carried, paragraph);
                 joined = true;
             }
@@ -2649,7 +2660,8 @@ class DocxParser {
             const removed = paragraphMarkDeleted(para) && !ownText;
             const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
             if (next) {
-                if (from !== null || ownText) joinedFrom.set(next, from !== null ? from : start);
+                // A space it shows is kept (see showsNothing)
+                if (from !== null || (!removed && text.length > start)) joinedFrom.set(next, from !== null ? from : start);
                 continue;
             }
             if (from !== null && (ownText || !removed)) findings.push(['joinedParagraphs', shortExample(text.slice(from).trim())]);
@@ -2696,7 +2708,7 @@ class DocxParser {
                 const items = [...(carried.get(para) || []), ...own];
                 const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
                 if (next) {
-                    if (!nothingLeft(items)) carried.set(next, items);
+                    if (!showsNothing(items)) carried.set(next, items);
                     continue;
                 }
                 if (removed && nothingLeft(items)) continue;
@@ -3905,52 +3917,53 @@ class DocxParser {
      * joinParagraphs), and is reported (joinedParagraphs) with its text. Joins chain: several
      * hidden marks in a row make one paragraph, reported once. A paragraph left out between them
      * (a deleted mark with nothing left, see parseParagraphBlocks) doesn't stop the join. A
-     * paragraph with a hidden mark that shows nothing else adds nothing: the next paragraph is
-     * written as it is, without a note. Nothing is joined when no paragraph follows in the container (it ends, or a
+     * paragraph with a hidden mark that shows nothing else (see showsNothing) adds nothing: the
+     * next paragraph is written as it is, without a note. A space it shows is kept. Nothing is joined when no paragraph follows in the container (it ends, or a
      * table or embedded content comes next), or across a section break: the paragraph is
      * written as it is.
      * @param {Array<Element>} children - The container's children (see contentChildren)
      * @param {number} i - The index of the w:p to parse
      * @param {boolean} [inCell] - Whether the content ends up in a table cell
-     * @param {boolean} [inChain] - Whether a paragraph before it is joined to it, which reports the
-     *   whole chain's join
      * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, props: Element,
-     *   paras: Array<Element>, joined?: boolean, next: number}} The paragraph and blocks (see
-     *   parseParagraphBlocks), the last w:p parsed, the w:p whose properties the paragraph keeps,
-     *   the w:p elements written in it, whether a hidden mark joined any of them, and the index of
-     *   the child after the last
+     *   paras: Array<Element>, next: number}} The paragraph and blocks (see parseParagraphBlocks),
+     *   the last w:p parsed, the w:p whose properties the paragraph keeps, the w:p elements
+     *   written in it, and the index of the child after the last
      */
-    parseParagraphAt(children, i, inCell = false, inChain = false) {
-        const result = this.parseDropCapAt(children, i, inCell);
-        const { paragraph, last } = result;
-        if (!paragraph || sectionBreakOf(last) || !this.paragraphMarkHidden(last)) return result;
-
-        // Blocks of the paragraphs left out on the way: their text boxes
-        const skipped = [];
-        let next = result.next;
-        while (children[next] && children[next].localName === 'p') {
-            const rest = this.parseParagraphAt(children, next, inCell, true);
-            next = rest.next;
-            if (!rest.paragraph) {
-                skipped.push(...rest.blocks);
-                if (sectionBreakOf(rest.last)) break;
-                continue;
+    parseParagraphAt(children, i, inCell = false) {
+        let current = this.parseDropCapAt(children, i, inCell);
+        // Whether a hidden mark joined anything shown: the chain is reported once, at its end
+        let joined = false;
+        // Walked one paragraph at a time, so a long chain can't run out of stack
+        while (current.paragraph && !sectionBreakOf(current.last) && this.paragraphMarkHidden(current.last)) {
+            // The paragraph it is joined to, and the blocks (text boxes) of the paragraphs left out on the way
+            let rest = null;
+            const skipped = [];
+            let next = current.next;
+            while (!rest && children[next] && children[next].localName === 'p') {
+                const parsed = this.parseDropCapAt(children, next, inCell);
+                next = parsed.next;
+                if (parsed.paragraph) rest = parsed;
+                else skipped.push(...parsed.blocks);
+                if (!rest && sectionBreakOf(parsed.last)) break;
             }
-            const shown = !nothingLeft(paragraph.runs);
-            const written = shown ? this.joinParagraphs(paragraph, rest.paragraph) : rest.paragraph;
-            const joined = shown || rest.joined === true;
-            if (joined && !inChain) this.addFinding('joinedParagraphs', shortExample(paragraphText(written)));
-            return {
-                paragraph: written,
-                blocks: [written, ...result.blocks.slice(1), ...skipped, ...rest.blocks.slice(1)],
+            if (!rest) {
+                current = { ...current, blocks: [...current.blocks, ...skipped], next };
+                break;
+            }
+            const shown = !showsNothing(current.paragraph.runs);
+            const paragraph = shown ? this.joinParagraphs(current.paragraph, rest.paragraph) : rest.paragraph;
+            if (shown) joined = true;
+            current = {
+                paragraph,
+                blocks: [paragraph, ...current.blocks.slice(1), ...skipped, ...rest.blocks.slice(1)],
                 last: rest.last,
-                props: shown ? result.props : rest.props,
-                paras: shown ? [...result.paras, ...rest.paras] : rest.paras,
-                joined,
+                props: shown ? current.props : rest.props,
+                paras: shown ? [...current.paras, ...rest.paras] : rest.paras,
                 next
             };
         }
-        return { ...result, blocks: [...result.blocks, ...skipped], next };
+        if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(current.paragraph)));
+        return current;
     }
 
     /**

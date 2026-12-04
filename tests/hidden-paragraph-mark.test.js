@@ -273,3 +273,28 @@ test('a chain of hidden marks in the footer and in a footnote is reported once e
         { example: 'Dört beş altı', location: { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } } }
     ]);
 });
+
+test('a space shown by a paragraph in a chain is kept, in the body, the header and a footnote', async () => {
+    const header = { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+        inner: p(r('A'), SEPARATOR) + p(r(' '), HIDDEN) + p(r('B')) };
+    const footnoteRef = '<w:r><w:footnoteReference w:id="1"/></w:r>';
+    const result = await convertBody(p(r('C'), SEPARATOR) + p(r(' '), HIDDEN) + p(r('D')) + p(r('Metin') + footnoteRef), {
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [header],
+        footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' E'), SEPARATOR) + p(r(' '), HIDDEN) + p(r('F')) }
+    });
+    assert.deepEqual(paragraphs(result, 'header'), ['A B']);
+    const all = paragraphs(result);
+    assert.ok(all.includes('C D'), JSON.stringify(all));
+    assert.ok(all.includes('1. E F'), JSON.stringify(all));
+    assert.equal(result.parsed.footnotes[1], 'E F');
+    assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['A B', 'C D', 'E F']);
+});
+
+test('a long chain of hidden marks is joined without running out of stack', async () => {
+    const count = 12000;
+    const chain = p(r('Başlık:'), SEPARATOR) + p('', HIDDEN).repeat(count) + p(r(' metin')) + p(r('Son'));
+    const result = await convertBody(chain);
+    assert.deepEqual(paragraphs(result), ['Başlık: metin', 'Son']);
+    assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs'), [{ example: 'Başlık: metin', location: { kind: 'paragraph', paragraph: 1 } }]);
+});
