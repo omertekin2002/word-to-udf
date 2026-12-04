@@ -564,7 +564,7 @@ test('the notes are a labelled region, in no live region, and the loop\'s button
         assert.ok(!['status', 'alert', 'log'].includes(el.getAttribute('role')), `${el.id || el.localName} has no live role`);
         assert.ok(!el.hasAttribute('aria-live'), `${el.id || el.localName} has no aria-live`);
     }
-    for (const id of ['removeFile', 'convertBtn', 'downloadBtn', 'convertAnother', 'replaceSource']) {
+    for (const id of ['removeFile', 'convertBtn', 'downloadBtn', 'saveNotesBtn', 'printNotesBtn', 'convertAnother', 'replaceSource']) {
         assert.equal(document.getElementById(id).getAttribute('type'), 'button', id);
     }
 });
@@ -993,4 +993,259 @@ test('the paragraph-number help shows only when a location line is listed, and g
     document.getElementById('convertAnother').click();
     assert.ok(!visible(document.getElementById('conversionNotes')));
     assert.ok(!visible(help));
+});
+
+// ---------- The receipt: the notes saved as a .txt, or printed ----------
+
+const nodeCrypto = require('node:crypto');
+const sha256 = bytes => nodeCrypto.createHash('sha256').update(bytes).digest('hex');
+
+/** Give the jsdom page Node's Web Crypto, as a browser in a secure context has it */
+function withWebCrypto(window) {
+    Object.defineProperty(window, 'crypto', { configurable: true, value: nodeCrypto.webcrypto });
+}
+
+/** A captured receipt download: its file name, raw bytes, and lines without the BOM and \r\n */
+async function receiptOf(download) {
+    const bytes = Buffer.from(await download.blob.arrayBuffer());
+    const text = bytes.toString('utf8');
+    return { filename: download.filename, type: download.blob.type, bytes, text, lines: text.slice(1, -2).split('\r\n') };
+}
+
+test('the save-notes and print buttons are keyboard-reachable buttons named in TR and EN', async () => {
+    const { document, strings } = await loadPage({ app: true });
+    for (const [id, key] of [['saveNotesBtn', 'download.saveNotes'], ['printNotesBtn', 'download.print']]) {
+        const button = document.getElementById(id);
+        assert.equal(button.localName, 'button');
+        assert.equal(button.getAttribute('type'), 'button');
+        assert.ok(!button.hasAttribute('tabindex') && !button.disabled, `${id} is in the tab order`);
+        assert.ok(document.getElementById('downloadSection').contains(button), `${id} is part of the result`);
+        assert.equal(button.textContent, strings.tr[key]);
+        document.querySelector('[data-set-lang="en"]').click();
+        assert.equal(button.textContent, strings.en[key]);
+        document.querySelector('[data-set-lang="tr"]').click();
+    }
+});
+
+test('save-notes downloads a .txt receipt whose hashes match the .docx and the .udf, in the page language', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings, run } = page;
+    withWebCrypto(window);
+    run(`Date.now = () => ${CONVERTED_AT}`);
+    const downloads = captureDownloads(page);
+    const docx = await buildDocx('<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Gizli</w:t></w:r><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>');
+
+    window.app.processFile(fileOf('Dilekçe Taslağı.docx', docx, REVISION_1));
+    await window.app.handleConvert();
+    document.getElementById('downloadBtn').click();
+    document.getElementById('saveNotesBtn').click();
+    assert.equal(downloads.length, 2);
+    const udfBytes = Buffer.from(await downloads[0].blob.arrayBuffer());
+    const receipt = await receiptOf(downloads[1]);
+
+    assert.equal(receipt.filename, 'Dilekçe Taslağı-donusum-notlari.txt');
+    assert.equal(receipt.type, 'text/plain;charset=utf-8');
+    assert.deepEqual([...receipt.bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf], 'starts with a UTF-8 byte order mark');
+    assert.ok(receipt.text.endsWith('\r\n'));
+    assert.doesNotMatch(receipt.text.replace(/\r\n/g, ''), /[\r\n]/, 'every line ends with \\r\\n');
+    assert.deepEqual(receipt.lines.slice(0, 11), [
+        strings.tr['receipt.title'],
+        strings.tr['receipt.notVerified'],
+        '',
+        document.getElementById('resultSourceFile').textContent,
+        `Kaynak SHA-256: ${sha256(docx)}`,
+        'UDF dosyası: Dilekçe Taslağı.udf',
+        `UDF SHA-256: ${sha256(udfBytes)}`,
+        `Dönüştürüldü: ${moment('dateTime', CONVERTED_AT, 'tr')}`,
+        '',
+        strings.tr['notes.title'],
+        strings.tr['notes.locationHelp']
+    ]);
+    assert.ok(receipt.lines.includes(`* ${strings.tr['notes.hiddenText']}`));
+    assert.ok(receipt.lines.includes('  - Paragraf 1 · “Gizli”'));
+
+    // The language toggle after converting changes the next receipt, and its name, and back
+    document.querySelector('[data-set-lang="en"]').click();
+    document.getElementById('saveNotesBtn').click();
+    const english = await receiptOf(downloads[2]);
+    assert.equal(english.filename, 'Dilekçe Taslağı-conversion-notes.txt');
+    assert.equal(english.lines[0], strings.en['receipt.title']);
+    assert.equal(english.lines[1], strings.en['receipt.notVerified']);
+    assert.equal(english.lines[4], `Source SHA-256: ${sha256(docx)}`);
+    assert.equal(english.lines[6], `UDF SHA-256: ${sha256(udfBytes)}`);
+    assert.ok(english.lines.includes('  - Paragraph 1 · “Gizli”'));
+    document.querySelector('[data-set-lang="tr"]').click();
+    document.getElementById('saveNotesBtn').click();
+    assert.equal((await receiptOf(downloads[3])).filename, 'Dilekçe Taslağı-donusum-notlari.txt');
+
+    // The printed lines carry the same fingerprints and the full conversion date
+    assert.equal(document.getElementById('resultSourceHash').textContent, `Kaynak SHA-256: ${sha256(docx)}`);
+    assert.equal(document.getElementById('resultOutputHash').textContent, `UDF SHA-256: ${sha256(udfBytes)}`);
+    assert.ok(visible(document.getElementById('resultSourceHash')) && visible(document.getElementById('resultOutputHash')));
+    assert.equal(document.getElementById('resultConvertedAt').textContent, `Dönüştürüldü: ${moment('dateTime', CONVERTED_AT, 'tr')}`);
+    assert.ok(!visible(document.getElementById('receiptNoNotes')), 'the result has notes');
+    assert.deepEqual(page.errors, []);
+});
+
+test('the receipt lists every note line the page shows, in the same order', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document } = page;
+    const parser = stubParser(page);
+    const downloads = captureDownloads(page);
+    window.app.processFile(fileOf('dilekce.docx', await docxWith('Dilekçe')));
+    const conversion = window.app.handleConvert();
+    const call = await parser.called(1);
+    call.resolve(await parsedWith(parser, call, [
+        { code: 'pageDecorations', count: 1, examples: [] },
+        { code: 'lineSpacing', count: 3, examples: ['Tam'], occurrences: [
+            { example: 'Tam', location: { kind: 'paragraph', paragraph: 4, heading: 'OLAYLAR' } },
+            { example: 'En az', location: { kind: 'cell', table: 1, row: 2, cell: 3 } }
+        ] },
+        { code: 'symbols', count: 1, examples: ['Wingdings F0FC → ✓'], occurrences: [
+            { example: 'Wingdings F0FC → ✓', location: { kind: 'paragraph', paragraph: 2, note: { kind: 'endnote' } } }
+        ] },
+        { code: 'tabStops', count: 1, examples: ['Çubuk'] }
+    ]));
+    await conversion;
+
+    for (const lang of ['tr', 'en']) {
+        document.querySelector(`[data-set-lang="${lang}"]`).click();
+        document.getElementById('saveNotesBtn').click();
+        const { lines } = await receiptOf(downloads.at(-1));
+        // What the page lists, flattened in reading order, the way the receipt writes it
+        const screen = [];
+        for (const group of document.querySelectorAll('.conversion-notes-tier')) {
+            const heading = group.querySelector('.conversion-notes-tier-title').textContent;
+            screen.push(heading, '-'.repeat(heading.length));
+            for (const item of group.querySelectorAll('li.conversion-note')) {
+                screen.push(`* ${item.querySelector('.conversion-note-text').textContent}`);
+                const count = item.querySelector('.conversion-note-count');
+                if (count) screen.push(`  ${count.textContent}`);
+                const label = item.querySelector('.conversion-note-examples-label');
+                if (label) screen.push(`  ${label.textContent}`);
+                for (const li of item.querySelectorAll('.conversion-note-examples > li')) screen.push(`  - ${li.textContent}`);
+            }
+        }
+        assert.deepEqual(lines.slice(lines.indexOf(document.getElementById('conversionNotesTitle').textContent) + 2).filter(line => line !== ''), screen);
+        assert.deepEqual(screen.filter(line => line.startsWith('* ')).length, 4);
+    }
+});
+
+test('a conversion with no notes saves a receipt that says so, and the printed copy says so too', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    withWebCrypto(window);
+    const downloads = captureDownloads(page);
+    const docx = await docxWith('Temiz dilekçe');
+    window.app.processFile(fileOf('temiz.docx', docx));
+    await window.app.handleConvert();
+    assert.ok(!visible(document.getElementById('conversionNotes')));
+    assert.ok(visible(document.getElementById('receiptNoNotes')));
+    assert.equal(document.getElementById('receiptNoNotes').textContent, strings.tr['receipt.noNotes']);
+
+    document.getElementById('saveNotesBtn').click();
+    const { lines } = await receiptOf(downloads[0]);
+    assert.equal(lines[1], strings.tr['receipt.notVerified']);
+    assert.match(lines[3], /^Kaynak: temiz\.docx \([^,]+\)$/);
+    assert.equal(lines[4], `Kaynak SHA-256: ${sha256(docx)}`);
+    assert.deepEqual(lines.slice(-2), [strings.tr['notes.title'], strings.tr['receipt.noNotes']]);
+});
+
+test('without crypto.subtle the receipt is still saved, with no hash lines', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    Object.defineProperty(window, 'crypto', { configurable: true, value: {} });
+    const downloads = captureDownloads(page);
+    window.app.processFile(fileOf('dilekce.docx', await docxWith('Dilekçe')));
+    await window.app.handleConvert();
+    assert.ok(visible(document.getElementById('downloadSection')));
+
+    document.getElementById('saveNotesBtn').click();
+    const { lines } = await receiptOf(downloads[0]);
+    assert.equal(lines[1], strings.tr['receipt.notVerified']);
+    assert.ok(!lines.some(line => line.includes('SHA-256')));
+    assert.equal(lines[4], 'UDF dosyası: dilekce.udf');
+    assert.ok(!visible(document.getElementById('resultSourceHash')));
+    assert.ok(!visible(document.getElementById('resultOutputHash')));
+    assert.deepEqual(page.errors, []);
+});
+
+test('the print button prints the result; with no result neither button does anything', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document } = page;
+    let printed = 0;
+    window.print = () => { printed++; };
+    const downloads = captureDownloads(page);
+
+    document.getElementById('printNotesBtn').click();
+    document.getElementById('saveNotesBtn').click();
+    assert.equal(printed, 0);
+    assert.equal(downloads.length, 0);
+
+    window.app.processFile(fileOf('dilekce.docx', await docxWith('Dilekçe')));
+    await window.app.handleConvert();
+    document.getElementById('printNotesBtn').click();
+    assert.equal(printed, 1);
+    assert.deepEqual(page.errors, []);
+});
+
+test('replacing the source or converting another drops the old receipt and its hashes', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document } = page;
+    withWebCrypto(window);
+    const parser = stubParser(page);
+    const downloads = captureDownloads(page);
+    const oldDocx = await docxWith('Dilekçe eski sürüm');
+    const newDocx = await docxWith('Dilekçe yeni sürüm');
+
+    window.app.processFile(fileOf('dilekce.docx', oldDocx, REVISION_1));
+    const first = window.app.handleConvert();
+    const call1 = await parser.called(1);
+    call1.resolve(await parsedWith(parser, call1, [{ code: 'comments', count: 1, examples: [] }]));
+    await first;
+    assert.ok(window.app.receipt);
+
+    pickReplacement(window, document, fileOf('dilekce.docx', newDocx, REVISION_2));
+    const call2 = await parser.called(2);
+    assert.equal(window.app.receipt, null, 'the old receipt goes at once');
+    assert.equal(document.getElementById('resultSourceHash').textContent, '');
+    assert.ok(!visible(document.getElementById('resultSourceHash')));
+    window.app.handleSaveNotes();
+    assert.equal(downloads.length, 0, 'nothing to save while the new revision converts');
+
+    call2.resolve(await parsedWith(parser, call2, []));
+    await settle();
+    document.getElementById('saveNotesBtn').click();
+    const { lines } = await receiptOf(downloads[0]);
+    assert.equal(lines[4], `Kaynak SHA-256: ${sha256(newDocx)}`);
+    assert.ok(lines[3].includes(moment('dateTime', REVISION_2, 'tr')));
+    assert.ok(!lines.some(line => line.includes(sha256(oldDocx))));
+    assert.ok(!lines.some(line => line.includes(page.strings.tr['notes.comments'])), 'the old notes are gone');
+
+    document.getElementById('convertAnother').click();
+    assert.equal(window.app.receipt, null);
+    assert.ok(!visible(document.getElementById('receiptNoNotes')));
+    window.app.handleSaveNotes();
+    assert.equal(downloads.length, 1);
+});
+
+test('a run made stale while it hashes never sets the receipt or its hashes', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, run } = page;
+    // Hold the hashing until the test lets it finish
+    window.__hashes = [];
+    run('sha256Hex = data => new Promise(resolve => window.__hashes.push(() => resolve("f".repeat(64))))');
+
+    window.app.processFile(fileOf('a.docx', await docxWith('Dilekçe A')));
+    const conversion = window.app.handleConvert();
+    while (window.__hashes.length < 2) await settle();
+    document.getElementById('removeFile').click();
+    for (const finish of window.__hashes) finish();
+    await conversion;
+    await settle();
+
+    assert.equal(window.app.receipt, null);
+    assert.equal(window.app.convertedBlob, null);
+    assert.equal(document.getElementById('resultSourceHash').textContent, '');
+    assert.ok(!visible(document.getElementById('downloadSection')));
 });

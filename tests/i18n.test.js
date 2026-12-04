@@ -86,8 +86,8 @@ test('every key used by index.html and app.js exists in both dictionaries', asyn
             keys.add(key);
         }
     }
-    const appSource = fs.readFileSync(path.join(ROOT, 'js/app.js'), 'utf8');
-    const appKeys = [...appSource.matchAll(/'((?:error|progress|notes|result)\.\w+)'/g)].map(match => match[1]);
+    const appSource = ['js/app.js', 'js/receipt.js'].map(file => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
+    const appKeys = [...appSource.matchAll(/'((?:error|progress|notes|result|receipt)\.\w+)'/g)].map(match => match[1]);
     assert.ok(appKeys.length >= 13, 'app.js message keys found');
     for (const key of appKeys) keys.add(key);
 
