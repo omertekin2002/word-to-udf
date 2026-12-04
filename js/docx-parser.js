@@ -2307,6 +2307,8 @@ class DocxParser {
             sequence.push(paragraph);
         };
         for (const block of blocks) {
+            // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
+            if (RUN_LEVEL_ELEMENTS.includes(block.localName)) continue;
             if (block.localName !== 'p') {
                 if (carried) write(carried);
                 if (block.localName === 'tbl' || block.localName === 'altChunk') sequence.push(null);
@@ -3939,7 +3941,13 @@ class DocxParser {
             let rest = null;
             const skipped = [];
             let next = current.next;
-            while (!rest && children[next] && children[next].localName === 'p') {
+            while (!rest && children[next]) {
+                // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
+                if (RUN_LEVEL_ELEMENTS.includes(children[next].localName)) {
+                    next++;
+                    continue;
+                }
+                if (children[next].localName !== 'p') break;
                 const parsed = this.parseDropCapAt(children, next, inCell);
                 next = parsed.next;
                 if (parsed.paragraph) rest = parsed;
@@ -4008,7 +4016,8 @@ class DocxParser {
     /**
      * The paragraph after a paragraph in its container (a header, footer, note, table cell or text
      * box), looking through content controls, custom XML and mc:AlternateContent (see
-     * contentChildren), or null when the container ends or a table or other block comes next
+     * contentChildren) and past range markup such as bookmarks, or null when the container ends or
+     * a table or other block comes next
      * @param {Element} para - The w:p element
      * @returns {Element|null}
      */
@@ -4019,8 +4028,10 @@ class DocxParser {
         }
         if (!container) return null;
         const children = this.contentChildren(container);
-        const next = children[children.indexOf(para) + 1];
-        return next && next.localName === 'p' && children.includes(para) ? next : null;
+        if (!children.includes(para)) return null;
+        // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
+        const next = children.slice(children.indexOf(para) + 1).find(child => !RUN_LEVEL_ELEMENTS.includes(child.localName));
+        return next && next.localName === 'p' ? next : null;
     }
 
     /**

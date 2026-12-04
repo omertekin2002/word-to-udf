@@ -298,3 +298,24 @@ test('a long chain of hidden marks is joined without running out of stack', asyn
     assert.deepEqual(paragraphs(result), ['Başlık: metin', 'Son']);
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs'), [{ example: 'Başlık: metin', location: { kind: 'paragraph', paragraph: 1 } }]);
 });
+
+test('bookmarks, comment ranges and proofing marks between the two paragraphs don\'t stop the join', async () => {
+    const markers = '<w:bookmarkStart w:id="0" w:name="_Toc1"/><w:commentRangeStart w:id="1"/><w:proofErr w:type="spellStart"/>';
+    const header = { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+        inner: p(r('Büro:'), SEPARATOR) + markers + p(r(' Ad Soyad')) };
+    const footnoteRef = '<w:r><w:footnoteReference w:id="1"/></w:r>';
+    const result = await convertBody(
+        p(r(HEADING), SEPARATOR) + markers + p(r(BODY)) + '<w:bookmarkEnd w:id="0"/>' +
+        tbl([p(r('Hücre:'), SEPARATOR) + markers + p(r(' metin'))]) +
+        p(r('Metin') + footnoteRef), {
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+            parts: [header],
+            footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Karar:'), SEPARATOR) + markers + p(r(' kesin.')) }
+        });
+    assert.deepEqual(paragraphs(result, 'header'), ['Büro: Ad Soyad']);
+    assert.deepEqual(paragraphs(result, 'cell'), ['Hücre: metin']);
+    const all = paragraphs(result);
+    assert.ok(all.includes(HEADING + BODY), JSON.stringify(all));
+    assert.ok(all.includes('1. Karar: kesin.'), JSON.stringify(all));
+    assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['Büro: Ad Soyad', JOINED, 'Hücre: metin', 'Karar: kesin.']);
+});
