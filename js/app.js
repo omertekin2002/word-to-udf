@@ -58,7 +58,8 @@ const FINDING_KEYS = {
     formFields: 'notes.formFields',
     placeholderText: 'notes.placeholderText',
     fieldResults: 'notes.fieldResults',
-    phoneticGuides: 'notes.phoneticGuides'
+    phoneticGuides: 'notes.phoneticGuides',
+    unrecognizedContent: 'notes.unrecognizedContent'
 };
 
 // The conversion's real steps, in order; the bar fills one share per step
