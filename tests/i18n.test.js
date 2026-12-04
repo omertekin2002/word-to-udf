@@ -518,3 +518,19 @@ test('converted and left-out symbols are listed in both languages, with unquoted
     assert.deepEqual(noteItems(document), expected('en'));
     assert.notEqual(strings.tr['notes.symbols'], strings.en['notes.symbols']);
 });
+
+test('the landing panels list what the converter keeps and what it doesn\'t yet, matching the README', async () => {
+    const { strings } = await loadPage();
+    const { document } = new JSDOM(HTML).window;
+    const panel = title => [...document.querySelector(`.rail-title[data-i18n="${title}"]`).parentElement.querySelectorAll('.spec-list > li')]
+        .map(li => li.dataset.i18n);
+    assert.deepEqual(panel('converts.title'), ['converts.formatting', 'converts.tables', 'converts.lists', 'converts.notes', 'converts.images']);
+    assert.deepEqual(panel('notYet.title'), ['notYet.fields', 'notYet.comments', 'notYet.trackChanges', 'notYet.check']);
+    for (const lang of ['tr', 'en']) {
+        const notYet = panel('notYet.title').map(key => strings[lang][key]).join(' | ');
+        // OLE previews are embedded (#69) and first-page headers are reported (#167): neither is "not yet"
+        assert.doesNotMatch(notYet, /OLE|ilk sayfa|first-page/i, lang);
+        assert.match(strings[lang]['converts.images'], /OLE/, lang);
+        assert.match(strings[lang]['notYet.check'], /UYAP/, lang);
+    }
+});

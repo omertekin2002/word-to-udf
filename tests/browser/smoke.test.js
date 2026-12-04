@@ -265,7 +265,7 @@ test('the notes are ranked: a content note under its heading comes before a layo
     for (const lang of ['en', 'tr']) {
         await page.locator(`[data-set-lang="${lang}"]`).click();
         assert.deepEqual(await page.locator('.conversion-notes-tier-title').allTextContents(),
-            await page.evaluate(() => [t('notes.tierContent'), t('notes.tierLayout'), t('notes.tierFormatting')]), lang);
+            await page.evaluate(l => ['notes.tierContent', 'notes.tierLayout', 'notes.tierFormatting'].map(key => I18N_STRINGS[l][key]), lang), lang);
     }
     // The content note is above the layout note on the page too
     const top = async code => (await page.locator(`li.conversion-note[data-code="${code}"]`).boundingBox()).y;

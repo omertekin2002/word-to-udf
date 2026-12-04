@@ -65,7 +65,7 @@ const FINDING_KEYS = {
     unrecognizedContent: 'notes.unrecognizedContent'
 };
 
-// How much each finding matters to the reader, from capability 4 of the vision: `content` when
+// How much each finding matters to the reader, ranked as the conversion receipt is: `content` when
 // text or content was left out or changed (what the court reads), `layout` when structure or
 // layout changed, `formatting` when formatting was approximated. The notes list the tiers in
 // NOTE_TIERS order. A code missing here is shown with `content`, so a new finding is never
