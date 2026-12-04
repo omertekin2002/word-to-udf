@@ -6,7 +6,7 @@
 // written UDF stays exactly as it was: only the findings change.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { convert, convertBody, findingSummaries } = require('./helpers');
+const { loadConverter, buildDocx, convert, convertBody, findingSummaries } = require('./helpers');
 const { petitions } = require('./fixtures/petitions');
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
@@ -213,6 +213,17 @@ test('in the body, a text box inside an element already reported isn\'t reported
     const { parsed } = await convertBody(p(r('A') + `<w:futureWrapper>${textBox(p(r('Kutu ') + run('<w:pgNum/>')) + '<w:futureBlock/>')}</w:futureWrapper>`));
     assert.deepEqual(unrecognized(parsed).occurrences, [{ example: 'w:futureWrapper', location: { kind: 'paragraph', paragraph: 1 } }]);
     assert.equal(unrecognized(parsed).count, 1);
+});
+
+test('a parser reused for another file starts afresh', async () => {
+    const { DocxParser } = loadConverter();
+    const parser = new DocxParser();
+    const docx = await buildDocx(p(r('A') + run('<w:pgNum/>')));
+    for (let i = 0; i < 2; i++) {
+        const parsed = await parser.parse(docx);
+        assert.equal(unrecognized(parsed).count, 1);
+    }
+    assert.equal(unrecognized(await parser.parse(await buildDocx(p(r('Temiz'))))), null);
 });
 
 test('no element the converter knows gives a note, at block, paragraph or run level', async () => {

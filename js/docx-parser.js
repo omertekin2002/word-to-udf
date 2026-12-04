@@ -1639,7 +1639,7 @@ class DocxParser {
         this.styles = this.emptyStyles();
         this.findings = {};
         // The elements reported as unrecognizedContent, so what is inside one isn't reported again
-        this.unrecognizedElements = new Set();
+        this.unrecognizedElements = new WeakSet();
         this.inDiscardedCell = false;
         // How many tables deep the content being parsed is (see parseTable): 0 outside any table
         this.tableDepth = 0;
@@ -1712,6 +1712,7 @@ class DocxParser {
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
+            this.unrecognizedElements = new WeakSet();
             this.inDiscardedCell = false;
             this.tableDepth = 0;
             this.tableParagraph = {};
