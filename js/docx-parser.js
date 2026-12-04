@@ -471,6 +471,9 @@ const RUN_LEVEL_ELEMENTS = ['proofErr', 'permStart', 'permEnd', ...RANGE_MARKUP_
 // Block level (EG_BlockLevelElts) in a body, cell, text box, header, footer or note, as contentChildren
 // passes them on: with a cell's w:tcPr, the body's w:sectPr and a custom XML wrapper's w:customXmlPr
 const BLOCK_CONTENT_ELEMENTS = ['p', 'tbl', 'sdt', 'customXml', 'altChunk', 'sectPr', 'tcPr', 'customXmlPr', ...RUN_LEVEL_ELEMENTS];
+// Block-level elements that show nothing and don't separate two paragraphs, so a paragraph whose mark is hidden
+// is joined across them (see parseParagraphAt): range markup such as bookmarks, and custom XML's properties
+const JOIN_TRANSPARENT_ELEMENTS = [...RUN_LEVEL_ELEMENTS, 'customXmlPr'];
 // Paragraph level (EG_PContent), with the paragraph's w:pPr and the properties of its wrappers
 const PARAGRAPH_CONTENT_ELEMENTS = ['pPr', 'r', 'hyperlink', 'fldSimple', 'fldData', 'smartTag', 'smartTagPr', 'customXml',
     'customXmlPr', 'sdt', 'sdtPr', 'sdtEndPr', 'sdtContent', 'dir', 'bdo', ...RUN_LEVEL_ELEMENTS];
@@ -2308,7 +2311,7 @@ class DocxParser {
         };
         for (const block of blocks) {
             // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
-            if (RUN_LEVEL_ELEMENTS.includes(block.localName)) continue;
+            if (JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) continue;
             if (block.localName !== 'p') {
                 if (carried) write(carried);
                 if (block.localName === 'tbl' || block.localName === 'altChunk') sequence.push(null);
@@ -3596,9 +3599,13 @@ class DocxParser {
             if (child.localName === 'p') {
                 // Paragraphs joined into one (a drop cap and the paragraph after it, or a paragraph
                 // with a hidden mark and the one after it, see parseParagraphAt) count as one
-                // paragraph; last is the one whose mark ends it, which holds its section break
-                this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
-                const { paragraph, blocks, last, props, paras, next } = this.parseParagraphAt(children, i);
+                // paragraph, except one whose mark is a tracked deletion, which Word shows while the
+                // change is unaccepted; last is the one whose mark ends it, which holds its section break
+                const locate = () => {
+                    this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
+                };
+                locate();
+                const { paragraph, blocks, last, props, paras, next } = this.parseParagraphAt(children, i, false, locate);
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
@@ -3926,12 +3933,15 @@ class DocxParser {
      * @param {Array<Element>} children - The container's children (see contentChildren)
      * @param {number} i - The index of the w:p to parse
      * @param {boolean} [inCell] - Whether the content ends up in a table cell
+     * @param {Function|null} [locate] - In the body, moves this.location to the next body
+     *   paragraph: called for a paragraph whose mark is a tracked deletion that the join looks
+     *   through or takes in, which is located as a paragraph of its own
      * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, props: Element,
      *   paras: Array<Element>, next: number}} The paragraph and blocks (see parseParagraphBlocks),
      *   the last w:p parsed, the w:p whose properties the paragraph keeps, the w:p elements
      *   written in it, and the index of the child after the last
      */
-    parseParagraphAt(children, i, inCell = false) {
+    parseParagraphAt(children, i, inCell = false, locate = null) {
         let current = this.parseDropCapAt(children, i, inCell);
         // Whether a hidden mark joined anything shown: the chain is reported once, at its end
         let joined = false;
@@ -3943,12 +3953,17 @@ class DocxParser {
             let next = current.next;
             while (!rest && children[next]) {
                 // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
-                if (RUN_LEVEL_ELEMENTS.includes(children[next].localName)) {
+                if (JOIN_TRANSPARENT_ELEMENTS.includes(children[next].localName)) {
                     next++;
                     continue;
                 }
                 if (children[next].localName !== 'p') break;
+                // A paragraph whose mark is a tracked deletion is located as a body paragraph of its
+                // own, joined or left out (see parseBodyBlocks); the rest stay at the first paragraph
+                const location = this.location;
+                if (locate && paragraphMarkDeleted(children[next])) locate();
                 const parsed = this.parseDropCapAt(children, next, inCell);
+                this.location = location;
                 next = parsed.next;
                 if (parsed.paragraph) rest = parsed;
                 else skipped.push(...parsed.blocks);
@@ -4030,7 +4045,7 @@ class DocxParser {
         const children = this.contentChildren(container);
         if (!children.includes(para)) return null;
         // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
-        const next = children.slice(children.indexOf(para) + 1).find(child => !RUN_LEVEL_ELEMENTS.includes(child.localName));
+        const next = children.slice(children.indexOf(para) + 1).find(child => !JOIN_TRANSPARENT_ELEMENTS.includes(child.localName));
         return next && next.localName === 'p' ? next : null;
     }
 
