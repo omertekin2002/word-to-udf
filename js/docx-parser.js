@@ -1326,6 +1326,46 @@ function paragraphMarkDeleted(para) {
 }
 
 /**
+ * Which of a table row's cells Word shows as one through the legacy horizontal merge
+ * (w:tcPr/w:hMerge): a cell with w:val="restart" and the cells right after it with w:hMerge
+ * whose w:val is missing or "continue". A continuation with no restart before it, and every
+ * other cell, stands alone.
+ * @param {Array<Element>} tcs - The row's w:tc elements
+ * @returns {Array<Array<number>>} The w:tc positions (0-based) of each cell, in order
+ */
+function horizontalMerges(tcs) {
+    const hMerge = tc => {
+        const tcPr = childElement(tc, 'tcPr');
+        const merge = tcPr && childElement(tcPr, 'hMerge');
+        if (!merge) return null;
+        const val = merge.getAttribute('w:val');
+        return !val || val === 'continue' ? 'continue' : val;
+    };
+    const groups = [];
+    let open = false;
+    tcs.forEach((tc, position) => {
+        const merge = hMerge(tc);
+        if (open && merge === 'continue') {
+            groups[groups.length - 1].push(position);
+            return;
+        }
+        groups.push([position]);
+        open = merge === 'restart';
+    });
+    return groups;
+}
+
+/**
+ * Whether parsed cell content shows nothing: only paragraphs, none numbered, each with no
+ * items or only empty text (see showsNothing)
+ * @param {Array<Object>} blocks - Parsed paragraphs and tables
+ * @returns {boolean}
+ */
+function blocksShowNothing(blocks) {
+    return blocks.every(block => block.type === 'paragraph' && !block.numbering && showsNothing(block.runs));
+}
+
+/**
  * Whether Accept All removes this row and its contents (w:trPr/w:del)
  */
 function tableRowDeleted(trPr) {
@@ -5758,8 +5798,12 @@ class DocxParser {
         // Get rows and cells (only this table's own, not those of nested tables). The cells'
         // properties come first: they decide which cells continue a vertical merge. A row marked
         // deleted is left out, as Word's Accept All removes it, before borders and merges are
-        // resolved; rows keep Word's numbers (deleted rows counted) for locating findings.
+        // resolved; rows keep Word's numbers (deleted rows counted) for locating findings. Cells
+        // joined by a legacy horizontal merge (w:hMerge) are one cell (see horizontalMerges).
+        // cellElements: per row, per cell, its w:tc elements (several when joined by w:hMerge);
+        // cellPositions: their 0-based w:tc positions in the row, for locating findings
         const cellElements = [];
+        const cellPositions = [];
         const rowNumbers = [];
         const changedRows = [];
         // Whether each kept row has a height the converted row doesn't keep (see rowHeightLost)
@@ -5778,14 +5822,16 @@ class DocxParser {
                 continue;
             }
             const tcs = this.contentChildren(tr).filter(tc => tc.localName === 'tc');
-            cellElements.push(tcs);
+            const groups = horizontalMerges(tcs);
+            cellElements.push(groups.map(group => group.map(position => tcs[position])));
+            cellPositions.push(groups);
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
             tallRows.push(this.rowHeightLost(trPr));
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
-            const cells = tcs.map(tc => this.parseTableCell(tc));
+            const cells = cellElements[cellElements.length - 1].map(group => this.parseTableCell(group));
             table.rows.push({ type: 'row', cells, ...this.rowGridSkips(trPr, cells, table.columnWidths.length) });
         }
         // A deleted row is reported at its first cell, in document order with the kept rows' findings
@@ -5807,7 +5853,7 @@ class DocxParser {
             for (let i = 0; i < repeated; i++) table.rows[i].header = true;
         }
         table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
-            const tcPr = childElement(cellElements[i][j], 'tcPr');
+            const tcPr = childElement(cellElements[i][j][0], 'tcPr');
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
         }));
 
@@ -5833,7 +5879,6 @@ class DocxParser {
                 reportDeleted(deletedRows[i]);
                 row.cells.forEach((cell, j) => {
                     const discarded = !flattened && merges[i][j].joinsAbove;
-                    if (enterCell) enterCell(rowNumbers[i], j + 1);
                     // A cell of a nested table may be in a cell written empty: that stays so
                     const wasDiscarded = this.inDiscardedCell;
                     if (discarded) this.inDiscardedCell = true;
@@ -5842,14 +5887,26 @@ class DocxParser {
                     this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
                     this.tableParagraph = flattened ? wholeTableParagraph : formats[i][j].paragraph;
                     try {
-                        cell.blocks = this.parseCellBlocks(cellElements[i][j]);
+                        // Each w:tc's content, located at its own position. A cell joined by
+                        // w:hMerge keeps a continuation's content after the first's, as Word's
+                        // Merge Cells does, unless it shows nothing (Word writes them empty).
+                        cell.blocks = [];
+                        cellElements[i][j].forEach((tc, k) => {
+                            if (enterCell) enterCell(rowNumbers[i], cellPositions[i][j][k] + 1);
+                            const blocks = this.parseCellBlocks(tc);
+                            const paragraphs = this.flattenToParagraphs(blocks);
+                            if (k === 0 || !blocksShowNothing(blocks)) cell.blocks.push(...blocks);
+                            // An inserted, deleted or merged cell, or a cell formatting change
+                            const tcPr = childElement(tc, 'tcPr');
+                            if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
+                                this.addFinding('trackedChanges', shortExample(firstText(paragraphs)));
+                            }
+                        });
                         cell.paragraphs = this.flattenToParagraphs(cell.blocks);
-                        // An inserted, deleted or merged cell, or a cell formatting change
-                        const tcPr = childElement(cellElements[i][j], 'tcPr');
-                        if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
-                            this.addFinding('trackedChanges', shortExample(firstText(cell.paragraphs)));
-                        }
+                        // The cell's own notes are located at its first w:tc
+                        if (enterCell && cellElements[i][j].length > 1) enterCell(rowNumbers[i], cellPositions[i][j][0] + 1);
                         // Vertical text, written horizontally. A cell a vertical merge empties writes no text.
+                        const tcPr = childElement(cellElements[i][j][0], 'tcPr');
                         const direction = tcPr && childElement(tcPr, 'textDirection');
                         if (!discarded && direction && VERTICAL_TEXT_DIRECTIONS.includes(direction.getAttribute('w:val')) &&
                             firstText(cell.paragraphs).trim() !== '') {
@@ -6426,7 +6483,9 @@ class DocxParser {
      * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
      * @param {Object} table - Parsed table, its rows' cells without borders yet
      * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
-     * @param {Array<Array<Element>>} cellElements - The w:tc element of each cell, row by row
+     * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each cell, row by
+     *   row: one, or several joined by w:hMerge, whose first gives the cell's edges but its right
+     *   one, which comes from its last
      * @param {Array<Array<{borders: Object<string,?Object>}>>} [formats] - Each cell's table style
      *   formats (see tableCellFormats): the edges its conditional formats set
      */
@@ -6446,11 +6505,20 @@ class DocxParser {
         // tracking each edge's cascade layer (0: table/style cell borders, 1..N: conditional
         // format order, Infinity: cell w:tcBorders) and whether a conditional w:val="nil" cleared it
         const own = rows.map((row, i) => row.cells.map((cell, j) => {
-            const tcPr = childElement(cellElements[i][j], 'tcPr');
+            const tcBorders = tc => {
+                const tcPr = childElement(tc, 'tcPr');
+                return this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
+            };
+            const tcs = cellElements[i][j];
             const format = formats[i] && formats[i][j];
             const conditional = format ? format.borders : {};
             const conditionalLayers = (format && format.borderLayers) || {};
-            const direct = this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
+            const direct = tcBorders(tcs[0]);
+            if (tcs.length > 1) {
+                delete direct.right;
+                const last = tcBorders(tcs[tcs.length - 1]);
+                if ('right' in last) direct.right = last.right;
+            }
             const raw = Object.assign({
                 top: i === 0 ? edges.top : edges.insideH,
                 right: j === row.cells.length - 1 ? edges.right : edges.insideV,
@@ -6505,11 +6573,13 @@ class DocxParser {
 
     /**
      * Parse a table cell's properties. Its content, and the table style's shading where the cell
-     * sets none (see tableCellFormats), are added by parseTable.
-     * @param {Element} tc - The table cell element
+     * sets none (see tableCellFormats), are added by parseTable. A cell joined by a horizontal
+     * merge (see horizontalMerges) takes its first w:tc's properties, and spans the grid columns
+     * of all of them (w:gridSpan included).
+     * @param {Array<Element>} tcs - The cell's w:tc elements: one, or several joined by w:hMerge
      * @returns {Object} Parsed cell, without content
      */
-    parseTableCell(tc) {
+    parseTableCell([tc, ...joined]) {
         const cell = {
             type: 'cell',
             blocks: [],
@@ -6550,6 +6620,10 @@ class DocxParser {
             // an "auto" or missing fill is none
             const fill = cellFill(childElement(tcPr, 'shd'));
             if (fill !== undefined) cell.bgColor = fill;
+        }
+
+        if (joined.length > 0) {
+            cell.colspan = [tc, ...joined].reduce((sum, el) => sum + Math.max(1, this.parseTableCell([el]).colspan || 1), 0);
         }
 
         return cell;
