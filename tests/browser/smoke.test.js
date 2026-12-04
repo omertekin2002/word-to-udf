@@ -745,3 +745,70 @@ test('a picture turned or mirrored in Word is embedded turned: the flip first, t
     ]);
     assertClean(problems);
 });
+
+test('the notes save as a .txt receipt with the source\'s and the .udf\'s SHA-256, and print as only the result', async t => {
+    const { page, problems } = await openPage(t);
+    const { createHash } = require('node:crypto');
+    const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+    const docx = await buildDocx('<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:t>Tam satır</w:t></w:r></w:p>');
+    await convertFile(page, 'Dilekçe Taslağı.docx', docx);
+
+    const [udfDownload] = await Promise.all([page.waitForEvent('download'), page.locator('#downloadBtn').click()]);
+    const udfBytes = await fs.readFile(await udfDownload.path());
+
+    // The buttons follow the download button in the tab order
+    await page.locator('#downloadBtn').focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'saveNotesBtn');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'printNotesBtn');
+
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#saveNotesBtn').click()]);
+    assert.equal(download.suggestedFilename(), 'Dilekçe Taslağı-donusum-notlari.txt');
+    const bytes = await fs.readFile(await download.path());
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    const lines = bytes.toString('utf8').slice(1).split('\r\n');
+    const strings = await page.evaluate(() => I18N_STRINGS.tr);
+    assert.equal(lines[1], strings['receipt.notVerified']);
+    assert.equal(lines[4], `Kaynak SHA-256: ${sha256(docx)}`);
+    assert.equal(lines[6], `UDF SHA-256: ${sha256(udfBytes)}`);
+    assert.equal(lines.find(line => line.startsWith('* ')), `* ${strings['notes.lineSpacing']}`);
+    assert.ok(lines.includes('  - Paragraf 1 · “Tam satır”'));
+
+    // English after converting: an English receipt under an English name
+    await page.locator('[data-set-lang="en"]').click();
+    const [english] = await Promise.all([page.waitForEvent('download'), page.locator('#saveNotesBtn').click()]);
+    assert.equal(english.suggestedFilename(), 'Dilekçe Taslağı-conversion-notes.txt');
+    const englishLines = (await fs.readFile(await english.path(), 'utf8')).slice(1).split('\r\n');
+    assert.match(englishLines[1], /not been checked in the UYAP Document Editor/);
+    await page.locator('[data-set-lang="tr"]').click();
+
+    // On paper: the heading, the not-checked line, the source lines and the notes, and none of the page's chrome
+    assert.equal(await page.locator('.receipt-print-head').isVisible(), false, 'the print heading is for paper only');
+    await page.emulateMedia({ media: 'print' });
+    for (const selector of ['.receipt-print-title', '.receipt-print-warning', '#resultSourceFile', '#resultSourceHash',
+        '#resultConvertedAt', '#resultOutput', '#resultOutputHash', '#conversionNotes', '#conversionNotesHelp',
+        'li.conversion-note[data-code="lineSpacing"]']) {
+        assert.equal(await page.locator(selector).isVisible(), true, `${selector} is printed`);
+    }
+    assert.equal(await page.locator('.receipt-print-warning').textContent(), strings['receipt.notVerified']);
+    assert.equal(await page.locator('#resultSourceHash').textContent(), `Kaynak SHA-256: ${sha256(docx)}`);
+    for (const selector of ['.top-banner', '.rail', '.eyebrow', '.ribbon-title', '#uploadZone', '#fileInfo', '#convertBtn',
+        '#downloadBtn', '#saveNotesBtn', '#printNotesBtn', '#replaceSource', '#convertAnother', '.new-burst', '.success-icon',
+        '.seal-row', '.footer-band', '#resultConverted']) {
+        assert.equal(await page.locator(selector).isVisible(), false, `${selector} is not printed`);
+    }
+    const colors = await page.locator('.conversion-notes-tier-title').evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor];
+    });
+    assert.deepEqual(colors, ['rgb(0, 0, 0)', 'rgba(0, 0, 0, 0)'], 'black on white, no tint');
+    assert.equal(await page.locator('li.conversion-note').first().evaluate(el => getComputedStyle(el).breakInside), 'avoid');
+
+    // The print button opens the browser's print dialog
+    await page.emulateMedia({ media: 'screen' });
+    await page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed++; }; });
+    await page.locator('#printNotesBtn').click();
+    assert.equal(await page.evaluate(() => window.__printed), 1);
+    assertClean(problems);
+});

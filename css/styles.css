@@ -645,6 +645,28 @@ p {
   background: var(--yellow);
 }
 
+/* The notes as a receipt to hand on: save as .txt, or print */
+.receipt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+
+.receipt-btn {
+  background: var(--white);
+  color: var(--ink);
+}
+
+.receipt-btn:hover {
+  background: var(--yellow);
+}
+
+/* Lines only the printed receipt has */
+.print-only {
+  display: none;
+}
+
 /* What the conversion dropped or simplified: a boxed memo under the download button */
 .conversion-notes {
   align-self: stretch;
@@ -904,6 +926,114 @@ p {
 
   .stack {
     padding: 12px;
+  }
+}
+
+/* ---------- Print: the result as its receipt ---------- */
+
+@media print {
+  body {
+    padding: 0;
+    background: #fff;
+    color: #000;
+  }
+
+  /* Black on white, no tints, bevels or rules of the 1996 chrome */
+  *,
+  *::before,
+  *::after {
+    color: #000 !important;
+    background: transparent !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  .print-only {
+    display: block;
+  }
+
+  /* Everything but the result: the banner, rail, headings, upload card, buttons, seals and footer.
+     The on-screen time gives way to the printed date and time. */
+  .top-banner,
+  .rail,
+  .eyebrow,
+  .ribbon-title,
+  .upload-zone,
+  .file-info,
+  .progress-container,
+  .convert-btn,
+  .error-message,
+  .new-burst,
+  .success-icon,
+  .success-text,
+  .download-btn,
+  .receipt-actions,
+  .result-actions,
+  .result-source-time,
+  .seal-row,
+  .footer-band {
+    display: none !important;
+  }
+
+  .page-frame,
+  .ribbon,
+  .download-section,
+  .conversion-notes {
+    border: 0;
+  }
+
+  .page-frame {
+    max-width: none;
+  }
+
+  .layout,
+  .tool-body,
+  .download-section {
+    display: block;
+  }
+
+  .stack,
+  .tool-body,
+  .download-section,
+  .conversion-notes {
+    padding: 0;
+  }
+
+  .download-section {
+    text-align: left;
+  }
+
+  .receipt-print-title {
+    margin: 0 0 6px;
+    font: 900 16pt/1.1 var(--font-display);
+  }
+
+  .receipt-print-warning {
+    margin: 0 0 10px;
+    padding: 6px 8px;
+    border: 2px solid #000;
+    font: 700 11pt/1.35 var(--font-ui);
+  }
+
+  .result-source {
+    margin-bottom: 10px;
+    font-size: 10pt;
+  }
+
+  .receipt-no-notes {
+    font: 11pt/1.4 var(--font-body);
+  }
+
+  .conversion-notes-tier-title {
+    border: 0;
+    border-bottom: 1px solid #000;
+    padding: 2px 0;
+    break-after: avoid;
+  }
+
+  /* Keep each note on one page where it fits, and a tier heading with the note after it */
+  .conversion-note {
+    break-inside: avoid;
   }
 }
 
