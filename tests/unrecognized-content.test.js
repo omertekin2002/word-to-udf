@@ -193,8 +193,26 @@ test('in a footnote it is located at the reference, marked as in the note', asyn
     });
     const inNote = { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } };
     assert.deepEqual(unrecognized(parsed).occurrences.map(({ location }) => location), Array(4).fill(inNote));
-    assert.deepEqual(unrecognized(parsed).examples, ['w:futureBlock', 'w:futureCellBlock', 'w:dayLong']);
+    // In document order: the note's own blocks, its first paragraph, then the cell
+    assert.deepEqual(unrecognized(parsed).examples, ['w:futureBlock', 'w:dayLong', 'w:futureCellBlock']);
     assert.equal(unrecognized(parsed).count, 4);
+});
+
+test('in a footnote, a deleted text box, a guide\'s guide text and what is inside a reported element give no note', async () => {
+    const deletedBox = del(textBox(p(r('Silinen ') + run('<w:pgNum/>')) + '<w:futureBlock/>'));
+    const inGuide = `<w:r><w:ruby><w:rubyPr/><w:rt>${textBox(p(run('<w:pgNum/>')))}</w:rt><w:rubyBase>${r('漢')}</w:rubyBase></w:ruby></w:r>`;
+    const inReported = `<w:futureBlock>${p(r('İç ') + run('<w:pgNum/>'))}${tbl([p(r('x')) + '<w:futureCellBlock/>'])}</w:futureBlock>`;
+    const { parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(r('Not') + deletedBox + inGuide) + inReported }
+    });
+    assert.deepEqual(unrecognized(parsed).examples, ['w:futureBlock']);
+    assert.equal(unrecognized(parsed).count, 1);
+});
+
+test('in the body, a text box inside an element already reported isn\'t reported again', async () => {
+    const { parsed } = await convertBody(p(r('A') + `<w:futureWrapper>${textBox(p(r('Kutu ') + run('<w:pgNum/>')) + '<w:futureBlock/>')}</w:futureWrapper>`));
+    assert.deepEqual(unrecognized(parsed).occurrences, [{ example: 'w:futureWrapper', location: { kind: 'paragraph', paragraph: 1 } }]);
+    assert.equal(unrecognized(parsed).count, 1);
 });
 
 test('no element the converter knows gives a note, at block, paragraph or run level', async () => {
