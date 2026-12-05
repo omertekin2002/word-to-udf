@@ -236,3 +236,20 @@ test('the end in a run after more instruction text: the display text still comes
     assert.equal(elementWithText(doc, content, ' kuyruk').getAttribute('italic'), null);
     assert.deepEqual(occurrences(parsed, 'placeholderText').map(o => o.example), [PROMPT, '[İki parça]']);
 });
+
+test('a MACROBUTTON with a field nested in its instruction is left out, as before, not written without it', async () => {
+    // Word shows "[Ali]": the nested REF's result is part of the display text, which isn't read
+    const { doc, content, parsed } = await convertBody(
+        p(r('X ') + bare([' MACROBUTTON NoMacro [', field(' REF ad ', r('Ali')), '] ']) + r('Y')) +
+        p(r('Z ') + bare([' GOTOBUTTON _Ref1 ', simple(' REF ek ', r('Ek-3'))]) + r('W')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['X Y', 'Z W']);
+    assert.deepEqual(codes(parsed), []);
+});
+
+test('a numbering field whose code is hidden isn\'t reported: Word hides its number too', async () => {
+    const hiddenCode = fldChar('begin').replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>') +
+        instr(' AUTONUM ', '<w:vanish/>') + fldChar('end').replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>');
+    const { doc, content, parsed } = await convertBody(p(hiddenCode + r(' Gizli madde.')) + p(bare(' AUTONUM ') + r(' Açık madde.')));
+    assert.deepEqual(bodyParagraphs(doc, content), [' Gizli madde.', ' Açık madde.']);
+    assert.deepEqual(occurrences(parsed, 'fieldNumbering'), [{ example: 'Açık madde.', location: { kind: 'paragraph', paragraph: 2 } }]);
+});

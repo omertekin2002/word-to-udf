@@ -1347,7 +1347,9 @@ function displayFieldText(instruction) {
  * w:instrText, end) with no separate, or a simple field (w:fldSimple) with no runs. A complex
  * field gets a separate and a result run, in the formatting of the w:instrText run where the display
  * text starts, just before its end; a simple field gets a result run with no formatting of its own,
- * as a run there would. A field that has a result keeps it. Field characters that don't count
+ * as a run there would. A field that has a result keeps it. A field with another field nested in its
+ * instruction is left as it is: its display text would hold that field's result, which isn't read
+ * here, so it stays unwritten rather than written without it. Field characters that don't count
  * (see fieldCharCounts), and a field that never ends, are left as they are. A field nested in
  * another field's instruction gets its result too, which isn't shown, as no instruction content is
  * (see inFieldInstruction); so call this before anything asks inFieldInstruction about the part.
@@ -1381,8 +1383,15 @@ function addDisplayFieldResults(doc) {
     const simple = [];
     for (const el of Array.from(doc.getElementsByTagNameNS(WORD_NS, '*'))) {
         const name = el.localName;
+        // A field nested in an instruction holds part of what Word shows, which isn't read here
+        const nestIn = open => {
+            const outer = open[open.length - 1];
+            if (outer && !outer.separated) outer.nested = true;
+        };
         if (name === 'fldSimple') {
-            if (el.getElementsByTagNameNS(WORD_NS, 'r').length === 0 && fieldCharCounts(el)) simple.push(el);
+            if (!fieldCharCounts(el)) continue;
+            nestIn(story(el));
+            if (el.getElementsByTagNameNS(WORD_NS, 'r').length === 0) simple.push(el);
             continue;
         }
         const run = el.parentElement;
@@ -1397,11 +1406,14 @@ function addDisplayFieldResults(doc) {
             continue;
         }
         const type = el.getAttribute('w:fldCharType');
-        if (type === 'begin') open.push({ begin: el, parts: [], separated: false });
+        if (type === 'begin') {
+            nestIn(open);
+            open.push({ begin: el, parts: [], separated: false, nested: false });
+        }
         else if (type === 'separate' && field) field.separated = true;
         else if (type === 'end' && field) {
             open.pop();
-            if (!field.separated) complete.push({ ...field, end: el });
+            if (!field.separated && !field.nested) complete.push({ ...field, end: el });
         }
     }
 
@@ -5302,18 +5314,16 @@ class DocxParser {
 
     /**
      * Give the body fields met in a paragraph just parsed (see meetBodyField), from the first one met
-     * in it, the paragraph's text as the example a fieldNumbering finding takes. Those met in a text
-     * box anchored in it already have their own paragraph's.
+     * in it, the paragraph's text as the example a fieldNumbering finding takes. A text box anchored
+     * in the paragraph is parsed after it, so its fields get their own paragraph's text.
      * @param {number} from - How many body fields had been met when the paragraph's parse began
      * @param {Object} paragraph - The parsed paragraph
      */
     meetParagraphFields(from, paragraph) {
-        let text = null;
-        for (const field of this.bodyFields.slice(from)) {
-            if (field.paragraphText !== undefined) continue;
-            if (text === null) text = shortExample(paragraphText(paragraph));
-            field.paragraphText = text;
-        }
+        const fields = this.bodyFields.slice(from);
+        if (fields.length === 0) return;
+        const text = shortExample(paragraphText(paragraph));
+        for (const field of fields) field.paragraphText = text;
     }
 
     /**
@@ -5357,7 +5367,7 @@ class DocxParser {
      *   show (hidden) isn't one;
      * - numbering: the LISTNUM, AUTONUM, AUTONUMLGL and AUTONUMOUT fields (NUMBERING_FIELDS) with no
      *   shown result, whose numbers aren't in the file (fieldNumbering). One that shows a result keeps
-     *   writing it, unreported.
+     *   writing it, unreported, and one whose code is hidden hides its number too.
      * Fields nested in another field's instruction aren't among any of them, nor are fields that are
      * deleted or moved away or in a branch of mc:AlternateContent that isn't read.
      * @param {Document} doc - A parsed XML part
@@ -5505,7 +5515,10 @@ class DocxParser {
             if (field.inInstruction) continue;
             const result = shortExample(field.text);
             if (this.promptFields.has(field.element) && result) prompts.set(field.element, result);
-            if (NUMBERING_FIELDS.includes(code) && !result) numbering.add(field.element);
+            // A field whose code is hidden hides its number too: nothing is lost
+            if (NUMBERING_FIELDS.includes(code) && !result && (field.simple || !hidden(field.element.parentElement))) {
+                numbering.add(field.element);
+            }
             if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
             let nested = false;
             for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
