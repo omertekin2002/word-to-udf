@@ -809,6 +809,58 @@ function symbolFontCharacter(font, code) {
 }
 
 /**
+ * Whether a font is one SYMBOL_FONTS has a table for, ignoring case and surrounding spaces
+ * @param {string} [font]
+ * @returns {boolean}
+ */
+function isSymbolFont(font) {
+    return Boolean(font) && Object.prototype.hasOwnProperty.call(SYMBOL_FONTS, font.trim().toLowerCase());
+}
+
+/**
+ * Text typed in a symbol font (w:t in a run whose font is in SYMBOL_FONTS), as the Unicode text
+ * Word shows, read through the font's table as w:sym is (see symbolText). Each character whose code
+ * is in 0020-00FF or F020-F0FF is drawn from the symbol font: one the table lists becomes its
+ * character, a space stays a space, and any other is left out. Any other character (already
+ * Unicode, such as ☑ or ğ) Word draws from a fallback font, so it is kept as written.
+ * @param {string} text - The w:t text
+ * @param {string} font - The run's symbol font
+ * @returns {{text: string, examples: Array<string>}} examples has a symbols finding example for each
+ *   character read through the table, in symbolText's form: the font and code, then an arrow and
+ *   the character it became; one left out has no arrow
+ */
+function symbolFontText(text, font) {
+    let converted = '';
+    const examples = [];
+    for (const character of text) {
+        const code = character.codePointAt(0);
+        const inSymbolRange = (code >= 0x20 && code <= 0xFF) || (code >= 0xF020 && code <= 0xF0FF);
+        if (!inSymbolRange) {
+            converted += character;
+        } else if ((code & 0xFF) === 0x20) {
+            converted += ' ';
+        } else {
+            const mapped = symbolFontCharacter(font, code);
+            const label = `${font.trim()} ${code.toString(16).toUpperCase().padStart(2, '0')}`;
+            converted += mapped;
+            examples.push(shortExample(mapped ? `${label} → ${mapped}` : label));
+        }
+    }
+    return { text: converted, examples };
+}
+
+/**
+ * The text a w:t shows in a run of this font: read through the font's table when it is a symbol
+ * font (see symbolFontText), else as written
+ * @param {string} text - The w:t text
+ * @param {string} [font] - The run's font
+ * @returns {string}
+ */
+function shownRunText(text, font) {
+    return isSymbolFont(font) ? symbolFontText(text, font).text : text;
+}
+
+/**
  * The character a bullet list level draws: its level text (w:lvlText), read through its font
  * (w:lvl/w:rPr/w:rFonts) when that is a symbol font in SYMBOL_FONTS, as for w:sym. A level text
  * of one character a symbol font's table lists becomes that table's character; one in the private
@@ -2678,7 +2730,12 @@ class DocxParser {
                     }
                     // A phonetic guide's text is read from its base text's own runs
                     if (isInWordElement(child, run, 'ruby')) continue;
-                    if (child.localName === 't') {
+                    if (child.localName === 't' && isSymbolFont(formatting.fontFamily)) {
+                        // Text typed in a symbol font, as in the body (see parseRun)
+                        const typed = symbolFontText(child.textContent || '', formatting.fontFamily);
+                        add(typed.text);
+                        for (const example of typed.examples) findings.push(['symbols', example]);
+                    } else if (child.localName === 't') {
                         add(child.textContent || '');
                     } else if (child.localName === 'sym' && child.parentNode === run) {
                         const symbol = symbolText(child, formatting.fontFamily);
@@ -4530,9 +4587,11 @@ class DocxParser {
         this.hangingIndent(paragraph);
 
         // The paragraph mark's font and size, which set an empty paragraph's height: resolved as a
-        // run's are, with the mark's own w:pPr/w:rPr (a w:rStyle in it included) as the run's w:rPr
+        // run's are, with the mark's own w:pPr/w:rPr (a w:rStyle in it included) as the run's w:rPr.
+        // A symbol font is replaced as a run's is (see parseRun), so no content is written in it.
         const mark = this.parseRunFormatting(pPr || para, style.run);
-        paragraph.markRun = { fontFamily: mark.fontFamily, fontSize: mark.fontSize };
+        const markFont = isSymbolFont(mark.fontFamily) ? this.textFontFamily(pPr || para, style.run) : mark.fontFamily;
+        paragraph.markRun = { fontFamily: markFont, fontSize: mark.fontSize };
 
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
         const hidden = { found: false, text: '' };
@@ -4728,7 +4787,7 @@ class DocxParser {
                     if (field && !field.inResult) field.instruction += child.textContent || '';
                 } else if (!hidden && (LINK_TEXT_ELEMENTS.includes(child.localName) || NOTE_WHITESPACE_ELEMENTS.includes(child.localName))) {
                     // The text parseRun writes: a symbol as its Unicode text, a non-breaking hyphen as a hyphen
-                    const text = child.localName === 't' ? child.textContent || ''
+                    const text = child.localName === 't' ? shownRunText(child.textContent || '', fontFamily)
                         : child.localName === 'sym' ? symbolText(child, fontFamily).text
                             : child.localName === 'noBreakHyphen' ? '-' : ' ';
                     for (const link of wrappers) link.text += text;
@@ -4774,12 +4833,15 @@ class DocxParser {
      */
     phoneticGuideExample(ruby, paragraphRun) {
         const text = (container, shownOnly) => (container ? this.paragraphRuns(container) : [])
-            .filter(run => run.namespaceURI === WORD_NS && !(shownOnly && this.parseRunFormatting(run, paragraphRun).hidden))
-            .flatMap(run => Array.from(run.children))
-            .map(child => child.namespaceURI !== WORD_NS ? ''
-                : child.localName === 't' ? child.textContent || ''
-                    : child.localName === 'sym' ? symbolText(child).text
-                        : child.localName === 'noBreakHyphen' ? '-' : '')
+            .filter(run => run.namespaceURI === WORD_NS)
+            .map(run => {
+                const { hidden, fontFamily } = this.parseRunFormatting(run, paragraphRun);
+                if (shownOnly && hidden) return '';
+                return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
+                    : child.localName === 't' ? shownRunText(child.textContent || '', fontFamily)
+                        : child.localName === 'sym' ? symbolText(child, fontFamily).text
+                            : child.localName === 'noBreakHyphen' ? '-' : '').join('');
+            })
             .join('');
         const base = text(childElement(ruby, 'rubyBase'), true).trim();
         if (base === '') return null;
@@ -4843,12 +4905,12 @@ class DocxParser {
         // stand, or an equation's linear text; a hidden run writes only the base text of its guides that show
         const runText = run => {
             if (run.namespaceURI === MATH_NS) return this.equationText(run, styleRun);
-            const hidden = this.parseRunFormatting(run, styleRun).hidden;
+            const { hidden, fontFamily } = this.parseRunFormatting(run, styleRun);
             return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
                 : child.localName === 'ruby' ? rubyText(child)
                     : hidden ? ''
-                        : child.localName === 't' ? child.textContent || ''
-                            : child.localName === 'sym' ? symbolText(child).text
+                        : child.localName === 't' ? shownRunText(child.textContent || '', fontFamily)
+                            : child.localName === 'sym' ? symbolText(child, fontFamily).text
                                 : child.localName === 'noBreakHyphen' ? '-'
                                     : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
         };
@@ -5004,10 +5066,9 @@ class DocxParser {
         };
         // Whether a result run is hidden: as parseRun found it, else resolved through its paragraph's style
         // and the whole-table run properties of the innermost table holding it, as a note's runs are (see noteTableRun)
-        const hiddenRuns = new Map();
-        const hidden = run => {
-            if (this.runShown.has(run)) return !this.runShown.get(run);
-            if (!hiddenRuns.has(run)) {
+        const runFormatting = new Map();
+        const formattingOf = run => {
+            if (!runFormatting.has(run)) {
                 let para = run.parentElement;
                 while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
                 let table = {};
@@ -5023,13 +5084,14 @@ class DocxParser {
                 this.tableRun = table;
                 try {
                     const styleRun = para ? this.paragraphStyle(childElement(para, 'pPr')).run : {};
-                    hiddenRuns.set(run, this.parseRunFormatting(run, styleRun).hidden === true);
+                    runFormatting.set(run, this.parseRunFormatting(run, styleRun));
                 } finally {
                     this.tableRun = tableRun;
                 }
             }
-            return hiddenRuns.get(run);
+            return runFormatting.get(run);
         };
+        const hidden = run => this.runShown.has(run) ? !this.runShown.get(run) : formattingOf(run).hidden === true;
 
         for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
             // Simple fields, paragraphs, and a run's field characters, instructions and other content
@@ -5076,8 +5138,8 @@ class DocxParser {
             } else {
                 // Result content of every open field whose result it is in, a nested field's result included
                 const shown = where === 'kept' && !hidden(run);
-                const text = !shown ? '' : el.localName === 't' ? el.textContent || ''
-                    : el.localName === 'sym' ? symbolText(el).text
+                const text = !shown ? '' : el.localName === 't' ? shownRunText(el.textContent || '', formattingOf(run).fontFamily)
+                    : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
                         : el.localName === 'noBreakHyphen' ? '-' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : '';
                 for (const outer of open) {
                     if (!outer.inResult) continue;
@@ -5221,6 +5283,12 @@ class DocxParser {
             }
         };
 
+        // A run in a symbol font shows its text and symbols as Unicode characters (see
+        // symbolFontText), which the symbol font has no glyphs for: they are written in the font the run
+        // would have without it
+        const symbolFont = isSymbolFont(formatting.fontFamily) ? formatting.fontFamily : '';
+        if (symbolFont) formatting.fontFamily = this.textFontFamily(run, paragraphRun);
+
         // A line break is as high as the run's font and size; a page break carries them too, for
         // where it is written as a line break (in a table cell, or a column break outside the body)
         const font = { fontFamily: formatting.fontFamily, fontSize: formatting.fontSize };
@@ -5228,14 +5296,19 @@ class DocxParser {
         for (const child of run.children) {
             const localName = child.localName;
 
-            if (localName === 't') {
+            if (localName === 't' && symbolFont) {
+                // Reported as a symbol (w:sym) is; a symbol is a fixed glyph, which All Caps doesn't change
+                const typed = symbolFontText(child.textContent || '', symbolFont);
+                for (const example of typed.examples) this.addFinding('symbols', example);
+                addText(typed.text, true);
+            } else if (localName === 't') {
                 addText(child.textContent || '');
             } else if (localName === 'noBreakHyphen') {
                 // A plain hyphen: whether the UYAP editor's fonts show U+2011 is unknown
                 addText('-');
             } else if (localName === 'sym') {
                 // Reported even when it maps: the UYAP editor's fonts may draw it differently
-                const symbol = symbolText(child, formatting.fontFamily);
+                const symbol = symbolText(child, symbolFont || formatting.fontFamily);
                 this.addFinding('symbols', symbol.example);
                 addText(symbol.text, true);
             } else if (localName === 'tab' || localName === 'ptab') {
@@ -5601,6 +5674,25 @@ class DocxParser {
         if (background) formatting.background = background;
 
         return formatting;
+    }
+
+    /**
+     * The font a run in a symbol font (see isSymbolFont) would have without it, which its text is
+     * written in once read through the font's table (see parseRun): the font of the last layer of
+     * parseRunFormatting's that sets one other than a symbol font, so the paragraph style chain or
+     * the document defaults, as for a w:sym whose run sets no font
+     * @param {Element} run - The run element
+     * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
+     * @returns {string}
+     */
+    textFontFamily(run, paragraphRun = {}) {
+        const rPr = childElement(run, 'rPr');
+        const rStyle = rPr && childElement(rPr, 'rStyle');
+        const characterRun = rStyle ? this.resolveStyle('character', rStyle.getAttribute('w:val')).run : {};
+        const layers = [DEFAULT_RUN_FORMATTING, this.styles.defaults.run, this.tableRun, paragraphRun, characterRun,
+            this.readRunProperties(rPr)];
+        const fonts = layers.map(layer => layer && layer.fontFamily).filter(font => font && !isSymbolFont(font));
+        return fonts.length ? fonts[fonts.length - 1] : DEFAULT_RUN_FORMATTING.fontFamily;
     }
 
     /**
