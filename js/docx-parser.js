@@ -1066,17 +1066,21 @@ function pageTextMoved(sectPr) {
 
 /**
  * What a hidden run (w:vanish) would show: its text, and whether it holds anything Word would
- * show, text or one of HIDDEN_CONTENT_ELEMENTS, a drawing included
+ * show, text or one of HIDDEN_CONTENT_ELEMENTS, a drawing included. Content in a field's
+ * instruction (see inFieldInstruction) adds nothing.
  * @param {Element} run - The w:r element
  * @returns {{shows: boolean, text: string}}
  */
 function hiddenRunContent(run) {
+    // Content in a field's instruction wouldn't show either (see inFieldInstruction)
+    const children = Array.from(run.children).filter(child => child.namespaceURI === WORD_NS && !inFieldInstruction(child));
+    const named = name => children.filter(child => child.localName === name);
     // A legacy form field begun in the run would show its value (see formField): a check box
     // its glyph, a drop-down its entry, a text field the text of its own result runs
-    const fields = childElements(run, 'fldChar').map(formField).filter(Boolean);
-    const text = childElements(run, 't').map(t => t.textContent || '').join('') +
+    const fields = named('fldChar').map(formField).filter(Boolean);
+    const text = named('t').map(t => t.textContent || '').join('') +
         fields.map(field => field.value || '').join('');
-    const shows = text !== '' || fields.length > 0 || Array.from(run.children).some(child =>
+    const shows = text !== '' || fields.length > 0 || children.some(child =>
         HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
     return { shows, text };
@@ -1176,6 +1180,73 @@ function fieldResults(doc) {
         }
     }
     return results;
+}
+
+// The run content of each parsed XML document that stands in a complex field's instruction (see
+// inFieldInstruction), worked out once per document
+const FIELD_INSTRUCTION_CONTENT = new WeakMap();
+
+/**
+ * Whether an element of a run (a w:t, w:sym, w:tab, w:br, picture, note reference, a nested field's
+ * w:fldChar begin...) or a simple field (w:fldSimple) stands in the instruction of a complex field:
+ * after any open field's w:fldChar begin and before that field's separate, or its end when it has
+ * none. Word evaluates such content as part of the instruction and shows only the outer field's
+ * result, as in { IF { MERGEFIELD Cinsiyet } = "E" "{ REF Bay }" "{ REF Bayan }" } or
+ * { = { PAGE } - 1 }, so it isn't written, and the fields begun there aren't reported. Content in a
+ * field's result (after its separate), the results of fields nested there included, isn't in an
+ * instruction. Only fields that end count: a field whose end never comes (a damaged file) leaves
+ * out nothing, so it can't swallow the rest of the part. Deleted and moved-away field characters
+ * (w:del, w:moveFrom) are skipped, as in fieldResults.
+ * @param {Element} element - An element of a parsed part
+ * @returns {boolean}
+ */
+function inFieldInstruction(element) {
+    const doc = element.ownerDocument;
+    if (!FIELD_INSTRUCTION_CONTENT.has(doc)) FIELD_INSTRUCTION_CONTENT.set(doc, fieldInstructionContent(doc));
+    return FIELD_INSTRUCTION_CONTENT.get(doc).has(element);
+}
+
+/**
+ * The run content and simple fields of a document that stand in the instruction of a complex field
+ * that ends (see inFieldInstruction), in one pass in document order
+ * @param {Document} doc - A parsed XML part
+ * @returns {Set<Element>}
+ */
+function fieldInstructionContent(doc) {
+    // The fields open at this point, innermost last; each keeps the innermost open field whose
+    // instruction hadn't ended when it began. Fields end innermost first, so an element is in an
+    // instruction of a field that ends when the innermost field whose instruction it is in ends.
+    const open = [];
+    const instructionField = () => {
+        const field = open[open.length - 1];
+        return !field ? null : field.inResult ? field.outer : field;
+    };
+    // Each element met in an instruction, with the innermost field whose instruction it is in
+    const met = [];
+    for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+        const name = el.localName;
+        const parent = el.parentElement;
+        const inRun = Boolean(parent) && parent.namespaceURI === WORD_NS && parent.localName === 'r';
+        if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
+        const instruction = instructionField();
+        if (name === 'fldChar') {
+            if (isDeletedRun(el, null)) continue;
+            const type = el.getAttribute('w:fldCharType');
+            const field = open[open.length - 1];
+            if (type === 'begin') {
+                // A field begun in another's instruction is part of it
+                if (instruction) met.push([el, instruction]);
+                open.push({ inResult: false, ended: false, outer: instruction });
+            } else if (type === 'separate' && field) {
+                field.inResult = true;
+            } else if (type === 'end' && field) {
+                open.pop().ended = true;
+            }
+        } else if (instruction) {
+            met.push([el, instruction]);
+        }
+    }
+    return new Set(met.filter(([, field]) => field.ended).map(([el]) => el));
 }
 
 /**
@@ -2537,7 +2608,7 @@ class DocxParser {
                 if (i < 0 || i >= paragraphs.length) continue;
                 const text = shortExample(this.paragraphRuns(paragraphs[i])
                     .flatMap(run => this.runContent(run))
-                    .filter(({ child }) => child.localName === 't')
+                    .filter(({ child }) => child.localName === 't' && !inFieldInstruction(child))
                     .map(({ child }) => child.textContent || '')
                     .join(''));
                 if (text) return text;
@@ -2734,7 +2805,7 @@ class DocxParser {
                 const formatting = this.parseRunFormatting(run, style.run);
                 // Fields Word recalculates and phonetic guides, as in the body (see parseRun)
                 for (const child of run.children) {
-                    if (child.namespaceURI !== WORD_NS) continue;
+                    if (child.namespaceURI !== WORD_NS || inFieldInstruction(child)) continue;
                     const example = child.localName === 'fldChar' ? this.recalculatedFieldExample(child)
                         : child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
                     if (example !== null) findings.push([child.localName === 'ruby' ? 'phoneticGuides' : 'fieldResults', example]);
@@ -2746,7 +2817,9 @@ class DocxParser {
                         hidden.text += hiddenText;
                     }
                     // A phonetic guide's base text runs show or hide by their own formatting
-                    for (const ruby of childElements(run, 'ruby')) readRubyBase(ruby);
+                    for (const ruby of childElements(run, 'ruby')) {
+                        if (!inFieldInstruction(ruby)) readRubyBase(ruby);
+                    }
                     return;
                 }
                 // The run's own text, without a phonetic guide's base text
@@ -2756,6 +2829,10 @@ class DocxParser {
                     own += added;
                 };
                 for (const child of run.getElementsByTagNameNS(WORD_NS, '*')) {
+                    // Content in a field's instruction isn't shown, as in the body (see parseRun)
+                    let top = child;
+                    while (top.parentNode !== run) top = top.parentNode;
+                    if (inFieldInstruction(top)) continue;
                     if (child.localName === 'ruby' && child.parentNode === run) {
                         readRubyBase(child);
                         continue;
@@ -4753,7 +4830,8 @@ class DocxParser {
      * hyperlinks examples: a w:hyperlink whose r:id names an external relationship of the part it is
      * in, and a HYPERLINK field, complex (w:fldChar begin, its w:instrText, separate, the result, end)
      * or simple (w:fldSimple), a field nested in another field's result included. A link's text is
-     * what its runs show, symbols included (see symbolText): hidden runs add nothing, and deleted and moved-away runs aren't among the
+     * what its runs show, symbols included (see symbolText): hidden runs and content in a field's
+     * instruction (see inFieldInstruction) add nothing, and deleted and moved-away runs aren't among the
      * runs (see paragraphRuns). Internal links (w:anchor only, HYPERLINK \l), links with no text and a
      * w:hyperlink whose relationship is missing aren't listed. Only reads: nothing is recorded.
      * @param {Element} para - The w:p element
@@ -4825,7 +4903,8 @@ class DocxParser {
                     }
                 } else if (child.localName === 'instrText') {
                     if (field && !field.inResult) field.instruction += child.textContent || '';
-                } else if (!hidden && (LINK_TEXT_ELEMENTS.includes(child.localName) || NOTE_WHITESPACE_ELEMENTS.includes(child.localName))) {
+                } else if (!hidden && (LINK_TEXT_ELEMENTS.includes(child.localName) || NOTE_WHITESPACE_ELEMENTS.includes(child.localName)) &&
+                    !inFieldInstruction(child)) {
                     // The text parseRun writes: a symbol as its Unicode text, a non-breaking hyphen as a hyphen
                     const text = child.localName === 't' ? shownRunText(child.textContent || '', fontFamily)
                         : child.localName === 'sym' ? symbolText(child, fontFamily).text
@@ -5049,7 +5128,9 @@ class DocxParser {
      * w:instrText, separate, the result, end) or a simple one (w:fldSimple, its instruction in w:instr
      * and its result in its runs) whose instruction's first word, in any case, is one of
      * RECALCULATED_FIELDS. Not reported: a field whose result has content but none shown (all hidden
-     * or deleted), and a field nested in another reported field, which that field's note covers.
+     * or deleted), a field nested in another reported field, which that field's note covers, and a
+     * field nested in another field's instruction, which Word doesn't show (see inFieldInstruction);
+     * content in an instruction is in no field's result.
      * Fields that are deleted or moved away, in a branch of mc:AlternateContent that isn't read, or
      * in a phonetic guide's guide text (w:rt) aren't fields here. A field that never ends is
      * reported as far as it goes.
@@ -5081,8 +5162,9 @@ class DocxParser {
             return stories.get(story);
         };
         const begin = (open, element, instruction, simple) => {
+            // A field begun in another field's instruction isn't shown (see inFieldInstruction)
             const field = { element, instruction, simple, inResult: simple, parent: open[open.length - 1] || null,
-                text: '', content: false, shown: false };
+                text: '', content: false, shown: false, inInstruction: inFieldInstruction(element) };
             fields.push(field);
             open.push(field);
         };
@@ -5175,8 +5257,9 @@ class DocxParser {
                 }
             } else if (el.localName === 'instrText') {
                 if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
-            } else {
-                // Result content of every open field whose result it is in, a nested field's result included
+            } else if (!inFieldInstruction(el)) {
+                // Result content of every open field whose result it is in, a nested field's result
+                // included; content in a field's instruction is in no result
                 const shown = where === 'kept' && !hidden(run);
                 const text = !shown ? '' : el.localName === 't' ? shownRunText(el.textContent || '', formattingOf(run).fontFamily)
                     : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
@@ -5194,7 +5277,7 @@ class DocxParser {
         for (const field of fields) {
             const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
             const code = match ? match[1].toUpperCase() : '';
-            if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
+            if (field.inInstruction || !RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
             let nested = false;
             for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
             if (nested) continue;
@@ -5284,7 +5367,7 @@ class DocxParser {
         // body is parsed (see reportBodyFields), and a phonetic guide where it stands, whether or not this
         // run is hidden: what they show is in other runs
         for (const child of run.children) {
-            if (child.namespaceURI !== WORD_NS) continue;
+            if (child.namespaceURI !== WORD_NS || inFieldInstruction(child)) continue;
             if (child.localName === 'fldChar' && child.getAttribute('w:fldCharType') === 'begin') this.meetBodyField(child);
             if (child.localName !== 'ruby') continue;
             const example = this.phoneticGuideExample(child, paragraphRun);
@@ -5298,7 +5381,7 @@ class DocxParser {
                 hidden.text += text;
             }
             // A phonetic guide's base text runs show or hide by their own formatting
-            return childElements(run, 'ruby').flatMap(rubyItems);
+            return childElements(run, 'ruby').filter(ruby => !inFieldInstruction(ruby)).flatMap(rubyItems);
         }
 
         // All Caps and Small Caps show the text in capitals (the UDF has no small capitals). Word
@@ -5335,6 +5418,9 @@ class DocxParser {
 
         for (const child of run.children) {
             const localName = child.localName;
+            // Content in a field's instruction, such as the fields nested in an IF field's
+            // instruction, isn't shown: Word shows only the outer field's result
+            if (inFieldInstruction(child)) continue;
 
             if (localName === 't' && symbolFont) {
                 // Reported as a symbol (w:sym) is; a symbol is a fixed glyph, which All Caps doesn't change
