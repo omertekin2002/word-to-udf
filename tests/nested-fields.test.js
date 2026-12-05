@@ -144,3 +144,33 @@ test('a text box anchored in an instruction isn\'t written', async () => {
     assert.ok(content.includes('Önce B sonra'), content);
     assert.ok(!content.includes('Kutudaki'), content);
 });
+
+test('a hidden picture in mc:AlternateContent, outside any field, is still reported as hidden text', async () => {
+    const hiddenPicture = '<w:r><w:rPr><w:vanish/></w:rPr>' +
+        '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps">' +
+        '<w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/></wp:inline></w:drawing></mc:Choice></mc:AlternateContent></w:r>';
+    const { parsed } = await convertBody(p(r('Metin') + hiddenPicture));
+    assert.equal(finding(parsed, 'hiddenText').count, 1);
+});
+
+test('a field in a text box that never ends doesn\'t end the field the text box is anchored in', async () => {
+    const textBox = inner => '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+        `<wps:wsp><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp>` +
+        '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+    // The text box holds an IF whose end never comes; the REF's end mustn't end it
+    const unended = p(r('Kutu ') + fldChar('begin') + instr(' IF ') + r('kutudaki'));
+    const { content } = await convertBody(p(r('bkz. ') + field(' REF _Ref1 ', r('Madde ') + textBox(unended) + r('3')) + r(' sonra')));
+    assert.ok(content.includes('bkz. Madde 3 sonra'), content);
+    assert.ok(content.includes('Kutu kutudaki'), content);
+});
+
+test('an IF field in a text box shows only its result', async () => {
+    const textBox = inner => '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+        `<wps:wsp><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp>` +
+        '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+    const { content, parsed } = await convertBody(p(r('Kutulu') + textBox(p(r('Önce ') + IF_FIELD + r(' sonra')))));
+    assert.ok(content.includes('Önce Sayın Bayan sonra'), content);
+    assert.deepEqual(examples(parsed), []);
+});

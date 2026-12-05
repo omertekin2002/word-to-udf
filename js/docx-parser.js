@@ -1073,8 +1073,8 @@ function pageTextMoved(sectPr) {
  */
 function hiddenRunContent(run) {
     // Content in a field's instruction wouldn't show either (see inFieldInstruction)
-    const children = Array.from(run.children).filter(child => child.namespaceURI === WORD_NS && !inFieldInstruction(child));
-    const named = name => children.filter(child => child.localName === name);
+    const children = Array.from(run.children).filter(child => !inFieldInstruction(child));
+    const named = name => children.filter(child => child.namespaceURI === WORD_NS && child.localName === name);
     // A legacy form field begun in the run would show its value (see formField): a check box
     // its glyph, a drop-down its entry, a text field the text of its own result runs
     const fields = named('fldChar').map(formField).filter(Boolean);
@@ -1229,7 +1229,9 @@ const FIELD_INSTRUCTION_CONTENT = new WeakMap();
  * { = { PAGE } - 1 }, so it isn't written, and the fields begun there aren't reported. Content in a
  * field's result (after its separate), the results of fields nested there included, isn't in an
  * instruction. Only fields that end count: a field whose end never comes (a damaged file) leaves
- * out nothing, so it can't swallow the rest of the part. Field characters that don't count (see
+ * out nothing, so it can't swallow the rest of the part. A text box is a story of its own, whose
+ * fields can't end the fields around it; one anchored in an instruction is part of it. Field
+ * characters that don't count (see
  * fieldCharCounts) are skipped. A run's content in other namespaces (mc:AlternateContent around a
  * picture) is in an instruction as the run's Word content is.
  * @param {Element} element - An element of a parsed part
@@ -1248,40 +1250,50 @@ function inFieldInstruction(element) {
  * @returns {Set<Element>}
  */
 function fieldInstructionContent(doc) {
-    // The fields open at this point, innermost last; each keeps the innermost open field whose
+    // A text box (w:txbxContent) is a story of its own, as in findRecalculatedFields, so a field in
+    // it can't end or be ended by a field around it. Each story has the fields open at this point in
+    // it, innermost last, and each field keeps the innermost open field of its story whose
     // instruction hadn't ended when it began. Fields end innermost first, so an element is in an
     // instruction of a field that ends when the innermost field whose instruction it is in ends.
-    const open = [];
-    const instructionField = () => {
-        const field = open[open.length - 1];
+    // A story also keeps the fields whose instruction its text box is anchored in, whose content it is.
+    const newStory = (element, anchors) => ({ element, open: [], anchors });
+    const body = newStory(null, []);
+    // The text boxes holding this point, innermost last, under the main story
+    const stories = [body];
+    const instructionField = story => {
+        const field = story.open[story.open.length - 1];
         return !field ? null : field.inResult ? field.outer : field;
     };
-    // Each element met in an instruction, with the innermost field whose instruction it is in
+    // Each element met in an instruction, with the innermost field of its story whose instruction
+    // it is in, and those its text box is anchored in
     const met = [];
     for (const el of doc.getElementsByTagName('*')) {
+        while (stories.length > 1 && !stories[stories.length - 1].element.contains(el)) stories.pop();
+        const story = stories[stories.length - 1];
+        const name = el.namespaceURI === WORD_NS ? el.localName : '';
+        if (name === 'txbxContent') {
+            const anchor = instructionField(story);
+            stories.push(newStory(el, anchor ? [anchor, ...story.anchors] : story.anchors));
+            continue;
+        }
         const parent = el.parentElement;
         const inRun = Boolean(parent) && parent.namespaceURI === WORD_NS && parent.localName === 'r';
-        const name = el.namespaceURI === WORD_NS ? el.localName : '';
         if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
-        const instruction = instructionField();
-        if (name === 'fldChar') {
-            if (!fieldCharCounts(el)) continue;
-            const type = el.getAttribute('w:fldCharType');
-            const field = open[open.length - 1];
-            if (type === 'begin') {
-                // A field begun in another's instruction is part of it
-                if (instruction) met.push([el, instruction]);
-                open.push({ inResult: false, ended: false, outer: instruction });
-            } else if (type === 'separate' && field) {
-                field.inResult = true;
-            } else if (type === 'end' && field) {
-                open.pop().ended = true;
-            }
-        } else if (instruction) {
-            met.push([el, instruction]);
+        const instruction = instructionField(story);
+        if (instruction || story.anchors.length > 0) met.push([el, instruction, story.anchors]);
+        if (name !== 'fldChar' || !fieldCharCounts(el)) continue;
+        const type = el.getAttribute('w:fldCharType');
+        const field = story.open[story.open.length - 1];
+        if (type === 'begin') {
+            // A field begun in another's instruction is part of it (see met above)
+            story.open.push({ inResult: false, ended: false, outer: instruction });
+        } else if (type === 'separate' && field) {
+            field.inResult = true;
+        } else if (type === 'end' && field) {
+            story.open.pop().ended = true;
         }
     }
-    return new Set(met.filter(([, field]) => field.ended).map(([el]) => el));
+    return new Set(met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el));
 }
 
 /**
