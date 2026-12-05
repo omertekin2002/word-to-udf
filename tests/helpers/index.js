@@ -52,6 +52,9 @@ const CHUNK_CONTENT_TYPES = { mht: 'message/rfc822', html: 'text/html', htm: 'te
  * @param {Object} [options]
  * @param {Object<string,string>} [options.footnotes] - Footnote id -> inner XML (paragraphs)
  * @param {Object<string,string>} [options.endnotes] - Endnote id -> inner XML (paragraphs)
+ * @param {Object<string,string>} [options.footnoteRels] - Image relationships of the footnotes part, in
+ *   word/_rels/footnotes.xml.rels: id -> target relative to the part, e.g. { rIdNotePic: 'media/note.png' }
+ * @param {Object<string,string>} [options.endnoteRels] - The same for the endnotes part
  * @param {Object<string,Buffer>} [options.media] - File name under word/media/ -> bytes. Each gets
  *   a document relationship with id `rId_<name without extension>`, e.g. image1.png -> rId_image1
  * @param {string} [options.styles] - Contents of <w:styles> in word/styles.xml
@@ -125,7 +128,7 @@ async function buildDocx(bodyXml, options = {}) {
         wordPart(`${type}s.xml`, `${type}s`,
             `<w:${type} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${type}>` +
             `<w:${type} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${type}>` +
-            notes);
+            notes, `${type}s`, `rId_${type}s`, options[`${type}Rels`]);
     }
 
     if (options.media) {

@@ -82,8 +82,8 @@ const SEPARATOR_NOTE_TYPES = ['separator', 'continuationSeparator', 'continuatio
 // Run children of a footnote or endnote that stand for whitespace: a tab or a line break
 const NOTE_WHITESPACE_ELEMENTS = ['tab', 'ptab', 'br', 'cr'];
 
-// Parsed run items a note paragraph keeps: page breaks, pictures and note references have no place there
-const NOTE_RUN_TYPES = ['text', 'tab', 'break'];
+// Parsed run items a note paragraph keeps: page breaks and note references have no place there
+const NOTE_RUN_TYPES = ['text', 'tab', 'break', 'image'];
 
 // Font size of note text, in points, when neither the document defaults nor a style or the run gives one
 const NOTE_FONT_SIZE = 10;
@@ -338,7 +338,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -1609,6 +1609,17 @@ function isInWordElement(element, ancestor, localName) {
 }
 
 /**
+ * The paragraph (w:p) an element is in
+ * @param {Element} element
+ * @returns {Element|null} null outside a paragraph
+ */
+function enclosingParagraph(element) {
+    let para = element.parentElement;
+    while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+    return para;
+}
+
+/**
  * A copy of a finding's location, so the caller can't change the one the parser keeps
  * @param {Object} location - See DocxParser.addFinding
  * @returns {Object}
@@ -2080,8 +2091,11 @@ class DocxParser {
         this.tableRun = {};
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
-        // leaves out pictures and note references
+        // leaves out note references
         this.parsingNote = false;
+        // What the pictures of the note being parsed report, kept to be recorded once per reference
+        // to it (see pictureFinding and queueTransform): null outside parseNoteParagraphs
+        this.notePictures = null;
         // Where findings are recorded now (see addFinding), and the body's paragraph and table counts
         // and last heading so far (see parseBodyBlocks)
         this.location = { kind: 'document' };
@@ -2152,6 +2166,7 @@ class DocxParser {
             this.tableParagraph = {};
             this.tableRun = {};
             this.parsingNote = false;
+            this.notePictures = null;
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
@@ -2793,9 +2808,16 @@ class DocxParser {
         let para = element;
         while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
         if (!para) return '';
-        // The paragraphs of the part the element is in: the main document, or a header or footer
+        // The paragraphs of the part the element is in: the main document, a header or footer, or
+        // the footnote or endnote holding it
         let paragraphs;
-        if (para.ownerDocument === this.document) {
+        let note = para;
+        while (note && !(note.namespaceURI === WORD_NS && (note.localName === 'footnote' || note.localName === 'endnote'))) {
+            note = note.parentElement;
+        }
+        if (note) {
+            paragraphs = Array.from(note.getElementsByTagNameNS(WORD_NS, 'p'));
+        } else if (para.ownerDocument === this.document) {
             if (!this.documentParagraphs) {
                 this.documentParagraphs = Array.from(this.document.getElementsByTagNameNS(WORD_NS, 'p'));
             }
@@ -2821,8 +2843,10 @@ class DocxParser {
     /**
      * Parse the notes of the footnotes part (word/footnotes.xml) or the endnotes part
      * (word/endnotes.xml) into plain text keyed by w:id. Word's separator notes are left out.
-     * The findings of each note's text (its symbols and hidden text) go into noteFindings, and
-     * its formatted paragraphs into noteParagraphs.
+     * The findings of each note's text (its symbols and hidden text) and pictures go into
+     * noteFindings, and its formatted paragraphs into noteParagraphs. The pictures a note shows are
+     * decoded through the notes part's own relationships, as a header's are, and cropped and turned
+     * as body pictures are.
      * @param {'footnote'|'endnote'} type - The note element's local name
      * @returns {Promise<Object<string, string>>}
      */
@@ -2834,8 +2858,9 @@ class DocxParser {
         try {
             const notesDoc = parseXml(await this.readXmlPart(notesFile));
             this.addDisplayFieldResults(notesDoc);
-            // The notes' links resolve through the notes part's own relationships. Notes whose
-            // relationships can't be read are still converted; only their links go unreported.
+            // The notes' links and pictures resolve through the notes part's own relationships. Notes
+            // whose relationships can't be read are still converted; their links go unreported and
+            // their pictures are missingImage.
             let relationships = {};
             try {
                 relationships = await this.readRelationships(notesFile.name);
@@ -2860,7 +2885,13 @@ class DocxParser {
                 }
                 notes[id] = this.noteText(note, findings, relationships);
                 this.noteFindings[type][id] = findings;
-                this.noteParagraphs[type][id] = this.parseNoteParagraphs(note);
+                // A text box's paragraphs are among the note's own (see noteParagraphElements), so
+                // the pictures in them are decoded too
+                await this.extractImages(this.noteShownRuns(note), relationships);
+                const pictures = { findings: [], transforms: [] };
+                this.noteParagraphs[type][id] = this.parseNoteParagraphs(note, relationships, pictures);
+                findings.push(...pictures.findings);
+                await this.transformPictures(pictures.transforms, (code, example) => findings.push([code, example]));
             }
         } catch (error) {
             rethrowFatal(error);
@@ -2886,6 +2917,36 @@ class DocxParser {
     }
 
     /**
+     * The paragraphs of a footnote or endnote, those of its table cells and text boxes included,
+     * in document order. One in the branch of mc:AlternateContent that isn't read isn't shown.
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {Array<Element>} w:p elements
+     */
+    noteParagraphElements(note) {
+        return Array.from(note.getElementsByTagNameNS(WORD_NS, 'p')).filter(para => this.isInReadBranch(para));
+    }
+
+    /**
+     * The runs a footnote or endnote shows: those of its paragraphs (see noteParagraphElements and
+     * paragraphRuns) that aren't hidden. Its pictures are decoded from these, as a header's are.
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {Array<Element>} w:r elements
+     */
+    noteShownRuns(note) {
+        const tableRun = this.tableRun;
+        try {
+            return this.noteParagraphElements(note).flatMap(para => {
+                this.tableRun = this.noteTableRun(para, note);
+                const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+                return this.paragraphRuns(para)
+                    .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden);
+            });
+        } finally {
+            this.tableRun = tableRun;
+        }
+    }
+
+    /**
      * Plain text of a footnote or endnote: the text of its runs in document order, with one
      * space between paragraphs. A tab (w:tab, w:ptab) or line break (w:br, w:cr) in a run becomes a
      * space, so the words on either side of it stay apart. A symbol (w:sym) becomes its Unicode
@@ -2900,7 +2961,10 @@ class DocxParser {
      *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
      *   (paragraphShading, see hasParagraphShading), for each content control showing its placeholder
      *   text (placeholderText, see placeholderTexts),
-     *   and for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses)
+     *   for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses), for
+     *   each text box that shows something of its own (textBoxes: its text is written inline, as
+     *   note paragraphs), and for each table (noteTables: written as one paragraph per cell). Its
+     *   pictures' findings come from parseNoteParagraphs.
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @returns {string}
      */
@@ -2966,8 +3030,12 @@ class DocxParser {
         const placeholders = new Map();
         // Where the text of paragraphs joined to a paragraph starts (see parseNoteParagraphs), keyed by that paragraph
         const joinedFrom = new Map();
+        // The text each paragraph shows, for the examples of its text boxes and tables
+        const paragraphTexts = new Map();
+        // The text boxes anchored in the shown runs, in document order
+        const textBoxes = [];
         for (const example of this.noteUnrecognized(note)) findings.push(['unrecognizedContent', example]);
-        for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
+        for (const para of this.noteParagraphElements(note)) {
             this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
             const pPr = childElement(para, 'pPr');
@@ -2988,10 +3056,12 @@ class DocxParser {
             };
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
             // are left out, as in the body (see paragraphRuns). A phonetic guide's guide text (w:rt) is
-            // left out, and its base text's runs (w:rubyBase) are read where the guide stands.
+            // left out, and its base text's runs (w:rubyBase) are read where the guide stands. The
+            // runs of a text box anchored in the paragraph are read with the text box's own paragraphs.
             const runs = Array.from(para.getElementsByTagName('*')).filter(element =>
                 ((element.namespaceURI === WORD_NS && element.localName === 'r') ||
                     (element.namespaceURI === MATH_NS && element.localName === 'oMath')) && !isInEquation(element, para) &&
+                !this.isInTextBox(element, para) &&
                 !isDeletedRun(element, para) && !isInWordElement(element, para, 'rt') && !isInWordElement(element, para, 'rubyBase'));
             const readRubyBase = ruby => {
                 const base = childElement(ruby, 'rubyBase');
@@ -3033,6 +3103,8 @@ class DocxParser {
                     }
                     return;
                 }
+                // Its text boxes' paragraphs are read on their own, as the note's paragraphs
+                textBoxes.push(...this.findTextBoxes(run));
                 // The run's own text, without a phonetic guide's base text
                 let own = '';
                 const add = added => {
@@ -3045,6 +3117,8 @@ class DocxParser {
                     let top = child;
                     while (top.parentNode !== run) top = top.parentNode;
                     if (inFieldInstruction(top) || inFieldInstruction(child)) continue;
+                    // A text box's text is read with its own paragraphs (see noteParagraphElements)
+                    if (this.isInTextBox(child, run)) continue;
                     if (child.localName === 'ruby' && child.parentNode === run) {
                         readRubyBase(child);
                         continue;
@@ -3082,6 +3156,7 @@ class DocxParser {
                 if (hasTextEffects(formatting) && shown) effects = true;
             };
             for (const run of runs) readRun(run);
+            paragraphTexts.set(para, text.slice(start));
             if (hidden.found) findings.push(['hiddenText', shortExample(hidden.text)]);
             for (const { sdt, text: shown } of this.placeholderTexts(para)) {
                 if (!placeholders.has(sdt)) placeholders.set(sdt, []);
@@ -3124,30 +3199,59 @@ class DocxParser {
             const example = shortExample(shown.filter(Boolean).join(' '));
             if (example) findings.push(['placeholderText', example]);
         }
+        // The first text a container's paragraphs show, those of text boxes nested in it left out
+        const firstText = (container, ownParagraph) => {
+            const own = Array.from(container.getElementsByTagNameNS(WORD_NS, 'p')).filter(ownParagraph);
+            const shown = own.map(para => paragraphTexts.get(para) || '').find(paragraphText => paragraphText.trim() !== '');
+            return shown ? shortExample(shown) : '';
+        };
+        // A text box that shows text or a picture of its own, as in the body (see textBoxContent)
+        for (const box of textBoxes) {
+            const own = element => !this.isInTextBox(element, box) && this.isInReadBranch(element);
+            const example = firstText(box, own);
+            const picture = [...box.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...box.getElementsByTagNameNS(VML_NS, 'imagedata')]
+                .some(element => own(element) && paragraphTexts.has(enclosingParagraph(element)));
+            if (example || picture) findings.push(['textBoxes', example]);
+        }
+        // A table, which the notes section writes as one paragraph per cell; one nested in another
+        // table is part of it. A table all of whose rows are deleted is gone (see parseNotes).
+        for (const table of note.getElementsByTagNameNS(WORD_NS, 'tbl')) {
+            if (!this.isInReadBranch(table) || isInWordElement(table, note, 'tbl') ||
+                table.getElementsByTagNameNS(WORD_NS, 'tc').length === 0) continue;
+            findings.push(['noteTables', firstText(table, para => paragraphTexts.has(para))]);
+        }
         return text.trim();
     }
 
     /**
      * The paragraphs of a footnote or endnote, each a list of the parsed items (see parseRun) it
-     * shows: formatted text, tabs and line breaks. Runs are parsed as in the body, through the
+     * shows: formatted text, tabs, line breaks and pictures. Runs are parsed as in the body, through the
      * document defaults and the paragraph and character styles (e.g. FootnoteText), so hidden
      * text, All Caps, symbols and non-breaking hyphens behave as they do there. Word's note mark
      * (w:footnoteRef, w:endnoteRef) adds nothing, and the spaces or the one tab Word puts after it
-     * at the start of the first paragraph are dropped. Page breaks, pictures and nested note
-     * references are left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
-     * Findings are left to noteText, which records them for each reference to the note.
+     * at the start of the first paragraph are dropped. Page breaks and nested note references are
+     * left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
+     * Pictures are embedded as in the body, through the notes part's relationships (see
+     * embedPicture), and what they report goes into pictures (see pictureFinding and
+     * queueTransform). Other findings are left to noteText, which records them for each reference
+     * to the note.
      * @param {Element} note - The w:footnote or w:endnote element
+     * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
+     * @param {{findings: Array<[string, string]>, transforms: Array<Object>}} [pictures] - Receives the
+     *   pictures' [code, example] findings and their crops and turns
      * @returns {Array<Array<Object>>} One list of items per w:p, in document order
      */
-    parseNoteParagraphs(note) {
+    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }) {
         const paragraphs = [];
-        const { parsingNote, tableRun } = this;
+        const { parsingNote, tableRun, partRelationships, notePictures } = this;
         this.parsingNote = true;
+        this.partRelationships = relationships;
+        this.notePictures = pictures;
         // The items of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed by the
         // paragraph they are joined to, in front of its own
         const carried = new Map();
         try {
-            for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
+            for (const para of this.noteParagraphElements(note)) {
                 this.tableRun = this.noteTableRun(para, note);
                 const style = this.paragraphStyle(childElement(para, 'pPr'));
                 // The fallback size is for a run nothing sizes: a table style's size comes first
@@ -3170,6 +3274,8 @@ class DocxParser {
         } finally {
             this.parsingNote = parsingNote;
             this.tableRun = tableRun;
+            this.partRelationships = partRelationships;
+            this.notePictures = notePictures;
         }
 
         // The whitespace after the note mark: leading spaces, and at most one tab
@@ -5704,8 +5810,8 @@ class DocxParser {
                     addText(text, field.code === 'FORMCHECKBOX');
                     this.addFinding('formFields', example);
                 }
-            } else if (this.parsingNote) {
-                // In a note, pictures and nested note references are left out (see parseNoteParagraphs)
+            } else if (this.parsingNote && (localName === 'footnoteReference' || localName === 'endnoteReference')) {
+                // In a note, nested note references are left out (see parseNoteParagraphs)
                 continue;
             } else if (localName === 'footnoteReference' || localName === 'endnoteReference') {
                 const kind = localName === 'footnoteReference' ? 'footnote' : 'endnote';
@@ -5713,8 +5819,11 @@ class DocxParser {
                 const id = child.getAttribute('w:id');
                 // A note with no text is still a note; a reference to a missing one adds nothing
                 if (id && Object.prototype.hasOwnProperty.call(notes, id)) {
-                    // The formatted paragraphs go with a note that has text; an empty one keeps its placeholder
-                    const paragraphs = notes[id] ? this.noteParagraphs[kind][id] : null;
+                    // The formatted paragraphs go with a note that has text or a picture; an empty one
+                    // keeps its placeholder
+                    const parsedNote = this.noteParagraphs[kind][id];
+                    const shows = notes[id] || (parsedNote && parsedNote.some(items => items.some(showsContent)));
+                    const paragraphs = shows ? parsedNote : null;
                     const item = {
                         type: `${kind}Ref`,
                         id: id,
@@ -6096,7 +6205,7 @@ class DocxParser {
             // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
             // written inline where it is anchored, as the UDF can't position it
             if (path && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
-                this.addFinding('floatingImages', this.nearestParagraphText(drawing));
+                this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
             }
             const crop = path ? pictureCrop(blips[0]) : null;
             const turn = path ? pictureTurn(blips[0]) : null;
@@ -6104,7 +6213,7 @@ class DocxParser {
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
-            this.addFinding('unconvertedDrawing', this.nearestParagraphText(drawing));
+            this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(drawing));
         }
 
         return image;
@@ -6125,7 +6234,7 @@ class DocxParser {
             const path = this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
             // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing)
             if (path && isVmlAbsolute(imageData.parentElement, element)) {
-                this.addFinding('floatingImages', this.nearestParagraphText(element));
+                this.pictureFinding('floatingImages', this.nearestParagraphText(element));
             }
             // A VML crop, rotation or flip isn't applied: the picture is embedded as it is
             // stored and reported
@@ -6143,9 +6252,24 @@ class DocxParser {
 
         // A shape, line or object with no picture; a text box's paragraphs are kept on their own
         if (element.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
-            this.addFinding('unconvertedDrawing', this.nearestParagraphText(element));
+            this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(element));
         }
         return null;
+    }
+
+    /**
+     * Record a finding of a picture (see parseDrawing, parseVmlPicture and embedPicture) where it
+     * is: in a note, it is kept in notePictures, to be recorded for each reference to the note
+     * (see parseNotes), as the note's text findings are
+     * @param {string} code - A FINDING_CODES value
+     * @param {string} [example] - See addFinding
+     */
+    pictureFinding(code, example = '') {
+        if (this.parsingNote) {
+            if (this.notePictures) this.notePictures.findings.push([code, example]);
+            return;
+        }
+        this.addFinding(code, example);
     }
 
     /**
@@ -6159,7 +6283,7 @@ class DocxParser {
      * @returns {string|null} The embedded picture's part name; null when it is missing
      */
     embedPicture(image, relationshipId, element) {
-        // A header's or footer's pictures resolve through that part's relationships
+        // A header's, footer's or note's pictures resolve through that part's relationships
         const relationships = this.partRelationships || this.relationships;
         const relationship = relationshipId && Object.prototype.hasOwnProperty.call(relationships, relationshipId)
             ? relationships[relationshipId] : null;
@@ -6167,17 +6291,17 @@ class DocxParser {
         if (path && this.images[path]) {
             image.data = this.images[path];
             const format = this.imageFormats[path];
-            if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.addFinding('unsupportedImage', format);
+            if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.pictureFinding('unsupportedImage', format);
             return path;
         }
-        this.addFinding('missingImage', this.nearestParagraphText(element));
+        this.pictureFinding('missingImage', this.nearestParagraphText(element));
         return null;
     }
 
     /**
      * Remember a cropped, turned or flipped picture, and where it is, for applyTransforms. A
-     * picture whose content isn't converted (in a cell written empty, or in a note) is left
-     * out, as its findings are.
+     * picture whose content isn't converted (in a cell written empty) is left out, as its
+     * findings are. One in a note goes into notePictures, which parseNotes transforms.
      * @param {Object} image - The parsed image, already holding the whole picture's data
      * @param {string} path - Its part name
      * @param {Object} transform
@@ -6191,8 +6315,9 @@ class DocxParser {
      * @param {Element} element - The picture's element, for the location hint
      */
     queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false }, element) {
-        if (this.inDiscardedCell || this.parsingNote) return;
-        this.transformedPictures.push({
+        if (this.inDiscardedCell) return;
+        if (this.parsingNote && !this.notePictures) return;
+        (this.parsingNote ? this.notePictures.transforms : this.transformedPictures).push({
             image, path,
             // What can be applied: a crop that cuts inward and leaves something, and quarter
             // turns with any flips. A rotation by another angle isn't applied at all, flips included.
@@ -6221,8 +6346,20 @@ class DocxParser {
      * crop, rotation or flip. A failing cropper never fails the conversion.
      */
     async applyTransforms() {
+        const pictures = this.transformedPictures;
+        this.transformedPictures = [];
+        await this.transformPictures(pictures, (code, example, location) => this.addFinding(code, example, location));
+    }
+
+    /**
+     * Transform pictures queued by queueTransform (see applyTransforms)
+     * @param {Array<Object>} pictures - The queued pictures
+     * @param {function(string, string, Object): void} report - Records a croppedImages or
+     *   rotatedImages finding: its code, example and the picture's location
+     */
+    async transformPictures(pictures, report) {
         const transformed = new Map();
-        for (const { image, path, crop, turn, cropped, turned, example, location } of this.transformedPictures) {
+        for (const { image, path, crop, turn, cropped, turned, example, location } of pictures) {
             const format = this.imageFormats[path];
             let data = null;
             if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
@@ -6234,10 +6371,9 @@ class DocxParser {
                 image.data = data;
                 if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
             }
-            if (cropped && !(data && crop)) this.addFinding('croppedImages', example, location);
-            if (turned && !(data && turn)) this.addFinding('rotatedImages', example, location);
+            if (cropped && !(data && crop)) report('croppedImages', example, location);
+            if (turned && !(data && turn)) report('rotatedImages', example, location);
         }
-        this.transformedPictures = [];
     }
 
     /**
