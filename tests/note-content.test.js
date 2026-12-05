@@ -305,3 +305,13 @@ test('a text box Word writes with a VML fallback is read once in a note: its tex
         { code: 'textBoxes', count: 1, examples: ['Kutu'] }
     ]);
 });
+
+test('a hidden picture in a note\'s text box is not decoded through the run anchoring the text box', async () => {
+    const hiddenPicture = pictureRun().replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>');
+    const { DocxParser } = loadConverter();
+    const parsed = await new DocxParser().parse(await buildDocx(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + r('Çapa') + textBoxRun(p(r('Kutu') + hiddenPicture))) },
+        ...NOTE_PICTURE
+    }));
+    assert.deepEqual(Object.keys(parsed.images), []);
+});

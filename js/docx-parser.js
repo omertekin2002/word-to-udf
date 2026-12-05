@@ -2410,18 +2410,20 @@ class DocxParser {
      *   default, text-box pictures included
      * @param {Object} [relationships] - The relationships of the part the containers are in
      *   (see readRelationships)
-     * @param {boolean} [skipTextBoxes] - Leave out pictures inside a text box (w:txbxContent),
-     *   as in a header or footer, whose text boxes aren't converted
+     * @param {boolean} [skipTextBoxes] - Leave out pictures inside a text box (w:txbxContent)
+     *   anchored in a container: in a header or footer, whose text boxes aren't converted, and in a
+     *   note, whose text boxes' paragraphs are containers of their own (see noteShownRuns)
      */
     async extractImages(containers = [this.document], relationships = this.relationships, skipTextBoxes = false) {
         const references = containers.flatMap(container => [
             ...Array.from(container.getElementsByTagNameNS(DRAWING_NS, 'blip'))
-                .map(blip => [blip, blip.getAttributeNS(RELATIONSHIPS_NS, 'embed')]),
+                .map(blip => [blip, blip.getAttributeNS(RELATIONSHIPS_NS, 'embed'), container]),
             ...Array.from(container.getElementsByTagNameNS(VML_NS, 'imagedata'))
-                .map(imageData => [imageData, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id')])
+                .map(imageData => [imageData, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), container])
         ]);
         const embeds = new Set(references
-            .filter(([element, id]) => id && this.isInReadBranch(element) && !(skipTextBoxes && this.isInTextBox(element, null)))
+            .filter(([element, id, container]) => id && this.isInReadBranch(element) &&
+                !(skipTextBoxes && this.isInTextBox(element, container)))
             .map(([, id]) => id));
         for (const id of embeds) {
             if (!Object.prototype.hasOwnProperty.call(relationships, id)) continue;
@@ -2885,9 +2887,9 @@ class DocxParser {
                 }
                 notes[id] = this.noteText(note, findings, relationships);
                 this.noteFindings[type][id] = findings;
-                // A text box's paragraphs are among the note's own (see noteParagraphElements), so
-                // the pictures in them are decoded too
-                await this.extractImages(this.noteShownRuns(note), relationships);
+                // A text box's paragraphs are among the note's own (see noteParagraphElements): its
+                // pictures are decoded from its own shown runs, not from the run anchoring it
+                await this.extractImages(this.noteShownRuns(note), relationships, true);
                 const pictures = { findings: [], transforms: [] };
                 this.noteParagraphs[type][id] = this.parseNoteParagraphs(note, relationships, pictures);
                 findings.push(...pictures.findings);
