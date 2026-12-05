@@ -90,6 +90,8 @@ bun run build:editor-kit
 
 It writes `<id>.docx` (the source) and `<id>.udf` for each sample into `editor-kit/`, which is git-ignored, with an index, `editor-kit/OKU-BENI.txt`, listing each sample's question, what to look for and the converter revision. A second run replaces them. Open each `.udf` in the editor: its first lines say, in Turkish and then English, what to look for and what each outcome means. `body-newline-b.udf` is the generator's output with a `\n` added between paragraphs by the kit itself, to compare with `body-newline-a.udf`. `tests/editor-kit.test.js` builds the kit in memory and checks every sample holds its probe, and that every editor check and every unverified attribute and value has a sample.
 
+[`validation/README.md`](validation/README.md), the observation sheet, says for each sample what each outcome changes in the converter (or which check and exception it retires), and gives the record format for an observation: sample id, converter revision, editor version, date, outcome and a note. `tests/editor-kit.test.js` fails when a sample, an editor check or a vocabulary exception is missing from the sheet.
+
 ## Privacy and dependencies
 
 The page loads nothing from another site. [JSZip](https://stuk.github.io/jszip/) is vendored as `js/vendor/jszip.min.js`, a copy of `dist/jszip.min.js` from the `jszip` devDependency, which is pinned to an exact version. To update it, change that version, run `bun install`, and copy `node_modules/jszip/dist/jszip.min.js` over the vendored file; `tests/security.test.js` fails if the two differ.
