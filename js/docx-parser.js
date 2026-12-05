@@ -1182,6 +1182,40 @@ function fieldResults(doc) {
     return results;
 }
 
+/**
+ * The one branch of mc:AlternateContent to read (see DocxParser.alternateContentBranch)
+ * @param {Element} alternateContent - The mc:AlternateContent element
+ * @returns {Element|null} The branch to read
+ */
+function alternateContentBranch(alternateContent) {
+    const choices = childElements(alternateContent, 'Choice', MARKUP_COMPATIBILITY_NS);
+    const supported = choices.find(choice =>
+        (choice.getAttribute('Requires') || '').split(/\s+/).filter(Boolean)
+            .every(prefix => SUPPORTED_CHOICE_NAMESPACES.includes(choice.lookupNamespaceURI(prefix))));
+
+    // With no usable choice and no fallback, a choice is still better than nothing
+    return supported || childElement(alternateContent, 'Fallback', MARKUP_COMPATIBILITY_NS) || choices[0] || null;
+}
+
+/**
+ * Whether a field character counts for the fields of its part, as in findRecalculatedFields: not
+ * in deleted or moved-away content (w:del, w:moveFrom), a phonetic guide's guide text (w:rt), or a
+ * branch of mc:AlternateContent that isn't read, which would count the field twice
+ * @param {Element} fldChar - A w:fldChar element
+ * @returns {boolean}
+ */
+function fieldCharCounts(fldChar) {
+    for (let el = fldChar.parentElement; el; el = el.parentElement) {
+        if (el.namespaceURI === WORD_NS) {
+            if (DELETED_RUN_WRAPPERS.includes(el.localName) || el.localName === 'rt') return false;
+        } else if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && (el.localName === 'Choice' || el.localName === 'Fallback') &&
+            el.parentElement && alternateContentBranch(el.parentElement) !== el) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // The run content of each parsed XML document that stands in a complex field's instruction (see
 // inFieldInstruction), worked out once per document
 const FIELD_INSTRUCTION_CONTENT = new WeakMap();
@@ -1195,8 +1229,9 @@ const FIELD_INSTRUCTION_CONTENT = new WeakMap();
  * { = { PAGE } - 1 }, so it isn't written, and the fields begun there aren't reported. Content in a
  * field's result (after its separate), the results of fields nested there included, isn't in an
  * instruction. Only fields that end count: a field whose end never comes (a damaged file) leaves
- * out nothing, so it can't swallow the rest of the part. Deleted and moved-away field characters
- * (w:del, w:moveFrom) are skipped, as in fieldResults.
+ * out nothing, so it can't swallow the rest of the part. Field characters that don't count (see
+ * fieldCharCounts) are skipped. A run's content in other namespaces (mc:AlternateContent around a
+ * picture) is in an instruction as the run's Word content is.
  * @param {Element} element - An element of a parsed part
  * @returns {boolean}
  */
@@ -1223,14 +1258,14 @@ function fieldInstructionContent(doc) {
     };
     // Each element met in an instruction, with the innermost field whose instruction it is in
     const met = [];
-    for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
-        const name = el.localName;
+    for (const el of doc.getElementsByTagName('*')) {
         const parent = el.parentElement;
         const inRun = Boolean(parent) && parent.namespaceURI === WORD_NS && parent.localName === 'r';
+        const name = el.namespaceURI === WORD_NS ? el.localName : '';
         if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
         const instruction = instructionField();
         if (name === 'fldChar') {
-            if (isDeletedRun(el, null)) continue;
+            if (!fieldCharCounts(el)) continue;
             const type = el.getAttribute('w:fldCharType');
             const field = open[open.length - 1];
             if (type === 'begin') {
@@ -4575,13 +4610,7 @@ class DocxParser {
      * @returns {Element|null} The branch to read
      */
     alternateContentBranch(alternateContent) {
-        const choices = childElements(alternateContent, 'Choice', MARKUP_COMPATIBILITY_NS);
-        const supported = choices.find(choice =>
-            (choice.getAttribute('Requires') || '').split(/\s+/).filter(Boolean)
-                .every(prefix => SUPPORTED_CHOICE_NAMESPACES.includes(choice.lookupNamespaceURI(prefix))));
-
-        // With no usable choice and no fallback, a choice is still better than nothing
-        return supported || childElement(alternateContent, 'Fallback', MARKUP_COMPATIBILITY_NS) || choices[0] || null;
+        return alternateContentBranch(alternateContent);
     }
 
     /**

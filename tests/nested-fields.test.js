@@ -122,3 +122,25 @@ test('many fields that never end, each begun in the last one\'s instruction, con
     assert.equal(content.split(' Evet').length - 1, 3000);
     assert.ok(Date.now() - started < 20000, `took ${Date.now() - started} ms`);
 });
+
+test('a field whose runs are written twice in mc:AlternateContent counts once: its result is written', async () => {
+    const alternate = inner => '<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+        `<mc:Choice Requires="w14">${inner}</mc:Choice><mc:Fallback>${inner}</mc:Fallback></mc:AlternateContent>`;
+    const { content, parsed } = await convertBody(p(r('Sayfa ') + alternate(fldChar('begin')) + instr(' PAGE ') + fldChar('separate') +
+        r('4') + alternate(fldChar('end')) + r(' / ') + field([' = ', alternate(field(' PAGE ', r('4'))), ' + 1 '], r('5'))));
+    assert.ok(content.includes('Sayfa 4 / 5'), content);
+    assert.deepEqual(examples(parsed), ['PAGE → 4']);
+});
+
+test('a text box anchored in an instruction isn\'t written', async () => {
+    const textBox = inner => '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006">' +
+        '<mc:Choice Requires="wps"><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+        `<wps:wsp><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp>` +
+        '</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>' +
+        `<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>` +
+        '</mc:AlternateContent></w:r>';
+    const { content } = await convertBody(p(r('Önce ') + field([' IF 1 = 2 "', textBox(p(r('Kutudaki metin'))), '" "B" '], r('B')) + r(' sonra')));
+    assert.ok(content.includes('Önce B sonra'), content);
+    assert.ok(!content.includes('Kutudaki'), content);
+});
