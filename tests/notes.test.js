@@ -217,18 +217,24 @@ test('hidden text, All Caps and symbols in a note behave as in the body, with th
     assert.deepEqual(occurrences.map(occurrence => occurrence.location.note), [{ kind: 'footnote' }]);
 });
 
-test('pictures, page breaks and note references inside a note are left out, and add no finding', async () => {
+test('a picture in a note is embedded where it stands; page breaks and note references inside a note are left out', async () => {
     const drawing = '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><a:graphic><a:graphicData>' +
-        '<pic:pic><pic:blipFill><a:blip r:embed="rIdMissing"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+        '<pic:pic><pic:blipFill><a:blip r:embed="rIdNotePic"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const png = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
     const result = await convertBody(p(r('A') + footnoteRef(1) + endnoteRef(1)), {
         footnotes: { 1: p(footnoteMark + r('Önce') + drawing + PAGE_BREAK + r('sonra')) },
-        endnotes: { 1: p(endnoteMark + r('Son') + footnoteRef(1) + r(' not')) }
+        endnotes: { 1: p(endnoteMark + r('Son') + footnoteRef(1) + r(' not')) },
+        footnoteRels: { rIdNotePic: 'media/note.png' },
+        files: { 'word/media/note.png': png }
     });
     const { doc, content, parsed } = result;
     assertContentCovered(result);
 
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Öncesonra', 'i. Son not']);
-    assert.equal(doc.querySelectorAll('image').length, 0);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Önce\uFFFCsonra', 'i. Son not']);
+    const images = doc.querySelectorAll('image');
+    assert.equal(images.length, 1);
+    assert.equal(images[0].getAttribute('imageData'), png.toString('base64'));
+    assert.deepEqual([images[0].getAttribute('width'), images[0].getAttribute('height')], ['72', '36']);
     assert.equal(doc.querySelectorAll('page-break').length, 0);
     assert.deepEqual(findingSummaries(parsed.findings).map(finding => finding.code), ['notesMoved']);
 });
