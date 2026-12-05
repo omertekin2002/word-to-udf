@@ -2,7 +2,8 @@
  * The editor-validation kit (tools/editor-kit.js): one synthetic sample per open question about
  * the official UYAP editor, built in memory through the real parser and generator. Each sample
  * must hold its probe, checked against its content.xml; every editor check, unverified attribute
- * and unverified value must be written by some sample. Nothing is written to disk.
+ * and unverified value must be written by some sample, and covered by the observation sheet,
+ * validation/README.md. Nothing is written to disk.
  */
 
 const { test, before } = require('node:test');
@@ -13,7 +14,7 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 const { loadConverter, convert, assertOffsetsInBounds, textOf } = require('./helpers');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
-const { buildEditorKit, withBodyNewlines, kitIndex } = require('../tools/editor-kit');
+const { buildEditorKit, withBodyNewlines, kitIndex, SHEET } = require('../tools/editor-kit');
 
 const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
@@ -265,6 +266,78 @@ test('the index lists the converter revision and each sample\'s id, question and
         assert.ok(order.every(position => position > 0), id);
         assert.deepEqual([...order].sort((a, b) => a - b), order, id);
     }
+});
+
+test('the index points to the observation sheet, in Turkish and then English', () => {
+    const lines = kitIndex(kit, 'abc1234').split('\n');
+    const turkish = lines.findIndex(line => /dönüştürücüde neyi değiştirdiği/.test(line) && line.endsWith(SHEET));
+    const english = lines.findIndex(line => /What each outcome changes/.test(line) && line.endsWith(SHEET));
+    assert.ok(turkish >= 0 && english === turkish + 1);
+    assert.ok(fs.existsSync(path.join(ROOT, SHEET)));
+});
+
+// The observation sheet, validation/README.md: one "### `<id>`" section per sample (the body-newline
+// pair shares one), each naming its outcomes and inconclusive; every editor check and vocabulary
+// exception named in backticks; and the record format's fields
+const sheet = fs.readFileSync(path.join(ROOT, SHEET), 'utf8');
+const RECORD_FIELDS = ['Örnek / Sample', 'Dönüştürücü sürümü / Converter revision',
+    'UYAP Doküman Editörü sürümü / UYAP Document Editor version', 'Tarih / Date', 'Sonuç / Outcome', 'Not / Note'];
+
+/** The sheet's sample sections: the ids in backticks in each "### " heading, and the text up to the next heading */
+function sheetSections(text) {
+    const parts = text.split(/^### /m).slice(1);
+    return parts.map(part => {
+        const [heading, ...body] = part.split('\n');
+        return { heading, ids: [...heading.matchAll(/`([^`]+)`/g)].map(match => match[1]), body: body.join('\n') };
+    }).filter(({ ids }) => ids.length > 0);
+}
+
+test('the observation sheet has one section per sample, and none for an id that is not a sample', () => {
+    const sections = sheetSections(sheet);
+    const named = sections.flatMap(({ ids }) => ids);
+    for (const { id } of kit) {
+        assert.equal(named.filter(name => name === id).length, 1, `${SHEET} needs one "### \`${id}\`" section`);
+    }
+    for (const name of named) assert.ok(IDS.includes(name), `${SHEET} has a section for "${name}", which is not a sample`);
+    // Only the body-newline pair shares a section
+    for (const { ids } of sections) {
+        if (ids.length > 1) assert.deepEqual(ids, ['body-newline-a', 'body-newline-b']);
+    }
+});
+
+test('every section of the observation sheet names its outcomes, inconclusive among them, in both languages', () => {
+    for (const { heading, body } of sheetSections(sheet)) {
+        const outcomes = [...body.matchAll(/^- `([a-z0-9-]+)` — /gm)].map(match => match[1]);
+        assert.ok(outcomes.includes('inconclusive'), heading);
+        assert.ok(new Set(outcomes).size >= 3, `${heading}: at least two outcomes and inconclusive`);
+        // Each outcome is listed once in Turkish and once in English
+        for (const outcome of new Set(outcomes)) assert.equal(outcomes.filter(name => name === outcome).length, 2, `${heading}: ${outcome}`);
+        assert.match(body, /\*\*Soru:\*\*/, heading);
+        assert.match(body, /\*\*Question:\*\*/, heading);
+        assert.ok(body.indexOf('**Soru:**') < body.indexOf('**Question:**'), `${heading}: Turkish first`);
+    }
+});
+
+test('the observation sheet names every editor check and every vocabulary exception', () => {
+    const named = text => sheet.includes(`\`${text}\``);
+    for (const { id } of EDITOR_CHECKS) assert.ok(named(id), `${SHEET} doesn't name the "${id}" editor check`);
+    for (const [element, attributes] of Object.entries(UNDOCUMENTED_EXCEPTIONS)) {
+        for (const attribute of attributes) {
+            assert.ok(named(`${element} ${attribute}`), `${SHEET} doesn't name the \`${element} ${attribute}\` exception`);
+        }
+    }
+    for (const [name, values] of Object.entries(UNDOCUMENTED_VALUE_EXCEPTIONS)) {
+        for (const value of values) {
+            assert.ok(named(`${name}="${value}"`), `${SHEET} doesn't name the \`${name}="${value}"\` exception`);
+        }
+    }
+});
+
+test('the observation sheet gives the record format, with every field in its template', () => {
+    assert.match(sheet, /^## Kayıt biçimi \/ Record format$/m);
+    const template = sheet.slice(sheet.indexOf('## Kayıt biçimi')).match(/```markdown\n([\s\S]*?)```/);
+    assert.ok(template, 'a Markdown template');
+    for (const field of RECORD_FIELDS) assert.match(template[1], new RegExp(`^\\| ${field} \\|`, 'm'), field);
 });
 
 test('the kit stays out of the page: nothing in index.html or js/ refers to it', () => {

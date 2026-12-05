@@ -25,6 +25,8 @@ const { buildDocx, convert } = require('../tests/helpers');
 const ROOT = path.resolve(__dirname, '..');
 const OUTPUT_DIR = path.join(ROOT, 'editor-kit');
 const INDEX_FILE = 'OKU-BENI.txt';
+// The observation sheet: what each outcome means for the converter, and the record format
+const SHEET = 'validation/README.md';
 const { DOMParser } = new JSDOM('').window;
 
 // WordprocessingML builders
@@ -432,8 +434,8 @@ function converterRevision() {
 }
 
 /**
- * The kit's index, OKU-BENI.txt: how to use it, the converter revision, and each sample's id,
- * question and what to look for, in Turkish and then English
+ * The kit's index, OKU-BENI.txt: how to use it, the converter revision, where the observation
+ * sheet is, and each sample's id, question and what to look for, in Turkish and then English
  * @param {Array<{id: string, title: {tr: string, en: string}, lookFor: {tr: string, en: string}}>} kit
  * @param {string} revision
  * @returns {string}
@@ -451,6 +453,9 @@ function kitIndex(kit, revision) {
         'Each sample has two files: <id>.docx (the source) and <id>.udf (the converter\'s output). Open the .udf in the',
         'official UYAP Document Editor; the document\'s first lines say what to look for. body-newline-b.udf is the',
         'converter\'s output edited by the kit, to compare with body-newline-a. Every file holds invented placeholder content.',
+        '',
+        `Her sonucun dönüştürücüde neyi değiştirdiği ve gözlemin nasıl kaydedileceği: ${SHEET}`,
+        `What each outcome changes in the converter, and how to record an observation: ${SHEET}`,
         ''
     ];
     for (const { id, title, lookFor } of kit) {
@@ -491,4 +496,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { buildEditorKit, withBodyNewlines, kitIndex, converterRevision, writeEditorKit, framedSquarePng };
+module.exports = { buildEditorKit, withBodyNewlines, kitIndex, converterRevision, writeEditorKit, framedSquarePng, SHEET };
