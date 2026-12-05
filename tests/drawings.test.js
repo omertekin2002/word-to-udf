@@ -226,7 +226,7 @@ test('text-box shapes, DrawingML and VML, keep their paragraphs and give no unco
     const { content, parsed } = await convertBody(p(r('Çapa') + shapeTextBox('Kutu metni')) + p(r('VML çapa') + vmlTextBox('Eski kutu')));
     assert.ok(content.includes('Kutu metni'));
     assert.ok(content.includes('Eski kutu'));
-    assert.deepEqual(findingSummaries(parsed.findings), []);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'textBoxes', count: 2, examples: ['Kutu metni', 'Eski kutu'] }]);
 });
 
 test('a VML picture inside a VML text box is embedded once, by the text box\'s own paragraph', async () => {
@@ -234,7 +234,7 @@ test('a VML picture inside a VML text box is embedded once, by the text box\'s o
         '</w:txbxContent></v:textbox></v:shape></w:pict></w:r>';
     const { doc, parsed } = await convertBody(p(r('Çapa') + box), { media: { 'image1.png': PNG } });
     assert.deepEqual(images(doc), [{ data: PNG.toString('base64'), width: '120', height: '40' }]);
-    assert.deepEqual(findingSummaries(parsed.findings), []);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Kutu'] }]);
 });
 
 test('a VML picture, OLE object or chart in a hidden run writes nothing and gives only hiddenText', async () => {

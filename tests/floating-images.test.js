@@ -103,7 +103,7 @@ test('two floating pictures count 2; one written as DrawingML with a VML fallbac
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'floatingImages', count: 2, examples: ['Logo', 'Kaşe'] }]);
 });
 
-test('anchored charts and shapes are only unconvertedDrawing, and an anchored text box is no floating picture', async () => {
+test('anchored charts and shapes are only unconvertedDrawing, and an anchored text box is textBoxes, not floatingImages', async () => {
     const anchoredGraphic = (uri, inner) => '<w:r><w:drawing><wp:anchor behindDoc="0"><wp:extent cx="914400" cy="457200"/><wp:wrapSquare/>' +
         `<a:graphic><a:graphicData uri="${uri}">${inner}</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`;
     const chart = anchoredGraphic('http://schemas.openxmlformats.org/drawingml/2006/chart',
@@ -119,7 +119,8 @@ test('anchored charts and shapes are only unconvertedDrawing, and an anchored te
     assert.equal(finding(drawings.parsed, 'unconvertedDrawing').count, 3);
 
     const box = await convertBody(p(textBox + r('Çapa')), MEDIA);
-    assert.ok(!codes(box.parsed).includes('floatingImages'));
+    assert.deepEqual(findingSummaries(box.parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Kutu metni'] }]);
+    assert.deepEqual(occurrences(box.parsed, 'textBoxes'), [{ example: 'Kutu metni', location: { kind: 'paragraph', paragraph: 1 } }]);
     assert.match(box.content, /Kutu metni/);
 });
 
@@ -130,7 +131,7 @@ test('an inline picture inside an anchored text box is not a floating picture, b
         '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
     const inline = await convertBody(p(textBox(inlinePicture()) + r('Çapa')), MEDIA);
     assert.equal(images(inline.doc).length, 1);
-    assert.deepEqual(findingSummaries(inline.parsed.findings), []);
+    assert.deepEqual(findingSummaries(inline.parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Kutu'] }]);
 
     const floating = await convertBody(p(textBox(anchoredPicture()) + r('Çapa')), MEDIA);
     assert.equal(images(floating.doc).length, 1);

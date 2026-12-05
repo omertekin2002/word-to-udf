@@ -28,6 +28,7 @@ const FINDING_KEYS = {
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
     noteNumbering: 'notes.noteNumbering',
+    noteTables: 'notes.noteTables',
     lineSpacing: 'notes.lineSpacing',
     tabStops: 'notes.tabStops',
     symbols: 'notes.symbols',
@@ -51,6 +52,7 @@ const FINDING_KEYS = {
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
     textFrames: 'notes.textFrames',
+    textBoxes: 'notes.textBoxes',
     floatingImages: 'notes.floatingImages',
     dropCaps: 'notes.dropCaps',
     joinedParagraphs: 'notes.joinedParagraphs',
@@ -61,6 +63,7 @@ const FINDING_KEYS = {
     formFields: 'notes.formFields',
     placeholderText: 'notes.placeholderText',
     fieldResults: 'notes.fieldResults',
+    fieldNumbering: 'notes.fieldNumbering',
     phoneticGuides: 'notes.phoneticGuides',
     unrecognizedContent: 'notes.unrecognizedContent'
 };
@@ -84,6 +87,7 @@ const FINDING_TIERS = {
     formFields: 'content',
     placeholderText: 'content',
     fieldResults: 'content',
+    fieldNumbering: 'content',
     phoneticGuides: 'content',
     unrecognizedContent: 'content',
     hyperlinks: 'content',
@@ -95,6 +99,7 @@ const FINDING_TIERS = {
     nestedTables: 'layout',
     notesMoved: 'layout',
     endnotesMoved: 'layout',
+    noteTables: 'layout',
     lineSpacing: 'layout',
     tabStops: 'layout',
     tablePlacement: 'layout',
@@ -106,6 +111,7 @@ const FINDING_TIERS = {
     paperSize: 'layout',
     pageLayout: 'layout',
     textFrames: 'layout',
+    textBoxes: 'layout',
     floatingImages: 'layout',
     dropCaps: 'layout',
     joinedParagraphs: 'layout',
@@ -143,10 +149,10 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
-    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

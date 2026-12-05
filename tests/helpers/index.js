@@ -52,6 +52,9 @@ const CHUNK_CONTENT_TYPES = { mht: 'message/rfc822', html: 'text/html', htm: 'te
  * @param {Object} [options]
  * @param {Object<string,string>} [options.footnotes] - Footnote id -> inner XML (paragraphs)
  * @param {Object<string,string>} [options.endnotes] - Endnote id -> inner XML (paragraphs)
+ * @param {Object<string,string>} [options.footnoteRels] - Image relationships of the footnotes part, in
+ *   word/_rels/footnotes.xml.rels: id -> target relative to the part, e.g. { rIdNotePic: 'media/note.png' }
+ * @param {Object<string,string>} [options.endnoteRels] - The same for the endnotes part
  * @param {Object<string,Buffer>} [options.media] - File name under word/media/ -> bytes. Each gets
  *   a document relationship with id `rId_<name without extension>`, e.g. image1.png -> rId_image1
  * @param {string} [options.styles] - Contents of <w:styles> in word/styles.xml
@@ -125,7 +128,7 @@ async function buildDocx(bodyXml, options = {}) {
         wordPart(`${type}s.xml`, `${type}s`,
             `<w:${type} w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:${type}>` +
             `<w:${type} w:type="continuationSeparator" w:id="0"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:${type}>` +
-            notes);
+            notes, `${type}s`, `rId_${type}s`, options[`${type}Rels`]);
     }
 
     if (options.media) {
@@ -288,22 +291,24 @@ function declareSize(archive, name, size) {
 /**
  * Run a .docx through DocxParser and UdfGenerator and unpack the resulting .udf.
  * @param {Buffer} docx
- * @returns {Promise<{parsed: Object, xml: string, doc: Document, content: string, checks: Array}>} `checks` are
- *   the editor checks (js/editor-checks.js) for the content.xml, as plain data
+ * @returns {Promise<{parsed: Object, xml: string, doc: Document, content: string, checks: Array, udf: Buffer}>} `checks`
+ *   are the editor checks (js/editor-checks.js) for the content.xml, as plain data; `udf` is the .udf file the
+ *   generator made, as it would be downloaded
  */
 async function convert(docx) {
     const { DocxParser, UdfGenerator, editorChecks } = loadConverter();
     const parsed = await new DocxParser().parse(docx);
     const generator = new UdfGenerator();
     const blob = await generator.generate(parsed);
-    const udf = await JSZip.loadAsync(await blob.arrayBuffer());
+    const bytes = Buffer.from(await blob.arrayBuffer());
+    const udf = await JSZip.loadAsync(bytes);
     const xml = await udf.file('content.xml').async('string');
     assert.equal(generator.xml, xml, 'the generator keeps the content.xml it zipped');
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
     const content = doc.querySelector('template > content').textContent;
     const checks = JSON.parse(JSON.stringify(editorChecks(xml)));
-    return { parsed, xml, doc, content, checks };
+    return { parsed, xml, doc, content, checks, udf: bytes };
 }
 
 /**
@@ -332,6 +337,26 @@ function assertOffsetsInBounds({ doc, content }) {
 }
 
 /**
+ * Each expected piece must appear in order, and between pieces the content may only
+ * hold what the generator adds itself: paragraph and cell separators, empty-paragraph
+ * placeholders, tabs and the footnote separator line. So nothing is lost, nothing is
+ * repeated and nothing is reordered.
+ */
+function assertTextInOrder(content, pieces) {
+    const gap = /^[\s​─]*$/;
+    let cursor = 0;
+    for (const piece of pieces) {
+        assert.ok(piece.trim(), 'expected pieces must not be blank');
+        const at = content.indexOf(piece, cursor);
+        assert.ok(at >= 0, `${JSON.stringify(piece)} is missing after offset ${cursor}`);
+        assert.match(content.slice(cursor, at), gap,
+            `unexpected content before ${JSON.stringify(piece)}: ${JSON.stringify(content.slice(cursor, at))}`);
+        cursor = at + piece.length;
+    }
+    assert.match(content.slice(cursor), gap, `unexpected trailing content: ${JSON.stringify(content.slice(cursor))}`);
+}
+
+/**
  * Text covered by an element's startOffset/length.
  */
 function textOf(el, content) {
@@ -349,4 +374,4 @@ function findingSummaries(findings) {
     return JSON.parse(JSON.stringify(findings)).map(({ occurrences, ...summary }) => summary);
 }
 
-module.exports = { loadConverter, buildDocx, compoundFile, declareSize, convert, convertBody, assertOffsetsInBounds, textOf, findingSummaries };
+module.exports = { loadConverter, buildDocx, compoundFile, declareSize, convert, convertBody, assertOffsetsInBounds, assertTextInOrder, textOf, findingSummaries };

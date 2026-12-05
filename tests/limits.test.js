@@ -278,7 +278,8 @@ test('only the pictures the document shows are decompressed and returned', async
     assert.deepEqual(Object.keys(parsed.images).sort(), ['word/media/image1.png', 'word/media/image3.jpg']);
     assert.equal(parsed.images['word/media/image1.png'], PNG.toString('base64'));
     assert.equal(parsed.images['word/media/image3.jpg'], JPEG.toString('base64'));
-    assert.equal(parsed.findings.length, 0, JSON.stringify(parsed.findings));
+    // The text box, which shows only its picture, is the one note
+    assert.equal(JSON.stringify(parsed.findings.map(finding => [finding.code, finding.count])), '[["textBoxes",1]]', JSON.stringify(parsed.findings));
 });
 
 test('only the pictures the converted header shows are decompressed, through its own rels', async t => {
