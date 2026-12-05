@@ -174,3 +174,21 @@ test('an IF field in a text box shows only its result', async () => {
     assert.ok(content.includes('Önce Sayın Bayan sonra'), content);
     assert.deepEqual(examples(parsed), []);
 });
+
+test('in a field that never ends, a nested field that ends still leaves out its own instruction', async () => {
+    const { content } = await convertBody(p(r('Önce ') + fldChar('begin') + instr(' IF ') +
+        field([' REF ', field(' MERGEFIELD X ', r('x'))], r('Sayın')) + r(' devam')));
+    assert.ok(content.includes('Önce Sayın devam'), content);
+});
+
+test('an IF field in a text box in a footnote: the note\'s text has only its result', async () => {
+    const textBox = inner => '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+        `<wps:wsp><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp>` +
+        '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+    const { parsed } = await convertBody(p(r('Dipnot') + footnoteRef(1)),
+        { footnotes: { 1: p(r('Not ') + textBox(p(r('Önce ') + IF_FIELD + r(' sonra')))) } });
+    assert.ok(!parsed.footnotes[1].includes('Sayın BaySayın'), parsed.footnotes[1]);
+    assert.ok(!parsed.footnotes[1].includes('KSayın'), parsed.footnotes[1]);
+    assert.ok(!examples(parsed, 'notesMoved').some(example => example.includes('KSayın')), examples(parsed, 'notesMoved').join(' | '));
+});

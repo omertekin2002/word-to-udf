@@ -1229,7 +1229,8 @@ const FIELD_INSTRUCTION_CONTENT = new WeakMap();
  * { = { PAGE } - 1 }, so it isn't written, and the fields begun there aren't reported. Content in a
  * field's result (after its separate), the results of fields nested there included, isn't in an
  * instruction. Only fields that end count: a field whose end never comes (a damaged file) leaves
- * out nothing, so it can't swallow the rest of the part. A text box is a story of its own, whose
+ * out nothing of its own instruction, so it can't swallow the rest of the part; a field nested in
+ * it that ends still leaves out its own instruction. A text box is a story of its own, whose
  * fields can't end the fields around it; one anchored in an instruction is part of it. Field
  * characters that don't count (see
  * fieldCharCounts) are skipped. A run's content in other namespaces (mc:AlternateContent around a
@@ -2876,10 +2877,11 @@ class DocxParser {
                     own += added;
                 };
                 for (const child of run.getElementsByTagNameNS(WORD_NS, '*')) {
-                    // Content in a field's instruction isn't shown, as in the body (see parseRun)
+                    // Content in a field's instruction isn't shown, as in the body (see parseRun): the
+                    // run's own content, or a text box's run content, in an instruction
                     let top = child;
                     while (top.parentNode !== run) top = top.parentNode;
-                    if (inFieldInstruction(top)) continue;
+                    if (inFieldInstruction(top) || inFieldInstruction(child)) continue;
                     if (child.localName === 'ruby' && child.parentNode === run) {
                         readRubyBase(child);
                         continue;
