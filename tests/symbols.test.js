@@ -359,3 +359,16 @@ test('a link\'s conversion note shows its symbol-font text as the characters wri
     assert.ok(content.includes('☑ Ek-1'));
     assert.deepEqual(findingsOf(parsed).find(finding => finding.code === 'hyperlinks').examples, ['☑ Ek-1 → ornek.example/ek']);
 });
+
+test('in a symbol-font run whose high-ANSI font is a text font, only its ASCII characters are read through the table', async () => {
+    // Word draws o (6F) in the ASCII font, Wingdings, and ç (E7) in the high-ANSI font, Arial (ECMA-376 Part 1, 17.3.2.26)
+    const mixed = '<w:rFonts w:ascii="Wingdings" w:hAnsi="Arial"/>';
+    const { content, parsed } = await convertBody(
+        p(r('oç', mixed) + r(' Notlu') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), {
+            footnotes: { 1: p(r('oç', mixed)) }
+        });
+
+    assert.ok(content.includes('□ç Notlu'), content);
+    assert.ok(content.includes('1. □ç'), content);
+    assert.deepEqual(findingsOf(parsed).find(finding => finding.code === 'symbols'), { code: 'symbols', count: 2, examples: ['Wingdings 6F → □'] });
+});
