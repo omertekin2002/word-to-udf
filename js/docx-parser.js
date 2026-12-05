@@ -52,9 +52,9 @@ const TEXT_EFFECT_PROPERTIES = ['emboss', 'imprint', 'outline', 'shadow'];
 const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
 
 // The run properties that decide only whether a run is reported, never how its text is written:
-// character spacing, position and scale (characterSpacing), a character border (characterBorders),
+// character spacing, position, scale and fit text (characterSpacing), a character border (characterBorders),
 // and the text effects and emphasis mark (textEffects)
-const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'characterBorder', 'emphasisMark',
+const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
     ...TEXT_EFFECT_PROPERTIES];
 
 // Run children that hold a picture, text box, chart or shape: DrawingML w:drawing, and the
@@ -227,6 +227,16 @@ const TABLE_INDENT_TOLERANCE = 180;
 // as rowHeights, in twips: 1 cm. A row of text already fills a smaller one.
 const ROW_MIN_HEIGHT_TOLERANCE = 567;
 
+// The cell margins Word gives a table that sets none (Word's Normal Table style), in twips, by side:
+// 0.19 cm left and right, none top and bottom. A cell whose margin on a side, resolved through its
+// w:tcMar, the table's w:tblCellMar and the table style chain's, differs from this by more than
+// CELL_MARGIN_TOLERANCE twips (about 0.5 mm) is reported (cellLayout): the UDF has no cell padding.
+const DEFAULT_CELL_MARGINS = { top: 0, left: 108, bottom: 0, right: 108 };
+const CELL_MARGIN_TOLERANCE = 28;
+// The sides of a cell margin (w:tcMar, w:tblCellMar), each under the names Word writes for it
+// (start and end are the newer names of left and right)
+const CELL_MARGIN_SIDES = { top: ['top'], left: ['left', 'start'], bottom: ['bottom'], right: ['right', 'end'] };
+
 // The w:tblLook flags (ECMA-376 17.4.56) and the bit each has in the Word 2007 hex w:val, which
 // Word still writes alongside the attributes and older files have alone
 const TABLE_LOOK_BITS = {
@@ -329,10 +339,10 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'placeholderText', 'fieldResults', 'phoneticGuides'];
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
+    'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -413,6 +423,11 @@ const INVISIBLE_BORDER_STYLES = ['nil', 'none'];
 // The edges of a page border (w:pgBorders, ECMA-376 Part 1, 17.6.10)
 const PAGE_BORDER_EDGES = ['top', 'left', 'bottom', 'right'];
 
+// A section's vertical alignment of the text on its pages (w:sectPr/w:vAlign w:val, ST_VerticalJc,
+// ECMA-376 Part 1, 17.18.101) other than top, the default: the UDF has none, so the text of such a
+// section starts at the top of the page and is reported (pageLayout)
+const MOVED_PAGE_ALIGNMENTS = ['center', 'bottom', 'both'];
+
 // Cell text directions (w:tcPr/w:textDirection w:val, ST_TextDirection, ECMA-376 Part 1, 17.18.93) that
 // run the text vertically, by their transitional names and their later (strict) ones: top to bottom
 // with the lines right to left (tbRl / rl, tbRlV / rlV) or left to right (tbLrV / lrV), and bottom to
@@ -455,6 +470,36 @@ const CELL_REVISION_ELEMENTS = ['cellIns', 'cellDel', 'cellMerge', 'tcPrChange']
 const DELETED_MARK_ELEMENTS = ['del', 'moveFrom'];
 // Inline wrappers whose runs a document with every change accepted doesn't have
 const DELETED_RUN_WRAPPERS = ['del', 'moveFrom'];
+
+// The WordprocessingML elements the converter knows at each content level, from ECMA-376 Part 1's
+// content models. Any other w: element where content is written is reported (unrecognizedContent):
+// the legacy date and page number blocks (w:dayLong, w:pgNum, ...), a master document's
+// subdocument (w:subDoc), ink (w:contentPart), and whatever nobody has met yet.
+// Range markup (EG_RangeMarkupElements): bookmarks, comment and move ranges, custom XML revision ranges
+const RANGE_MARKUP_ELEMENTS = ['bookmarkStart', 'bookmarkEnd', 'commentRangeStart', 'commentRangeEnd',
+    'moveFromRangeStart', 'moveFromRangeEnd', 'moveToRangeStart', 'moveToRangeEnd',
+    'customXmlInsRangeStart', 'customXmlInsRangeEnd', 'customXmlDelRangeStart', 'customXmlDelRangeEnd',
+    'customXmlMoveFromRangeStart', 'customXmlMoveFromRangeEnd', 'customXmlMoveToRangeStart', 'customXmlMoveToRangeEnd'];
+// EG_RunLevelElements, allowed at block and paragraph level: proofing and permission marks, range
+// markup and revisions (an equation, m:oMath, is in another namespace)
+const RUN_LEVEL_ELEMENTS = ['proofErr', 'permStart', 'permEnd', ...RANGE_MARKUP_ELEMENTS, 'ins', 'del', 'moveFrom', 'moveTo'];
+// Block level (EG_BlockLevelElts) in a body, cell, text box, header, footer or note, as contentChildren
+// passes them on: with a cell's w:tcPr, the body's w:sectPr and a custom XML wrapper's w:customXmlPr
+const BLOCK_CONTENT_ELEMENTS = ['p', 'tbl', 'sdt', 'customXml', 'altChunk', 'sectPr', 'tcPr', 'customXmlPr', ...RUN_LEVEL_ELEMENTS];
+// Block-level elements that show nothing and don't separate two paragraphs, so a paragraph whose mark is hidden
+// is joined across them (see parseParagraphAt): range markup such as bookmarks, and custom XML's properties
+const JOIN_TRANSPARENT_ELEMENTS = [...RUN_LEVEL_ELEMENTS, 'customXmlPr'];
+// Paragraph level (EG_PContent), with the paragraph's w:pPr and the properties of its wrappers
+const PARAGRAPH_CONTENT_ELEMENTS = ['pPr', 'r', 'hyperlink', 'fldSimple', 'fldData', 'smartTag', 'smartTagPr', 'customXml',
+    'customXmlPr', 'sdt', 'sdtPr', 'sdtEndPr', 'sdtContent', 'dir', 'bdo', ...RUN_LEVEL_ELEMENTS];
+// Paragraph-level wrappers whose runs are written (see paragraphRuns): links, simple fields, smart
+// tags, custom XML, content controls, text direction, and inserted or moved-here text
+const PARAGRAPH_WRAPPER_ELEMENTS = ['hyperlink', 'fldSimple', 'smartTag', 'customXml', 'sdt', 'sdtContent', 'dir', 'bdo', 'ins', 'moveTo'];
+// Run level (EG_RunInnerContent), with the run's w:rPr
+const RUN_CONTENT_ELEMENTS = ['rPr', 't', 'delText', 'instrText', 'delInstrText', 'tab', 'ptab', 'br', 'cr', 'sym',
+    'noBreakHyphen', 'softHyphen', 'fldChar', 'ruby', 'drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference',
+    'footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator', 'annotationRef', 'commentReference',
+    'lastRenderedPageBreak'];
 
 // How many location hints a finding keeps, and how long each may be
 const MAX_FINDING_EXAMPLES = 3;
@@ -872,15 +917,17 @@ function hasStyledUnderline(formatting) {
 
 /**
  * Whether resolved run formatting (see parseRunFormatting) has character spacing, a baseline
- * position or a scale the UDF can't write (characterSpacing): spacing of at least
- * MIN_REPORTED_CHARACTER_SPACING either way, a raised or lowered position, or a scale other than 100%
+ * position, a scale or fit text the UDF can't write (characterSpacing): spacing of at least
+ * MIN_REPORTED_CHARACTER_SPACING either way, a raised or lowered position, a scale other than 100%,
+ * or text fitted to a width (w:fitText)
  * @param {Object} formatting
  * @returns {boolean}
  */
 function hasCharacterSpacing(formatting) {
     return Math.abs(formatting.letterSpacing || 0) >= MIN_REPORTED_CHARACTER_SPACING ||
         (formatting.baselineShift || 0) !== 0 ||
-        (formatting.textScale !== undefined && formatting.textScale !== 100);
+        (formatting.textScale !== undefined && formatting.textScale !== 100) ||
+        formatting.fitText === true;
 }
 
 /**
@@ -953,6 +1000,16 @@ function hasPageDecorations(sectPr) {
     }
     const lineNumbers = childElement(sectPr, 'lnNumType');
     return Boolean(lineNumbers) && parseInt(lineNumbers.getAttribute('w:countBy'), 10) >= 1;
+}
+
+/**
+ * Whether a section aligns the text on its pages other than at the top (see MOVED_PAGE_ALIGNMENTS)
+ * @param {Element} sectPr - The section's w:sectPr
+ * @returns {boolean}
+ */
+function pageTextMoved(sectPr) {
+    const vAlign = childElement(sectPr, 'vAlign');
+    return Boolean(vAlign) && MOVED_PAGE_ALIGNMENTS.includes(vAlign.getAttribute('w:val'));
 }
 
 /**
@@ -1296,6 +1353,46 @@ function paragraphMarkDeleted(para) {
 }
 
 /**
+ * Which of a table row's cells Word shows as one through the legacy horizontal merge
+ * (w:tcPr/w:hMerge): a cell with w:val="restart" and the cells right after it with w:hMerge
+ * whose w:val is missing or "continue". A continuation with no restart before it, and every
+ * other cell, stands alone.
+ * @param {Array<Element>} tcs - The row's w:tc elements
+ * @returns {Array<Array<number>>} The w:tc positions (0-based) of each cell, in order
+ */
+function horizontalMerges(tcs) {
+    const hMerge = tc => {
+        const tcPr = childElement(tc, 'tcPr');
+        const merge = tcPr && childElement(tcPr, 'hMerge');
+        if (!merge) return null;
+        const val = merge.getAttribute('w:val');
+        return !val || val === 'continue' ? 'continue' : val;
+    };
+    const groups = [];
+    let open = false;
+    tcs.forEach((tc, position) => {
+        const merge = hMerge(tc);
+        if (open && merge === 'continue') {
+            groups[groups.length - 1].push(position);
+            return;
+        }
+        groups.push([position]);
+        open = merge === 'restart';
+    });
+    return groups;
+}
+
+/**
+ * Whether parsed cell content shows nothing: only paragraphs, none numbered, each with no
+ * items or only empty text (see showsNothing)
+ * @param {Array<Object>} blocks - Parsed paragraphs and tables
+ * @returns {boolean}
+ */
+function blocksShowNothing(blocks) {
+    return blocks.every(block => block.type === 'paragraph' && !block.numbering && showsNothing(block.runs));
+}
+
+/**
  * Whether Accept All removes this row and its contents (w:trPr/w:del)
  */
 function tableRowDeleted(trPr) {
@@ -1310,6 +1407,17 @@ function tableRowDeleted(trPr) {
  */
 function nothingLeft(items) {
     return items.every(item => item.type === 'text' && item.text.trim() === '');
+}
+
+/**
+ * Whether a parsed paragraph shows nothing at all: no items, or only empty text. Unlike
+ * nothingLeft, a space counts: in a paragraph joined to the next (see parseParagraphAt) it
+ * separates the words on either side.
+ * @param {Array<Object>} items - Its parsed items (see parseRun)
+ * @returns {boolean}
+ */
+function showsNothing(items) {
+    return items.every(item => item.type === 'text' && item.text === '');
 }
 
 /**
@@ -1611,6 +1719,8 @@ class DocxParser {
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
         this.findings = {};
+        // The elements reported as unrecognizedContent, so what is inside one isn't reported again
+        this.unrecognizedElements = new WeakSet();
         this.inDiscardedCell = false;
         // How many tables deep the content being parsed is (see parseTable): 0 outside any table
         this.tableDepth = 0;
@@ -1683,6 +1793,7 @@ class DocxParser {
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
+            this.unrecognizedElements = new WeakSet();
             this.inDiscardedCell = false;
             this.tableDepth = 0;
             this.tableParagraph = {};
@@ -1773,6 +1884,8 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+            const pageSetup = await this.parsePageSetup();
+            if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
             this.reportPlaceholders();
 
@@ -1798,7 +1911,7 @@ class DocxParser {
                 footnoteStart: this.noteNumbering.footnote.start,
                 endnoteFormat: this.noteNumbering.endnote.format,
                 endnoteStart: this.noteNumbering.endnote.start,
-                pageSetup: await this.parsePageSetup(),
+                pageSetup,
                 findings: this.listFindings()
             };
         } catch (error) {
@@ -2219,6 +2332,11 @@ class DocxParser {
             }
         }
 
+        // What isn't recognised, outside the fields left out, is reported even when nothing is left to write
+        const unrecognized = [...this.unrecognizedBlocks(blocks), ...paragraphs.flatMap(para =>
+            this.unrecognizedInline(para, this.paragraphStyle(childElement(para, 'pPr')).run))];
+        for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
+
         const hasText = paragraphs.some(para => this.paragraphRuns(para)
             .some(run => run.namespaceURI === MATH_NS ? this.mathText(run).trim() !== ''
                 : childElements(run, 'sym').length > 0 || childElements(run, 't').some(t => (t.textContent || '').trim() !== '')));
@@ -2245,21 +2363,43 @@ class DocxParser {
 
         // Every paragraph is written, as in a table cell (see paragraphIsWritten), except one
         // Word's Accept All removes (see parseParagraphBlocks). A table, which isn't converted,
-        // still separates the paragraphs on either side of it for contextual spacing.
+        // still separates the paragraphs on either side of it for contextual spacing. A paragraph
+        // whose mark is hidden is joined to the next one, as in the body (see parseParagraphAt).
         const parsed = [];
         const sequence = [];
+        // A paragraph whose mark is hidden, waiting for the paragraph it is joined to, and whether
+        // it holds a join already: a chain of joins is reported once, when it is written
+        let carried = null;
+        let joined = false;
+        const write = paragraph => {
+            if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
+            carried = null;
+            joined = false;
+            parsed.push(paragraph);
+            sequence.push(paragraph);
+        };
         for (const block of blocks) {
+            // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
+            if (JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) continue;
             if (block.localName !== 'p') {
+                if (carried) write(carried);
                 if (block.localName === 'tbl' || block.localName === 'altChunk') sequence.push(null);
                 continue;
             }
-            const paragraph = this.parseParagraph(block, this.paragraphRuns(block), true);
+            let paragraph = this.parseParagraph(block, this.paragraphRuns(block), true);
             if (paragraphMarkDeleted(block) && nothingLeft(paragraph.runs)) continue;
             if (paragraph.runs.some(run => run.omittedPictures)) dropped = true;
             paragraph.runs = paragraph.runs.filter(run => HEADER_FOOTER_RUN_TYPES.includes(run.type));
-            parsed.push(paragraph);
-            sequence.push(paragraph);
+            // One that shows nothing else adds nothing
+            if (carried && !showsNothing(carried.runs)) {
+                paragraph = this.joinParagraphs(carried, paragraph);
+                joined = true;
+            }
+            carried = null;
+            if (this.paragraphMarkHidden(block)) carried = paragraph;
+            else write(paragraph);
         }
+        if (carried) write(carried);
         this.applyAutoSpacing(sequence);
         this.applyContextualSpacing(sequence);
         // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
@@ -2417,6 +2557,46 @@ class DocxParser {
     }
 
     /**
+     * What a note holds that the converter doesn't recognise (see unrecognizedInline and
+     * unrecognizedBlocks), as unrecognizedContent examples in document order: in its own blocks,
+     * its paragraphs, and the blocks of its table cells and text boxes. A paragraph, cell or text
+     * box in deleted or moved-away content, in a phonetic guide's guide text, in the branch of
+     * mc:AlternateContent that isn't read, or in an element already reported isn't looked in.
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {Array<string>}
+     */
+    noteUnrecognized(note) {
+        const tableRun = this.tableRun;
+        const excluded = element => {
+            for (let el = element.parentElement; el && el !== note; el = el.parentElement) {
+                if (this.unrecognizedElements.has(el)) return true;
+                if (el.namespaceURI === WORD_NS && (DELETED_RUN_WRAPPERS.includes(el.localName) || el.localName === 'rt')) return true;
+            }
+            return !this.isInReadBranch(element);
+        };
+        const examples = [];
+        try {
+            const places = Array.from(note.getElementsByTagNameNS(WORD_NS, '*'))
+                .filter(el => ['p', 'tc', 'txbxContent'].includes(el.localName));
+            // Document order, so an element is reported before what is inside it is looked at
+            for (const place of [note, ...places]) {
+                if (place !== note && excluded(place)) continue;
+                let found;
+                if (place.localName === 'p') {
+                    this.tableRun = this.noteTableRun(place, note);
+                    found = this.unrecognizedInline(place, this.paragraphStyle(childElement(place, 'pPr')).run);
+                } else {
+                    found = this.unrecognizedBlocks(this.contentChildren(place));
+                }
+                examples.push(...this.unrecognizedExamples(found));
+            }
+        } finally {
+            this.tableRun = tableRun;
+        }
+        return examples;
+    }
+
+    /**
      * The text of a note's paragraphs, recording their findings (see noteText)
      * @param {Element} note - The w:footnote or w:endnote element
      * @param {Array<[string, string]>} findings - See noteText
@@ -2427,6 +2607,9 @@ class DocxParser {
         let text = '';
         // The text each content control showing its placeholder shows, in the order they are met
         const placeholders = new Map();
+        // Where the text of paragraphs joined to a paragraph starts (see parseNoteParagraphs), keyed by that paragraph
+        const joinedFrom = new Map();
+        for (const example of this.noteUnrecognized(note)) findings.push(['unrecognizedContent', example]);
         for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
             this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
@@ -2543,6 +2726,19 @@ class DocxParser {
             if (this.hasParagraphShading(style.paragraph, own)) {
                 findings.push(['paragraphShading', shortExample(text.slice(start).trim())]);
             }
+            // A paragraph whose mark is hidden is joined to the next one, as parseNoteParagraphs
+            // joins them, and so is what was joined to a paragraph Accept All removes. One that
+            // shows nothing else adds nothing, and isn't reported.
+            const ownText = text.slice(start).trim() !== '';
+            const from = joinedFrom.has(para) ? joinedFrom.get(para) : null;
+            const removed = paragraphMarkDeleted(para) && !ownText;
+            const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
+            if (next) {
+                // A space it shows is kept (see showsNothing)
+                if (from !== null || (!removed && text.length > start)) joinedFrom.set(next, from !== null ? from : start);
+                continue;
+            }
+            if (from !== null && (ownText || !removed)) findings.push(['joinedParagraphs', shortExample(text.slice(from).trim())]);
             text += ' ';
         }
         for (const shown of placeholders.values()) {
@@ -2568,6 +2764,9 @@ class DocxParser {
         const paragraphs = [];
         const { parsingNote, tableRun } = this;
         this.parsingNote = true;
+        // The items of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed by the
+        // paragraph they are joined to, in front of its own
+        const carried = new Map();
         try {
             for (const para of note.getElementsByTagNameNS(WORD_NS, 'p')) {
                 this.tableRun = this.noteTableRun(para, note);
@@ -2575,10 +2774,19 @@ class DocxParser {
                 // The fallback size is for a run nothing sizes: a table style's size comes first
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
-                const items = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
-                // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out
-                if (paragraphMarkDeleted(para) && nothingLeft(items)) continue;
-                paragraphs.push(items.filter(item => NOTE_RUN_TYPES.includes(item.type)));
+                const parsed = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
+                // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
+                // what was joined to it goes on to the paragraph after it
+                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
+                const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
+                const items = [...(carried.get(para) || []), ...own];
+                const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
+                if (next) {
+                    if (!showsNothing(items)) carried.set(next, items);
+                    continue;
+                }
+                if (removed && nothingLeft(items)) continue;
+                paragraphs.push(items);
             }
         } finally {
             this.parsingNote = parsingNote;
@@ -2833,6 +3041,26 @@ class DocxParser {
     }
 
     /**
+     * Whether the document lays its pages out in a way the UDF's single <pageFormat> can't
+     * (pageLayout): a body section aligns its text vertically on the page (see pageTextMoved), or
+     * the settings part turns on mirror margins (w:mirrorMargins), which swap the left and right
+     * margins on even pages, and the final section's left margin (with its gutter, see
+     * parsePageSetup) differs from its right one, to the twip. Mirror margins with equal margins
+     * change nothing, nor do they when the page setup leaves either margin out.
+     * @param {Object} pageSetup - The final section's page setup (see parsePageSetup)
+     * @returns {Promise<boolean>}
+     */
+    async pageLayoutLost(pageSetup) {
+        if (this.bodySections().some(sectPr => sectPr && pageTextMoved(sectPr))) return true;
+        const { leftMargin, rightMargin } = pageSetup;
+        if (leftMargin === undefined || rightMargin === undefined ||
+            Math.round(leftMargin * 20) === Math.round(rightMargin * 20)) return false;
+        const settings = await this.settingsRoot();
+        const mirrorMargins = settings && childElement(settings, 'mirrorMargins');
+        return Boolean(mirrorMargins) && this.isOn(mirrorMargins);
+    }
+
+    /**
      * Whether the settings part (word/settings.xml) puts the gutter at the top of the
      * page (w:gutterAtTop)
      * @returns {Promise<boolean>}
@@ -2995,6 +3223,13 @@ class DocxParser {
                         borders: this.readBorders(tblPr && childElement(tblPr, 'tblBorders'), TABLE_EDGES),
                         cellBorders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES),
                         placement: this.readTablePlacement(tblPr),
+                        // The cell layout for the whole table, which is only reported (cellLayout): its
+                        // cell margins, cell spacing and layout (w:tblLayout), and its cells' own margins
+                        // and no-wrap and fit-text options (its w:tcPr)
+                        cellMargins: this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')),
+                        cellSpacing: this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')),
+                        tableLayout: this.readTableLayout(tblPr),
+                        cellOptions: this.readCellOptions(tcPr),
                         // The paragraph properties for the whole table (its direct w:pPr)
                         paragraph: this.readParagraphProperties(childElement(style, 'pPr')),
                         // The run properties and cell shading for the whole table (its direct w:rPr
@@ -3160,6 +3395,14 @@ class DocxParser {
         const scale = childElement(rPr, 'w');
         const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
         if (Number.isFinite(textScale)) props.textScale = textScale;
+        // Fit text (w:fitText, Home › Paragraph › Asian Layout › Fit Text): Word squeezes or spreads
+        // the run's letters to fill the width its w:val gives, in twips. It is on with a width above
+        // 0; a 0 or unreadable width is off, which turns an inherited one off.
+        const fitText = childElement(rPr, 'fitText');
+        if (fitText) {
+            const width = this.measureToPoints(fitText.getAttribute('w:val'));
+            props.fitText = width !== null && width > 0;
+        }
 
         // A character border (w:bdr) and an emphasis mark (w:em), which the UDF can't write either: they
         // are only reported (characterBorders, textEffects). A border whose w:val is nil or none, and
@@ -3458,16 +3701,21 @@ class DocxParser {
         for (let i = 0; i < children.length; i++) {
             const child = children[i];
             if (child.localName === 'p') {
-                // A drop cap and the paragraph it is joined to (see parseParagraphAt) count as one
-                // paragraph; last is the one whose mark ends it, which holds its section break
-                this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
-                const { paragraph, blocks, last, next } = this.parseParagraphAt(children, i);
+                // Paragraphs joined into one (a drop cap and the paragraph after it, or a paragraph
+                // with a hidden mark and the one after it, see parseParagraphAt) count as one
+                // paragraph, except one whose mark is a tracked deletion, which Word shows while the
+                // change is unaccepted; last is the one whose mark ends it, which holds its section break
+                const locate = () => {
+                    this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
+                };
+                locate();
+                const { paragraph, blocks, last, props, paras, next } = this.parseParagraphAt(children, i, false, locate);
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
-                // generator writes one only when something follows it, and never two in a row. A joined
-                // drop cap starts a new page when either of its two paragraphs does.
-                if (paragraph && (this.bodyPageBreakBefore(child) || (last !== child && this.bodyPageBreakBefore(last)))) {
+                // generator writes one only when something follows it, and never two in a row. Joined
+                // paragraphs start a new page when any of them does.
+                if (paragraph && paras.some(para => this.bodyPageBreakBefore(para))) {
                     elements.push({ type: 'pageBreak' });
                 }
                 elements.push(...blocks);
@@ -3481,7 +3729,8 @@ class DocxParser {
                     }
                 }
                 // A heading names the places after it, not its own. A paragraph left out isn't one.
-                const kind = paragraph && this.headingKind(last, paragraph);
+                // Joined paragraphs are a heading when the paragraph whose properties they keep is.
+                const kind = paragraph && this.headingKind(props, paragraph);
                 if (kind) this.body.headings[kind] = shortExample(paragraphText(paragraph));
             } else if (child.localName === 'tbl') {
                 sequence.push(null);
@@ -3496,6 +3745,13 @@ class DocxParser {
                 // Embedded content takes a body paragraph's place: Word shows it where its first paragraph would be
                 this.location = { kind: 'paragraph', paragraph: ++this.body.paragraphs, ...headingOf() };
                 this.reportEmbeddedChunk(child);
+            } else if (!BLOCK_CONTENT_ELEMENTS.includes(child.localName)) {
+                // Not counted as a place of its own: it is located at the paragraph or cell before it,
+                // else at the first paragraph
+                if (this.location.kind !== 'paragraph' && this.location.kind !== 'cell') {
+                    this.location = { kind: 'paragraph', paragraph: 1, ...headingOf() };
+                }
+                for (const example of this.unrecognizedExamples([child])) this.addFinding('unrecognizedContent', example);
             }
         }
 
@@ -3639,7 +3895,8 @@ class DocxParser {
             const localName = child.localName;
 
             if (localName === 'p') {
-                // A drop cap takes the paragraph after it along (see parseParagraphAt)
+                // A drop cap, or a paragraph with a hidden mark, takes the paragraph after it along
+                // (see parseParagraphAt)
                 const { paragraph, blocks, next } = this.parseParagraphAt(children, i, inCell);
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
@@ -3651,6 +3908,8 @@ class DocxParser {
             } else if (localName === 'altChunk') {
                 sequence.push(null);
                 this.reportEmbeddedChunk(child);
+            } else if (!BLOCK_CONTENT_ELEMENTS.includes(localName)) {
+                for (const example of this.unrecognizedExamples([child])) this.addFinding('unrecognizedContent', example);
             }
         }
 
@@ -3701,7 +3960,7 @@ class DocxParser {
                 continue;
             }
             if (!auto(previous).after || !auto(next).before) continue;
-            const before = this.contextualSpacing.get(previous);
+            const before = this.contextAfter(previous);
             const after = this.contextualSpacing.get(next);
             if (before.on && before.style === after.style) continue;
             next.spaceBefore = 0;
@@ -3741,12 +4000,157 @@ class DocxParser {
         for (let i = 1; i < sequence.length; i++) {
             const previous = sequence[i - 1];
             const next = sequence[i];
-            const before = previous && this.contextualSpacing.get(previous);
+            const before = previous && this.contextAfter(previous);
             const after = next && this.contextualSpacing.get(next);
             if (!before || !after || before.style !== after.style) continue;
             if (before.on && previous.spaceAfter) previous.spaceAfter = 0;
             if (after.on && next.spaceBefore) next.spaceBefore = 0;
         }
+    }
+
+    /**
+     * A parsed paragraph's contextual spacing (see applyContextualSpacing) on its after side: for
+     * paragraphs joined into one (see joinParagraphs), the last one's, whose spacing after it keeps
+     * @param {Object} paragraph - A parsed paragraph
+     * @returns {{style: string|null, on: boolean}|undefined}
+     */
+    contextAfter(paragraph) {
+        const context = this.contextualSpacing.get(paragraph);
+        return context && (context.end || context);
+    }
+
+    /**
+     * Parse the paragraph children[i] of a body, cell or text box, with its text boxes, joining
+     * the paragraphs Word shows as one: a drop cap and the paragraph after it (see
+     * parseDropCapAt), and a paragraph whose mark is hidden (see paragraphMarkHidden: a hidden
+     * paragraph mark, or Word's Style Separator) and the paragraph after it, as Word displays its
+     * contents as part of the following paragraph (ECMA-376 Part 1, 17.3.1.37). The joined
+     * paragraph's items are the first's, then the next's, each with its own formatting; it keeps
+     * the first paragraph's properties, but takes the last one's spacing after (see
+     * joinParagraphs), and is reported (joinedParagraphs) with its text. Joins chain: several
+     * hidden marks in a row make one paragraph, reported once. A paragraph left out between them
+     * (a deleted mark with nothing left, see parseParagraphBlocks) doesn't stop the join. A
+     * paragraph with a hidden mark that shows nothing else (see showsNothing) adds nothing: the
+     * next paragraph is written as it is, without a note. A space it shows is kept. Nothing is joined when no paragraph follows in the container (it ends, or a
+     * table or embedded content comes next), or across a section break: the paragraph is
+     * written as it is.
+     * @param {Array<Element>} children - The container's children (see contentChildren)
+     * @param {number} i - The index of the w:p to parse
+     * @param {boolean} [inCell] - Whether the content ends up in a table cell
+     * @param {Function|null} [locate] - In the body, moves this.location to the next body
+     *   paragraph: called for a paragraph whose mark is a tracked deletion that the join looks
+     *   through or takes in, which is located as a paragraph of its own
+     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, props: Element,
+     *   paras: Array<Element>, next: number}} The paragraph and blocks (see parseParagraphBlocks),
+     *   the last w:p parsed, the w:p whose properties the paragraph keeps, the w:p elements
+     *   written in it, and the index of the child after the last
+     */
+    parseParagraphAt(children, i, inCell = false, locate = null) {
+        let current = this.parseDropCapAt(children, i, inCell);
+        // Whether a hidden mark joined anything shown: the chain is reported once, at its end
+        let joined = false;
+        // Walked one paragraph at a time, so a long chain can't run out of stack
+        while (current.paragraph && !sectionBreakOf(current.last) && this.paragraphMarkHidden(current.last)) {
+            // The paragraph it is joined to, and the blocks (text boxes) of the paragraphs left out on the way
+            let rest = null;
+            const skipped = [];
+            let next = current.next;
+            while (!rest && children[next]) {
+                // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
+                if (JOIN_TRANSPARENT_ELEMENTS.includes(children[next].localName)) {
+                    next++;
+                    continue;
+                }
+                if (children[next].localName !== 'p') break;
+                // A paragraph whose mark is a tracked deletion is located as a body paragraph of its
+                // own, joined or left out (see parseBodyBlocks); the rest stay at the first paragraph
+                const location = this.location;
+                if (locate && paragraphMarkDeleted(children[next])) locate();
+                const parsed = this.parseDropCapAt(children, next, inCell);
+                this.location = location;
+                next = parsed.next;
+                if (parsed.paragraph) rest = parsed;
+                else skipped.push(...parsed.blocks);
+                if (!rest && sectionBreakOf(parsed.last)) break;
+            }
+            if (!rest) {
+                current = { ...current, blocks: [...current.blocks, ...skipped], next };
+                break;
+            }
+            const shown = !showsNothing(current.paragraph.runs);
+            const paragraph = shown ? this.joinParagraphs(current.paragraph, rest.paragraph) : rest.paragraph;
+            if (shown) joined = true;
+            current = {
+                paragraph,
+                blocks: [paragraph, ...current.blocks.slice(1), ...skipped, ...rest.blocks.slice(1)],
+                last: rest.last,
+                props: shown ? current.props : rest.props,
+                paras: shown ? [...current.paras, ...rest.paras] : rest.paras,
+                next
+            };
+        }
+        if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(current.paragraph)));
+        return current;
+    }
+
+    /**
+     * Join a parsed paragraph to the one after it, which Word shows as part of it (see
+     * parseParagraphAt): the second's items follow the first's. The first paragraph's properties
+     * stay (its numbering, alignment, indents, tab stops, line and space before: where the line
+     * starts in Word); the spacing after, its HTML auto spacing and contextual spacing, and the
+     * mark's font and size, which end the paragraph, are the second's.
+     * @param {Object} first - The parsed paragraph whose mark is hidden; it is changed and returned
+     * @param {Object} second - The parsed paragraph after it
+     * @returns {Object} first
+     */
+    joinParagraphs(first, second) {
+        first.runs.push(...second.runs);
+        if (second.spaceAfter === undefined) delete first.spaceAfter;
+        else first.spaceAfter = second.spaceAfter;
+        first.markRun = second.markRun;
+        const auto = { before: (this.autoSpacing.get(first) || {}).before === true, after: (this.autoSpacing.get(second) || {}).after === true };
+        if (auto.before || auto.after) this.autoSpacing.set(first, auto);
+        else this.autoSpacing.delete(first);
+        this.contextualSpacing.set(first, { ...this.contextualSpacing.get(first), end: this.contextAfter(second) });
+        return first;
+    }
+
+    /**
+     * Whether a paragraph's mark is hidden, so Word shows the paragraph as part of the next one
+     * (ECMA-376 Part 1, 17.3.1.37): w:specVanish on the mark (Word's Style Separator, which always
+     * hides it), or w:vanish resolved as a run's is (see parseRunFormatting), with the mark's own
+     * w:pPr/w:rPr as the run's w:rPr, through the paragraph style chain, the document defaults
+     * and a cell's table style. An explicit w:vanish w:val="0" on the mark turns an inherited one off.
+     * @param {Element} para - The w:p element
+     * @returns {boolean}
+     */
+    paragraphMarkHidden(para) {
+        const pPr = childElement(para, 'pPr');
+        const rPr = pPr && childElement(pPr, 'rPr');
+        const specVanish = rPr && childElement(rPr, 'specVanish');
+        if (specVanish && this.isOn(specVanish)) return true;
+        return this.parseRunFormatting(pPr || para, this.paragraphStyle(pPr).run).hidden === true;
+    }
+
+    /**
+     * The paragraph after a paragraph in its container (a header, footer, note, table cell or text
+     * box), looking through content controls, custom XML and mc:AlternateContent (see
+     * contentChildren) and past range markup such as bookmarks, or null when the container ends or
+     * a table or other block comes next
+     * @param {Element} para - The w:p element
+     * @returns {Element|null}
+     */
+    nextBlockParagraph(para) {
+        let container = para.parentElement;
+        while (container && (container.namespaceURI !== WORD_NS || ['sdt', 'sdtContent', 'customXml'].includes(container.localName))) {
+            container = container.parentElement;
+        }
+        if (!container) return null;
+        const children = this.contentChildren(container);
+        if (!children.includes(para)) return null;
+        // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
+        const next = children.slice(children.indexOf(para) + 1).find(child => !JOIN_TRANSPARENT_ELEMENTS.includes(child.localName));
+        return next && next.localName === 'p' ? next : null;
     }
 
     /**
@@ -3763,21 +4167,19 @@ class DocxParser {
      * @param {Array<Element>} children - The container's children (see contentChildren)
      * @param {number} i - The index of the w:p to parse
      * @param {boolean} [inCell] - Whether the content ends up in a table cell
-     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, next: number}} The
-     *   paragraph and blocks (see parseParagraphBlocks), the last w:p parsed, and the index of the
-     *   child after it
+     * @returns {{paragraph: Object|null, blocks: Array<Object>, last: Element, props: Element,
+     *   paras: Array<Element>, next: number}} See parseParagraphAt
      */
-    parseParagraphAt(children, i, inCell = false) {
+    parseDropCapAt(children, i, inCell = false) {
         const para = children[i];
         const first = this.parseParagraphBlocks(para, inCell);
-        if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') {
-            return { ...first, last: para, next: i + 1 };
-        }
+        const alone = { ...first, last: para, props: para, paras: [para], next: i + 1 };
+        if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') return alone;
 
         const following = children[i + 1];
         if (!following || following.localName !== 'p' || sectionBreakOf(para) || paragraphMarkDeleted(following)) {
             this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
-            return { ...first, last: para, next: i + 1 };
+            return alone;
         }
 
         const second = this.parseParagraphBlocks(following, inCell);
@@ -3794,6 +4196,8 @@ class DocxParser {
             paragraph,
             blocks: [paragraph, ...first.blocks.slice(1), ...second.blocks.slice(1)],
             last: following,
+            props: following,
+            paras: [para, following],
             next: i + 2
         };
     }
@@ -3822,6 +4226,8 @@ class DocxParser {
      */
     parseParagraphBlocks(para, inCell = false) {
         const runs = this.paragraphRuns(para);
+        const unrecognized = this.unrecognizedInline(para, this.paragraphStyle(childElement(para, 'pPr')).run);
+        for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
@@ -3903,6 +4309,88 @@ class DocxParser {
         }
 
         return runs;
+    }
+
+    /**
+     * The w: elements of a paragraph the converter doesn't recognise (see unrecognizedExamples),
+     * in document order: at paragraph level (see
+     * PARAGRAPH_CONTENT_ELEMENTS) and in its runs (see RUN_CONTENT_ELEMENTS), looking through the
+     * wrappers whose runs are written (see PARAGRAPH_WRAPPER_ELEMENTS) and a phonetic guide's base
+     * text. Deleted and moved-away content and hidden runs (w:vanish), which Word doesn't show
+     * either, aren't looked in, nor are properties, a phonetic guide's guide text (w:rt) or what a
+     * picture holds: a text box's paragraphs are parsed, and looked in, on their own. Only the
+     * branch of mc:AlternateContent that is read counts, in a paragraph or in a run. An element
+     * that isn't recognised isn't looked into.
+     * @param {Element} para - The w:p element
+     * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle),
+     *   for whether a run is hidden
+     * @returns {Array<Element>}
+     */
+    unrecognizedInline(para, paragraphRun = {}) {
+        const found = [];
+        // A run's w: children, looking through the branch of mc:AlternateContent that is read
+        const runContent = container => Array.from(container.children).flatMap(el => {
+            if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && el.localName === 'AlternateContent') {
+                const branch = this.alternateContentBranch(el);
+                return branch ? runContent(branch) : [];
+            }
+            return el.namespaceURI === WORD_NS ? [el] : [];
+        });
+        const walk = container => {
+            for (const child of container.children) {
+                if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
+                    const branch = this.alternateContentBranch(child);
+                    if (branch) walk(branch);
+                } else if (child.namespaceURI !== WORD_NS) {
+                    continue;
+                } else if (!PARAGRAPH_CONTENT_ELEMENTS.includes(child.localName)) {
+                    found.push(child);
+                } else if (child.localName === 'r') {
+                    const content = runContent(child);
+                    const unknown = content.filter(el => !RUN_CONTENT_ELEMENTS.includes(el.localName));
+                    // Whether the run is hidden is resolved only for a run that has something to report
+                    if (unknown.length > 0 && !this.parseRunFormatting(child, paragraphRun).hidden) {
+                        found.push(...unknown);
+                    }
+                    for (const ruby of content.filter(el => el.localName === 'ruby')) {
+                        const base = childElement(ruby, 'rubyBase');
+                        if (base) walk(base);
+                    }
+                } else if (PARAGRAPH_WRAPPER_ELEMENTS.includes(child.localName)) {
+                    walk(child);
+                }
+            }
+        };
+        walk(para);
+        return found;
+    }
+
+    /**
+     * The block-level elements of a body, cell, text box, header, footer or note the converter
+     * doesn't recognise (see BLOCK_CONTENT_ELEMENTS)
+     * @param {Array<Element>} blocks - Its children (see contentChildren)
+     * @returns {Array<Element>}
+     */
+    unrecognizedBlocks(blocks) {
+        return blocks.filter(block => !BLOCK_CONTENT_ELEMENTS.includes(block.localName));
+    }
+
+    /**
+     * The unrecognizedContent examples (`w:pgNum`) of elements found not to be recognised, leaving
+     * out each one inside an element already reported (a text box in it, say), and recording them
+     * @param {Array<Element>} elements - See unrecognizedInline and unrecognizedBlocks
+     * @returns {Array<string>}
+     */
+    unrecognizedExamples(elements) {
+        const inReported = element => {
+            for (let el = element.parentElement; el; el = el.parentElement) {
+                if (this.unrecognizedElements.has(el)) return true;
+            }
+            return false;
+        };
+        const fresh = elements.filter(element => !inReported(element));
+        for (const element of fresh) this.unrecognizedElements.add(element);
+        return fresh.map(element => `w:${element.localName}`);
     }
 
     /**
@@ -5374,14 +5862,20 @@ class DocxParser {
         // Get rows and cells (only this table's own, not those of nested tables). The cells'
         // properties come first: they decide which cells continue a vertical merge. A row marked
         // deleted is left out, as Word's Accept All removes it, before borders and merges are
-        // resolved; rows keep Word's numbers (deleted rows counted) for locating findings.
+        // resolved; rows keep Word's numbers (deleted rows counted) for locating findings. Cells
+        // joined by a legacy horizontal merge (w:hMerge) are one cell (see horizontalMerges).
+        // cellElements: per row, per cell, its w:tc elements (several when joined by w:hMerge);
+        // cellPositions: their 0-based w:tc positions in the row, for locating findings
         const cellElements = [];
+        const cellPositions = [];
         const rowNumbers = [];
         const changedRows = [];
         // Whether each kept row has a height the converted row doesn't keep (see rowHeightLost)
         const tallRows = [];
         // Whether each kept row repeats as a header row (w:trPr/w:tblHeader)
         const headerRows = [];
+        // Each kept row's w:trPr, for its cell spacing (see cellLayoutLost)
+        const rowProperties = [];
         // The numbers of the deleted rows before each kept row, and after the last one
         const deletedRows = [[]];
         let rowNumber = 0;
@@ -5394,14 +5888,17 @@ class DocxParser {
                 continue;
             }
             const tcs = this.contentChildren(tr).filter(tc => tc.localName === 'tc');
-            cellElements.push(tcs);
+            const groups = horizontalMerges(tcs);
+            cellElements.push(groups.map(group => group.map(position => tcs[position])));
+            cellPositions.push(groups);
             rowNumbers.push(rowNumber);
             changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
             tallRows.push(this.rowHeightLost(trPr));
+            rowProperties.push(trPr);
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
-            const cells = tcs.map(tc => this.parseTableCell(tc));
+            const cells = cellElements[cellElements.length - 1].map(group => this.parseTableCell(group));
             table.rows.push({ type: 'row', cells, ...this.rowGridSkips(trPr, cells, table.columnWidths.length) });
         }
         // A deleted row is reported at its first cell, in document order with the kept rows' findings
@@ -5423,7 +5920,7 @@ class DocxParser {
             for (let i = 0; i < repeated; i++) table.rows[i].header = true;
         }
         table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
-            const tcPr = childElement(cellElements[i][j], 'tcPr');
+            const tcPr = childElement(cellElements[i][j][0], 'tcPr');
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
         }));
 
@@ -5449,7 +5946,6 @@ class DocxParser {
                 reportDeleted(deletedRows[i]);
                 row.cells.forEach((cell, j) => {
                     const discarded = !flattened && merges[i][j].joinsAbove;
-                    if (enterCell) enterCell(rowNumbers[i], j + 1);
                     // A cell of a nested table may be in a cell written empty: that stays so
                     const wasDiscarded = this.inDiscardedCell;
                     if (discarded) this.inDiscardedCell = true;
@@ -5458,14 +5954,26 @@ class DocxParser {
                     this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
                     this.tableParagraph = flattened ? wholeTableParagraph : formats[i][j].paragraph;
                     try {
-                        cell.blocks = this.parseCellBlocks(cellElements[i][j]);
+                        // Each w:tc's content, located at its own position. A cell joined by
+                        // w:hMerge keeps a continuation's content after the first's, as Word's
+                        // Merge Cells does, unless it shows nothing (Word writes them empty).
+                        cell.blocks = [];
+                        cellElements[i][j].forEach((tc, k) => {
+                            if (enterCell) enterCell(rowNumbers[i], cellPositions[i][j][k] + 1);
+                            const blocks = this.parseCellBlocks(tc);
+                            const paragraphs = this.flattenToParagraphs(blocks);
+                            if (k === 0 || !blocksShowNothing(blocks)) cell.blocks.push(...blocks);
+                            // An inserted, deleted or merged cell, or a cell formatting change
+                            const tcPr = childElement(tc, 'tcPr');
+                            if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
+                                this.addFinding('trackedChanges', shortExample(firstText(paragraphs)));
+                            }
+                        });
                         cell.paragraphs = this.flattenToParagraphs(cell.blocks);
-                        // An inserted, deleted or merged cell, or a cell formatting change
-                        const tcPr = childElement(cellElements[i][j], 'tcPr');
-                        if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
-                            this.addFinding('trackedChanges', shortExample(firstText(cell.paragraphs)));
-                        }
+                        // The cell's own notes are located at its first w:tc
+                        if (enterCell && cellElements[i][j].length > 1) enterCell(rowNumbers[i], cellPositions[i][j][0] + 1);
                         // Vertical text, written horizontally. A cell a vertical merge empties writes no text.
+                        const tcPr = childElement(cellElements[i][j][0], 'tcPr');
                         const direction = tcPr && childElement(tcPr, 'textDirection');
                         if (!discarded && direction && VERTICAL_TEXT_DIRECTIONS.includes(direction.getAttribute('w:val')) &&
                             firstText(cell.paragraphs).trim() !== '') {
@@ -5504,6 +6012,8 @@ class DocxParser {
             // cells aren't written with: table properties and cell properties other than shading
             // and borders
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
+            // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them
+            if (!flattened && this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2))) tableNote('cellLayout');
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
@@ -5590,7 +6100,7 @@ class DocxParser {
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
-     * indent, paragraph property, run property and the cell shading wins (tab stops and paragraph
+     * indent, cell margin side, cell spacing, table layout, cell option (see readCellOptions), paragraph property, run property and the cell shading wins (tab stops and paragraph
      * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
      * same way per type: the nearest style that sets each of its run properties, paragraph
      * properties, border edges, and its shading, wins; it has unapplied parts when any style in
@@ -5599,10 +6109,12 @@ class DocxParser {
      * Resolved once per style.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {{borders: Object<string,?Object>, cells: Object<string,?Object>,
-     *   placement: {jc?: string, ind?: {w: number, type: string}}, paragraph: Object, run: Object,
+     *   placement: {jc?: string, ind?: {w: number, type: string}}, cellMargins: Object<string,number>,
+     *   cellSpacing: number|undefined, tableLayout: string|undefined,
+     *   cellOptions: {margins: Object<string,number>, noWrap?: boolean, fitText?: boolean}, paragraph: Object, run: Object,
      *   cellFill: string|null|undefined, conditional: Object<string,Object>,
      *   bandSizes: {row?: number, col?: number}}|null} Only what the chain sets (see readBorders,
-     *   readTablePlacement, readParagraphProperties, readRunProperties, cellFill,
+     *   readTablePlacement, readCellMargins, readTableWidth, readTableLayout, readCellOptions, readParagraphProperties, readRunProperties, cellFill,
      *   readConditionalFormats and readBandSizes); null without a styles part
      */
     resolvedTableStyle(tblPr) {
@@ -5621,6 +6133,14 @@ class DocxParser {
                 borders: Object.assign({}, ...chain.map(style => style.borders)),
                 cells: Object.assign({}, ...chain.map(style => style.cellBorders)),
                 placement: Object.assign({}, ...chain.map(style => style.placement)),
+                cellMargins: Object.assign({}, ...chain.map(style => style.cellMargins)),
+                cellSpacing: chain.reduce((spacing, style) => style.cellSpacing ?? spacing, undefined),
+                tableLayout: chain.reduce((layout, style) => style.tableLayout ?? layout, undefined),
+                cellOptions: {
+                    margins: Object.assign({}, ...chain.map(style => style.cellOptions.margins)),
+                    ...Object.fromEntries(['noWrap', 'fitText'].map(key =>
+                        [key, chain.reduce((on, style) => style.cellOptions[key] ?? on, undefined)]))
+                },
                 paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
                 run: Object.assign({}, ...chain.map(style => style.run)),
                 cellFill: chain.reduce((fill, style) => style.cellFill === undefined ? fill : style.cellFill, undefined),
@@ -5988,6 +6508,107 @@ class DocxParser {
     }
 
     /**
+     * The margins a w:tcMar or w:tblCellMar sets, in twips, by side (see CELL_MARGIN_SIDES): each
+     * side's width as readTableWidth reads it. A side it leaves out, or whose width can't be read, isn't set.
+     * @param {Element|null} margins - The w:tcMar or w:tblCellMar
+     * @returns {Object<string,number>} Only the sides it sets
+     */
+    readCellMargins(margins) {
+        const set = {};
+        if (!margins) return set;
+        for (const [side, names] of Object.entries(CELL_MARGIN_SIDES)) {
+            for (const name of names) {
+                const width = this.readTableWidth(childElement(margins, name));
+                if (width !== undefined) set[side] = width;
+            }
+        }
+        return set;
+    }
+
+    /**
+     * A table measurement (ST_TblWidth: a cell margin, w:tblCellSpacing), in twips: its w:w when
+     * its w:type is dxa or missing, 0 when its w:type is nil. A pct or auto width, and a w:w that
+     * can't be read, give nothing.
+     * @param {Element|null} el - The element, with w:w and w:type
+     * @returns {number|undefined}
+     */
+    readTableWidth(el) {
+        if (!el) return undefined;
+        const type = el.getAttribute('w:type') || 'dxa';
+        if (type === 'nil') return 0;
+        if (type !== 'dxa') return undefined;
+        const points = this.measureToPoints(el.getAttribute('w:w'));
+        return points === null ? undefined : Math.round(points * 20);
+    }
+
+    /**
+     * A table's layout algorithm (w:tblLayout w:type): fixed or autofit
+     * @param {Element|null} tblPr - The w:tblPr of a table or table style
+     * @returns {string|undefined} Nothing when it sets none
+     */
+    readTableLayout(tblPr) {
+        const layout = tblPr && childElement(tblPr, 'tblLayout');
+        const type = layout && layout.getAttribute('w:type');
+        return type === 'fixed' || type === 'autofit' ? type : undefined;
+    }
+
+    /**
+     * The cell layout a w:tcPr sets that is only reported (cellLayout): its margins (w:tcMar, see
+     * readCellMargins), and whether Don't wrap text (w:noWrap) and Fit text (w:tcFitText) are on
+     * @param {Element|null} tcPr - The w:tcPr of a cell or a table style
+     * @returns {{margins: Object<string,number>, noWrap?: boolean, fitText?: boolean}} noWrap and
+     *   fitText only when it sets them
+     */
+    readCellOptions(tcPr) {
+        const options = { margins: this.readCellMargins(tcPr && childElement(tcPr, 'tcMar')) };
+        for (const [key, name] of [['noWrap', 'noWrap'], ['fitText', 'tcFitText']]) {
+            const flag = tcPr && childElement(tcPr, name);
+            if (flag) options[key] = this.isOn(flag);
+        }
+        return options;
+    }
+
+    /**
+     * Whether a table's cells are laid out in a way the UDF's cells can't be (see cellLayout):
+     * - a cell's margin on a side differs from Word's default (DEFAULT_CELL_MARGINS) by more than
+     *   CELL_MARGIN_TOLERANCE twips. Each side resolves through the table style chain's
+     *   w:tblCellMar (see resolvedTableStyle), then the table's own, then the style chain's cell
+     *   margins (its w:tcPr/w:tcMar), then the cell's own w:tcMar, the nearest that sets it
+     *   winning, so a cell's own margin at the default overrides the table's;
+     * - a row has cell spacing above 0: its own w:trPr/w:tblCellSpacing, else the table's, else
+     *   its table style chain's;
+     * - a cell has Fit text (w:tcFitText) on, or Don't wrap text (w:noWrap) in a table whose
+     *   layout (w:tblLayout, the table's own, else its style chain's) isn't fixed: Word applies
+     *   no-wrap only when it fits the columns to their contents. Each is the cell's own, else its
+     *   table style chain's (w:tcPr).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Array<Element|null>} rowProperties - Its kept rows' w:trPr
+     * @param {Array<Element>} cells - Its kept rows' w:tc elements
+     * @returns {boolean}
+     */
+    cellLayoutLost(tblPr, rowProperties, cells) {
+        const style = this.resolvedTableStyle(tblPr);
+        const tableSpacing = this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+            (style ? style.cellSpacing : undefined) ?? 0;
+        if (rowProperties.some(trPr => (this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
+            return true;
+        }
+        const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
+        const styleCells = style ? style.cellOptions : { margins: {} };
+        const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
+            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')), styleCells.margins);
+        return cells.some(tc => {
+            const own = this.readCellOptions(childElement(tc, 'tcPr'));
+            const margins = Object.assign({}, tableMargins, own.margins);
+            if (Object.keys(DEFAULT_CELL_MARGINS).some(side => Math.abs(margins[side] - DEFAULT_CELL_MARGINS[side]) > CELL_MARGIN_TOLERANCE)) {
+                return true;
+            }
+            const on = key => own[key] ?? styleCells[key] ?? false;
+            return on('fitText') || (!fixed && on('noWrap'));
+        });
+    }
+
+    /**
      * Whether a table row has a height the converted row doesn't keep (see rowHeights): its
      * w:trPr/w:trHeight has w:hRule exact and a w:val more than 0, or w:hRule atLeast (the default
      * when there is none) and a w:val more than ROW_MIN_HEIGHT_TOLERANCE twips. auto, and a
@@ -6042,7 +6663,9 @@ class DocxParser {
      * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
      * @param {Object} table - Parsed table, its rows' cells without borders yet
      * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
-     * @param {Array<Array<Element>>} cellElements - The w:tc element of each cell, row by row
+     * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each cell, row by
+     *   row: one, or several joined by w:hMerge, whose first gives the cell's edges but its right
+     *   one, which comes from its last
      * @param {Array<Array<{borders: Object<string,?Object>}>>} [formats] - Each cell's table style
      *   formats (see tableCellFormats): the edges its conditional formats set
      */
@@ -6062,11 +6685,20 @@ class DocxParser {
         // tracking each edge's cascade layer (0: table/style cell borders, 1..N: conditional
         // format order, Infinity: cell w:tcBorders) and whether a conditional w:val="nil" cleared it
         const own = rows.map((row, i) => row.cells.map((cell, j) => {
-            const tcPr = childElement(cellElements[i][j], 'tcPr');
+            const tcBorders = tc => {
+                const tcPr = childElement(tc, 'tcPr');
+                return this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
+            };
+            const tcs = cellElements[i][j];
             const format = formats[i] && formats[i][j];
             const conditional = format ? format.borders : {};
             const conditionalLayers = (format && format.borderLayers) || {};
-            const direct = this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
+            const direct = tcBorders(tcs[0]);
+            if (tcs.length > 1) {
+                delete direct.right;
+                const last = tcBorders(tcs[tcs.length - 1]);
+                if ('right' in last) direct.right = last.right;
+            }
             const raw = Object.assign({
                 top: i === 0 ? edges.top : edges.insideH,
                 right: j === row.cells.length - 1 ? edges.right : edges.insideV,
@@ -6121,11 +6753,13 @@ class DocxParser {
 
     /**
      * Parse a table cell's properties. Its content, and the table style's shading where the cell
-     * sets none (see tableCellFormats), are added by parseTable.
-     * @param {Element} tc - The table cell element
+     * sets none (see tableCellFormats), are added by parseTable. A cell joined by a horizontal
+     * merge (see horizontalMerges) takes its first w:tc's properties, and spans the grid columns
+     * of all of them (w:gridSpan included).
+     * @param {Array<Element>} tcs - The cell's w:tc elements: one, or several joined by w:hMerge
      * @returns {Object} Parsed cell, without content
      */
-    parseTableCell(tc) {
+    parseTableCell([tc, ...joined]) {
         const cell = {
             type: 'cell',
             blocks: [],
@@ -6166,6 +6800,10 @@ class DocxParser {
             // an "auto" or missing fill is none
             const fill = cellFill(childElement(tcPr, 'shd'));
             if (fill !== undefined) cell.bgColor = fill;
+        }
+
+        if (joined.length > 0) {
+            cell.colspan = [tc, ...joined].reduce((sum, el) => sum + Math.max(1, this.parseTableCell([el]).colspan || 1), 0);
         }
 
         return cell;

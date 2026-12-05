@@ -86,8 +86,8 @@ test('every key used by index.html and app.js exists in both dictionaries', asyn
             keys.add(key);
         }
     }
-    const appSource = fs.readFileSync(path.join(ROOT, 'js/app.js'), 'utf8');
-    const appKeys = [...appSource.matchAll(/'((?:error|progress|notes|result)\.\w+)'/g)].map(match => match[1]);
+    const appSource = ['js/app.js', 'js/receipt.js', 'js/editor-checks.js'].map(file => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
+    const appKeys = [...appSource.matchAll(/'((?:error|progress|notes|result|receipt|checks)\.\w+)'/g)].map(match => match[1]);
     assert.ok(appKeys.length >= 13, 'app.js message keys found');
     for (const key of appKeys) keys.add(key);
 
@@ -312,10 +312,10 @@ test('every finding code the parser reports has a TR and an EN message, and app.
     const codes = run('FINDING_CODES');
     assert.deepEqual([...codes], ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
         'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-        'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-        'sectionLayout', 'paperSize', 'pageDecorations', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-        'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-        'placeholderText', 'fieldResults', 'phoneticGuides']);
+        'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+        'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
+        'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent']);
     const keys = run('FINDING_KEYS');
     assert.deepEqual(Object.keys(keys).sort(), [...codes].sort());
     for (const code of codes) {
@@ -360,7 +360,7 @@ function where(dictionary, ...parts) {
 }
 
 function noteItems(document) {
-    return [...document.querySelectorAll('#conversionNotesList > li')].map(item => ({
+    return [...document.querySelectorAll('#conversionNotesList li.conversion-note')].map(item => ({
         code: item.dataset.code,
         text: item.querySelector('.conversion-note-text').textContent,
         count: item.querySelector('.conversion-note-count')?.textContent ?? null,
@@ -379,14 +379,15 @@ test('a conversion with findings lists them under the download button, translate
     assert.equal(notes.getAttribute('role'), 'region');
     assert.ok(notes.contains(document.getElementById('conversionNotesTitle')));
 
-    // The header and comments are document-wide, so they list no place
+    // The header and comments are document-wide, so they list no place. The content notes come
+    // first, so the unsupported picture is listed before the flattened table, whose layout changed
     const expected = lang => [
         { code: 'headersFooters', text: strings[lang]['notes.headersFooters'], count: null, examples: [] },
         { code: 'comments', text: strings[lang]['notes.comments'], count: strings[lang]['notes.count'].replace('{count}', '2'), examples: [] },
-        { code: 'nestedTables', text: strings[lang]['notes.nestedTables'], count: null,
-            examples: [where(strings[lang], ['cell', { table: 1, row: 1, cell: 1 }], '“<img src=x> iç tablo”')] },
         { code: 'unsupportedImage', text: strings[lang]['notes.unsupportedImage'], count: null,
-            examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], 'GIF')] }
+            examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], 'GIF')] },
+        { code: 'nestedTables', text: strings[lang]['notes.nestedTables'], count: null,
+            examples: [where(strings[lang], ['cell', { table: 1, row: 1, cell: 1 }], '“<img src=x> iç tablo”')] }
     ];
     assert.deepEqual(noteItems(document), expected('tr'));
     assert.equal(document.getElementById('conversionNotesTitle').textContent, strings.tr['notes.title']);
@@ -516,4 +517,20 @@ test('converted and left-out symbols are listed in both languages, with unquoted
     document.querySelector('[data-set-lang="en"]').click();
     assert.deepEqual(noteItems(document), expected('en'));
     assert.notEqual(strings.tr['notes.symbols'], strings.en['notes.symbols']);
+});
+
+test('the landing panels list what the converter keeps and what it doesn\'t yet, matching the README', async () => {
+    const { strings } = await loadPage();
+    const { document } = new JSDOM(HTML).window;
+    const panel = title => [...document.querySelector(`.rail-title[data-i18n="${title}"]`).parentElement.querySelectorAll('.spec-list > li')]
+        .map(li => li.dataset.i18n);
+    assert.deepEqual(panel('converts.title'), ['converts.formatting', 'converts.tables', 'converts.lists', 'converts.notes', 'converts.images']);
+    assert.deepEqual(panel('notYet.title'), ['notYet.fields', 'notYet.comments', 'notYet.trackChanges', 'notYet.check']);
+    for (const lang of ['tr', 'en']) {
+        const notYet = panel('notYet.title').map(key => strings[lang][key]).join(' | ');
+        // OLE previews are embedded (#69) and first-page headers are reported (#167): neither is "not yet"
+        assert.doesNotMatch(notYet, /OLE|ilk sayfa|first-page/i, lang);
+        assert.match(strings[lang]['converts.images'], /OLE/, lang);
+        assert.match(strings[lang]['notYet.check'], /UYAP/, lang);
+    }
 });

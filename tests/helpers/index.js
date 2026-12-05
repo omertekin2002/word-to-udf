@@ -11,12 +11,12 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/udf-generator.js'];
+const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/udf-generator.js', 'js/editor-checks.js'];
 const { DOMParser } = new JSDOM('').window;
 
 /**
  * Load the site's scripts, unmodified, the way the page's <script> tags do.
- * @returns {{DocxParser: Function, UdfGenerator: Function}}
+ * @returns {{DocxParser: Function, UdfGenerator: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number}}
  */
 function loadConverter() {
     const context = vm.createContext({ DOMParser, JSZip, TextDecoder, btoa, console });
@@ -25,7 +25,7 @@ function loadConverter() {
         vm.runInContext(code, context, { filename: file });
     }
     // Top-level class declarations live in the shared script scope, not on the global object
-    return vm.runInContext('({ DocxParser, UdfGenerator })', context);
+    return vm.runInContext('({ DocxParser, UdfGenerator, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS })', context);
 }
 
 const NAMESPACES = [
@@ -288,18 +288,22 @@ function declareSize(archive, name, size) {
 /**
  * Run a .docx through DocxParser and UdfGenerator and unpack the resulting .udf.
  * @param {Buffer} docx
- * @returns {Promise<{parsed: Object, xml: string, doc: Document, content: string}>}
+ * @returns {Promise<{parsed: Object, xml: string, doc: Document, content: string, checks: Array}>} `checks` are
+ *   the editor checks (js/editor-checks.js) for the content.xml, as plain data
  */
 async function convert(docx) {
-    const { DocxParser, UdfGenerator } = loadConverter();
+    const { DocxParser, UdfGenerator, editorChecks } = loadConverter();
     const parsed = await new DocxParser().parse(docx);
-    const blob = await new UdfGenerator().generate(parsed);
+    const generator = new UdfGenerator();
+    const blob = await generator.generate(parsed);
     const udf = await JSZip.loadAsync(await blob.arrayBuffer());
     const xml = await udf.file('content.xml').async('string');
+    assert.equal(generator.xml, xml, 'the generator keeps the content.xml it zipped');
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
     const content = doc.querySelector('template > content').textContent;
-    return { parsed, xml, doc, content };
+    const checks = JSON.parse(JSON.stringify(editorChecks(xml)));
+    return { parsed, xml, doc, content, checks };
 }
 
 /**

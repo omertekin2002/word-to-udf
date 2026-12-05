@@ -35,6 +35,7 @@ const FINDING_KEYS = {
     tablePlacement: 'notes.tablePlacement',
     tableStyleConditional: 'notes.tableStyleConditional',
     rowHeights: 'notes.rowHeights',
+    cellLayout: 'notes.cellLayout',
     verticalText: 'notes.verticalText',
     equations: 'notes.equations',
     embeddedContent: 'notes.embeddedContent',
@@ -42,6 +43,7 @@ const FINDING_KEYS = {
     sectionLayout: 'notes.sectionLayout',
     paperSize: 'notes.paperSize',
     pageDecorations: 'notes.pageDecorations',
+    pageLayout: 'notes.pageLayout',
     subscript: 'notes.subscript',
     doubleStrikethrough: 'notes.doubleStrikethrough',
     underlineStyles: 'notes.underlineStyles',
@@ -51,6 +53,7 @@ const FINDING_KEYS = {
     textFrames: 'notes.textFrames',
     floatingImages: 'notes.floatingImages',
     dropCaps: 'notes.dropCaps',
+    joinedParagraphs: 'notes.joinedParagraphs',
     characterSpacing: 'notes.characterSpacing',
     characterBorders: 'notes.characterBorders',
     textEffects: 'notes.textEffects',
@@ -58,16 +61,91 @@ const FINDING_KEYS = {
     formFields: 'notes.formFields',
     placeholderText: 'notes.placeholderText',
     fieldResults: 'notes.fieldResults',
-    phoneticGuides: 'notes.phoneticGuides'
+    phoneticGuides: 'notes.phoneticGuides',
+    unrecognizedContent: 'notes.unrecognizedContent'
 };
+
+// How much each finding matters to the reader, ranked as the conversion receipt is: `content` when
+// text or content was left out or changed (what the court reads), `layout` when structure or
+// layout changed, `formatting` when formatting was approximated. The notes list the tiers in
+// NOTE_TIERS order. A code missing here is shown with `content`, so a new finding is never
+// listed lower than it may belong.
+const FINDING_TIERS = {
+    headersFooters: 'content',
+    comments: 'content',
+    hiddenText: 'content',
+    missingImage: 'content',
+    unsupportedImage: 'content',
+    croppedImages: 'content',
+    unconvertedDrawing: 'content',
+    equations: 'content',
+    embeddedContent: 'content',
+    trackedChanges: 'content',
+    formFields: 'content',
+    placeholderText: 'content',
+    fieldResults: 'content',
+    phoneticGuides: 'content',
+    unrecognizedContent: 'content',
+    hyperlinks: 'content',
+    symbols: 'content',
+    noteNumbering: 'content',
+    // The list's number text, such as "MADDE 1:" or "(1)", can change, like noteNumbering's
+    listMarkers: 'content',
+    headerFooterOnEveryPage: 'layout',
+    nestedTables: 'layout',
+    notesMoved: 'layout',
+    endnotesMoved: 'layout',
+    lineSpacing: 'layout',
+    tabStops: 'layout',
+    tablePlacement: 'layout',
+    tableStyleConditional: 'layout',
+    rowHeights: 'layout',
+    cellLayout: 'layout',
+    verticalText: 'layout',
+    sectionLayout: 'layout',
+    paperSize: 'layout',
+    pageLayout: 'layout',
+    textFrames: 'layout',
+    floatingImages: 'layout',
+    dropCaps: 'layout',
+    joinedParagraphs: 'layout',
+    rotatedImages: 'layout',
+    tableBorders: 'formatting',
+    subscript: 'formatting',
+    doubleStrikethrough: 'formatting',
+    underlineStyles: 'formatting',
+    paragraphBorders: 'formatting',
+    paragraphShading: 'formatting',
+    characterSpacing: 'formatting',
+    characterBorders: 'formatting',
+    textEffects: 'formatting',
+    pageDecorations: 'formatting'
+};
+
+// The tiers, in the order the notes list them, with the heading each group of notes gets
+const NOTE_TIERS = [
+    { tier: 'content', key: 'notes.tierContent' },
+    { tier: 'layout', key: 'notes.tierLayout' },
+    { tier: 'formatting', key: 'notes.tierFormatting' }
+];
+
+/**
+ * The tier a finding's note is listed under: its FINDING_TIERS entry, else `content`
+ * @param {string} code
+ * @returns {string} One of NOTE_TIERS' tiers
+ */
+function findingTier(code) {
+    const tier = Object.prototype.hasOwnProperty.call(FINDING_TIERS, code) ? FINDING_TIERS[code] : null;
+    return NOTE_TIERS.some(entry => entry.tier === tier) ? tier : 'content';
+}
 
 // The conversion's real steps, in order; the bar fills one share per step
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'characterSpacing',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
 
 // What separates the parts of a location line
@@ -99,6 +177,50 @@ function locationParts(location) {
     return parts;
 }
 
+/**
+ * The notes on a conversion, as the page lists them and the receipt (js/receipt.js) writes them:
+ * the findings app.js has a message for, grouped by tier (see FINDING_TIERS) in NOTE_TIERS order,
+ * keeping the parser's order within a tier; a tier with no notes has no group. Both are built from
+ * this, so the screen and the saved receipt can't drift apart.
+ * Each note has its message key, its count (null for one), and the label and lines under it: one
+ * line per place when the finding is located somewhere in particular (`parts` from
+ * locationParts(), then its example), else one line per example. Examples are document text,
+ * already quoted the way the notes show them (QUOTED_EXAMPLE_CODES).
+ * @param {Array<{code: string, count: number, examples: Array<string>,
+ *   occurrences?: Array<{example: string, location: Object}>}>} findings
+ * @returns {Array<{tier: string, key: string, notes: Array<{code: string, key: string, count: ?number,
+ *   located: boolean, label: ?string, lines: Array<{parts: Array<[string, Object]>, example: ?string}>}>}>}
+ */
+function noteGroups(findings) {
+    const known = findings.filter(finding => Object.prototype.hasOwnProperty.call(FINDING_KEYS, finding.code));
+    const groups = [];
+    for (const { tier, key } of NOTE_TIERS) {
+        const notes = known.filter(finding => findingTier(finding.code) === tier).map(noteEntry);
+        if (notes.length > 0) groups.push({ tier, key, notes });
+    }
+    return groups;
+}
+
+/**
+ * One finding as a note: see noteGroups()
+ * @param {{code: string, count: number, examples: Array<string>, occurrences?: Array}} finding
+ */
+function noteEntry({ code, count, examples, occurrences = [] }) {
+    const shown = text => (QUOTED_EXAMPLE_CODES.includes(code) ? `“${text}”` : text);
+    const places = occurrences
+        .map(({ example, location }) => ({ parts: locationParts(location || {}), example: example ? shown(example) : null }))
+        .filter(place => place.parts.length > 0);
+    const located = places.length > 0;
+    return {
+        code,
+        key: FINDING_KEYS[code],
+        count: count > 1 ? count : null,
+        located,
+        label: located ? 'notes.where' : (examples.length > 0 ? 'notes.examples' : null),
+        lines: located ? places : examples.map(example => ({ parts: [], example: shown(example) }))
+    };
+}
+
 class WordToUdfApp {
     constructor() {
         // DOM Elements
@@ -123,9 +245,17 @@ class WordToUdfApp {
         this.resultSourceFile = document.getElementById('resultSourceFile');
         this.resultConverted = document.getElementById('resultConverted');
         this.resultOutput = document.getElementById('resultOutput');
+        this.resultSourceHash = document.getElementById('resultSourceHash');
+        this.resultOutputHash = document.getElementById('resultOutputHash');
+        this.resultConvertedAt = document.getElementById('resultConvertedAt');
+        this.saveNotesBtn = document.getElementById('saveNotesBtn');
+        this.printNotesBtn = document.getElementById('printNotesBtn');
+        this.receiptNoNotes = document.getElementById('receiptNoNotes');
         this.conversionNotes = document.getElementById('conversionNotes');
         this.conversionNotesList = document.getElementById('conversionNotesList');
         this.conversionNotesHelp = document.getElementById('conversionNotesHelp');
+        this.editorChecks = document.getElementById('editorChecks');
+        this.editorChecksList = document.getElementById('editorChecksList');
         this.errorMessage = document.getElementById('errorMessage');
         this.errorText = document.getElementById('errorText');
 
@@ -133,6 +263,8 @@ class WordToUdfApp {
         this.selectedFile = null;
         this.convertedBlob = null;
         this.outputFilename = 'document.udf';
+        // What the receipt (js/receipt.js) of the result on screen is written from; null without one
+        this.receipt = null;
         // Bumped by every new conversion and every change of file; a conversion whose
         // number is no longer current belongs to a file that was removed or replaced
         this.conversionRun = 0;
@@ -162,6 +294,10 @@ class WordToUdfApp {
 
         // Download button
         this.downloadBtn.addEventListener('click', () => this.handleDownload());
+
+        // The notes as a receipt: saved as a .txt, or printed
+        this.saveNotesBtn.addEventListener('click', () => this.handleSaveNotes());
+        this.printNotesBtn.addEventListener('click', () => this.handlePrintNotes());
 
         // Convert another
         this.convertAnother.addEventListener('click', () => this.handleConvertAnother());
@@ -341,6 +477,10 @@ class WordToUdfApp {
             const blob = await generator.generate(document);
             if (isStale()) return;
 
+            // Fingerprint the source and the .udf for the receipt, in the browser
+            const [sourceHash, outputHash] = await Promise.all([sha256Hex(file), sha256Hex(blob)]);
+            if (isStale()) return;
+
             this.convertedBlob = blob;
             this.outputFilename = outputFilename;
             this.updateProgress('progress.complete');
@@ -350,8 +490,15 @@ class WordToUdfApp {
             // out of the converter while it ran
             this.progressContainer.classList.add('hidden');
             this.fileInfo.classList.add('hidden');
-            this.showSource(source, Date.now());
-            const noteCount = this.showNotes(document.findings || []);
+            const convertedAt = Date.now();
+            const findings = document.findings || [];
+            this.showSource(source, convertedAt, { sourceHash, outputHash });
+            const noteCount = this.showNotes(findings);
+            // What to check in the UYAP editor, from the content.xml just zipped. The page and
+            // the receipt take the same list, so they can't drift apart
+            const checks = editorChecks(generator.xml);
+            this.showChecks(checks);
+            this.receipt = { source, convertedAt, sourceHash, outputHash, findings, checks };
             this.downloadSection.classList.remove('hidden');
             this.focusIfLost(this.downloadBtn, this.uploadCard);
 
@@ -422,19 +569,34 @@ class WordToUdfApp {
         }
     }
 
+    /** Save the receipt of the result on screen as a .txt, in the page's current language */
+    handleSaveNotes() {
+        if (!this.receipt) return;
+        const text = buildReceipt(this.receipt);
+        downloadBlob(new Blob([text], { type: RECEIPT_TYPE }), receiptFilename(this.receipt.source.name));
+    }
+
+    /** Print the result as its receipt: the print stylesheet leaves out everything else */
+    handlePrintNotes() {
+        if (!this.receipt) return;
+        window.print();
+    }
+
     handleConvertAnother() {
         // Drop the result, then reset the file, progress and buttons as removing the file does
         this.clearResult();
         this.handleRemoveFile();
     }
 
-    /** Drop the result: its download, announcement, source line and notes go together */
+    /** Drop the result: its download, receipt, announcement, source line, notes and checks go together */
     clearResult() {
         this.convertedBlob = null;
+        this.receipt = null;
         this.downloadSection.classList.add('hidden');
         this.clearAnnouncement();
         this.clearSource();
         this.clearNotes();
+        this.clearChecks();
     }
 
     /**
@@ -464,8 +626,10 @@ class WordToUdfApp {
      * on every language change.
      * @param {{name: string, size: string, lastModified: ?number, output: string}} source
      * @param {number} convertedAt - When the conversion finished (ms since the epoch)
+     * @param {{sourceHash: ?string, outputHash: ?string}} [hashes] - SHA-256 of the .docx and the
+     *   .udf, printed with the result; a missing one has no line
      */
-    showSource({ name, size, lastModified, output }, convertedAt) {
+    showSource({ name, size, lastModified, output }, convertedAt, { sourceHash = null, outputHash = null } = {}) {
         if (lastModified === null) {
             setTranslatedText(this.resultSourceFile, 'result.sourceUndated', { name, size });
         } else {
@@ -473,95 +637,157 @@ class WordToUdfApp {
         }
         setTranslatedText(this.resultConverted, 'result.converted', { time: { time: convertedAt } });
         setTranslatedText(this.resultOutput, 'result.output', { output });
+        // Printed only: the receipt's full date and the fingerprints
+        setTranslatedText(this.resultConvertedAt, 'receipt.converted', { time: { dateTime: convertedAt } });
+        for (const [line, key, hash] of [[this.resultSourceHash, 'receipt.sourceHash', sourceHash],
+            [this.resultOutputHash, 'receipt.outputHash', outputHash]]) {
+            if (hash) setTranslatedText(line, key, { hash });
+            line.classList.toggle('hidden', !hash);
+        }
     }
 
     clearSource() {
-        for (const line of [this.resultSourceFile, this.resultConverted, this.resultOutput]) {
+        for (const line of [this.resultSourceFile, this.resultConverted, this.resultOutput,
+            this.resultConvertedAt, this.resultSourceHash, this.resultOutputHash]) {
             delete line.dataset.i18n;
             delete line.dataset.i18nParams;
             line.textContent = '';
         }
+        this.resultSourceHash.classList.add('hidden');
+        this.resultOutputHash.classList.add('hidden');
     }
 
     /**
-     * List the parser's findings under the download button; hidden when there are none. A finding
-     * located somewhere in particular lists where, one line per place with its example; otherwise
-     * its examples are listed. Examples and headings are document text, so they only ever go in
-     * through textContent.
+     * List the parser's findings under the download button; hidden when there are none. The notes
+     * are grouped by tier (see FINDING_TIERS): content first, then layout, then formatting, each
+     * group under its heading, keeping the parser's order within it; a tier with no notes has no
+     * group. A finding located somewhere in particular lists where, one line per place with its
+     * example; otherwise its examples are listed. Examples and headings are document text, so they
+     * only ever go in through textContent.
      * @param {Array<{code: string, count: number, examples: Array<string>,
      *   occurrences?: Array<{example: string, location: Object}>}>} findings
      * @returns {number} How many notes are listed
      */
     showNotes(findings) {
         this.clearNotes();
-        const known = findings.filter(finding => Object.prototype.hasOwnProperty.call(FINDING_KEYS, finding.code));
-        if (known.length === 0) return 0;
-
-        let located = false;
-        for (const { code, count, examples, occurrences = [] } of known) {
-            const item = document.createElement('li');
-            item.className = 'conversion-note';
-            item.dataset.code = code;
-
-            const message = document.createElement('p');
-            message.className = 'conversion-note-text';
-            setTranslatedText(message, FINDING_KEYS[code]);
-            item.appendChild(message);
-
-            if (count > 1) {
-                const countLine = document.createElement('p');
-                countLine.className = 'conversion-note-count';
-                setTranslatedText(countLine, 'notes.count', { count });
-                item.appendChild(countLine);
-            }
-
-            const shown = text => (QUOTED_EXAMPLE_CODES.includes(code) ? `“${text}”` : text);
-            const places = occurrences
-                .map(({ example, location }) => ({ example, parts: locationParts(location || {}) }))
-                .filter(place => place.parts.length > 0);
-            if (places.length > 0 || examples.length > 0) {
-                const label = document.createElement('p');
-                label.className = 'conversion-note-examples-label';
-                setTranslatedText(label, places.length > 0 ? 'notes.where' : 'notes.examples');
-                item.appendChild(label);
-
-                const list = document.createElement('ul');
-                list.className = 'conversion-note-examples';
-                if (places.length > 0) {
-                    located = true;
-                    for (const { example, parts } of places) {
-                        const entry = document.createElement('li');
-                        entry.className = 'conversion-note-location';
-                        parts.forEach(([key, params], i) => {
-                            if (i > 0) entry.append(LOCATION_SEPARATOR);
-                            const part = document.createElement('span');
-                            setTranslatedText(part, key, params);
-                            entry.appendChild(part);
-                        });
-                        if (example) entry.append(LOCATION_SEPARATOR + shown(example));
-                        list.appendChild(entry);
-                    }
-                } else {
-                    for (const example of examples) {
-                        const entry = document.createElement('li');
-                        entry.textContent = shown(example);
-                        list.appendChild(entry);
-                    }
-                }
-                item.appendChild(list);
-            }
-
-            this.conversionNotesList.appendChild(item);
+        const groups = noteGroups(findings);
+        if (groups.length === 0) {
+            // Printed only: the receipt says there are no notes
+            this.receiptNoNotes.classList.remove('hidden');
+            return 0;
         }
-        this.conversionNotesHelp.classList.toggle('hidden', !located);
+
+        let noteCount = 0;
+        for (const { tier, key, notes } of groups) {
+            const group = document.createElement('div');
+            group.className = `conversion-notes-tier conversion-notes-tier-${tier}`;
+            group.dataset.tier = tier;
+            const heading = document.createElement('h5');
+            heading.className = 'conversion-notes-tier-title';
+            setTranslatedText(heading, key);
+            const list = document.createElement('ul');
+            list.className = 'conversion-notes-tier-list';
+            group.append(heading, list);
+            this.conversionNotesList.appendChild(group);
+
+            for (const note of notes) {
+                list.appendChild(this.noteItem(note));
+                noteCount++;
+            }
+        }
+        this.conversionNotesHelp.classList.toggle('hidden', !groups.some(group => group.notes.some(note => note.located)));
         this.conversionNotes.classList.remove('hidden');
-        return known.length;
+        return noteCount;
+    }
+
+    /**
+     * One note's list item: its text, count line, and its location or example lines
+     * @param {Object} note - An entry of noteGroups()' notes
+     * @returns {HTMLLIElement}
+     */
+    noteItem({ code, key, count, label, lines }) {
+        const item = document.createElement('li');
+        item.className = 'conversion-note';
+        item.dataset.code = code;
+
+        const message = document.createElement('p');
+        message.className = 'conversion-note-text';
+        setTranslatedText(message, key);
+        item.appendChild(message);
+
+        if (count !== null) {
+            const countLine = document.createElement('p');
+            countLine.className = 'conversion-note-count';
+            setTranslatedText(countLine, 'notes.count', { count });
+            item.appendChild(countLine);
+        }
+
+        if (label !== null) {
+            const labelLine = document.createElement('p');
+            labelLine.className = 'conversion-note-examples-label';
+            setTranslatedText(labelLine, label);
+            item.appendChild(labelLine);
+
+            const list = document.createElement('ul');
+            list.className = 'conversion-note-examples';
+            for (const { parts, example } of lines) {
+                const entry = document.createElement('li');
+                if (parts.length > 0) {
+                    entry.className = 'conversion-note-location';
+                    parts.forEach(([partKey, params], i) => {
+                        if (i > 0) entry.append(LOCATION_SEPARATOR);
+                        const part = document.createElement('span');
+                        setTranslatedText(part, partKey, params);
+                        entry.appendChild(part);
+                    });
+                    if (example !== null) entry.append(LOCATION_SEPARATOR + example);
+                } else {
+                    entry.textContent = example;
+                }
+                list.appendChild(entry);
+            }
+            item.appendChild(list);
+        }
+        return item;
     }
 
     clearNotes() {
         this.conversionNotesList.replaceChildren();
         this.conversionNotesHelp.classList.add('hidden');
         this.conversionNotes.classList.add('hidden');
+        this.receiptNoNotes.classList.add('hidden');
+    }
+
+    /**
+     * List what to check in the UYAP editor under the notes, one line per check with its count
+     * where it has one; hidden when there is nothing to check. Shown with or without notes.
+     * @param {Array<{id: string, key: string, count: ?number}>} checks - See editorChecks()
+     */
+    showChecks(checks) {
+        this.clearChecks();
+        if (checks.length === 0) return;
+        for (const { id, key, count } of checks) {
+            const item = document.createElement('li');
+            item.className = 'editor-check';
+            item.dataset.check = id;
+            const message = document.createElement('p');
+            message.className = 'conversion-note-text';
+            setTranslatedText(message, key);
+            item.appendChild(message);
+            if (count !== null) {
+                const countLine = document.createElement('p');
+                countLine.className = 'conversion-note-count';
+                setTranslatedText(countLine, 'notes.count', { count });
+                item.appendChild(countLine);
+            }
+            this.editorChecksList.appendChild(item);
+        }
+        this.editorChecks.classList.remove('hidden');
+    }
+
+    clearChecks() {
+        this.editorChecksList.replaceChildren();
+        this.editorChecks.classList.add('hidden');
     }
 
     showError(messageKey) {

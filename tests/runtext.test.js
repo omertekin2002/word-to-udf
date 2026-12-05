@@ -93,7 +93,9 @@ test('hidden text set by a character style or a paragraph style is left out', as
         p(r('Paragraf stili ile gizli'), '<w:pStyle w:val="GizliParagraf"/>') +
         p(r('Son')), { styles });
 
-    assert.deepEqual(bodyParagraphs(doc, content), ['Görünür ', EMPTY_PARAGRAPH, 'Son']);
+    // The paragraph style hides its mark too, so Word shows nothing of that paragraph: it leaves no
+    // empty paragraph behind (see hidden-paragraph-mark.test.js)
+    assert.deepEqual(bodyParagraphs(doc, content), ['Görünür ', 'Son']);
     assert.deepEqual(findingsOf(parsed), [
         { code: 'hiddenText', count: 2, examples: ['stil ile gizli', 'Paragraf stili ile gizli'] }
     ]);

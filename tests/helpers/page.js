@@ -12,7 +12,7 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const ROOT = path.resolve(__dirname, '..', '..');
 const HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const PAGE_URL = 'https://word-to-udf.test/';
-const APP_SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/udf-generator.js', 'js/i18n.js', 'js/app.js'];
+const APP_SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/udf-generator.js', 'js/i18n.js', 'js/editor-checks.js', 'js/receipt.js', 'js/app.js'];
 
 /**
  * Load index.html and run the page's scripts in it, the way the <script> tags do

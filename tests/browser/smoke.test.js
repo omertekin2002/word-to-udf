@@ -200,7 +200,7 @@ test('a whole petition converts and downloads as a .udf holding its text', async
 
     // The EKLER check boxes get the symbols note, one location line per box with its conversion
     // as an unquoted example, in both languages
-    const symbolsNote = page.locator('#conversionNotesList > li.conversion-note[data-code="symbols"]');
+    const symbolsNote = page.locator('#conversionNotesList li.conversion-note[data-code="symbols"]');
     assert.equal(await symbolsNote.count(), 1);
     const lines = symbolsNote.locator('.conversion-note-examples > li');
     const expectedLines = {
@@ -229,7 +229,7 @@ test('an unfilled content control is written as its placeholder text and shows o
         `<w:sdt><w:sdtPr><w:showingPlcHdr/></w:sdtPr><w:sdtContent><w:r><w:t>${placeholder}</w:t></w:r></w:sdtContent></w:sdt></w:p>`);
     await convertFile(page, 'yer-tutucu.docx', docx);
     await page.locator('#conversionNotes').waitFor({ state: 'visible' });
-    const notes = page.locator('#conversionNotesList > li.conversion-note');
+    const notes = page.locator('#conversionNotesList li.conversion-note');
     assert.equal(await notes.count(), 1);
     assert.equal(await notes.first().getAttribute('data-code'), 'placeholderText');
     const expectedLines = { tr: [`Paragraf 1 · “${placeholder}”`], en: [`Paragraph 1 · “${placeholder}”`] };
@@ -244,6 +244,32 @@ test('an unfilled content control is written as its placeholder text and shows o
         (await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer())).file('content.xml').async('string'));
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.querySelector('template > content').textContent, `Davacı: ${placeholder}`);
+    assertClean(problems);
+});
+
+test('the notes are ranked: a content note under its heading comes before a layout note and a formatting note, in TR and EN', async t => {
+    const { page, problems } = await openPage(t);
+    const REV = 'w:author="Avukat" w:date="2026-01-01T00:00:00Z"';
+    // In the parser's order the line spacing comes first; the tracked change still leads
+    const docx = await buildDocx(
+        '<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:t>Tam satır</w:t></w:r></w:p>' +
+        '<w:p><w:r><w:rPr><w:u w:val="double"/></w:rPr><w:t>Çift çizgili</w:t></w:r></w:p>' +
+        `<w:p><w:r><w:t xml:space="preserve">Metin </w:t></w:r><w:ins w:id="1" ${REV}><w:r><w:t>eklendi</w:t></w:r></w:ins></w:p>`);
+    await convertFile(page, 'sirali.docx', docx);
+    await page.locator('#conversionNotes').waitFor({ state: 'visible' });
+
+    const codes = await page.locator('#conversionNotesList li.conversion-note').evaluateAll(items => items.map(item => item.dataset.code));
+    assert.deepEqual(codes, ['trackedChanges', 'lineSpacing', 'underlineStyles']);
+    const groups = page.locator('#conversionNotesList > .conversion-notes-tier');
+    assert.deepEqual(await groups.evaluateAll(els => els.map(el => el.dataset.tier)), ['content', 'layout', 'formatting']);
+    for (const lang of ['en', 'tr']) {
+        await page.locator(`[data-set-lang="${lang}"]`).click();
+        assert.deepEqual(await page.locator('.conversion-notes-tier-title').allTextContents(),
+            await page.evaluate(l => ['notes.tierContent', 'notes.tierLayout', 'notes.tierFormatting'].map(key => I18N_STRINGS[l][key]), lang), lang);
+    }
+    // The content note is above the layout note on the page too
+    const top = async code => (await page.locator(`li.conversion-note[data-code="${code}"]`).boundingBox()).y;
+    assert.ok(await top('trackedChanges') < await top('lineSpacing'));
     assertClean(problems);
 });
 
@@ -263,7 +289,7 @@ test('a header is written into the .udf; a page number in the footer shows one c
     });
     await convertFile(page, 'ust-bilgi.docx', withHeader);
     await page.locator('#conversionNotes').waitFor({ state: 'visible' });
-    const notes = page.locator('#conversionNotesList > li.conversion-note');
+    const notes = page.locator('#conversionNotesList li.conversion-note');
     assert.equal(await notes.count(), 1);
     assert.equal(await notes.first().getAttribute('data-code'), 'headersFooters');
     assert.equal(await notes.first().locator('.conversion-note-text').textContent(),
@@ -281,7 +307,7 @@ test('a header is written into the .udf; a page number in the footer shows one c
     await page.locator('#convertAnother').click();
     await convertFile(page, 'duz.docx', await plainDocx());
     assert.equal(await page.locator('#conversionNotes').isVisible(), false);
-    assert.equal(await page.locator('#conversionNotesList > li').count(), 0);
+    assert.equal(await page.locator('#conversionNotesList li.conversion-note').count(), 0);
     assertClean(problems);
 });
 
@@ -573,7 +599,7 @@ test('with notes, the announcement counts them in TR and EN, and the notes are a
     await page.locator('#downloadSection').waitFor({ state: 'visible' });
     assert.equal(await activeId(page), 'downloadBtn');
 
-    const count = await page.locator('#conversionNotesList > li.conversion-note').count();
+    const count = await page.locator('#conversionNotesList li.conversion-note').count();
     assert.ok(count >= 1, 'the petition has conversion notes');
     const expected = await page.evaluate(n => (n === 1 ? t('result.announceOneNote') : t('result.announceNotes', { count: n })), count);
     assert.match(expected, new RegExp(`^Dönüştürme tamamlandı\\. Bu dönüşümle ilgili ${count} not var\\.$`));
@@ -717,5 +743,115 @@ test('a picture turned or mirrored in Word is embedded turned: the flip first, t
         // Mirrored: the right half on the left
         { format: 'jpeg', width: 40, height: 20, shown: ['150', '75'], sample: ['blue', 'red'] }
     ]);
+    assertClean(problems);
+});
+
+test('the notes save as a .txt receipt with the source\'s and the .udf\'s SHA-256, and print as only the result', async t => {
+    const { page, problems } = await openPage(t);
+    const { createHash } = require('node:crypto');
+    const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+    const docx = await buildDocx('<w:p><w:pPr><w:spacing w:line="360" w:lineRule="exact"/></w:pPr><w:r><w:t>Tam satır</w:t></w:r></w:p>');
+    await convertFile(page, 'Dilekçe Taslağı.docx', docx);
+
+    const [udfDownload] = await Promise.all([page.waitForEvent('download'), page.locator('#downloadBtn').click()]);
+    const udfBytes = await fs.readFile(await udfDownload.path());
+
+    // The buttons follow the download button in the tab order
+    await page.locator('#downloadBtn').focus();
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'saveNotesBtn');
+    await page.keyboard.press('Tab');
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'printNotesBtn');
+
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#saveNotesBtn').click()]);
+    assert.equal(download.suggestedFilename(), 'Dilekçe Taslağı-donusum-notlari.txt');
+    const bytes = await fs.readFile(await download.path());
+    assert.deepEqual([...bytes.subarray(0, 3)], [0xef, 0xbb, 0xbf]);
+    const lines = bytes.toString('utf8').slice(1).split('\r\n');
+    const strings = await page.evaluate(() => I18N_STRINGS.tr);
+    assert.equal(lines[1], strings['receipt.notVerified']);
+    assert.equal(lines[4], `Kaynak SHA-256: ${sha256(docx)}`);
+    assert.equal(lines[6], `UDF SHA-256: ${sha256(udfBytes)}`);
+    assert.equal(lines.find(line => line.startsWith('* ')), `* ${strings['notes.lineSpacing']}`);
+    assert.ok(lines.includes('  - Paragraf 1 · “Tam satır”'));
+
+    // English after converting: an English receipt under an English name
+    await page.locator('[data-set-lang="en"]').click();
+    const [english] = await Promise.all([page.waitForEvent('download'), page.locator('#saveNotesBtn').click()]);
+    assert.equal(english.suggestedFilename(), 'Dilekçe Taslağı-conversion-notes.txt');
+    const englishLines = (await fs.readFile(await english.path(), 'utf8')).slice(1).split('\r\n');
+    assert.match(englishLines[1], /not been checked in the UYAP Document Editor/);
+    await page.locator('[data-set-lang="tr"]').click();
+
+    // On paper: the heading, the not-checked line, the source lines and the notes, and none of the page's chrome
+    assert.equal(await page.locator('.receipt-print-head').isVisible(), false, 'the print heading is for paper only');
+    await page.emulateMedia({ media: 'print' });
+    for (const selector of ['.receipt-print-title', '.receipt-print-warning', '#resultSourceFile', '#resultSourceHash',
+        '#resultConvertedAt', '#resultOutput', '#resultOutputHash', '#conversionNotes', '#conversionNotesHelp',
+        'li.conversion-note[data-code="lineSpacing"]']) {
+        assert.equal(await page.locator(selector).isVisible(), true, `${selector} is printed`);
+    }
+    assert.equal(await page.locator('.receipt-print-warning').textContent(), strings['receipt.notVerified']);
+    assert.equal(await page.locator('#resultSourceHash').textContent(), `Kaynak SHA-256: ${sha256(docx)}`);
+    for (const selector of ['.top-banner', '.rail', '.eyebrow', '.ribbon-title', '#uploadZone', '#fileInfo', '#convertBtn',
+        '#downloadBtn', '#saveNotesBtn', '#printNotesBtn', '#replaceSource', '#convertAnother', '.new-burst', '.success-icon',
+        '.seal-row', '.footer-band', '#resultConverted']) {
+        assert.equal(await page.locator(selector).isVisible(), false, `${selector} is not printed`);
+    }
+    const colors = await page.locator('.conversion-notes-tier-title').evaluate(el => {
+        const style = getComputedStyle(el);
+        return [style.color, style.backgroundColor];
+    });
+    assert.deepEqual(colors, ['rgb(0, 0, 0)', 'rgba(0, 0, 0, 0)'], 'black on white, no tint');
+    assert.equal(await page.locator('li.conversion-note').first().evaluate(el => getComputedStyle(el).breakInside), 'avoid');
+
+    // The print button opens the browser's print dialog
+    await page.emulateMedia({ media: 'screen' });
+    await page.evaluate(() => { window.__printed = 0; window.print = () => { window.__printed++; }; });
+    await page.locator('#printNotesBtn').click();
+    assert.equal(await page.evaluate(() => window.__printed), 1);
+    assertClean(problems);
+});
+
+test('a petition lists what to check in the UYAP editor below its notes; a no-notes document with a tab stop lists it alone', async t => {
+    const { page, problems } = await openPage(t);
+    await convertFile(page, 'ekli-tablo-dilekcesi.docx', await petitions[2].build());
+    assert.ok(await page.locator('#conversionNotes').isVisible(), 'the petition has notes');
+    const checks = page.locator('#editorChecks');
+    assert.ok(await checks.isVisible());
+    const below = await page.evaluate(() => {
+        const notes = document.getElementById('conversionNotes').getBoundingClientRect();
+        return document.getElementById('editorChecks').getBoundingClientRect().top >= notes.bottom;
+    });
+    assert.ok(below, 'the checks are shown below the notes');
+    const ids = () => page.locator('#editorChecksList > li.editor-check').evaluateAll(items => items.map(item => item.dataset.check));
+    assert.deepEqual(await ids(), ['hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders', 'dashNumbering']);
+    const region = page.getByRole('region', { name: await page.evaluate(() => t('checks.title')) });
+    assert.equal(await region.getAttribute('id'), 'editorChecks');
+
+    // Printed with the receipt
+    await page.emulateMedia({ media: 'print' });
+    assert.ok(await checks.isVisible(), 'the checks are printed');
+    assert.ok(await page.locator('li.editor-check[data-check="tableLayout"]').isVisible());
+    await page.emulateMedia({ media: 'screen' });
+
+    // A document with no notes but a tab stop shows the checks alone, and they follow the language
+    await page.locator('#convertAnother').click();
+    await convertFile(page, 'sekmeli.docx', await buildDocx('<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="2268"/></w:tabs></w:pPr>' +
+        '<w:r><w:t>Davacı</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Ali Veli</w:t></w:r></w:p>'));
+    assert.ok(!await page.locator('#conversionNotes').isVisible(), 'no notes');
+    assert.ok(await checks.isVisible());
+    assert.deepEqual(await ids(), ['tabStops']);
+    const text = () => page.locator('li.editor-check .conversion-note-text').textContent();
+    assert.equal(await text(), await page.evaluate(() => I18N_STRINGS.tr['checks.tabStops']));
+    await page.locator('[data-set-lang="en"]').click();
+    assert.equal(await text(), await page.evaluate(() => I18N_STRINGS.en['checks.tabStops']));
+    assert.equal(await page.locator('#editorChecksTitle').textContent(), 'Check in the UYAP editor');
+
+    // A plain document shows neither
+    await page.locator('#convertAnother').click();
+    await convertFile(page, 'duz.docx', await plainDocx());
+    assert.ok(!await page.locator('#conversionNotes').isVisible());
+    assert.ok(!await checks.isVisible());
     assertClean(problems);
 });

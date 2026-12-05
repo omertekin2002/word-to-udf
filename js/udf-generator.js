@@ -68,6 +68,7 @@ class UdfGenerator {
         this.endnoteStart = 1;
         this.pendingPageBreak = false; // A section break or page break before waiting for what follows it
         this.bodyStart = 0; // How many elements come before the body's (the header)
+        this.xml = null; // The content.xml the last generate() zipped, for the editor checks (js/editor-checks.js)
     }
 
     /**
@@ -137,8 +138,9 @@ class UdfGenerator {
             this.elements.push(this.headerFooterElement('footer', document.footer));
         }
 
-        // Generate final XML
+        // Generate final XML, kept so the page can scan exactly what was downloaded
         const xml = this.generateXml();
+        this.xml = xml;
 
         // Create ZIP file with content.xml
         const zip = new JSZip();
