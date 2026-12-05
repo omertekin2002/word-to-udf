@@ -342,7 +342,7 @@ const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent'];
+    'placeholderText', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -365,6 +365,15 @@ const HYPERLINK_SWITCHES_WITH_ARGUMENT = ['\\l', '\\o', '\\t'];
 // UYAP editor's own pagination can make wrong, tables of contents, authorities and indexes, and dates
 const RECALCULATED_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION', 'PAGEREF', 'REF', 'NOTEREF', 'STYLEREF', 'SEQ',
     'TOC', 'TOA', 'INDEX', 'DATE', 'TIME'];
+
+// Field codes whose display text, the instruction after the code and its first argument, Word shows
+// when the field stores no result (see addDisplayFieldResults): a type-over prompt (MACROBUTTON
+// NoMacro [Davacı adı]) and a jump to a bookmark (GOTOBUTTON _Ref1 Ek-1)
+const DISPLAY_TEXT_FIELDS = ['MACROBUTTON', 'GOTOBUTTON'];
+
+// Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
+// store as a result (ECMA-376 Part 1, 17.16.5.31 LISTNUM), reported as fieldNumbering
+const NUMBERING_FIELDS = ['LISTNUM', 'AUTONUM', 'AUTONUMLGL', 'AUTONUMOUT'];
 
 // Run content that isn't content of a field's result (see recalculatedFields): the run's properties, the
 // field's code, and a phonetic guide, whose base text runs count on their own
@@ -1198,7 +1207,7 @@ function alternateContentBranch(alternateContent) {
 }
 
 /**
- * Whether a field character counts for the fields of its part, as in findRecalculatedFields: not
+ * Whether a field character counts for the fields of its part, as in findPartFields: not
  * in deleted or moved-away content (w:del, w:moveFrom), a phonetic guide's guide text (w:rt), or a
  * branch of mc:AlternateContent that isn't read, which would count the field twice
  * @param {Element} fldChar - A w:fldChar element
@@ -1251,7 +1260,7 @@ function inFieldInstruction(element) {
  * @returns {Set<Element>}
  */
 function fieldInstructionContent(doc) {
-    // A text box (w:txbxContent) is a story of its own, as in findRecalculatedFields, so a field in
+    // A text box (w:txbxContent) is a story of its own, as in findPartFields, so a field in
     // it can't end or be ended by a field around it. Each story has the fields open at this point in
     // it, innermost last, and each field keeps the innermost open field of its story whose
     // instruction hadn't ended when it began. Fields end innermost first, so an element is in an
@@ -1312,6 +1321,134 @@ function formFieldContent(fldChar, field) {
     const text = field.value !== null && result.trim() === '' ? field.value : '';
     const shown = shortExample(text || result);
     return { text, example: shown ? `${field.code} → ${shown}` : field.code };
+}
+
+/**
+ * Where a MACROBUTTON or GOTOBUTTON field's display text is in its instruction: everything after
+ * the field code and its first argument (the macro or bookmark name), without the spaces around it
+ * @param {string} instruction - The field instruction (w:instrText of a complex field, w:instr of a simple one)
+ * @returns {{code: string, start: number, text: string}|null} The code in capitals, where the
+ *   display text starts in the instruction, and the text; null for another field, or one with no
+ *   display text
+ */
+function displayFieldText(instruction) {
+    const match = /^\s*([A-Za-z]+)\s+\S+/.exec(instruction);
+    if (!match || !DISPLAY_TEXT_FIELDS.includes(match[1].toUpperCase())) return null;
+    const rest = instruction.slice(match[0].length);
+    const text = rest.trim();
+    if (!text) return null;
+    return { code: match[1].toUpperCase(), start: match[0].length + rest.length - rest.trimStart().length, text };
+}
+
+/**
+ * Give each MACROBUTTON and GOTOBUTTON field of a part that stores no result the result Word shows
+ * for it, its display text (see displayFieldText), so it is written, located and reported as any
+ * field's result is. Word saves these fields with no result: a complex field (w:fldChar begin, its
+ * w:instrText, end) with no separate, or a simple field (w:fldSimple) with no runs. A complex
+ * field gets a separate and a result run, in the formatting of the w:instrText run where the display
+ * text starts, just before its end; a simple field gets a result run with no formatting of its own,
+ * as a run there would. A field that has a result keeps it. Field characters that don't count
+ * (see fieldCharCounts), and a field that never ends, are left as they are. A field nested in
+ * another field's instruction gets its result too, which isn't shown, as no instruction content is
+ * (see inFieldInstruction); so call this before anything asks inFieldInstruction about the part.
+ * @param {Document} doc - A parsed XML part
+ * @returns {Set<Element>} The MACROBUTTON fields given a result, by their w:fldChar begin or
+ *   their w:fldSimple
+ */
+function addDisplayFieldResults(doc) {
+    const prompts = new Set();
+    const qualified = (like, name) => like.prefix ? `${like.prefix}:${name}` : name;
+    const create = (like, name) => doc.createElementNS(WORD_NS, qualified(like, name));
+    const resultContent = (like, text) => {
+        const separate = create(like, 'fldChar');
+        separate.setAttributeNS(WORD_NS, qualified(like, 'fldCharType'), 'separate');
+        const t = create(like, 't');
+        t.textContent = text;
+        return [separate, t];
+    };
+    // The fields open at this point in each story, innermost last: a text box (w:txbxContent) is a
+    // story of its own, as in findPartFields
+    const stories = new Map();
+    const story = element => {
+        let box = null;
+        for (let el = element.parentElement; el && !box; el = el.parentElement) {
+            if (el.namespaceURI === WORD_NS && el.localName === 'txbxContent') box = el;
+        }
+        if (!stories.has(box)) stories.set(box, []);
+        return stories.get(box);
+    };
+    const complete = [];
+    const simple = [];
+    for (const el of Array.from(doc.getElementsByTagNameNS(WORD_NS, '*'))) {
+        const name = el.localName;
+        if (name === 'fldSimple') {
+            if (el.getElementsByTagNameNS(WORD_NS, 'r').length === 0 && fieldCharCounts(el)) simple.push(el);
+            continue;
+        }
+        const run = el.parentElement;
+        if ((name !== 'fldChar' && name !== 'instrText') || !run || run.namespaceURI !== WORD_NS || run.localName !== 'r' ||
+            !fieldCharCounts(el)) {
+            continue;
+        }
+        const open = story(el);
+        const field = open[open.length - 1];
+        if (name === 'instrText') {
+            if (field && !field.separated) field.parts.push(el);
+            continue;
+        }
+        const type = el.getAttribute('w:fldCharType');
+        if (type === 'begin') open.push({ begin: el, parts: [], separated: false });
+        else if (type === 'separate' && field) field.separated = true;
+        else if (type === 'end' && field) {
+            open.pop();
+            if (!field.separated) complete.push({ ...field, end: el });
+        }
+    }
+
+    for (const { begin, parts, end } of complete) {
+        const display = displayFieldText(parts.map(part => part.textContent || '').join(''));
+        if (!display) continue;
+        // The w:instrText where the display text starts gives its formatting
+        let offset = 0;
+        const startPart = parts.find(part => {
+            offset += (part.textContent || '').length;
+            return offset > display.start;
+        });
+        // A result run just before the end: the end's run is split there when it holds anything
+        // before the end, so the result follows all of the instruction
+        const endRun = end.parentElement;
+        let before = endRun;
+        const ahead = [];
+        for (let node = endRun.firstElementChild; node && node !== end; node = node.nextElementSibling) ahead.push(node);
+        if (ahead.some(node => !(node.namespaceURI === WORD_NS && node.localName === 'rPr'))) {
+            const tail = create(endRun, 'r');
+            const endRPr = childElement(endRun, 'rPr');
+            if (endRPr) tail.appendChild(endRPr.cloneNode(true));
+            for (let node = end; node;) {
+                const next = node.nextSibling;
+                tail.appendChild(node);
+                node = next;
+            }
+            endRun.parentNode.insertBefore(tail, endRun.nextSibling);
+            before = tail;
+        }
+        const result = create(endRun, 'r');
+        const rPr = childElement(startPart.parentElement, 'rPr');
+        if (rPr) result.appendChild(rPr.cloneNode(true));
+        for (const node of resultContent(endRun, display.text)) result.appendChild(node);
+        before.parentNode.insertBefore(result, before);
+        if (display.code === 'MACROBUTTON') prompts.add(begin);
+    }
+
+    for (const fldSimple of simple) {
+        const display = displayFieldText(fldSimple.getAttribute('w:instr') || '');
+        if (!display) continue;
+        const result = create(fldSimple, 'r');
+        result.appendChild(resultContent(fldSimple, display.text)[1]);
+        fldSimple.appendChild(result);
+        if (display.code === 'MACROBUTTON') prompts.add(fldSimple);
+    }
+    return prompts;
 }
 
 /**
@@ -1940,9 +2077,11 @@ class DocxParser {
         this.documentParagraphs = null;
         // The parsed blocks of each text box, so a text box holding another reports only its own (see parseParagraphBlocks)
         this.textBoxBlocks = new WeakSet();
-        // The reported fields of each part (see recalculatedFields), whether each run parseRun parsed
+        // The reported fields of each part (see partFields), whether each run parseRun parsed
         // shows, and the body's fields met so far with where they are (see reportBodyFields)
-        this.recalculatedFieldsByPart = new WeakMap();
+        this.fieldsByPart = new WeakMap();
+        // The MACROBUTTON fields given their display text as a result (see addDisplayFieldResults)
+        this.promptFields = new Set();
         this.runShown = new WeakMap();
         this.bodyFields = [];
         // The content controls showing their placeholder text met so far, with where each was first
@@ -2005,7 +2144,8 @@ class DocxParser {
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
             this.textBoxBlocks = new WeakSet();
-            this.recalculatedFieldsByPart = new WeakMap();
+            this.fieldsByPart = new WeakMap();
+            this.promptFields = new Set();
             this.runShown = new WeakMap();
             this.bodyFields = [];
             this.placeholders = new Map();
@@ -2057,6 +2197,7 @@ class DocxParser {
             if (!root || this.document.getElementsByTagName('parsererror').length > 0) {
                 throw parseFailure('corrupt');
             }
+            this.addDisplayFieldResults(this.document);
             // A well-formed Strict Open XML document is not damaged, just in a namespace not read here
             if (root.namespaceURI === STRICT_WORD_NS && root.localName === 'document') {
                 throw parseFailure('strict');
@@ -2680,6 +2821,7 @@ class DocxParser {
 
         try {
             const notesDoc = parseXml(await this.readXmlPart(notesFile));
+            this.addDisplayFieldResults(notesDoc);
             // The notes' links resolve through the notes part's own relationships. Notes whose
             // relationships can't be read are still converted; only their links go unreported.
             let relationships = {};
@@ -2824,6 +2966,14 @@ class DocxParser {
             let styledUnderline = false;
             let bordered = false;
             let effects = false;
+            // Fields begun in the paragraph that number it with no stored number (see partFields)
+            let numberingFields = 0;
+            const meetField = element => {
+                const fields = this.partFields(element.ownerDocument);
+                if (fields.recalculated.has(element)) findings.push(['fieldResults', fields.recalculated.get(element)]);
+                if (fields.prompts.has(element)) findings.push(['placeholderText', fields.prompts.get(element)]);
+                if (fields.numbering.has(element)) numberingFields++;
+            };
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
             // are left out, as in the body (see paragraphRuns). A phonetic guide's guide text (w:rt) is
             // left out, and its base text's runs (w:rubyBase) are read where the guide stands.
@@ -2851,12 +3001,13 @@ class DocxParser {
                     return;
                 }
                 const formatting = this.parseRunFormatting(run, style.run);
-                // Fields Word recalculates and phonetic guides, as in the body (see parseRun)
+                // Fields Word recalculates, type-over prompts, field numbering and phonetic guides,
+                // as in the body (see parseRun and reportBodyFields)
                 for (const child of run.children) {
                     if (child.namespaceURI !== WORD_NS || inFieldInstruction(child)) continue;
-                    const example = child.localName === 'fldChar' ? this.recalculatedFieldExample(child)
-                        : child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
-                    if (example !== null) findings.push([child.localName === 'ruby' ? 'phoneticGuides' : 'fieldResults', example]);
+                    if (child.localName === 'fldChar') meetField(child);
+                    const example = child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
+                    if (example !== null) findings.push(['phoneticGuides', example]);
                 }
                 if (formatting.hidden) {
                     const { shows, text: hiddenText } = hiddenRunContent(run);
@@ -2924,7 +3075,8 @@ class DocxParser {
                 if (!placeholders.has(sdt)) placeholders.set(sdt, []);
                 placeholders.get(sdt).push(shown);
             }
-            for (const example of this.simpleFieldExamples(para)) findings.push(['fieldResults', example]);
+            for (const element of this.simpleFields(para)) meetField(element);
+            for (let i = 0; i < numberingFields; i++) findings.push(['fieldNumbering', shortExample(text.slice(start).trim())]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
                 findings.push(['hyperlinks', example]);
             }
@@ -4754,6 +4906,7 @@ class DocxParser {
         paragraph.markRun = { fontFamily: markFont, fontSize: mark.fontSize };
 
         // Get runs (text with formatting). Hidden runs add nothing; their text is collected for the finding.
+        const fieldsFrom = this.bodyFields.length;
         const hidden = { found: false, text: '' };
         const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false, characterBorder: false, textEffects: false };
         for (const run of runs) {
@@ -4768,6 +4921,7 @@ class DocxParser {
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
         // complex ones are met at their begin (see parseRun)
         for (const element of this.simpleFields(para)) this.meetBodyField(element);
+        this.meetParagraphFields(fieldsFrom, paragraph);
 
         // A column break written as a page break (see parseRun) ends the page only in the body and its
         // table cells: in a header, footer, text box or frame it stays a line break, as it was before
@@ -5012,30 +5166,6 @@ class DocxParser {
     }
 
     /**
-     * The fieldResults example of a complex field Word recalculates, by its w:fldChar begin (see
-     * recalculatedFields)
-     * @param {Element} fldChar - A w:fldChar element
-     * @returns {string|null} null for any other w:fldChar, and for a field that isn't reported
-     */
-    recalculatedFieldExample(fldChar) {
-        if (fldChar.getAttribute('w:fldCharType') !== 'begin') return null;
-        const example = this.recalculatedFields(fldChar.ownerDocument).get(fldChar);
-        return example === undefined ? null : example;
-    }
-
-    /**
-     * The fieldResults examples of the simple fields (w:fldSimple) Word recalculates in a paragraph
-     * (see recalculatedFields), in document order. Those in a text box anchored in it are left to
-     * the text box's own paragraphs.
-     * @param {Element} para - The w:p element
-     * @returns {Array<string>}
-     */
-    simpleFieldExamples(para) {
-        const fields = this.recalculatedFields(para.ownerDocument);
-        return this.simpleFields(para).filter(element => fields.has(element)).map(element => fields.get(element));
-    }
-
-    /**
      * The simple fields (w:fldSimple) of a paragraph, in document order, without those in a text box
      * anchored in it
      * @param {Element} para - The w:p element
@@ -5153,16 +5283,37 @@ class DocxParser {
     }
 
     /**
-     * Report the body's fields Word recalculates (fieldResults, see recalculatedFields) where each
-     * was met. It waits for the whole body to be parsed, so whether a field's result shows is decided
-     * by its runs as they were parsed, through the table style of the cell holding them.
+     * Report the body's fields where each was met (see partFields): those Word recalculates
+     * (fieldResults), MACROBUTTON type-over prompts (placeholderText) and field numbering with no
+     * stored number (fieldNumbering, with the text of the paragraph the field begins in as the
+     * example, see meetParagraphFields). It waits for the whole body to be parsed, so whether a
+     * field's result shows is decided by its runs as they were parsed, through the table style of
+     * the cell holding them.
      */
     reportBodyFields() {
-        const fields = this.recalculatedFields(this.document);
-        for (const { element, location } of this.bodyFields) {
-            if (fields.has(element)) this.addFinding('fieldResults', fields.get(element), location);
+        const { recalculated, prompts, numbering } = this.partFields(this.document);
+        for (const { element, location, paragraphText: text = '' } of this.bodyFields) {
+            if (recalculated.has(element)) this.addFinding('fieldResults', recalculated.get(element), location);
+            if (prompts.has(element)) this.addFinding('placeholderText', prompts.get(element), location);
+            if (numbering.has(element)) this.addFinding('fieldNumbering', text, location);
         }
         this.bodyFields = [];
+    }
+
+    /**
+     * Give the body fields met in a paragraph just parsed (see meetBodyField), from the first one met
+     * in it, the paragraph's text as the example a fieldNumbering finding takes. Those met in a text
+     * box anchored in it already have their own paragraph's.
+     * @param {number} from - How many body fields had been met when the paragraph's parse began
+     * @param {Object} paragraph - The parsed paragraph
+     */
+    meetParagraphFields(from, paragraph) {
+        let text = null;
+        for (const field of this.bodyFields.slice(from)) {
+            if (field.paragraphText !== undefined) continue;
+            if (text === null) text = shortExample(paragraphText(paragraph));
+            field.paragraphText = text;
+        }
     }
 
     /**
@@ -5185,16 +5336,45 @@ class DocxParser {
      *   "DATE → 01.12.2026"; just the code when the result is empty
      */
     recalculatedFields(doc) {
-        if (!this.recalculatedFieldsByPart.has(doc)) this.recalculatedFieldsByPart.set(doc, this.findRecalculatedFields(doc));
-        return this.recalculatedFieldsByPart.get(doc);
+        return this.partFields(doc).recalculated;
     }
 
     /**
-     * Work out the reported fields of a part (see recalculatedFields)
-     * @param {Document} doc - A parsed XML part
-     * @returns {Map<Element, string>}
+     * Give a part's MACROBUTTON and GOTOBUTTON fields that store no result their display text as
+     * one (see addDisplayFieldResults), noting the MACROBUTTON ones for placeholderText (see partFields)
+     * @param {Document} doc - A parsed XML part, before anything else reads its fields
      */
-    findRecalculatedFields(doc) {
+    addDisplayFieldResults(doc) {
+        for (const element of addDisplayFieldResults(doc)) this.promptFields.add(element);
+    }
+
+    /**
+     * The reported fields of a part, worked out in one pass over it the first time one is asked for
+     * (see findPartFields):
+     * - recalculated: the fields Word recalculates (fieldResults, see recalculatedFields);
+     * - prompts: the MACROBUTTON type-over prompts written as their display text (placeholderText,
+     *   see addDisplayFieldResults), each with its shown text as the example; one whose text doesn't
+     *   show (hidden) isn't one;
+     * - numbering: the LISTNUM, AUTONUM, AUTONUMLGL and AUTONUMOUT fields (NUMBERING_FIELDS) with no
+     *   shown result, whose numbers aren't in the file (fieldNumbering). One that shows a result keeps
+     *   writing it, unreported.
+     * Fields nested in another field's instruction aren't among any of them, nor are fields that are
+     * deleted or moved away or in a branch of mc:AlternateContent that isn't read.
+     * @param {Document} doc - A parsed XML part
+     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>}}
+     *   By the field's w:fldChar begin or its w:fldSimple
+     */
+    partFields(doc) {
+        if (!this.fieldsByPart.has(doc)) this.fieldsByPart.set(doc, this.findPartFields(doc));
+        return this.fieldsByPart.get(doc);
+    }
+
+    /**
+     * Work out the reported fields of a part (see partFields)
+     * @param {Document} doc - A parsed XML part
+     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>}}
+     */
+    findPartFields(doc) {
         // Every field, in the order it begins, so a field comes before the fields nested in it
         const fields = [];
         // The fields open at this point in each story, innermost last: a text box (w:txbxContent) is a
@@ -5317,17 +5497,22 @@ class DocxParser {
         }
 
         const reported = new Map();
+        const prompts = new Map();
+        const numbering = new Set();
         for (const field of fields) {
             const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
             const code = match ? match[1].toUpperCase() : '';
-            if (field.inInstruction || !RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
+            if (field.inInstruction) continue;
+            const result = shortExample(field.text);
+            if (this.promptFields.has(field.element) && result) prompts.set(field.element, result);
+            if (NUMBERING_FIELDS.includes(code) && !result) numbering.add(field.element);
+            if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
             let nested = false;
             for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
             if (nested) continue;
-            const result = shortExample(field.text);
             reported.set(field.element, result ? `${code} → ${result}` : code);
         }
-        return reported;
+        return { recalculated: reported, prompts, numbering };
     }
 
     /**
