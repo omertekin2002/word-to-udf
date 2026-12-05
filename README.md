@@ -74,11 +74,21 @@ bunx playwright install chromium
 bun run test:browser
 ```
 
-The site itself still has no build step; `package.json` exists only for the tests.
+The site itself still has no build step; `package.json` holds only the tests and the developer tools below, none of which the page loads.
 
 `tests/petitions.test.js` converts whole synthetic petitions built in `tests/fixtures/petitions.js`. Known conversion gaps show up as `todo` tests: they are listed in the output but don't fail the run. The fixtures use invented placeholder content only (`Ad Soyad`, `00000000000`, `2026/0000`); never add real names, ID numbers, case numbers or addresses to them.
 
 `tests/libreoffice.test.js` converts `tests/fixtures/libreoffice/dava-dilekcesi.docx`, the same `dava dilekçesi` saved by LibreOffice (DOCX → ODT → DOCX; the commands are in that folder's README), and checks it converts to the same text as the Word-built one, with no content in a symbol font.
+
+### Editor validation kit
+
+Some of what the generator writes hasn't been checked in the official UYAP Document Editor yet: where `TabSet` positions are measured from, a negative `FirstLineIndent`, `columnSpans`, offsets after a character outside the BMP, paragraphs without a `\n` between them in the text, and the undocumented attributes and values listed under **UDF Format** below. For whoever opens that editor, the kit builds one small synthetic sample per question, through the real parser and generator:
+
+```bash
+bun run build:editor-kit
+```
+
+It writes `<id>.docx` (the source) and `<id>.udf` for each sample into `editor-kit/`, which is git-ignored, with an index, `editor-kit/OKU-BENI.txt`, listing each sample's question, what to look for and the converter revision. A second run replaces them. Open each `.udf` in the editor: its first lines say, in Turkish and then English, what to look for and what each outcome means. `body-newline-b.udf` is the generator's output with a `\n` added between paragraphs by the kit itself, to compare with `body-newline-a.udf`. `tests/editor-kit.test.js` builds the kit in memory and checks every sample holds its probe, and that every editor check and every unverified attribute and value has a sample.
 
 ## Privacy and dependencies
 

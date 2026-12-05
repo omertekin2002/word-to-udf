@@ -288,22 +288,24 @@ function declareSize(archive, name, size) {
 /**
  * Run a .docx through DocxParser and UdfGenerator and unpack the resulting .udf.
  * @param {Buffer} docx
- * @returns {Promise<{parsed: Object, xml: string, doc: Document, content: string, checks: Array}>} `checks` are
- *   the editor checks (js/editor-checks.js) for the content.xml, as plain data
+ * @returns {Promise<{parsed: Object, xml: string, doc: Document, content: string, checks: Array, udf: Buffer}>} `checks`
+ *   are the editor checks (js/editor-checks.js) for the content.xml, as plain data; `udf` is the .udf file the
+ *   generator made, as it would be downloaded
  */
 async function convert(docx) {
     const { DocxParser, UdfGenerator, editorChecks } = loadConverter();
     const parsed = await new DocxParser().parse(docx);
     const generator = new UdfGenerator();
     const blob = await generator.generate(parsed);
-    const udf = await JSZip.loadAsync(await blob.arrayBuffer());
+    const bytes = Buffer.from(await blob.arrayBuffer());
+    const udf = await JSZip.loadAsync(bytes);
     const xml = await udf.file('content.xml').async('string');
     assert.equal(generator.xml, xml, 'the generator keeps the content.xml it zipped');
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
     const content = doc.querySelector('template > content').textContent;
     const checks = JSON.parse(JSON.stringify(editorChecks(xml)));
-    return { parsed, xml, doc, content, checks };
+    return { parsed, xml, doc, content, checks, udf: bytes };
 }
 
 /**
