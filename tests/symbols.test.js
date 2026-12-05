@@ -235,3 +235,127 @@ test('a w:sym without w:font in a footnote or endnote uses the run\'s font, as i
     assert.deepEqual(findingsOf(parsed).find(finding => finding.code === 'symbols'),
         { code: 'symbols', count: 2, examples: ['Wingdings F0FE → ☑'] });
 });
+
+// Text typed in a symbol font: w:t in a run whose font is Symbol, Wingdings or Wingdings 2
+const wingdings = '<w:rFonts w:ascii="Wingdings" w:hAnsi="Wingdings"/>';
+const symbolFont = '<w:rFonts w:ascii="Symbol" w:hAnsi="Symbol"/>';
+// Normal in Arial, so the text font a symbol-font run falls back to is told apart from the defaults
+const ARIAL_NORMAL = '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/>' +
+    '<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/></w:rPr></w:style>';
+const families = doc => [...doc.querySelectorAll('content')].map(el => el.getAttribute('family')).filter(Boolean);
+const SYMBOL_FAMILY = /^(symbol|wingdings( 2)?)$/i;
+
+test('text typed in Wingdings is written as the characters Word shows, in the paragraph\'s text font, and reported', async () => {
+    const { doc, content, parsed } = await convertBody(p(r('þ', wingdings) + r(' Kabul') + r('', wingdings) + r(' Ret')),
+        { styles: ARIAL_NORMAL });
+
+    assert.deepEqual(bodyParagraphs(doc, content), ['☑ Kabul☑ Ret']);
+    assert.equal(content.includes('þ'), false);
+    assert.equal(content.includes(''), false);
+    for (const el of [...doc.querySelectorAll('elements content[startOffset]')].filter(el => textOf(el, content).includes('☑'))) {
+        assert.equal(el.getAttribute('family'), 'Arial');
+    }
+    assert.deepEqual(families(doc).filter(family => SYMBOL_FAMILY.test(family)), []);
+    assert.deepEqual(findingsOf(parsed), [
+        { code: 'symbols', count: 2, examples: ['Wingdings FE → ☑', 'Wingdings F0FE → ☑'] }
+    ]);
+});
+
+test('text typed in Symbol is written as Greek letters and signs, keeping its other formatting', async () => {
+    const { doc, content, parsed } = await convertBody(p(r('Açı ') + r('a b£', `${symbolFont}<w:b/>`)));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Açı α β≤']);
+    const greek = elementWithText(doc, content, 'α β≤');
+    assert.equal(greek.getAttribute('bold'), 'true');
+    assert.equal(greek.getAttribute('family'), 'Times New Roman');
+    // The space is a space, not a symbol
+    assert.deepEqual(findingsOf(parsed)[0], { code: 'symbols', count: 3, examples: ['Symbol 61 → α', 'Symbol 62 → β', 'Symbol A3 → ≤'] });
+});
+
+test('a w:sym in a run that names its symbol font, as LibreOffice writes it, is written in the text font', async () => {
+    const libreOffice = sym('Wingdings', 'f0fe', '<w:rFonts w:eastAsia="Wingdings" w:cs="Wingdings" w:ascii="Wingdings" w:hAnsi="Wingdings"/>');
+    const { doc, content, parsed } = await convertBody(p(libreOffice + r(' Hizmet sözleşmesi örneği')) + p(sym('Wingdings', 'F0FE') + r(' Word')),
+        { styles: ARIAL_NORMAL });
+
+    assert.deepEqual(bodyParagraphs(doc, content), ['☑ Hizmet sözleşmesi örneği', '☑ Word']);
+    const boxes = [...doc.querySelectorAll('elements content[startOffset]')].filter(el => textOf(el, content) === '☑');
+    assert.deepEqual(boxes.map(el => el.getAttribute('family')), ['Arial', 'Arial']);
+    assert.deepEqual(findingsOf(parsed)[0], { code: 'symbols', count: 2, examples: ['Wingdings F0FE → ☑'] });
+});
+
+test('in a symbol-font run, a code its table doesn\'t list is left out and reported without an arrow; other characters are kept', async () => {
+    // Wingdings lists neither A (41) nor ç (E7); ☑ and ğ are already Unicode, so Word draws them from a fallback font
+    const { doc, content, parsed } = await convertBody(p(r('[') + r('A☑ğç o', wingdings) + r(']')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['[☑ğ □]']);
+    const finding = findingsOf(parsed)[0];
+    assert.equal(finding.code, 'symbols');
+    assert.equal(finding.count, 4);
+    assert.deepEqual(finding.examples, ['Wingdings 41', 'Wingdings F041', 'Wingdings E7']);
+});
+
+test('text in a font with no symbol table is written as it is, in that font', async () => {
+    const { doc, content, parsed } = await convertBody(p(r('þo a', '<w:rFonts w:ascii="Webdings" w:hAnsi="Webdings"/>') + r(' düz', '<w:rFonts w:ascii="Arial"/>')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['þo a düz']);
+    assert.equal(elementWithText(doc, content, 'þo a').getAttribute('family'), 'Webdings');
+    assert.deepEqual(findingsOf(parsed), []);
+});
+
+test('the text font comes from the style chain under the symbol font: a character style, a paragraph style, the defaults', async () => {
+    const styles = '<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/></w:rPr></w:rPrDefault></w:docDefaults>' +
+        ARIAL_NORMAL +
+        '<w:style w:type="paragraph" w:styleId="Kutular"><w:name w:val="Kutular"/><w:basedOn w:val="Normal"/>' +
+        `<w:rPr>${wingdings}</w:rPr></w:style>` +
+        `<w:style w:type="character" w:styleId="Kutu"><w:name w:val="Kutu"/><w:rPr>${wingdings}</w:rPr></w:style>`;
+    const { doc, content } = await convertBody(
+        p(r('o', '<w:rStyle w:val="Kutu"/>') + r(' karakter stili')) +
+        // The whole paragraph is in Wingdings: its ordinary text is read through the table too
+        p(r('þ') + r(' ok', '<w:rFonts w:ascii="Georgia"/>'), '<w:pStyle w:val="Kutular"/>'), { styles });
+
+    assert.deepEqual(bodyParagraphs(doc, content), ['□ karakter stili', '☑ ok']);
+    assert.equal(elementWithText(doc, content, '□').getAttribute('family'), 'Arial');
+    // Under the paragraph style's Wingdings: the document defaults
+    assert.equal(elementWithText(doc, content, '☑').getAttribute('family'), 'Calibri');
+    assert.equal(elementWithText(doc, content, ' ok').getAttribute('family'), 'Georgia');
+    assert.deepEqual(families(doc).filter(family => SYMBOL_FAMILY.test(family)), []);
+});
+
+test('an empty paragraph whose mark is in a symbol font is written in the text font', async () => {
+    const { doc } = await convertBody(p('', `<w:rPr>${wingdings}</w:rPr>`) + p(r('Son')), { styles: ARIAL_NORMAL });
+    assert.deepEqual(families(doc).filter(family => SYMBOL_FAMILY.test(family)), []);
+});
+
+test('text typed in a symbol font in table cells, headers, footers and notes converts as in the body', async () => {
+    const { doc, content, parsed } = await convertBody(
+        p(r('Dipnotlu') + '<w:r><w:footnoteReference w:id="1"/></w:r>') +
+        p(r('Son notlu') + '<w:r><w:endnoteReference w:id="1"/></w:r>') +
+        tbl([p(r('þ', wingdings) + r(' Evet')), p(r('o', wingdings) + r(' Hayır'))]), {
+            styles: ARIAL_NORMAL,
+            sectPr: references,
+            parts: [
+                part('header', p(r('Büro ') + r('Ø', wingdings))),
+                part('footer', p(r('p', symbolFont)))
+            ],
+            footnotes: { 1: p(r('ü', wingdings) + r(' onaylandı')) },
+            endnotes: { 1: p(r('Seçim ') + r('ý', wingdings)) }
+        });
+
+    const cells = [...doc.querySelectorAll('cell paragraph')]
+        .map(el => [...el.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join(''));
+    assert.deepEqual(cells, ['☑ Evet', '□ Hayır']);
+    const texts = selector => [...doc.querySelectorAll(`${selector} content[startOffset]`)].map(el => textOf(el, content)).join('');
+    assert.equal(texts('header'), 'Büro ➢');
+    assert.equal(texts('footer'), 'π');
+    assert.ok(content.includes('1. ✓ onaylandı'), content);
+    assert.ok(content.includes('Seçim ☒'), content);
+    assert.deepEqual(families(doc).filter(family => SYMBOL_FAMILY.test(family)), []);
+    const symbols = findingsOf(parsed).find(finding => finding.code === 'symbols');
+    assert.equal(symbols.count, 6);
+    // Headers and footers are parsed first, then the body, each note where it is referenced
+    assert.deepEqual(symbols.examples, ['Wingdings D8 → ➢', 'Symbol 70 → π', 'Wingdings FC → ✓']);
+});
+
+test('a link\'s conversion note shows its symbol-font text as the characters written', async () => {
+    const { content, parsed } = await convertBody(p(
+        '<w:fldSimple w:instr=" HYPERLINK &quot;https://ornek.example/ek&quot; ">' + r('þ', wingdings) + r(' Ek-1') + '</w:fldSimple>'));
+    assert.ok(content.includes('☑ Ek-1'));
+    assert.deepEqual(findingsOf(parsed).find(finding => finding.code === 'hyperlinks').examples, ['☑ Ek-1 → ornek.example/ek']);
+});

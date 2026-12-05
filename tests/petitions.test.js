@@ -2,7 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
-const { convert, assertOffsetsInBounds, textOf, findingSummaries } = require('./helpers');
+const { convert, assertOffsetsInBounds, assertTextInOrder, textOf, findingSummaries } = require('./helpers');
 const { petitions } = require('./fixtures/petitions');
 
 const [dava, itiraz, tablo, cevap] = petitions;
@@ -38,26 +38,6 @@ const elementWithText = (doc, content, text) => {
 const paragraphOf = (doc, content, text) => elementsWithText(doc, content, text)[0].closest('paragraph');
 
 const occurrences = (text, needle) => text.split(needle).length - 1;
-
-/**
- * Each expected piece must appear in order, and between pieces the content may only
- * hold what the generator adds itself: paragraph and cell separators, empty-paragraph
- * placeholders, tabs and the footnote separator line. So nothing is lost, nothing is
- * repeated and nothing is reordered.
- */
-function assertTextInOrder(content, pieces) {
-    const gap = /^[\s​─]*$/;
-    let cursor = 0;
-    for (const piece of pieces) {
-        assert.ok(piece.trim(), 'expected pieces must not be blank');
-        const at = content.indexOf(piece, cursor);
-        assert.ok(at >= 0, `${JSON.stringify(piece)} is missing after offset ${cursor}`);
-        assert.match(content.slice(cursor, at), gap,
-            `unexpected content before ${JSON.stringify(piece)}: ${JSON.stringify(content.slice(cursor, at))}`);
-        cursor = at + piece.length;
-    }
-    assert.match(content.slice(cursor), gap, `unexpected trailing content: ${JSON.stringify(content.slice(cursor))}`);
-}
 
 // What the UDF content should hold: the body, then the footnotes it appends as "N. text"
 const expectedPieces = petition =>
