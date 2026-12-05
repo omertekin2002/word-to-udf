@@ -206,7 +206,7 @@ test('cropped pictures in a table cell, a text box and the header are cut; a fai
     const shown = images(doc).map(image => image.data);
     assert.equal(shown.length, 3);
     assert.ok(!shown.includes(base64(PNG)), 'no picture is embedded whole');
-    assert.deepEqual(parsed.findings, []);
+    assert.deepEqual(parsed.findings.map(finding => finding.code), ['textBoxes']);
 
     const failed = await convertWith(undefined, body, options);
     assert.deepEqual(images(failed.doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG)]);
