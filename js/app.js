@@ -254,6 +254,8 @@ class WordToUdfApp {
         this.conversionNotes = document.getElementById('conversionNotes');
         this.conversionNotesList = document.getElementById('conversionNotesList');
         this.conversionNotesHelp = document.getElementById('conversionNotesHelp');
+        this.editorChecks = document.getElementById('editorChecks');
+        this.editorChecksList = document.getElementById('editorChecksList');
         this.errorMessage = document.getElementById('errorMessage');
         this.errorText = document.getElementById('errorText');
 
@@ -492,7 +494,11 @@ class WordToUdfApp {
             const findings = document.findings || [];
             this.showSource(source, convertedAt, { sourceHash, outputHash });
             const noteCount = this.showNotes(findings);
-            this.receipt = { source, convertedAt, sourceHash, outputHash, findings };
+            // What to check in the UYAP editor, from the content.xml just zipped. The page and
+            // the receipt take the same list, so they can't drift apart
+            const checks = editorChecks(generator.xml);
+            this.showChecks(checks);
+            this.receipt = { source, convertedAt, sourceHash, outputHash, findings, checks };
             this.downloadSection.classList.remove('hidden');
             this.focusIfLost(this.downloadBtn, this.uploadCard);
 
@@ -582,7 +588,7 @@ class WordToUdfApp {
         this.handleRemoveFile();
     }
 
-    /** Drop the result: its download, receipt, announcement, source line and notes go together */
+    /** Drop the result: its download, receipt, announcement, source line, notes and checks go together */
     clearResult() {
         this.convertedBlob = null;
         this.receipt = null;
@@ -590,6 +596,7 @@ class WordToUdfApp {
         this.clearAnnouncement();
         this.clearSource();
         this.clearNotes();
+        this.clearChecks();
     }
 
     /**
@@ -749,6 +756,38 @@ class WordToUdfApp {
         this.conversionNotesHelp.classList.add('hidden');
         this.conversionNotes.classList.add('hidden');
         this.receiptNoNotes.classList.add('hidden');
+    }
+
+    /**
+     * List what to check in the UYAP editor under the notes, one line per check with its count
+     * where it has one; hidden when there is nothing to check. Shown with or without notes.
+     * @param {Array<{id: string, key: string, count: ?number}>} checks - See editorChecks()
+     */
+    showChecks(checks) {
+        this.clearChecks();
+        if (checks.length === 0) return;
+        for (const { id, key, count } of checks) {
+            const item = document.createElement('li');
+            item.className = 'editor-check';
+            item.dataset.check = id;
+            const message = document.createElement('p');
+            message.className = 'conversion-note-text';
+            setTranslatedText(message, key);
+            item.appendChild(message);
+            if (count !== null) {
+                const countLine = document.createElement('p');
+                countLine.className = 'conversion-note-count';
+                setTranslatedText(countLine, 'notes.count', { count });
+                item.appendChild(countLine);
+            }
+            this.editorChecksList.appendChild(item);
+        }
+        this.editorChecks.classList.remove('hidden');
+    }
+
+    clearChecks() {
+        this.editorChecksList.replaceChildren();
+        this.editorChecks.classList.add('hidden');
     }
 
     showError(messageKey) {

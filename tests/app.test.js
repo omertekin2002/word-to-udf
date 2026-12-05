@@ -1249,3 +1249,102 @@ test('a run made stale while it hashes never sets the receipt or its hashes', as
     assert.equal(document.getElementById('resultSourceHash').textContent, '');
     assert.ok(!visible(document.getElementById('downloadSection')));
 });
+
+// A paragraph with a tab stop of its own (TabSet), which the converter reports nothing about
+const TAB_STOP_PARAGRAPH = '<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="2268"/></w:tabs></w:pPr>' +
+    '<w:r><w:t>Davacı</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Ali Veli</w:t></w:r></w:p>';
+const HIDDEN_TEXT_PARAGRAPH = '<w:p><w:r><w:rPr><w:vanish/></w:rPr><w:t>Gizli</w:t></w:r><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>';
+
+/** Wait until the app shows a result (a replacement converts without handing back its promise) */
+async function untilResult(window) {
+    for (let i = 0; i < 500 && !window.app.receipt; i++) await settle();
+    assert.ok(window.app.receipt, 'the conversion finished');
+}
+
+/** The checks listed for the UYAP editor, as [check id, text] pairs */
+const listedChecks = document => [...document.querySelectorAll('#editorChecksList > li.editor-check')]
+    .map(item => [item.dataset.check, item.querySelector('.conversion-note-text').textContent]);
+
+test('the UYAP editor checks are a labelled region, in no live region', async () => {
+    const { document, strings } = await loadPage({ app: true });
+    const checks = document.getElementById('editorChecks');
+    assert.equal(checks.getAttribute('role'), 'region');
+    assert.equal(checks.getAttribute('aria-labelledby'), 'editorChecksTitle');
+    assert.equal(document.getElementById('editorChecksTitle').textContent, strings.tr['checks.title']);
+    assert.ok(!visible(checks), 'hidden before any result');
+    for (let el = checks; el; el = el.parentElement) {
+        assert.ok(!['status', 'alert', 'log'].includes(el.getAttribute('role')), `${el.id || el.localName} has no live role`);
+        assert.ok(!el.hasAttribute('aria-live'), `${el.id || el.localName} has no aria-live`);
+    }
+});
+
+test('a conversion with no notes but a tab stop shows the checks alone, translated, and saves them in the receipt', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const downloads = captureDownloads(page);
+    window.app.processFile(fileOf('sekmeli.docx', await buildDocx(TAB_STOP_PARAGRAPH)));
+    await window.app.handleConvert();
+
+    assert.ok(!visible(document.getElementById('conversionNotes')), 'no notes');
+    assert.ok(visible(document.getElementById('editorChecks')));
+    assert.deepEqual(listedChecks(document), [['tabStops', strings.tr['checks.tabStops']]]);
+    assert.equal(document.querySelectorAll('#editorChecksList .conversion-note-count').length, 0, 'one paragraph: no count');
+    // The checks the page shows are the ones the receipt carries, from the .udf just made
+    assert.deepEqual(JSON.parse(JSON.stringify(window.app.receipt.checks)), [{ id: 'tabStops', key: 'checks.tabStops', count: null }]);
+    assert.match(await udfText(window.app.convertedBlob), /TabSet="/);
+
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.deepEqual(listedChecks(document), [['tabStops', strings.en['checks.tabStops']]]);
+    assert.equal(document.getElementById('editorChecksTitle').textContent, strings.en['checks.title']);
+    document.getElementById('saveNotesBtn').click();
+    const { lines } = await receiptOf(downloads[0]);
+    assert.deepEqual(lines.slice(-6), [strings.en['receipt.noNotes'], '', strings.en['checks.title'], strings.en['checks.help'],
+        '', `* ${strings.en['checks.tabStops']}`]);
+    document.querySelector('[data-set-lang="tr"]').click();
+
+    document.getElementById('convertAnother').click();
+    assert.ok(!visible(document.getElementById('editorChecks')));
+    assert.equal(document.querySelectorAll('#editorChecksList *').length, 0);
+    assert.deepEqual(page.errors, []);
+});
+
+test('with notes the checks follow them; a plain document shows neither; replacing or removing the file clears them', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const downloads = captureDownloads(page);
+    window.app.processFile(fileOf('dilekce.docx', await buildDocx(HIDDEN_TEXT_PARAGRAPH + TAB_STOP_PARAGRAPH + TAB_STOP_PARAGRAPH)));
+    await window.app.handleConvert();
+
+    const notes = document.getElementById('conversionNotes');
+    const checks = document.getElementById('editorChecks');
+    assert.ok(visible(notes) && visible(checks));
+    assert.ok(notes.compareDocumentPosition(checks) & window.Node.DOCUMENT_POSITION_FOLLOWING, 'the checks come after the notes');
+    assert.deepEqual(listedChecks(document), [['tabStops', strings.tr['checks.tabStops']]]);
+    assert.equal(document.querySelector('#editorChecksList .conversion-note-count').textContent, 'Sayı: 2');
+
+    // The receipt: the notes, then the checks, the way the page lists them
+    document.getElementById('saveNotesBtn').click();
+    const { lines } = await receiptOf(downloads[0]);
+    const notesAt = lines.indexOf(strings.tr['notes.title']);
+    const checksAt = lines.indexOf(strings.tr['checks.title']);
+    assert.ok(notesAt > 0 && checksAt > notesAt && lines.indexOf(`* ${strings.tr['notes.hiddenText']}`) < checksAt);
+    assert.deepEqual(lines.slice(checksAt), [strings.tr['checks.title'], strings.tr['checks.help'], '', `* ${strings.tr['checks.tabStops']}`, '  Sayı: 2']);
+
+    // Replacing the source drops them at once; a plain revision shows neither notes nor checks
+    pickReplacement(window, document, fileOf('dilekce.docx', await docxWith('Düz metin')));
+    assert.ok(!visible(checks), 'gone as soon as the replacement starts');
+    assert.equal(document.querySelectorAll('#editorChecksList *').length, 0);
+    await untilResult(window);
+    assert.ok(visible(document.getElementById('downloadSection')));
+    assert.ok(!visible(notes) && !visible(checks));
+    assert.deepEqual(JSON.parse(JSON.stringify(window.app.receipt.checks)), []);
+
+    // Removing the file after a result with checks clears them too
+    pickReplacement(window, document, fileOf('dilekce.docx', await buildDocx(TAB_STOP_PARAGRAPH)));
+    await untilResult(window);
+    assert.ok(visible(checks));
+    document.getElementById('convertAnother').click();
+    assert.ok(!visible(checks));
+    assert.equal(document.querySelectorAll('#editorChecksList *').length, 0);
+    assert.deepEqual(page.errors, []);
+});

@@ -3,8 +3,9 @@
  * for example from the staff member who converts to the lawyer who signs. It is built and saved in
  * the browser, like the .udf: nothing leaves the page.
  *
- * The notes come from noteGroups() in js/app.js, the same model the page lists them from, so the
- * receipt and the screen say the same thing. The text is written in the page's current language.
+ * The notes come from noteGroups() in js/app.js, the same model the page lists them from, and the
+ * checks for the UYAP editor are the list the page shows (editorChecks() in js/editor-checks.js),
+ * so the receipt and the screen say the same thing. The text is written in the page's current language.
  */
 
 // Windows Notepad's line ending, so the receipt reads as lines there too
@@ -62,17 +63,19 @@ function noteLineText({ parts, example }) {
  * in the UYAP Document Editor; the source (name, size and last-modified time, as the result shows
  * it) and its SHA-256; the .udf's name and its SHA-256; when the conversion finished; then the
  * notes, ranked as on the page (content, layout, formatting; an empty tier left out), each with its
- * count and its location or example lines. With no notes, it says so. A missing hash leaves its
- * line out. Lines end with \r\n and the text starts with a UTF-8 byte order mark.
+ * count and its location or example lines. With no notes, it says so. Then, when there are any, what
+ * to check in the UYAP editor under its own heading, each with its count where it has one. A missing
+ * hash leaves its line out. Lines end with \r\n and the text starts with a UTF-8 byte order mark.
  * @param {Object} receipt
  * @param {{name: string, size: string, lastModified: ?number, output: string}} receipt.source
  * @param {number} receipt.convertedAt - When the conversion finished (ms since the epoch)
  * @param {?string} receipt.sourceHash - SHA-256 of the .docx, or null
  * @param {?string} receipt.outputHash - SHA-256 of the .udf, or null
  * @param {Array} receipt.findings - The parser's findings
+ * @param {Array<{key: string, count: ?number}>} [receipt.checks] - What to check in the UYAP editor (editorChecks())
  * @returns {string}
  */
-function buildReceipt({ source, convertedAt, sourceHash, outputHash, findings }) {
+function buildReceipt({ source, convertedAt, sourceHash, outputHash, findings, checks = [] }) {
     const lines = [];
     const groups = noteGroups(findings || []);
 
@@ -102,6 +105,14 @@ function buildReceipt({ source, convertedAt, sourceHash, outputHash, findings })
                     for (const line of noteLines) lines.push(`  - ${noteLineText(line)}`);
                 }
             }
+        }
+    }
+
+    if (checks.length > 0) {
+        lines.push('', t('checks.title'), t('checks.help'));
+        for (const { key, count } of checks) {
+            lines.push('', `* ${t(key)}`);
+            if (count !== null) lines.push(`  ${t('notes.count', { count })}`);
         }
     }
 
