@@ -153,7 +153,7 @@ test('a table nested in a text box in a cell is written in that cell, after the 
     const { doc, content, parsed } = await convertBody(
         box(p(r('Çapa') + textBox(p(r('Kutu')) + box(p(r('Kutudaki tablo'))) + p('')))));
 
-    assert.deepEqual(findingSummaries(parsed.findings), []);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Kutu'] }]);
     const cell = doc.querySelector('elements > table > row > cell');
     assert.deepEqual(children(cell), ['paragraph', 'paragraph', 'table', 'paragraph']);
     assert.equal(occurrences(content, 'Kutudaki tablo'), 1);
@@ -181,6 +181,6 @@ test('three levels of tables are written as tables; a fourth is flattened into i
 test('a nested table in a body text box\'s table is nested too', async () => {
     // The text box's table is a table of its own (1 level), so a table in its cell is the 2nd
     const { doc, parsed } = await convertBody(p(r('Çapa') + textBox(box(p(r('Kutu')) + box(p(r('İç'))) + p('')) + p(''))));
-    assert.deepEqual(findingSummaries(parsed.findings), []);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Kutu'] }]);
     assert.equal(doc.querySelectorAll('elements > table > row > cell > table').length, 1);
 });

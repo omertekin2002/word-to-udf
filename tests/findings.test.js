@@ -211,12 +211,12 @@ test('a drawing whose media part is missing gives missingImage with the nearest 
     assert.deepEqual(findings, [{ code: 'missingImage', count: 1, examples: ['Önceki paragraf'] }]);
 });
 
-test('a drawing with only a text box, and no picture, gives no finding', async () => {
+test('a drawing with only a text box, and no picture, gives only textBoxes', async () => {
     const textBox = '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="457200"/>' +
         '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
         `<wps:wsp><wps:txbx><w:txbxContent>${p(r('Kutu'))}</w:txbxContent></wps:txbx></wps:wsp>` +
         '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
-    assert.deepEqual(await findingsOf(p(r('Çapa') + textBox)), []);
+    assert.deepEqual(await findingsOf(p(r('Çapa') + textBox)), [{ code: 'textBoxes', count: 1, examples: ['Kutu'] }]);
 });
 
 for (const [name, format] of [

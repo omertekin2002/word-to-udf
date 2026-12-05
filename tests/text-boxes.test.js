@@ -1,0 +1,140 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { convertBody, findingSummaries, assertTextInOrder } = require('./helpers');
+const { loadPage } = require('./helpers/page');
+
+// A text box (Insert › Text Box, or a shape with text) is a story of its own that Word places on the
+// page. Its paragraphs are written after the paragraph it is anchored in, at the margin and full
+// width, so each one that shows something is a textBoxes note there.
+
+const p = inner => `<w:p>${inner}</w:p>`;
+const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
+const tbl = rows => '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid>' +
+    rows.map(cells => `<w:tr>${cells.map(inner => `<w:tc>${inner}</w:tc>`).join('')}</w:tr>`).join('') + '</w:tbl>';
+
+const SHAPE_URI = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+const shape = content => `<a:graphic><a:graphicData uri="${SHAPE_URI}"><wps:wsp><wps:spPr><a:prstGeom prst="rect"/></wps:spPr>` +
+    `<wps:txbx><w:txbxContent>${content}</w:txbxContent></wps:txbx><wps:bodyPr/></wps:wsp></a:graphicData></a:graphic>`;
+/** A DrawingML text box anchored to the page, at the top right */
+const anchoredBox = content => '<w:drawing><wp:anchor simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">' +
+    '<wp:simplePos x="0" y="0"/>' +
+    '<wp:positionH relativeFrom="page"><wp:posOffset>5029200</wp:posOffset></wp:positionH>' +
+    '<wp:positionV relativeFrom="page"><wp:posOffset>457200</wp:posOffset></wp:positionV>' +
+    `<wp:extent cx="1828800" cy="457200"/><wp:wrapSquare wrapText="bothSides"/>${shape(content)}</wp:anchor></w:drawing>`;
+const inlineBox = content => `<w:drawing><wp:inline><wp:extent cx="1828800" cy="457200"/>${shape(content)}</wp:inline></w:drawing>`;
+const vmlBox = content => '<w:pict><v:shape style="position:absolute;margin-left:300pt;margin-top:10pt;width:144pt;height:36pt">' +
+    `<v:textbox><w:txbxContent>${content}</w:txbxContent></v:textbox></v:shape></w:pict>`;
+const run = inner => `<w:r>${inner}</w:r>`;
+/** What Word saves: the DrawingML text box, with the same text box in VML as the fallback */
+const alternateBox = content => run('<mc:AlternateContent><mc:Choice Requires="wps">' + anchoredBox(content) + '</mc:Choice>' +
+    `<mc:Fallback>${vmlBox(content)}</mc:Fallback></mc:AlternateContent>`);
+
+const plain = value => JSON.parse(JSON.stringify(value));
+const finding = (parsed, code) => plain(parsed.findings).find(f => f.code === code);
+const occurrences = (parsed, code) => (finding(parsed, code) || { occurrences: [] }).occurrences;
+const codes = parsed => plain(parsed.findings).map(f => f.code);
+
+const HEADING = 'ANKARA 3. ASLİYE HUKUK MAHKEMESİ';
+const STAMP = 'TEDBİR TALEPLİDİR';
+
+test('an anchored text box with a VML fallback gives one textBoxes note at its anchor paragraph, and is written as before', async () => {
+    const boxed = await convertBody(p(r(HEADING) + alternateBox(p(r(STAMP)))) + p(r('DAVACI: Ali Veli')));
+    assert.deepEqual(findingSummaries(boxed.parsed.findings), [{ code: 'textBoxes', count: 1, examples: [STAMP] }]);
+    assert.deepEqual(occurrences(boxed.parsed, 'textBoxes'), [{ example: STAMP, location: { kind: 'paragraph', paragraph: 1 } }]);
+
+    // The box's paragraph is written right after the heading, as an ordinary paragraph would be
+    assertTextInOrder(boxed.content, [HEADING, STAMP, 'DAVACI: Ali Veli']);
+    const ordinary = await convertBody(p(r(HEADING)) + p(r(STAMP)) + p(r('DAVACI: Ali Veli')));
+    assert.equal(boxed.content, ordinary.content);
+    assert.equal(boxed.doc.querySelectorAll('elements > paragraph').length, 3);
+});
+
+test('an inline, a VML-only and a DrawingML-only text box each give exactly one note', async () => {
+    for (const [name, box] of [
+        ['inline', run(inlineBox(p(r(STAMP))))],
+        ['VML', run(vmlBox(p(r(STAMP))))],
+        ['anchored', run(anchoredBox(p(r(STAMP))))]
+    ]) {
+        const { content, parsed } = await convertBody(p(r(HEADING) + box));
+        assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'textBoxes', count: 1, examples: [STAMP] }], name);
+        assertTextInOrder(content, [HEADING, STAMP]);
+    }
+});
+
+test('two text boxes in one paragraph count 2; a text box in a table cell is located at that cell', async () => {
+    const two = await convertBody(p(r(HEADING) + alternateBox(p(r(STAMP))) + run(anchoredBox(p(r('İVEDİDİR'))))));
+    assert.deepEqual(findingSummaries(two.parsed.findings), [{ code: 'textBoxes', count: 2, examples: [STAMP, 'İVEDİDİR'] }]);
+    assert.deepEqual(occurrences(two.parsed, 'textBoxes').map(o => o.location), [
+        { kind: 'paragraph', paragraph: 1 }, { kind: 'paragraph', paragraph: 1 }
+    ]);
+
+    const cell = await convertBody(p(r('Giriş')) + tbl([[p(r('Sol')), p(r('Sağ') + alternateBox(p(r('Dosya No: 2026/1'))))]]));
+    assert.deepEqual(findingSummaries(cell.parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Dosya No: 2026/1'] }]);
+    assert.deepEqual(occurrences(cell.parsed, 'textBoxes'),
+        [{ example: 'Dosya No: 2026/1', location: { kind: 'cell', table: 1, row: 1, cell: 2 } }]);
+});
+
+test('a text box whose text is all hidden, deleted or empty gives no note', async () => {
+    const hidden = '<w:r><w:rPr><w:vanish/></w:rPr><w:t>Gizli kaşe</w:t></w:r>';
+    const deleted = '<w:del w:id="1" w:author="Yazar" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>Silinen kaşe</w:delText></w:r></w:del>';
+    for (const [name, content] of [
+        ['hidden', p(hidden)],
+        ['deleted', p(deleted)],
+        ['empty', p('')],
+        ['whitespace', p(r('   '))],
+        ['no paragraphs', '']
+    ]) {
+        const { parsed } = await convertBody(p(r(HEADING) + alternateBox(content)));
+        assert.ok(!codes(parsed).includes('textBoxes'), `${name}: ${JSON.stringify(plain(parsed.findings))}`);
+    }
+});
+
+test('a text box in the header gives no textBoxes note: headersFooters covers it', async () => {
+    const { parsed } = await convertBody(p(r('Gövde')), {
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Büro') + alternateBox(p(r(STAMP)))) }]
+    });
+    assert.ok(!codes(parsed).includes('textBoxes'), JSON.stringify(plain(parsed.findings)));
+    assert.ok(codes(parsed).includes('headersFooters'));
+});
+
+test('a text box nested in another is reported on its own, and the outer one only when it shows text of its own', async () => {
+    const inner = run(anchoredBox(p(r('İç kutu'))));
+    const both = await convertBody(p(r(HEADING) + run(anchoredBox(p(r('Dış kutu') + inner)))));
+    assert.deepEqual(findingSummaries(both.parsed.findings), [{ code: 'textBoxes', count: 2, examples: ['İç kutu', 'Dış kutu'] }]);
+    assert.deepEqual(occurrences(both.parsed, 'textBoxes').map(o => o.location), [
+        { kind: 'paragraph', paragraph: 1 }, { kind: 'paragraph', paragraph: 1 }
+    ]);
+    assertTextInOrder(both.content, [HEADING, 'Dış kutu', 'İç kutu']);
+
+    // An outer box that only holds the inner one shows nothing of its own
+    const onlyInner = await convertBody(p(r(HEADING) + run(anchoredBox(p(inner)))));
+    assert.deepEqual(findingSummaries(onlyInner.parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['İç kutu'] }]);
+});
+
+test('textBoxes has a layout tier, a message in both languages, and is listed in the receipt', async () => {
+    const { run: runPage, strings } = await loadPage({ app: true });
+    assert.equal(runPage('FINDING_TIERS').textBoxes, 'layout');
+    assert.equal(runPage('FINDING_KEYS').textBoxes, 'notes.textBoxes');
+    assert.ok(runPage('QUOTED_EXAMPLE_CODES').includes('textBoxes'));
+    assert.match(strings.tr['notes.textBoxes'], /metin kutu/i);
+    assert.match(strings.en['notes.textBoxes'], /text box/i);
+
+    const lines = runPage('buildReceipt')({
+        source: { name: 'dilekçe.docx', size: '1 KB', lastModified: null, output: 'dilekçe.udf' },
+        convertedAt: Date.UTC(2026, 11, 5, 12), sourceHash: 'a'.repeat(64), outputHash: 'b'.repeat(64),
+        findings: [{ code: 'textBoxes', count: 1, examples: [STAMP],
+            occurrences: [{ example: STAMP, location: { kind: 'paragraph', paragraph: 1 } }] }]
+    }).split('\r\n');
+    const at = lines.indexOf(`* ${strings.tr['notes.textBoxes']}`);
+    assert.ok(at > lines.indexOf('Yapı ve düzen değişti'), lines.join('\n'));
+    assert.ok(lines.slice(at).some(line => line.includes(`“${STAMP}”`)), lines.join('\n'));
+});
+
+test('the footnote note no longer says footnotes lose their formatting, and still says where they went', async () => {
+    const { strings } = await loadPage();
+    assert.doesNotMatch(strings.tr['notes.notesMoved'], /biçimlendirme olmadan/);
+    assert.doesNotMatch(strings.en['notes.notesMoved'], /without formatting/);
+    assert.match(strings.tr['notes.notesMoved'], /sayfa sonundan önceye ya da belgenin sonuna/);
+    assert.match(strings.en['notes.notesMoved'], /before the next page break, or at the end of the document/);
+});

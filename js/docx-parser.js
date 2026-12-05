@@ -341,7 +341,7 @@ const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 
     'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
-    'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
+    'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'fieldResults', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
@@ -1445,6 +1445,35 @@ function blocksShowNothing(blocks) {
 }
 
 /**
+ * The text a text box shows of its own, as a textBoxes example (see parseParagraphBlocks): the
+ * text of its first paragraph that has some, looking into its tables' cells, or '' when it has none.
+ * Blocks in skip (those of a text box nested in it, reported on their own) aren't looked at.
+ * @param {Array<Object>} blocks - The text box's parsed paragraphs and tables (see parseBlocks)
+ * @param {WeakSet<Object>} skip - Blocks of nested text boxes
+ * @returns {{shown: boolean, text: string}} shown: whether it shows anything, text other than
+ *   whitespace or a picture
+ */
+function textBoxContent(blocks, skip) {
+    const result = { shown: false, text: '' };
+    const walk = list => {
+        for (const block of list) {
+            if (skip.has(block)) continue;
+            if (block.type === 'paragraph') {
+                const text = paragraphText(block);
+                if (text.trim() !== '' || block.runs.some(item => item.type === 'image' && item.data)) result.shown = true;
+                if (!result.text && text.trim() !== '') result.text = text;
+            } else if (block.type === 'table') {
+                for (const row of block.rows) {
+                    for (const cell of row.cells) walk(cell.blocks);
+                }
+            }
+        }
+    };
+    walk(blocks);
+    return result;
+}
+
+/**
  * Whether Accept All removes this row and its contents (w:trPr/w:del)
  */
 function tableRowDeleted(trPr) {
@@ -1790,6 +1819,8 @@ class DocxParser {
         this.location = { kind: 'document' };
         this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
         this.documentParagraphs = null;
+        // The parsed blocks of each text box, so a text box holding another reports only its own (see parseParagraphBlocks)
+        this.textBoxBlocks = new WeakSet();
         // The reported fields of each part (see recalculatedFields), whether each run parseRun parsed
         // shows, and the body's fields met so far with where they are (see reportBodyFields)
         this.recalculatedFieldsByPart = new WeakMap();
@@ -1854,6 +1885,7 @@ class DocxParser {
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.documentParagraphs = null;
+            this.textBoxBlocks = new WeakSet();
             this.recalculatedFieldsByPart = new WeakMap();
             this.runShown = new WeakMap();
             this.bodyFields = [];
@@ -4275,7 +4307,11 @@ class DocxParser {
     /**
      * Parse a paragraph, then the blocks of the text boxes anchored in it, which follow it. A
      * paragraph whose mark is deleted and which has nothing left once its deleted runs are dropped
-     * is left out, as Word's Accept All removes it; its text boxes are still parsed.
+     * is left out, as Word's Accept All removes it; its text boxes are still parsed. Each text box
+     * that shows something of its own (see textBoxContent) is a textBoxes finding, located where
+     * the paragraph is: its text is written after the paragraph, at the left margin and full
+     * width, as the UDF can't place text on the page. (A header's or footer's text boxes aren't
+     * parsed, see parseHeaderFooterPart: they are headersFooters.)
      * @param {Element} para - The w:p element
      * @param {boolean} [inCell] - Whether the content ends up in a table cell
      * @returns {{paragraph: Object|null, blocks: Array<Object>}} The parsed paragraph, null when it
@@ -4295,7 +4331,11 @@ class DocxParser {
         try {
             for (const run of runs) {
                 for (const textBox of this.findTextBoxes(run)) {
-                    blocks.push(...this.parseBlocks(textBox, inCell));
+                    const boxBlocks = this.parseBlocks(textBox, inCell);
+                    const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
+                    if (shown) this.addFinding('textBoxes', shortExample(text));
+                    for (const block of boxBlocks) this.textBoxBlocks.add(block);
+                    blocks.push(...boxBlocks);
                 }
             }
         } finally {

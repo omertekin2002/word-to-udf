@@ -51,6 +51,7 @@ const FINDING_KEYS = {
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
     textFrames: 'notes.textFrames',
+    textBoxes: 'notes.textBoxes',
     floatingImages: 'notes.floatingImages',
     dropCaps: 'notes.dropCaps',
     joinedParagraphs: 'notes.joinedParagraphs',
@@ -106,6 +107,7 @@ const FINDING_TIERS = {
     paperSize: 'layout',
     pageLayout: 'layout',
     textFrames: 'layout',
+    textBoxes: 'layout',
     floatingImages: 'layout',
     dropCaps: 'layout',
     joinedParagraphs: 'layout',
@@ -145,7 +147,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText'];
 
 // What separates the parts of a location line
