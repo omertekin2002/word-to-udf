@@ -1,0 +1,494 @@
+/**
+ * The editor-validation kit: one small synthetic sample per question about how the official UYAP
+ * Document Editor reads what the generator writes, for whoever opens that editor. Each sample is
+ * a .docx built in memory and converted by the real, unmodified parser and generator (the js/
+ * scripts the tests load). Its own text says, in Turkish and then English, what to look for, and
+ * the possible answers look visibly different.
+ *
+ *   bun run build:editor-kit
+ *
+ * writes editor-kit/<id>.docx and editor-kit/<id>.udf for each sample, and editor-kit/OKU-BENI.txt,
+ * the index. tests/editor-kit.test.js builds the kit in memory and checks each sample holds its probe.
+ * It is developer tooling only: nothing in the page refers to it. Placeholder content only.
+ */
+
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const zlib = require('node:zlib');
+const { execFileSync } = require('node:child_process');
+const JSZip = require('jszip');
+const { JSDOM } = require('jsdom');
+const { buildDocx, convert } = require('../tests/helpers');
+
+const ROOT = path.resolve(__dirname, '..');
+const OUTPUT_DIR = path.join(ROOT, 'editor-kit');
+const INDEX_FILE = 'OKU-BENI.txt';
+const { DOMParser } = new JSDOM('').window;
+
+// WordprocessingML builders
+const escapeXml = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
+const TAB = '<w:r><w:tab/></w:r>';
+const PAGE_BREAK = '<w:r><w:br w:type="page"/></w:r>';
+const BOLD = '<w:b/>';
+/** Points to twips */
+const twips = points => Math.round(points * 20);
+const indent = (left, extra = '') => `<w:ind w:left="${twips(left)}"${extra}/>`;
+const leftTab = position => `<w:tabs><w:tab w:val="left" w:pos="${twips(position)}"/></w:tabs>`;
+const EDGES = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'];
+const tableBorders = val => `<w:tblBorders>${EDGES.map(edge => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:tblBorders>`;
+const cellBorders = edges => `<w:tcBorders>${Object.entries(edges)
+    .map(([edge, val]) => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:tcBorders>`;
+/**
+ * A table: its properties, grid column widths in twips, and rows, each { trPr, cells: [[text, tcPr]] }
+ */
+const table = ({ tblPr = '', grid, rows }) => '<w:tbl>' +
+    (tblPr ? `<w:tblPr>${tblPr}</w:tblPr>` : '') +
+    `<w:tblGrid>${grid.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>` +
+    rows.map(({ trPr = '', cells }) => `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}` +
+        cells.map(([text, tcPr = '']) => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(text ? r(text) : '')}</w:tc>`).join('') +
+        '</w:tr>').join('') +
+    '</w:tbl>';
+/** An inline picture of the given size in points */
+const pictureRun = (relId, width, height) => '<w:r><w:drawing><wp:inline>' +
+    `<wp:extent cx="${width * 12700}" cy="${height * 12700}"/>` +
+    '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    `<pic:pic><pic:blipFill><a:blip r:embed="${relId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
+    '</wp:inline></w:drawing></w:r>';
+
+/** CRC-32 of a buffer, as PNG chunks use it */
+function crc32(bytes) {
+    let crc = 0xFFFFFFFF;
+    for (const byte of bytes) {
+        crc ^= byte;
+        for (let bit = 0; bit < 8; bit++) crc = (crc >>> 1) ^ (0xEDB88320 & -(crc & 1));
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+/**
+ * A real PNG image: a dark blue square with a light grey frame, so it is easy to spot
+ * @param {number} size - Width and height in pixels
+ * @returns {Buffer}
+ */
+function framedSquarePng(size) {
+    const chunk = (type, data) => {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, 'ascii'), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(crc32(body));
+        return Buffer.concat([length, body, crc]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(size, 0);
+    header.writeUInt32BE(size, 4);
+    header[8] = 8; // bit depth
+    header[9] = 2; // RGB
+    const rows = [];
+    for (let y = 0; y < size; y++) {
+        const row = [0]; // filter: none
+        for (let x = 0; x < size; x++) {
+            const frame = x < 3 || y < 3 || x >= size - 3 || y >= size - 3;
+            row.push(...(frame ? [200, 200, 200] : [30, 60, 140]));
+        }
+        rows.push(Buffer.from(row));
+    }
+    return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+        chunk('IHDR', header),
+        chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))),
+        chunk('IEND', Buffer.alloc(0))
+    ]);
+}
+
+// A "1-" list (decimal, "%1-"), which the generator writes as NUMBER_TYPE_NUMBER_TRE
+const DASH_NUMBERING = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+    '<w:lvlText w:val="%1-"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+const numbered = text => p(r(text), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>');
+
+// The paragraphs body-newline-a and body-newline-b share
+const NEWLINE_PROBE = p(r('Birinci paragraf.')) + p(r('İkinci ') + r('paragraf', BOLD) + r(' (bu sözcük kalın).')) +
+    p(r('Üçüncü paragraf.'));
+const NEWLINE_COMPARE = {
+    tr: 'İkisinde de aşağıdaki üç paragraf ayrı satırlarda, aralarında boş satır olmadan ve yalnızca ikincideki ' +
+        '"paragraf" sözcüğü kalın görünmeli. A doğru, B boş satırlı veya kaymış görünüyorsa dönüştürücü olduğu gibi kalır. ' +
+        'A bitişik veya kaymış, B doğru görünüyorsa paragraf aralarına satır sonu yazılmalıdır. İkisi de doğruysa ikisi de okunuyor; ' +
+        'ikisi de bozuksa sonuç belirsizdir.',
+    en: 'In both, the three paragraphs below should show on separate lines, with no blank line between them, and only the ' +
+        'word "paragraf" in the second one bold. A right and B with blank lines or shifted formatting: keep the converter as it is. ' +
+        'A run together or shifted and B right: the generator should write a line break between paragraphs. Both right: both ' +
+        'are read. Both wrong: inconclusive.'
+};
+
+/**
+ * The samples. Each one's body holds its probe; the heading and the two lines saying what to
+ * look for are added before it. `derive` edits the content.xml the generator wrote.
+ */
+const SAMPLES = [
+    {
+        id: 'tabset-origin',
+        title: {
+            tr: 'Sekme durağının (TabSet) konumu sayfa kenarından mı, paragraf girintisinden mi ölçülüyor?',
+            en: 'Is a tab stop (TabSet) position measured from the page margin or from the paragraph indent?'
+        },
+        lookFor: {
+            tr: 'İki "etiket" satırındaki | işaretlerine bakın; başvuru satırları 96 pt ve 132 pt konumunu gösterir. İkisi de ' +
+                '96 pt işaretinin altındaysa eşleme doğrudur, olduğu gibi kalır. Girintili (ikinci) "etiket" satırındaki | 132 pt ' +
+                'işaretinin altındaysa konumlar girintiden ölçülüyor. Başka bir yerdeyse sonuç belirsizdir.',
+            en: 'Look at the | in the two "etiket" lines; the reference lines mark 96 pt and 132 pt. Both under the 96 pt mark: ' +
+                'the mapping is right, keep it. The | of the indented (second) "etiket" line under the 132 pt mark: positions are ' +
+                'measured from the indent. Anywhere else: inconclusive.'
+        },
+        body: () => p(r('| ← 96 pt (başvuru / reference)'), indent(96)) +
+            p(r('etiket') + TAB + r('|'), leftTab(96)) +
+            p(r('etiket') + TAB + r('|'), leftTab(96) + indent(36)) +
+            p(r('| ← 132 pt (başvuru / reference)'), indent(132))
+    },
+    {
+        id: 'hanging-indent',
+        title: {
+            tr: 'Asılı girinti (eksi FirstLineIndent) Word\'deki gibi gösteriliyor mu?',
+            en: 'Is a hanging indent (a negative FirstLineIndent) shown as Word shows it?'
+        },
+        lookFor: {
+            tr: '"DAVACI" sol kenarda başlamalı, ":" 72 pt\'de durmalı ve paragrafın alt satırları, altındaki başvuru ' +
+                'paragrafıyla aynı hizada (72 pt) başlamalı. Öyleyse asılı girinti doğru okunuyor. Alt satırlar sol kenara ' +
+                'kayıyorsa veya ilk satır da 72 pt\'den başlıyorsa eksi FirstLineIndent okunmuyor. Başka bir şey görünüyorsa ' +
+                'sonuç belirsizdir.',
+            en: '"DAVACI" should start at the left margin, the ":" should sit at 72 pt, and the wrapped lines should start ' +
+                'level with the reference paragraph below it (72 pt). Then the hanging indent is read right. Wrapped lines at ' +
+                'the margin, or a first line that also starts at 72 pt: the negative FirstLineIndent is not read. Anything ' +
+                'else: inconclusive.'
+        },
+        body: () => p(r('DAVACI') + TAB + r(': Ad Soyad (T.C. Kimlik No: 00000000000), Örnek Mahallesi Örnek Sokak No: 0, ' +
+            'Örnek İlçe / Örnek İl adresinde oturur; bu satır sayfa genişliğini aşacak kadar uzundur ve alt satıra kaymalıdır.'),
+        indent(72, ` w:hanging="${twips(72)}"`)) +
+            p(r('Başvuru paragrafı / reference paragraph: sol girinti 72 pt, ilk satır girintisi yok. Bu paragrafın satırları ' +
+                'yukarıdaki paragrafın alt satırlarıyla aynı hizada başlamalıdır.'), indent(72))
+    },
+    {
+        id: 'column-widths',
+        title: {
+            tr: 'Tablo sütun genişlikleri (columnSpans) korunuyor mu?',
+            en: 'Are table column widths (columnSpans) kept?'
+        },
+        lookFor: {
+            tr: 'Tablonun sol sütunu dar (genişliğin dörtte biri), sağ sütunu geniş (dörtte üçü) olmalı, 1:3 oranında. ' +
+                'Öyleyse columnSpans okunuyor. Sütunlar eşit genişlikteyse okunmuyor. Başka bir oran görünüyorsa sonuç belirsizdir.',
+            en: 'The left column should be narrow (a quarter of the width) and the right one wide (three quarters), 1:3. Then ' +
+                'columnSpans is read. Equal columns: it is not read. Any other ratio: inconclusive.'
+        },
+        body: () => table({
+            tblPr: tableBorders('single'),
+            grid: [twips(120), twips(360)],
+            rows: [
+                { cells: [['Sol sütun: payı 1/4 (%25)'], ['Sağ sütun: payı 3/4 (%75)']] },
+                { cells: [['Left column: 1/4 share'], ['Right column: 3/4 share']] }
+            ]
+        })
+    },
+    {
+        id: 'utf16-offsets',
+        title: {
+            tr: 'Biçim konumları (startOffset, length) UTF-16 birimiyle mi sayılıyor?',
+            en: 'Are formatting offsets (startOffset, length) counted in UTF-16 units?'
+        },
+        lookFor: {
+            tr: 'Gülen yüz (emoji) ile başlayan satırda yalnızca "kalın" sözcüğü kalın olmalı, altındaki başvuru satırında ' +
+                'olduğu gibi. Öyleyse konumlar UTF-16 birimiyle sayılıyor ve doğru. Kalınlık bir harf sağa kaymışsa ("alın ") ' +
+                'konumlar karakter olarak sayılıyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'In the line that starts with a smiling face (an emoji), only the word "kalın" should be bold, as in the ' +
+                'reference line below it. Then offsets are counted in UTF-16 units, as written. Bold shifted one letter to the ' +
+                'right ("alın "): offsets are counted in characters. Anything else: inconclusive.'
+        },
+        body: () => p(r('😀 ') + r('kalın', BOLD) + r(' düz metin')) +
+            p(r('Başvuru: ') + r('kalın', BOLD) + r(' düz metin'))
+    },
+    {
+        id: 'body-newline-a',
+        title: {
+            tr: 'Gövde paragrafları arasında metinde satır sonu (\\n) olmadan paragraflar doğru ayrılıyor mu? (A: dönüştürücünün yazdığı)',
+            en: 'Are body paragraphs separated right without a line break (\\n) between them in the text? (A: what the converter writes)'
+        },
+        lookFor: {
+            tr: 'Bu dosya dönüştürücünün bugün yazdığı biçimdir: paragraflar arasında metinde satır sonu yoktur. ' +
+                'body-newline-b ile karşılaştırın. ' + NEWLINE_COMPARE.tr,
+            en: 'This file is what the converter writes today: no line break between paragraphs in the text. Compare it with ' +
+                'body-newline-b. ' + NEWLINE_COMPARE.en
+        },
+        body: () => NEWLINE_PROBE
+    },
+    {
+        id: 'body-newline-b',
+        title: {
+            tr: 'Gövde paragrafları arasında metinde satır sonu (\\n) olunca paragraflar doğru ayrılıyor mu? (B: kit tarafından değiştirilmiş)',
+            en: 'Are body paragraphs separated right with a line break (\\n) between them in the text? (B: edited by the kit)'
+        },
+        lookFor: {
+            tr: 'Bu dosya, dönüştürücünün çıktısına her paragraf arasında metinde bir satır sonu eklenip sonraki biçim ' +
+                'konumları kaydırılarak elde edildi. body-newline-a ile karşılaştırın. ' + NEWLINE_COMPARE.tr,
+            en: 'This file is the converter\'s output with a line break added to the text between every two paragraphs and ' +
+                'every later offset shifted. Compare it with body-newline-a. ' + NEWLINE_COMPARE.en
+        },
+        body: () => NEWLINE_PROBE,
+        derive: withBodyNewlines
+    },
+    {
+        id: 'superscript-strike',
+        title: {
+            tr: 'Belgelenmemiş superscript ve strikethrough öznitelikleri okunuyor mu?',
+            en: 'Are the undocumented superscript and strikethrough attributes read?'
+        },
+        lookFor: {
+            tr: 'Her satırda, tirenin solundaki örnek ile sağındaki düz başvuru farklı görünmeli: "m2"deki 2 küçük ve yukarıda ' +
+                '(m²), dipnot işareti 1 küçük ve yukarıda, "iptal edilen metin" üstü çizili. Öyleyse öznitelik okunuyor. ' +
+                'Düz başvurudan farkı yoksa o öznitelik okunmuyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'On each line, the sample left of the dash and the plain reference right of it should look different: the 2 ' +
+                'of "m2" small and raised (m²), footnote mark 1 small and raised, "iptal edilen metin" struck through. Then the ' +
+                'attribute is read. No difference from the plain reference: it is not read. Anything else: inconclusive.'
+        },
+        body: () => p(r('Üst simge: m') + r('2', '<w:vertAlign w:val="superscript"/>') + r(' — düz başvuru: m2')) +
+            p(r('Dipnot işareti') + '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>' +
+                r(' — düz başvuru: Dipnot işareti1')) +
+            p(r('Üstü çizili: ') + r('iptal edilen metin', '<w:strike/>') + r(' — düz başvuru: iptal edilen metin')),
+        options: () => ({ footnotes: { 1: p(r('Örnek dipnot metni.')) } })
+    },
+    {
+        id: 'dash-numbering',
+        title: {
+            tr: 'Belgelenmemiş NUMBER_TYPE_NUMBER_TRE numara türü "1-" olarak gösteriliyor mu?',
+            en: 'Is the undocumented NUMBER_TYPE_NUMBER_TRE number type shown as "1-"?'
+        },
+        lookFor: {
+            tr: 'Listenin numaraları "1-, 2-, 3-" olmalı. Öyleyse NUMBER_TYPE_NUMBER_TRE doğru okunuyor. "1., 2., 3." gibi başka ' +
+                'bir biçim görünüyorsa başka bir tür olarak okunuyor; hangisi olduğunu yazın. Numara hiç yoksa okunmuyor.',
+            en: 'The list should be numbered "1-, 2-, 3-". Then NUMBER_TYPE_NUMBER_TRE is read right. Another style such as ' +
+                '"1., 2., 3.": it is read as another type; note which. No numbers at all: it is not read.'
+        },
+        body: () => p(r('1-, 2-, 3- bekleniyor / expected')) +
+            numbered('Birinci madde') + numbered('İkinci madde') + numbered('Üçüncü madde'),
+        options: () => ({ numbering: DASH_NUMBERING })
+    },
+    {
+        id: 'table-borders',
+        title: {
+            tr: 'Kenarlıksız tablo (border="borderNone"), dikey birleştirme, boş yer tutucu hücre ve hücre kenarlıkları (borderSpec) doğru gösteriliyor mu?',
+            en: 'Are a borderless table (border="borderNone"), a vertical merge, an empty placeholder cell and cell borders (borderSpec) shown right?'
+        },
+        lookFor: {
+            tr: 'Üstteki tabloda hiç çizgi görünmemeli; çizgi varsa table border="borderNone" okunmuyor. Alttaki tabloda: ' +
+                'ikinci satırın solundaki boş hücrenin çizgisi olmamalı (cell border="borderNone"); "Dikey birleşik" hücresi iki ' +
+                'satır boyunca tek hücre gibi, arasında yatay çizgi olmadan görünmeli (borderSpec); son satırdaki "Solu ve üstü ' +
+                'çizgisiz" hücrenin yalnızca sağ ve alt çizgisi olmalı (borderSpec). Farklı görünen her noktayı yazın; başka bir şey görünüyorsa ' +
+                'sonuç belirsizdir.',
+            en: 'The upper table should show no lines at all; lines mean table border="borderNone" is not read. In the lower ' +
+                'table: the empty cell left of the second row should have no lines (cell border="borderNone"); the "Dikey ' +
+                'birleşik" cell should look like one cell across two rows, with no line across it (borderSpec); the "Solu ve üstü ' +
+                'çizgisiz" cell in the last row should show only its right and bottom lines (borderSpec). Note each point that looks different; anything ' +
+                'else: inconclusive.'
+        },
+        body: () => p(r('Kenarlıksız tablo / borderless table:')) +
+            table({
+                tblPr: tableBorders('nil'),
+                grid: [twips(240), twips(240)],
+                rows: [{ cells: [['Sol hücre, çizgisiz'], ['Sağ hücre, çizgisiz']] }]
+            }) +
+            p(r('Kenarlıklı tablo / bordered table:')) +
+            table({
+                tblPr: tableBorders('single'),
+                grid: [twips(240), twips(240)],
+                rows: [
+                    { cells: [['Sol üst'], ['Sağ üst']] },
+                    { trPr: '<w:gridBefore w:val="1"/>', cells: [['Yalnız sağ hücre; solu boş, çizgisiz yer tutucu']] },
+                    { cells: [['Sol alt'], ['Dikey birleşik (iki satır)', '<w:vMerge w:val="restart"/>']] },
+                    { trPr: '<w:gridBefore w:val="1"/>', cells: [['', '<w:vMerge/>']] },
+                    {
+                        cells: [['Solu ve üstü çizgisiz', cellBorders({ top: 'nil', left: 'nil' })],
+                            ['Normal hücre']]
+                    }
+                ]
+            })
+    },
+    {
+        id: 'header-footer',
+        title: {
+            tr: 'Üst bilgi ve alt bilgi, yazıları ve resimleriyle her sayfada gösteriliyor mu?',
+            en: 'Are the header and footer, with their text and pictures, shown on every page?'
+        },
+        lookFor: {
+            tr: 'Belge iki sayfadır. Üst bilgi ("ÜST BİLGİ") ve alt bilgi ("ALT BİLGİ"), her biri yazısı ve küçük mavi kare ' +
+                'resmiyle, hem 1. hem 2. sayfada görünmeli. Öyleyse doğru okunuyor. Yalnızca 1. sayfada görünüyorsa, hiç ' +
+                'görünmüyorsa ya da resim eksikse ne gördüğünüzü yazın; başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The document has two pages. The header ("ÜST BİLGİ") and footer ("ALT BİLGİ"), each with its text and a small ' +
+                'blue square picture, should show on both page 1 and page 2. Then they are read right. Only on page 1, not at ' +
+                'all, or without the picture: note what you see. Anything else: inconclusive.'
+        },
+        body: () => p(r('1. sayfa / page 1. Sonraki sayfaya geçmek için sayfa sonu / page break follows.')) +
+            p(PAGE_BREAK) +
+            p(r('2. sayfa / page 2. Üst bilgi ve alt bilgi burada da görünmeli / the header and footer should show here too.')),
+        options: () => {
+            const picture = framedSquarePng(32);
+            return {
+                sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>',
+                parts: [
+                    { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+                        inner: p(r('ÜST BİLGİ — Örnek Mahkemesi ') + pictureRun('rIdPicture', 24, 24)),
+                        rels: { rIdPicture: 'media/square.png' } },
+                    { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1',
+                        inner: p(r('ALT BİLGİ — 2026/0000 ') + pictureRun('rIdPicture', 24, 24)),
+                        rels: { rIdPicture: 'media/square.png' } }
+                ],
+                files: { 'word/media/square.png': picture }
+            };
+        }
+    }
+];
+
+/**
+ * The intro every sample starts with: a heading naming it, then what to look for, in Turkish and then English
+ */
+const intro = ({ id, lookFor }) => p(r(`Örnek ${id}`, BOLD + '<w:sz w:val="28"/>')) + p(r(lookFor.tr)) + p(r(lookFor.en));
+
+/**
+ * The content.xml with a line break ("\n") in the text pool between every two top-level body
+ * paragraphs, and every later offset shifted to match. The formatting runs are otherwise the same.
+ * Only for a document whose <elements> holds nothing but paragraphs, laid out one after another.
+ * This is the kit's own edit, to compare with what the generator writes; the generator never does it.
+ * @param {string} xml - A content.xml the generator wrote
+ * @returns {string}
+ */
+function withBodyNewlines(xml) {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    const children = [...doc.querySelector('elements').children];
+    if (children.some(el => el.localName !== 'paragraph')) throw new Error('withBodyNewlines: only body paragraphs are supported');
+    const ranges = children.map(paragraph => {
+        const pieces = [...paragraph.querySelectorAll('[startOffset]')].map(el =>
+            [Number(el.getAttribute('startOffset')), Number(el.getAttribute('startOffset')) + Number(el.getAttribute('length'))]);
+        return [Math.min(...pieces.map(([start]) => start)), Math.max(...pieces.map(([, end]) => end))];
+    });
+    for (let i = 1; i < ranges.length; i++) {
+        if (ranges[i][0] !== ranges[i - 1][1]) throw new Error('withBodyNewlines: paragraphs must follow one another');
+    }
+    // A line break at the end of each paragraph but the last
+    const breaks = ranges.slice(0, -1).map(([, end]) => end);
+    const shift = offset => breaks.filter(at => at <= offset).length;
+
+    const pool = /<content><!\[CDATA\[([\s\S]*?)\]\]><\/content>/;
+    const text = xml.match(pool)[1];
+    let edited = text;
+    for (const at of [...breaks].reverse()) edited = edited.slice(0, at) + '\n' + edited.slice(at);
+    const poolEnd = xml.search(pool) + xml.match(pool)[0].length;
+    return xml.slice(0, poolEnd).replace(pool, () => `<content><![CDATA[${edited}]]></content>`) +
+        xml.slice(poolEnd).replace(/startOffset="(\d+)"/g, (_, offset) => `startOffset="${Number(offset) + shift(Number(offset))}"`);
+}
+
+/**
+ * A .udf holding this content.xml, zipped as the generator zips it
+ * @param {string} xml
+ * @returns {Promise<Buffer>}
+ */
+function zipUdf(xml) {
+    const zip = new JSZip();
+    zip.file('content.xml', xml);
+    return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+}
+
+/**
+ * Build every sample in memory, through the real parser and generator
+ * @returns {Promise<Array<{id: string, title: {tr: string, en: string}, lookFor: {tr: string, en: string},
+ *   docx: Buffer, udf: Buffer, xml: string}>>}
+ */
+async function buildEditorKit() {
+    const kit = [];
+    for (const sample of SAMPLES) {
+        const docx = await buildDocx(intro(sample) + sample.body(), sample.options ? sample.options() : {});
+        const converted = await convert(docx);
+        let { xml, udf } = converted;
+        if (sample.derive) {
+            xml = sample.derive(xml);
+            udf = await zipUdf(xml);
+        }
+        kit.push({ id: sample.id, title: sample.title, lookFor: sample.lookFor, docx, udf, xml });
+    }
+    return kit;
+}
+
+/**
+ * The converter revision: the repository's short commit, or "unknown" outside a git checkout
+ * @returns {string}
+ */
+function converterRevision() {
+    try {
+        return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] })
+            .toString().trim() || 'unknown';
+    } catch {
+        return 'unknown';
+    }
+}
+
+/**
+ * The kit's index, OKU-BENI.txt: how to use it, the converter revision, and each sample's id,
+ * question and what to look for, in Turkish and then English
+ * @param {Array<{id: string, title: {tr: string, en: string}, lookFor: {tr: string, en: string}}>} kit
+ * @param {string} revision
+ * @returns {string}
+ */
+function kitIndex(kit, revision) {
+    const lines = [
+        'UYAP Doküman Editörü doğrulama kiti / UYAP Document Editor validation kit',
+        '',
+        `Dönüştürücü sürümü / Converter revision: ${revision}`,
+        '',
+        'Her örnek için iki dosya vardır: <id>.docx (kaynak) ve <id>.udf (dönüştürücünün çıktısı). .udf dosyasını resmi',
+        'UYAP Doküman Editörü\'nde açın; belgenin ilk satırları neye bakılacağını söyler. body-newline-b.udf, body-newline-a',
+        'ile karşılaştırmak için dönüştürücü çıktısı kit tarafından değiştirilerek yapılmıştır. Her dosya uydurma örnek içerik taşır.',
+        '',
+        'Each sample has two files: <id>.docx (the source) and <id>.udf (the converter\'s output). Open the .udf in the',
+        'official UYAP Document Editor; the document\'s first lines say what to look for. body-newline-b.udf is the',
+        'converter\'s output edited by the kit, to compare with body-newline-a. Every file holds invented placeholder content.',
+        ''
+    ];
+    for (const { id, title, lookFor } of kit) {
+        lines.push(`== ${id} ==`, `Soru: ${title.tr}`, `Question: ${title.en}`, `Bakılacak: ${lookFor.tr}`, `Look for: ${lookFor.en}`, '');
+    }
+    return lines.join('\n');
+}
+
+/**
+ * Write the kit to editor-kit/, replacing the files a previous run wrote
+ * @param {string} [dir]
+ * @returns {Promise<Array<string>>} The files written, relative to dir
+ */
+async function writeEditorKit(dir = OUTPUT_DIR) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of fs.readdirSync(dir)) {
+        if (/\.(docx|udf)$/.test(name) || name === INDEX_FILE) fs.rmSync(path.join(dir, name));
+    }
+    const kit = await buildEditorKit();
+    const written = [];
+    for (const { id, docx, udf } of kit) {
+        fs.writeFileSync(path.join(dir, `${id}.docx`), docx);
+        fs.writeFileSync(path.join(dir, `${id}.udf`), udf);
+        written.push(`${id}.docx`, `${id}.udf`);
+    }
+    fs.writeFileSync(path.join(dir, INDEX_FILE), kitIndex(kit, converterRevision()));
+    written.push(INDEX_FILE);
+    return written;
+}
+
+if (require.main === module) {
+    writeEditorKit().then(written => {
+        console.log(`${written.length} files written to ${path.relative(process.cwd(), OUTPUT_DIR) || '.'}/:`);
+        for (const name of written) console.log(`  ${name}`);
+    }).catch(error => {
+        console.error(error);
+        process.exitCode = 1;
+    });
+}
+
+module.exports = { buildEditorKit, withBodyNewlines, kitIndex, converterRevision, writeEditorKit, framedSquarePng };
