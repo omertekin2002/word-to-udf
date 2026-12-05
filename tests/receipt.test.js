@@ -184,3 +184,34 @@ test('sha256Hex hashes bytes and blobs, and gives null without crypto.subtle', a
     }
     if (original) Object.defineProperty(window, 'crypto', original);
 });
+
+const CHECKS = [
+    { id: 'tabStops', key: 'checks.tabStops', count: 3 },
+    { id: 'tableLayout', key: 'checks.tableLayout', count: null }
+];
+
+test('the receipt lists what to check in the UYAP editor after the notes, under its own heading', async () => {
+    for (const lang of ['tr', 'en']) {
+        const { build, strings } = await receiptPage(lang);
+        const s = strings[lang];
+        const withNotes = receiptLines(build({ source: SOURCE, convertedAt: CONVERTED_AT, sourceHash: null, outputHash: null, findings: FINDINGS, checks: CHECKS }));
+        const without = receiptLines(build({ source: SOURCE, convertedAt: CONVERTED_AT, sourceHash: null, outputHash: null, findings: FINDINGS }));
+        const checkLines = ['', s['checks.title'], s['checks.help'], '', `* ${s['checks.tabStops']}`,
+            `  ${lang === 'tr' ? 'Sayı' : 'Count'}: 3`, '', `* ${s['checks.tableLayout']}`];
+        assert.deepEqual(withNotes, [...without, ...checkLines], lang);
+        assert.equal(withNotes[1], s['receipt.notVerified'], 'the "not checked in the UYAP editor" line is unchanged');
+
+        // With no notes the checks still follow the "no notes" line
+        const clean = receiptLines(build({ source: SOURCE, convertedAt: CONVERTED_AT, sourceHash: null, outputHash: null, findings: [], checks: CHECKS }));
+        assert.deepEqual(clean.slice(clean.indexOf(s['receipt.noNotes']) + 1), checkLines);
+    }
+});
+
+test('with no checks the receipt has no checks heading', async () => {
+    const { build, strings } = await receiptPage('tr');
+    for (const checks of [[], undefined]) {
+        const lines = receiptLines(build({ source: SOURCE, convertedAt: CONVERTED_AT, sourceHash: null, outputHash: null, findings: [], checks }));
+        assert.ok(!lines.includes(strings.tr['checks.title']));
+        assert.equal(lines.at(-1), strings.tr['receipt.noNotes']);
+    }
+});

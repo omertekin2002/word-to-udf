@@ -12,6 +12,7 @@ const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 const { convert, convertBody } = require('./helpers');
 const { petitions } = require('./fixtures/petitions');
+const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
 
 const { DOMParser } = new JSDOM('').window;
 
@@ -95,22 +96,7 @@ const DOCUMENTED = {
     'page-break': { written: [] }
 };
 
-/**
- * Known exceptions: attributes the generator writes that Docs.md does not name. Kept apart
- * from the documented allowlist so they stay visible, and allowed only on these elements.
- *
- * Every documented <content> formatting attribute (family, size, bold, italic, underline,
- * foreground, background) is a Java Swing StyleConstants key name, and these two are StyleConstants
- * keys too, so the editor plausibly reads them. That is inference, not documentation:
- * they're unverified until checked in the official UYAP editor. They're still written,
- * since dropping superscript would turn every note mark into a full-size digit.
- */
-const UNDOCUMENTED_EXCEPTIONS = {
-    content: [
-        'superscript', // footnote and endnote reference marks and note numbers, and superscript runs (w:vertAlign)
-        'strikethrough' // w:strike and w:dstrike
-    ]
-};
+// Known exceptions, attribute names and values Docs.md doesn't give: tests/helpers/vocabulary-exceptions.js
 
 const allowed = element => new Set([
     ...(DOCUMENTED[element].written || []),
@@ -418,7 +404,8 @@ test('the corpus writes every documented element and attribute the generator is 
  * with the section that lists them. As in DOCUMENTED, `written` are the values the generator is
  * meant to write, each of which the corpus must write somewhere; `unused` are documented values
  * it intentionally doesn't write. To allow a new value, add it here with its Docs.md section, or,
- * if Docs.md doesn't list it, to UNDOCUMENTED_VALUE_EXCEPTIONS with the reason.
+ * if Docs.md doesn't list it, to UNDOCUMENTED_VALUE_EXCEPTIONS (tests/helpers/vocabulary-exceptions.js) with the
+ * reason, and cover it with a check in js/editor-checks.js.
  */
 const DOCUMENTED_VALUES = {
     // "Kök Eleman": format_id is "her zaman 1.8"
@@ -459,22 +446,6 @@ const DOCUMENTED_VALUES = {
     'cell borderStyle': {
         written: ['borderStyle-solid', 'borderStyle-dotted', 'borderStyle-dashed', 'borderStyle-double']
     }
-};
-
-/**
- * Known exceptions: values the generator writes for an attribute in DOCUMENTED_VALUES that
- * Docs.md doesn't list. Both predate the agents (the initial commit 8327a95) and may come from
- * real UYAP files, so they're kept, not changed: they stay unverified until checked in the
- * official UYAP editor (decision #11). Each must still be written somewhere in the corpus.
- */
-const UNDOCUMENTED_VALUE_EXCEPTIONS = {
-    // A `1-` list level (decimal, "%1-") and a list paragraph whose list isn't in numbering.xml and
-    // whose numId is odd (js/udf-generator.js numberType and buildListAttrs). "Numara Türleri"
-    // lists ten NUMBER_TYPE_* values, and this isn't one.
-    'paragraph NumberType': ['NUMBER_TYPE_NUMBER_TRE'],
-    // A table with no visible edge (js/udf-generator.js tableElement, `const border = ...`).
-    // "Tablo" gives a table's border as borderCell or borderTable; borderNone is documented only on <cell>.
-    'table border': ['borderNone']
 };
 
 /**

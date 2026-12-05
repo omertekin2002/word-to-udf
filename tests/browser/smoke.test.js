@@ -812,3 +812,46 @@ test('the notes save as a .txt receipt with the source\'s and the .udf\'s SHA-25
     assert.equal(await page.evaluate(() => window.__printed), 1);
     assertClean(problems);
 });
+
+test('a petition lists what to check in the UYAP editor below its notes; a no-notes document with a tab stop lists it alone', async t => {
+    const { page, problems } = await openPage(t);
+    await convertFile(page, 'ekli-tablo-dilekcesi.docx', await petitions[2].build());
+    assert.ok(await page.locator('#conversionNotes').isVisible(), 'the petition has notes');
+    const checks = page.locator('#editorChecks');
+    assert.ok(await checks.isVisible());
+    const below = await page.evaluate(() => {
+        const notes = document.getElementById('conversionNotes').getBoundingClientRect();
+        return document.getElementById('editorChecks').getBoundingClientRect().top >= notes.bottom;
+    });
+    assert.ok(below, 'the checks are shown below the notes');
+    const ids = () => page.locator('#editorChecksList > li.editor-check').evaluateAll(items => items.map(item => item.dataset.check));
+    assert.deepEqual(await ids(), ['hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders', 'dashNumbering']);
+    const region = page.getByRole('region', { name: await page.evaluate(() => t('checks.title')) });
+    assert.equal(await region.getAttribute('id'), 'editorChecks');
+
+    // Printed with the receipt
+    await page.emulateMedia({ media: 'print' });
+    assert.ok(await checks.isVisible(), 'the checks are printed');
+    assert.ok(await page.locator('li.editor-check[data-check="tableLayout"]').isVisible());
+    await page.emulateMedia({ media: 'screen' });
+
+    // A document with no notes but a tab stop shows the checks alone, and they follow the language
+    await page.locator('#convertAnother').click();
+    await convertFile(page, 'sekmeli.docx', await buildDocx('<w:p><w:pPr><w:tabs><w:tab w:val="left" w:pos="2268"/></w:tabs></w:pPr>' +
+        '<w:r><w:t>Davacı</w:t></w:r><w:r><w:tab/></w:r><w:r><w:t>Ali Veli</w:t></w:r></w:p>'));
+    assert.ok(!await page.locator('#conversionNotes').isVisible(), 'no notes');
+    assert.ok(await checks.isVisible());
+    assert.deepEqual(await ids(), ['tabStops']);
+    const text = () => page.locator('li.editor-check .conversion-note-text').textContent();
+    assert.equal(await text(), await page.evaluate(() => I18N_STRINGS.tr['checks.tabStops']));
+    await page.locator('[data-set-lang="en"]').click();
+    assert.equal(await text(), await page.evaluate(() => I18N_STRINGS.en['checks.tabStops']));
+    assert.equal(await page.locator('#editorChecksTitle').textContent(), 'Check in the UYAP editor');
+
+    // A plain document shows neither
+    await page.locator('#convertAnother').click();
+    await convertFile(page, 'duz.docx', await plainDocx());
+    assert.ok(!await page.locator('#conversionNotes').isVisible());
+    assert.ok(!await checks.isVisible());
+    assertClean(problems);
+});

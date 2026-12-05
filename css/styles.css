@@ -667,8 +667,10 @@ p {
   display: none;
 }
 
-/* What the conversion dropped or simplified: a boxed memo under the download button */
-.conversion-notes {
+/* What the conversion dropped or simplified, and what to check in the UYAP editor: boxed memos
+   under the download button */
+.conversion-notes,
+.editor-checks {
   align-self: stretch;
   padding: 10px 12px;
   background: var(--white);
@@ -710,12 +712,19 @@ p {
   padding-left: 18px;
 }
 
-.conversion-note {
+.conversion-note,
+.editor-check {
   font: 14px/1.4 var(--font-body);
 }
 
-.conversion-note + .conversion-note {
+.conversion-note + .conversion-note,
+.editor-check + .editor-check {
   margin-top: 8px;
+}
+
+.editor-checks-list {
+  margin: 0;
+  padding-left: 18px;
 }
 
 .conversion-note-count,
@@ -978,7 +987,8 @@ p {
   .page-frame,
   .ribbon,
   .download-section,
-  .conversion-notes {
+  .conversion-notes,
+  .editor-checks {
     border: 0;
   }
 
@@ -995,8 +1005,13 @@ p {
   .stack,
   .tool-body,
   .download-section,
-  .conversion-notes {
+  .conversion-notes,
+  .editor-checks {
     padding: 0;
+  }
+
+  .editor-checks {
+    margin-top: 12px;
   }
 
   .download-section {
@@ -1032,7 +1047,8 @@ p {
   }
 
   /* Keep each note on one page where it fits, and a tier heading with the note after it */
-  .conversion-note {
+  .conversion-note,
+  .editor-check {
     break-inside: avoid;
   }
 }

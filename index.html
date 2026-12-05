@@ -159,6 +159,12 @@
                   <div class="conversion-notes-list" id="conversionNotesList"></div>
                 </div>
                 <p class="print-only receipt-no-notes hidden" id="receiptNoNotes" data-i18n="receipt.noNotes">Dönüştürücü bu dönüşümle ilgili bir not bildirmedi.</p>
+                <!-- What to look at in the UYAP editor, from what this conversion's content.xml contains (js/editor-checks.js): filled by app.js -->
+                <div class="editor-checks hidden" id="editorChecks" role="region" aria-labelledby="editorChecksTitle">
+                  <h4 class="conversion-notes-title" id="editorChecksTitle" data-i18n="checks.title">UYAP editöründe kontrol edin</h4>
+                  <p class="conversion-notes-help" data-i18n="checks.help">Bu belgede, UYAP Doküman Editörü’nde nasıl göründüğü henüz doğrulanmamış şu öğeler var. İmzalamadan önce .udf dosyasını editörde açıp bunlara bakın.</p>
+                  <ul class="editor-checks-list" id="editorChecksList"></ul>
+                </div>
                 <div class="result-actions">
                   <button type="button" class="btn replace-source" id="replaceSource" data-i18n="download.replace">KAYNAĞI DEĞİŞTİR</button>
                   <button type="button" class="convert-another" id="convertAnother" data-i18n="download.another">Başka bir dosya dönüştür</button>
@@ -212,6 +218,7 @@
   <script src="js/docx-parser.js"></script>
   <script src="js/udf-generator.js"></script>
   <script src="js/i18n.js"></script>
+  <script src="js/editor-checks.js"></script>
   <script src="js/receipt.js"></script>
   <script src="js/app.js"></script>
 </body>
