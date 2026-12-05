@@ -336,7 +336,8 @@ class UdfGenerator {
      * The first starts with the superscript "<mark>. ", unless the note is custom-marked (an empty
      * number): its own text already starts with its mark, as Word shows it. Text keeps its run formatting, tabs
      * become <tab>, line breaks the body's newline, and a picture with data an <image> covering one
-     * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. A note without parsed paragraphs (an empty one's placeholder) is its plain text.
+     * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. A note without
+     * parsed paragraphs (an empty one's placeholder) is its plain text.
      * Note paragraphs are left-aligned, without indents.
      * @param {Array<{number: string, text: string, paragraphs: ?Array<Array<Object>>}>} notes - Footnotes
      *   or endnotes in reference order

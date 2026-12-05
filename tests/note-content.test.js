@@ -315,3 +315,72 @@ test('a hidden picture in a note\'s text box is not decoded through the run anch
     }));
     assert.deepEqual(Object.keys(parsed.images), []);
 });
+
+test('a text box in a note anchored in deleted content is left out, its picture with it, as Accept All removes it', async () => {
+    const deletedBox = `<w:del w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z">${textBoxRun(p(r('Silinen') + pictureRun()) + table([[p(r('Hücre')), p('')]]))}</w:del>`;
+    const { doc, content, parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + r('Çapa') + deletedBox) },
+        ...NOTE_PICTURE
+    });
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Çapa']);
+    assert.equal(doc.querySelectorAll('image').length, 0);
+    assert.deepEqual(Object.keys(parsed.images), []);
+    assert.equal(parsed.findings.some(finding => ['textBoxes', 'noteTables'].includes(finding.code)), false);
+});
+
+test('a text box anchored in a hidden run of a note is still written and reported, as in the body', async () => {
+    const hiddenAnchor = textBoxRun(p(r('Kutu') + pictureRun())).replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>');
+    const { doc, content, parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + r('Çapa') + hiddenAnchor) },
+        ...NOTE_PICTURE
+    });
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Çapa', 'Kutu￼']);
+    assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), [{ example: 'Kutu', location: inFootnote }]);
+});
+
+test('a note text box whose only picture is hidden, deleted or missing shows nothing, and isn\'t reported', async () => {
+    const hidden = pictureRun().replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>');
+    const deleted = `<w:del w:id="9" w:author="A" w:date="2026-01-01T00:00:00Z">${pictureRun()}</w:del>`;
+    for (const [name, inner] of [['hidden', hidden], ['deleted', deleted], ['missing', pictureRun('rIdNowhere')]]) {
+        const { parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+            footnotes: { 1: p(footnoteMark + r('Çapa') + textBoxRun(p(inner))) },
+            ...NOTE_PICTURE
+        });
+        assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), [], name);
+    }
+});
+
+test('a note\'s text box text is read once: its hidden text reported once, the notesMoved example in reading order', async () => {
+    const { parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + r('Çapa') + textBoxRun(p(r('Kutu') + r('gizli', '<w:vanish/>')))) }
+    });
+    assert.deepEqual(findingSummaries(parsed.findings), [
+        { code: 'hiddenText', count: 1, examples: ['gizli'] },
+        { code: 'notesMoved', count: 1, examples: ['Çapa Kutu'] },
+        { code: 'textBoxes', count: 1, examples: ['Kutu'] }
+    ]);
+});
+
+test('a turned note picture without a cropper, and a cropped or turned VML one, are reported in the note', async () => {
+    const turned = pictureRun().replace('<pic:pic>', '<pic:pic><pic:spPr><a:xfrm rot="5400000"/></pic:spPr>');
+    const vmlCropped = vmlPictureRun().replace('<v:imagedata ', '<v:imagedata croptop="10000f" ');
+    const vmlTurned = vmlPictureRun().replace('style="', 'style="rotation:90;');
+    const { parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + r('Döndürülmüş') + turned) + p(r('VML kırpık') + vmlCropped) + p(r('VML dönük') + vmlTurned) },
+        ...NOTE_PICTURE
+    });
+    assert.deepEqual(occurrencesOf(parsed, 'croppedImages'), [{ example: 'VML kırpık', location: inFootnote }]);
+    assert.deepEqual(occurrencesOf(parsed, 'rotatedImages'), [
+        { example: 'Döndürülmüş', location: inFootnote },
+        { example: 'VML dönük', location: inFootnote }
+    ]);
+});
+
+test('a note table all of whose rows are deleted is gone, and isn\'t reported as noteTables', async () => {
+    const deletedRow = '<w:tr><w:trPr><w:del w:id="3" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:trPr>' +
+        `<w:tc>${p(r('Silinen satır'))}</w:tc></w:tr>`;
+    const { parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + r('Not')) + `<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid>${deletedRow}</w:tbl>` }
+    });
+    assert.equal(parsed.findings.some(finding => finding.code === 'noteTables'), false);
+});

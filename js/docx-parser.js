@@ -1609,17 +1609,6 @@ function isInWordElement(element, ancestor, localName) {
 }
 
 /**
- * The paragraph (w:p) an element is in
- * @param {Element} element
- * @returns {Element|null} null outside a paragraph
- */
-function enclosingParagraph(element) {
-    let para = element.parentElement;
-    while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
-    return para;
-}
-
-/**
  * A copy of a finding's location, so the caller can't change the one the parser keeps
  * @param {Object} location - See DocxParser.addFinding
  * @returns {Object}
@@ -2803,7 +2792,8 @@ class DocxParser {
     /**
      * Text of the paragraph nearest to an element, as a finding's location hint: the
      * paragraph holding it, else the closest paragraph before or after it with text
-     * @param {Element} element - An element in the main document part
+     * @param {Element} element - An element of the main document part, a header or footer, or a
+     *   footnote or endnote, whose paragraphs are looked in
      * @returns {string} '' when no paragraph has text
      */
     nearestParagraphText(element) {
@@ -2885,11 +2875,12 @@ class DocxParser {
                     row.remove();
                     findings.push(['trackedChanges', '']);
                 }
+                // A text box's paragraphs are among the note's own (see noteParagraphElements): its
+                // pictures are decoded from its own shown runs, not from the run anchoring it.
+                // Decoded first, so noteText knows which pictures a text box shows.
+                await this.extractImages(this.noteShownRuns(note), relationships, true);
                 notes[id] = this.noteText(note, findings, relationships);
                 this.noteFindings[type][id] = findings;
-                // A text box's paragraphs are among the note's own (see noteParagraphElements): its
-                // pictures are decoded from its own shown runs, not from the run anchoring it
-                await this.extractImages(this.noteShownRuns(note), relationships, true);
                 const pictures = { findings: [], transforms: [] };
                 this.noteParagraphs[type][id] = this.parseNoteParagraphs(note, relationships, pictures);
                 findings.push(...pictures.findings);
@@ -2920,12 +2911,14 @@ class DocxParser {
 
     /**
      * The paragraphs of a footnote or endnote, those of its table cells and text boxes included,
-     * in document order. One in the branch of mc:AlternateContent that isn't read isn't shown.
+     * in document order. One in the branch of mc:AlternateContent that isn't read isn't shown, nor
+     * one in a text box anchored in deleted or moved-away content, which Accept All removes.
      * @param {Element} note - The w:footnote or w:endnote element
      * @returns {Array<Element>} w:p elements
      */
     noteParagraphElements(note) {
-        return Array.from(note.getElementsByTagNameNS(WORD_NS, 'p')).filter(para => this.isInReadBranch(para));
+        return Array.from(note.getElementsByTagNameNS(WORD_NS, 'p'))
+            .filter(para => this.isInReadBranch(para) && !isDeletedRun(para, note));
     }
 
     /**
@@ -3034,8 +3027,10 @@ class DocxParser {
         const joinedFrom = new Map();
         // The text each paragraph shows, for the examples of its text boxes and tables
         const paragraphTexts = new Map();
-        // The text boxes anchored in the shown runs, in document order
+        // The text boxes anchored in the runs, in document order
         const textBoxes = [];
+        // The pictures shown runs show: not in a text box below the run, and decoded (see parseNotes)
+        const shownPictures = new Set();
         for (const example of this.noteUnrecognized(note)) findings.push(['unrecognizedContent', example]);
         for (const para of this.noteParagraphElements(note)) {
             this.tableRun = this.noteTableRun(para, note);
@@ -3093,6 +3088,9 @@ class DocxParser {
                     const example = child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
                     if (example !== null) findings.push(['phoneticGuides', example]);
                 }
+                // Its text boxes' paragraphs are read on their own, as the note's paragraphs, whether
+                // or not the run is hidden, as in the body
+                textBoxes.push(...this.findTextBoxes(run));
                 if (formatting.hidden) {
                     const { shows, text: hiddenText } = hiddenRunContent(run);
                     if (shows) {
@@ -3105,8 +3103,13 @@ class DocxParser {
                     }
                     return;
                 }
-                // Its text boxes' paragraphs are read on their own, as the note's paragraphs
-                textBoxes.push(...this.findTextBoxes(run));
+                for (const element of [...run.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...run.getElementsByTagNameNS(VML_NS, 'imagedata')]) {
+                    if (this.isInTextBox(element, run) || !this.isInReadBranch(element)) continue;
+                    const relationshipId = element.getAttributeNS(RELATIONSHIPS_NS, element.localName === 'blip' ? 'embed' : 'id');
+                    const relationship = relationshipId && Object.prototype.hasOwnProperty.call(relationships, relationshipId)
+                        ? relationships[relationshipId] : null;
+                    if (relationship && relationship.path && this.images[relationship.path]) shownPictures.add(element);
+                }
                 // The run's own text, without a phonetic guide's base text
                 let own = '';
                 const add = added => {
@@ -3212,13 +3215,13 @@ class DocxParser {
             const own = element => !this.isInTextBox(element, box) && this.isInReadBranch(element);
             const example = firstText(box, own);
             const picture = [...box.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...box.getElementsByTagNameNS(VML_NS, 'imagedata')]
-                .some(element => own(element) && paragraphTexts.has(enclosingParagraph(element)));
+                .some(element => own(element) && shownPictures.has(element));
             if (example || picture) findings.push(['textBoxes', example]);
         }
         // A table, which the notes section writes as one paragraph per cell; one nested in another
         // table is part of it. A table all of whose rows are deleted is gone (see parseNotes).
         for (const table of note.getElementsByTagNameNS(WORD_NS, 'tbl')) {
-            if (!this.isInReadBranch(table) || isInWordElement(table, note, 'tbl') ||
+            if (!this.isInReadBranch(table) || isDeletedRun(table, note) || isInWordElement(table, note, 'tbl') ||
                 table.getElementsByTagNameNS(WORD_NS, 'tc').length === 0) continue;
             findings.push(['noteTables', firstText(table, para => paragraphTexts.has(para))]);
         }
