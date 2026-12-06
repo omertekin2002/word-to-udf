@@ -746,6 +746,102 @@ test('a picture turned or mirrored in Word is embedded turned: the flip first, t
     assertClean(problems);
 });
 
+test('a picture set to Grayscale or Black and White in Word is embedded gray or black and white, in its own format, with no note', async t => {
+    const { page, problems } = await openPage(t);
+
+    // A 40x20 picture in four 10x20 bands: red, green, blue, then white at half opacity (a JPEG
+    // has no alpha, so its last band is that white over black: mid gray), encoded by the page's
+    // own canvas
+    const source = async type => Buffer.from(await page.evaluate(async mime => {
+        const canvas = new OffscreenCanvas(40, 20);
+        const context = canvas.getContext('2d');
+        ['#ff0000', '#00ff00', '#0000ff', 'rgba(255, 255, 255, 0.5)'].forEach((colour, band) => {
+            context.fillStyle = colour;
+            context.fillRect(band * 10, 0, 10, 20);
+        });
+        const blob = await canvas.convertToBlob({ type: mime, quality: 1 });
+        return [...new Uint8Array(await blob.arrayBuffer())];
+    }, type));
+    const png = await source('image/png');
+    const jpeg = await source('image/jpeg');
+
+    const picture = (rId, blip) => '<w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="952500"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:blipFill><a:blip r:embed="${rId}">${blip}</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill></pic:pic>` +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const vml = rId => `<w:r><w:pict><v:shape type="#_x0000_t75" style="width:150pt;height:75pt"><v:imagedata r:id="${rId}" grayscale="t"/></v:shape></w:pict></w:r>`;
+    const docx = await buildDocx([
+        picture('rId_logo', '<a:grayscl/>'),
+        picture('rId_scan', '<a:grayscl/>'),
+        picture('rId_logo', '<a:biLevel thresh="50000"/>'),
+        picture('rId_logo', '<a:biLevel thresh="20000"/>'),
+        vml('rId_logo')
+    ].map((run, i) => `<w:p><w:r><w:t>Ek-${i + 1}</w:t></w:r>${run}</w:p>`).join(''),
+    { media: { 'logo.png': png, 'scan.jpg': jpeg } });
+    await convertFile(page, 'gri.docx', docx);
+    assert.equal(await page.locator('#conversionNotes').isVisible(), false);
+
+    // Decode each embedded picture in the page: the middle pixel of each band, and whether every
+    // pixel is black or white
+    const pictures = await page.evaluate(async () => {
+        const udf = await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer());
+        const xml = await udf.file('content.xml').async('string');
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        return Promise.all([...doc.querySelectorAll('image')].map(async image => {
+            const bytes = Uint8Array.from(atob(image.getAttribute('imageData')), c => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes]), { premultiplyAlpha: 'none' });
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+            const pixel = (x, y) => Array.from(data.slice((y * bitmap.width + x) * 4, (y * bitmap.width + x) * 4 + 4));
+            let blackOrWhite = true;
+            for (let i = 0; i < data.length; i += 4) {
+                if (![0, 255].includes(data[i]) || data[i + 1] !== data[i] || data[i + 2] !== data[i]) blackOrWhite = false;
+            }
+            return {
+                format: bytes[0] === 0x89 ? 'png' : bytes[0] === 0xFF ? 'jpeg' : 'other',
+                width: bitmap.width, height: bitmap.height,
+                shown: [image.getAttribute('width'), image.getAttribute('height')],
+                bands: [5, 15, 25, 35].map(x => pixel(x, 10)),
+                blackOrWhite
+            };
+        }));
+    });
+    assert.deepEqual(pictures.map(({ format, width, height, shown }) => ({ format, width, height, shown })), [
+        { format: 'png', width: 40, height: 20, shown: ['150', '75'] },
+        { format: 'jpeg', width: 40, height: 20, shown: ['150', '75'] },
+        { format: 'png', width: 40, height: 20, shown: ['150', '75'] },
+        { format: 'png', width: 40, height: 20, shown: ['150', '75'] },
+        { format: 'png', width: 40, height: 20, shown: ['150', '75'] }
+    ]);
+    const near = (actual, expected, tolerance, message) =>
+        assert.ok(Math.abs(actual - expected) <= tolerance, `${message}: ${actual} is not ${expected} ± ${tolerance}`);
+    // The BT.601 luma of red, green, blue and white (mid gray in the JPEG)
+    for (const index of [0, 1, 4]) {
+        const jpeg = pictures[index].format === 'jpeg';
+        const lumas = [76, 150, 29, jpeg ? 128 : 255];
+        const tolerance = jpeg ? 4 : 1;
+        pictures[index].bands.forEach(([r, g, b], band) => {
+            near(g, r, tolerance, `picture ${index + 1}, band ${band + 1} is gray (G = R)`);
+            near(b, r, tolerance, `picture ${index + 1}, band ${band + 1} is gray (B = R)`);
+            near(r, lumas[band], tolerance + 1, `picture ${index + 1}, band ${band + 1} has its luma`);
+        });
+    }
+    // The PNG's alpha is kept
+    near(pictures[0].bands[3][3], 128, 2, 'the grayed PNG keeps its half-transparent band');
+    near(pictures[4].bands[3][3], 128, 2, 'the VML grayed PNG keeps its half-transparent band');
+
+    // Black and White at 50%: red and blue are below half the luminance, green and white aren't;
+    // at 20% only blue is
+    assert.equal(pictures[2].blackOrWhite, true, 'Black and White at 50% leaves only black and white pixels');
+    assert.equal(pictures[3].blackOrWhite, true, 'Black and White at 20% leaves only black and white pixels');
+    assert.deepEqual(pictures[2].bands.map(([r]) => r), [0, 255, 0, 255]);
+    assert.deepEqual(pictures[3].bands.map(([r]) => r), [255, 255, 0, 255]);
+    near(pictures[2].bands[3][3], 128, 2, 'Black and White keeps the PNG\'s alpha');
+    assertClean(problems);
+});
+
 test('the notes save as a .txt receipt with the source\'s and the .udf\'s SHA-256, and print as only the result', async t => {
     const { page, problems } = await openPage(t);
     const { createHash } = require('node:crypto');

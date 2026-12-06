@@ -683,14 +683,40 @@ const PICTURE_FRAME_3D = ['scene3d', 'sp3d'];
 // The fills that make a picture's outline (a:ln) visible
 const VISIBLE_LINE_FILLS = ['solidFill', 'gradFill', 'pattFill'];
 
+// The a:blip effects the canvas pass can apply (see pictureColor): Grayscale and Black and White
+const APPLICABLE_BLIP_EFFECTS = ['grayscl', 'biLevel'];
+
+// Black and White's threshold when its thresh is missing or unreadable: half the luminance
+const DEFAULT_BILEVEL_THRESHOLD = 0.5;
+
+/**
+ * The color change of a picture's that the canvas pass applies (see canvasCropImage): Word's
+ * Grayscale (a:grayscl) or Black and White (a:biLevel, split at its thresh, ECMA-376 Part 1,
+ * 20.1.8.11). With both, Black and White wins, as its result is already gray.
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{color: 'grayscale'}|{color: 'biLevel', threshold: number}|null} threshold is a
+ *   fraction of full luminance, 0 to 1; null when the picture has neither
+ */
+function pictureColor(blip) {
+    const effects = Array.from(blip.children).filter(el => el.namespaceURI === DRAWING_NS);
+    const biLevel = effects.find(el => el.localName === 'biLevel');
+    if (biLevel) {
+        const thresh = drawingPercentage(biLevel.getAttribute('thresh'));
+        const threshold = thresh === null ? DEFAULT_BILEVEL_THRESHOLD : Math.min(Math.max(thresh / 100000, 0), 1);
+        return { color: 'biLevel', threshold };
+    }
+    return effects.some(el => el.localName === 'grayscl') ? { color: 'grayscale' } : null;
+}
+
 /**
  * Whether a DrawingML picture has a color change, transparency or frame Word shows but the UDF
- * can't keep: an effect in its a:blip (Grayscale, Washout, Brightness, Black and White,
- * Recolor, Set Transparent Color, Transparency; the a:extLst holding Word 2010+ artistic effects
- * and color corrections is left out, as Word embeds their result as the picture itself), or in
- * the shape properties that hold it (see pictureTurn) a visible outline, a shadow, glow or other
- * effect, a shape other than a rectangle (Crop to Shape) or a 3-D scene. An a:lum with neither
- * brightness nor contrast and an a:alphaModFix at full opacity change nothing.
+ * can't keep: an effect in its a:blip (Washout, Brightness, Recolor, Set Transparent Color,
+ * Transparency; Grayscale and Black and White are left out, as the canvas pass applies them (see
+ * pictureColor), and so is the a:extLst holding Word 2010+ artistic effects and color
+ * corrections, as Word embeds their result as the picture itself), or in the shape properties
+ * that hold it (see pictureTurn) a visible outline, a shadow, glow or other effect, a shape other
+ * than a rectangle (Crop to Shape) or a 3-D scene. An a:lum with neither brightness nor contrast
+ * and an a:alphaModFix at full opacity change nothing.
  * @param {Element} blip - The picture's a:blip
  * @returns {boolean}
  */
@@ -698,7 +724,7 @@ function hasPictureEffects(blip) {
     const drawingChildren = element => Array.from(element ? element.children : [])
         .filter(el => el.namespaceURI === DRAWING_NS);
     const blipEffect = drawingChildren(blip).some(effect => {
-        if (effect.localName === 'extLst') return false;
+        if (effect.localName === 'extLst' || APPLICABLE_BLIP_EFFECTS.includes(effect.localName)) return false;
         if (effect.localName === 'lum') {
             return ['bright', 'contrast'].some(name => (drawingPercentage(effect.getAttribute(name)) || 0) !== 0);
         }
@@ -756,16 +782,27 @@ function vmlFixed(value) {
 }
 
 /**
+ * The color change of a VML picture's that the canvas pass applies (see pictureColor):
+ * v:imagedata in black and white (bilevel, split at half the luminance) or grayscale
+ * @param {Element} imageData - The v:imagedata
+ * @returns {{color: 'grayscale'}|{color: 'biLevel', threshold: number}|null}
+ */
+function vmlPictureColor(imageData) {
+    if (vmlBoolean(imageData, 'bilevel')) return { color: 'biLevel', threshold: DEFAULT_BILEVEL_THRESHOLD };
+    return vmlBoolean(imageData, 'grayscale') ? { color: 'grayscale' } : null;
+}
+
+/**
  * Whether a VML picture has a color change, transparency or frame Word shows but the UDF can't
- * keep: v:imagedata in grayscale or black and white, with a gain, black level or gamma other than
- * their defaults (Word's Washout and Brightness/Contrast) or a chroma key (Set Transparent
- * Color); or its shape with an outline (stroked, or a v:stroke turned on; Word's picture
- * shape type keeps it off unless one is set) or a shadow
+ * keep: v:imagedata with a gain, black level or gamma other than their defaults (Word's Washout
+ * and Brightness/Contrast) or a chroma key (Set Transparent Color); or its shape with an outline
+ * (stroked, or a v:stroke turned on; Word's picture shape type keeps it off unless one is set)
+ * or a shadow. Grayscale and black and white are left out, as the canvas pass applies them (see
+ * vmlPictureColor).
  * @param {Element} imageData - The v:imagedata
  * @returns {boolean}
  */
 function hasVmlPictureEffects(imageData) {
-    if (vmlBoolean(imageData, 'grayscale') || vmlBoolean(imageData, 'bilevel')) return true;
     for (const [name, identity] of [['gain', 1], ['blacklevel', 0], ['gamma', 1]]) {
         const value = vmlFixed(imageData.getAttribute(name));
         if (value !== null && value !== identity) return true;
@@ -782,10 +819,11 @@ function hasVmlPictureEffects(imageData) {
 }
 
 /**
- * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, with
- * the browser's canvas, in one pass, keeping its format. The crop comes first, as a:srcRect is
- * in the source picture's coordinates; then the flips, within the picture's box; then the
- * turn, clockwise about its centre, as DrawingML draws it (see pictureTurn).
+ * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, then
+ * recolor it, with the browser's canvas, in one pass, keeping its format. The crop comes first,
+ * as a:srcRect is in the source picture's coordinates; then the flips, within the picture's box;
+ * then the turn, clockwise about its centre, as DrawingML draws it (see pictureTurn); then the
+ * color change, pixel by pixel (see recolorPixels).
  * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
  * @param {Uint8Array} bytes - The picture
  * @param {string} format - 'PNG' or 'JPEG'
@@ -793,15 +831,18 @@ function hasVmlPictureEffects(imageData) {
  *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
  * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
  *   270 degrees clockwise; no turn by default
- * @returns {Promise<Uint8Array>} The visible part, turned, in the same format
- * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel or the
- *   rotation isn't a quarter turn
+ * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White (see
+ *   pictureColor); none by default
+ * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format
+ * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel, the
+ *   rotation isn't a quarter turn or the color change isn't one of those
  */
-async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
+async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
     const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
     if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
+    if (color && !['grayscale', 'biLevel'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
     const bitmap = await createImageBitmap(new Blob([bytes], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
@@ -821,6 +862,12 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
         const draw = context => {
             context.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, canvasWidth / 2, canvasHeight / 2);
             context.drawImage(bitmap, x, y, width, height, -width / 2, -height / 2, width, height);
+            if (color) {
+                // getImageData and putImageData ignore the transform: they address the whole canvas
+                const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight);
+                recolorPixels(pixels.data, color);
+                context.putImageData(pixels, 0, 0);
+            }
         };
 
         let blob;
@@ -839,6 +886,26 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
         return new Uint8Array(await blob.arrayBuffer());
     } finally {
         bitmap.close();
+    }
+}
+
+/**
+ * Recolor RGBA pixels in place, keeping their alpha: Grayscale sets each to its luma; Black and
+ * White sets each to black when its luma, as a fraction of full, is below the threshold, and to
+ * white otherwise (ECMA-376 Part 1, 20.1.8.11). The luma uses the ITU-R BT.601 weights (0.299,
+ * 0.587, 0.114): Word doesn't document its own, so its gray may differ slightly, never in hue.
+ * @param {Uint8ClampedArray} data - Pixels as from getImageData: R, G, B, A for each
+ * @param {{color: string, threshold?: number}} color - See pictureColor
+ */
+function recolorPixels(data, color) {
+    const biLevel = color.color === 'biLevel';
+    const threshold = biLevel ? color.threshold * 255 : 0;
+    for (let i = 0; i < data.length; i += 4) {
+        const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const value = biLevel ? (luma < threshold ? 0 : 255) : Math.round(luma);
+        data[i] = value;
+        data[i + 1] = value;
+        data[i + 2] = value;
     }
 }
 
@@ -2165,13 +2232,13 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
-        // The cropped, turned or flipped pictures found while parsing, in document order (see
+        // The cropped, turned, flipped or recolored pictures found while parsing, in document order (see
         // applyTransforms)
         this.transformedPictures = [];
-        // Cuts a picture down to its crop, then flips and turns it:
-        // (bytes, format, crop, turn) => Promise<Uint8Array> (see canvasCropImage). Without one,
-        // as outside a browser, such a picture is embedded as it is stored and reported
-        // (croppedImages, rotatedImages). Tests give their own.
+        // Cuts a picture down to its crop, then flips, turns and recolors it:
+        // (bytes, format, crop, turn, color) => Promise<Uint8Array> (see canvasCropImage). Without
+        // one, as outside a browser, such a picture is embedded as it is stored and reported
+        // (croppedImages, rotatedImages, pictureEffects). Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
@@ -6335,9 +6402,11 @@ class DocxParser {
             }
             const crop = path ? pictureCrop(blips[0]) : null;
             const turn = path ? pictureTurn(blips[0]) : null;
-            // Color changes, transparency and frames aren't applied: they are only reported
+            // Grayscale and Black and White are applied with the crop and turn; other color
+            // changes, transparency and frames are only reported
+            const color = path ? pictureColor(blips[0]) : null;
             const effects = Boolean(path) && hasPictureEffects(blips[0]);
-            if (crop || turn || effects) this.queueTransform(image, path, { crop, turn, effects }, drawing);
+            if (crop || turn || color || effects) this.queueTransform(image, path, { crop, turn, color, effects }, drawing);
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -6364,14 +6433,17 @@ class DocxParser {
             if (path && isVmlAbsolute(imageData.parentElement, element)) {
                 this.pictureFinding('floatingImages', this.nearestParagraphText(element));
             }
-            // A VML crop, rotation, flip, color change or frame isn't applied: the picture is
-            // embedded as it is stored and reported
-            const reported = {
+            // A VML crop, rotation, flip, other color change or frame isn't applied: it is only
+            // reported. Grayscale and black and white are applied, as for a DrawingML picture.
+            const transform = {
+                color: path ? vmlPictureColor(imageData) : null,
                 cropReported: Boolean(path) && isVmlCropped(imageData),
                 turnReported: Boolean(path) && isVmlTurned(imageData.parentElement),
                 effects: Boolean(path) && hasVmlPictureEffects(imageData)
             };
-            if (reported.cropReported || reported.turnReported || reported.effects) this.queueTransform(image, path, reported, element);
+            if (transform.color || transform.cropReported || transform.turnReported || transform.effects) {
+                this.queueTransform(image, path, transform, element);
+            }
             return image;
         }
 
@@ -6428,7 +6500,7 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped, turned, flipped or recolored or framed picture (see
+     * Remember a cropped, turned, flipped, recolored or framed picture (see pictureColor and
      * hasPictureEffects), and where it is, for applyTransforms. A
      * picture whose content isn't converted (in a cell written empty) is left out, as its
      * findings are. One in a note goes into notePictures, which parseNotes transforms.
@@ -6439,14 +6511,16 @@ class DocxParser {
      *   See pictureCrop
      * @param {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} [transform.turn] -
      *   See pictureTurn
+     * @param {{color: string, threshold?: number}|null} [transform.color] - Grayscale or Black
+     *   and White, which are applied (see pictureColor and vmlPictureColor)
      * @param {boolean} [transform.cropReported] - A crop that is only reported (a VML picture's)
      * @param {boolean} [transform.turnReported] - A rotation or flip that is only reported (a VML
      *   picture's)
-     * @param {boolean} [transform.effects] - Color changes, transparency or a frame, which are
-     *   only reported (see hasPictureEffects and hasVmlPictureEffects)
+     * @param {boolean} [transform.effects] - Other color changes, transparency or a frame, which
+     *   are only reported (see hasPictureEffects and hasVmlPictureEffects)
      * @param {Element} element - The picture's element, for the location hint
      */
-    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false, effects = false }, element) {
+    queueTransform(image, path, { crop = null, turn = null, color = null, cropReported = false, turnReported = false, effects = false }, element) {
         if (this.inDiscardedCell) return;
         if (this.parsingNote && !this.notePictures) return;
         (this.parsingNote ? this.notePictures.transforms : this.transformedPictures).push({
@@ -6455,6 +6529,7 @@ class DocxParser {
             // turns with any flips. A rotation by another angle isn't applied at all, flips included.
             crop: crop && isApplicableCrop(crop) ? crop : null,
             turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
+            color,
             cropped: Boolean(crop) || cropReported,
             turned: Boolean(turn) || turnReported,
             effects,
@@ -6464,11 +6539,11 @@ class DocxParser {
     }
 
     /**
-     * Replace each cropped, turned or flipped picture's data with what Word shows, in its own
-     * format: only its visible part, so what the user cut away in Word isn't filed, mirrored
+     * Replace each cropped, turned, flipped or grayed picture's data with what Word shows, in its
+     * own format: only its visible part, so what the user cut away in Word isn't filed, mirrored
      * and turned in quarter turns, so a page scanned sideways and turned upright in Word is filed
-     * upright. Each drawing is transformed on its own, since two can show one picture with
-     * different crops and turns, but one transform is applied once. A picture turned sideways
+     * upright, and in Grayscale or Black and White when Word shows it so. Each drawing is transformed on its own, since two can show one picture with
+     * different crops, turns and colors, but one transform is applied once. A picture turned sideways
      * (90 or 270 degrees) is written with its width and height swapped, as wp:extent holds the
      * unturned shape's size.
      * What can't be applied leaves the picture embedded as it is stored, at its extent, and is
@@ -6476,9 +6551,10 @@ class DocxParser {
      * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
      * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
      * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
-     * crop, rotation or flip. A picture's color changes, transparency and frame are never
-     * applied, and are always reported, as pictureEffects. A failing cropper never fails the
-     * conversion.
+     * crop, rotation or flip. Grayscale and Black and White are reported as pictureEffects when
+     * they can't be applied (no cropper, a failing one, a picture that isn't PNG or JPEG); a
+     * picture's other color changes, transparency and frame are never applied, and are always
+     * reported, as pictureEffects, once per picture. A failing cropper never fails the conversion.
      */
     async applyTransforms() {
         const pictures = this.transformedPictures;
@@ -6494,12 +6570,12 @@ class DocxParser {
      */
     async transformPictures(pictures, report) {
         const transformed = new Map();
-        for (const { image, path, crop, turn, cropped, turned, effects, example, location } of pictures) {
+        for (const { image, path, crop, turn, color = null, cropped, turned, effects, example, location } of pictures) {
             const format = this.imageFormats[path];
             let data = null;
-            if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
-                const key = JSON.stringify([path, crop, turn]);
-                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn));
+            if ((crop || turn || color) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
+                const key = JSON.stringify([path, crop, turn, color]);
+                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn, color));
                 data = await transformed.get(key);
             }
             if (data) {
@@ -6508,7 +6584,7 @@ class DocxParser {
             }
             if (cropped && !(data && crop)) report('croppedImages', example, location);
             if (turned && !(data && turn)) report('rotatedImages', example, location);
-            if (effects) report('pictureEffects', example, location);
+            if (effects || (color && !data)) report('pictureEffects', example, location);
         }
     }
 
@@ -6520,19 +6596,21 @@ class DocxParser {
      *   pictureCrop; null to keep the whole picture
      * @param {{rotation: number, flipH: boolean, flipV: boolean}|null} turn - A quarter turn and
      *   flips; null for none
+     * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White
+     *   (see pictureColor); null for none
      * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
      */
-    async transformPicture(path, format, crop, turn) {
+    async transformPicture(path, format, crop, turn, color = null) {
         try {
             // Already read once, so this doesn't count against the decompression limits again
             const bytes = await this.readPart(this.zip.file(path));
             const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
-                { ...(turn || NO_TURN) });
+                { ...(turn || NO_TURN) }, color ? { ...color } : null);
             const visible = new Uint8Array(result || []);
             if (visible.length === 0 || imageFormat(visible) !== format) return null;
             return arrayBufferToBase64(visible);
         } catch (error) {
-            console.warn('Could not crop or turn a picture; embedding it as stored:', error);
+            console.warn('Could not crop, turn or recolor a picture; embedding it as stored:', error);
             return null;
         }
     }
