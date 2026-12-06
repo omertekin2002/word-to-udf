@@ -338,7 +338,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -664,6 +664,121 @@ function isVmlCropped(imageData) {
         const value = (imageData.getAttribute(name) || '').trim();
         return value !== '' && parseFloat(value) !== 0;
     });
+}
+
+/**
+ * A DrawingML percentage (ST_Percentage and its kin): 1000ths of a percent, or a number with a %
+ * sign, in 1000ths of a percent
+ * @param {string|null} value - The attribute's value
+ * @returns {number|null} null when it is missing or unreadable
+ */
+function drawingPercentage(value) {
+    const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((value || '').trim());
+    return match ? Number(match[1]) * (match[2] ? 1000 : 1) : null;
+}
+
+// The shape-property children that frame a picture whatever their content: a 3-D scene or body
+const PICTURE_FRAME_3D = ['scene3d', 'sp3d'];
+
+// The fills that make a picture's outline (a:ln) visible
+const VISIBLE_LINE_FILLS = ['solidFill', 'gradFill', 'pattFill'];
+
+/**
+ * Whether a DrawingML picture has a color change, transparency or frame Word shows but the UDF
+ * can't keep: an effect in its a:blip (Grayscale, Washout, Brightness, Black and White,
+ * Recolor, Set Transparent Color, Transparency; the a:extLst holding Word 2010+ artistic effects
+ * and color corrections is left out, as Word embeds their result as the picture itself), or in
+ * the shape properties that hold it (see pictureTurn) a visible outline, a shadow, glow or other
+ * effect, a shape other than a rectangle (Crop to Shape) or a 3-D scene. An a:lum with neither
+ * brightness nor contrast and an a:alphaModFix at full opacity change nothing.
+ * @param {Element} blip - The picture's a:blip
+ * @returns {boolean}
+ */
+function hasPictureEffects(blip) {
+    const drawingChildren = element => Array.from(element ? element.children : [])
+        .filter(el => el.namespaceURI === DRAWING_NS);
+    const blipEffect = drawingChildren(blip).some(effect => {
+        if (effect.localName === 'extLst') return false;
+        if (effect.localName === 'lum') {
+            return ['bright', 'contrast'].some(name => (drawingPercentage(effect.getAttribute(name)) || 0) !== 0);
+        }
+        if (effect.localName === 'alphaModFix') {
+            const amount = drawingPercentage(effect.getAttribute('amt'));
+            return amount !== null && amount !== 100000;
+        }
+        return true;
+    });
+    if (blipEffect) return true;
+
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.parentElement;
+    if (!holder) return false;
+    const shapeProperties = holder.localName === 'spPr' ? holder
+        : Array.from(holder.children).find(el => el.localName === 'spPr');
+    return drawingChildren(shapeProperties).some(property => {
+        switch (property.localName) {
+        case 'ln':
+            return drawingChildren(property).some(fill => VISIBLE_LINE_FILLS.includes(fill.localName));
+        case 'effectLst':
+        case 'effectDag':
+            return property.children.length > 0;
+        case 'prstGeom':
+            return (property.getAttribute('prst') || 'rect').trim() !== 'rect';
+        case 'custGeom':
+            return true;
+        default:
+            return PICTURE_FRAME_3D.includes(property.localName);
+        }
+    });
+}
+
+/**
+ * A VML boolean attribute's value
+ * @param {Element|null} element
+ * @param {string} name
+ * @returns {boolean|null} null when it is missing or unreadable
+ */
+function vmlBoolean(element, name) {
+    const value = ((element && element.getAttribute(name)) || '').trim().toLowerCase();
+    if (['t', 'true', 'on', '1'].includes(value)) return true;
+    if (['f', 'false', 'off', '0'].includes(value)) return false;
+    return null;
+}
+
+/**
+ * A VML number that may be fixed point: a number, or 65536ths of one with an f suffix
+ * @param {string|null} value
+ * @returns {number|null} null when it is missing or unreadable
+ */
+function vmlFixed(value) {
+    const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(f?)$/.exec((value || '').trim().toLowerCase());
+    return match ? Number(match[1]) / (match[2] ? 65536 : 1) : null;
+}
+
+/**
+ * Whether a VML picture has a color change, transparency or frame Word shows but the UDF can't
+ * keep: v:imagedata in grayscale or black and white, with a gain, black level or gamma other than
+ * their defaults (Word's Washout and Brightness/Contrast) or a chroma key (Set Transparent
+ * Color); or its shape with an outline (stroked, or a v:stroke turned on; Word's picture
+ * shape type keeps it off unless one is set) or a shadow
+ * @param {Element} imageData - The v:imagedata
+ * @returns {boolean}
+ */
+function hasVmlPictureEffects(imageData) {
+    if (vmlBoolean(imageData, 'grayscale') || vmlBoolean(imageData, 'bilevel')) return true;
+    for (const [name, identity] of [['gain', 1], ['blacklevel', 0], ['gamma', 1]]) {
+        const value = vmlFixed(imageData.getAttribute(name));
+        if (value !== null && value !== identity) return true;
+    }
+    if ((imageData.getAttribute('chromakey') || '').trim()) return true;
+
+    const shape = imageData.parentElement;
+    if (!shape) return false;
+    const vmlChild = name => Array.from(shape.children).find(el => el.namespaceURI === VML_NS && el.localName === name);
+    const stroke = vmlChild('stroke');
+    const strokeOn = vmlBoolean(stroke, 'on');
+    if (strokeOn !== null ? strokeOn : vmlBoolean(shape, 'stroked')) return true;
+    return Boolean(vmlBoolean(vmlChild('shadow'), 'on'));
 }
 
 /**
@@ -6220,7 +6335,9 @@ class DocxParser {
             }
             const crop = path ? pictureCrop(blips[0]) : null;
             const turn = path ? pictureTurn(blips[0]) : null;
-            if (crop || turn) this.queueTransform(image, path, { crop, turn }, drawing);
+            // Color changes, transparency and frames aren't applied: they are only reported
+            const effects = Boolean(path) && hasPictureEffects(blips[0]);
+            if (crop || turn || effects) this.queueTransform(image, path, { crop, turn, effects }, drawing);
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -6247,13 +6364,14 @@ class DocxParser {
             if (path && isVmlAbsolute(imageData.parentElement, element)) {
                 this.pictureFinding('floatingImages', this.nearestParagraphText(element));
             }
-            // A VML crop, rotation or flip isn't applied: the picture is embedded as it is
-            // stored and reported
+            // A VML crop, rotation, flip, color change or frame isn't applied: the picture is
+            // embedded as it is stored and reported
             const reported = {
                 cropReported: Boolean(path) && isVmlCropped(imageData),
-                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement)
+                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement),
+                effects: Boolean(path) && hasVmlPictureEffects(imageData)
             };
-            if (reported.cropReported || reported.turnReported) this.queueTransform(image, path, reported, element);
+            if (reported.cropReported || reported.turnReported || reported.effects) this.queueTransform(image, path, reported, element);
             return image;
         }
 
@@ -6310,7 +6428,8 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped, turned or flipped picture, and where it is, for applyTransforms. A
+     * Remember a cropped, turned, flipped or recolored or framed picture (see
+     * hasPictureEffects), and where it is, for applyTransforms. A
      * picture whose content isn't converted (in a cell written empty) is left out, as its
      * findings are. One in a note goes into notePictures, which parseNotes transforms.
      * @param {Object} image - The parsed image, already holding the whole picture's data
@@ -6323,9 +6442,11 @@ class DocxParser {
      * @param {boolean} [transform.cropReported] - A crop that is only reported (a VML picture's)
      * @param {boolean} [transform.turnReported] - A rotation or flip that is only reported (a VML
      *   picture's)
+     * @param {boolean} [transform.effects] - Color changes, transparency or a frame, which are
+     *   only reported (see hasPictureEffects and hasVmlPictureEffects)
      * @param {Element} element - The picture's element, for the location hint
      */
-    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false }, element) {
+    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false, effects = false }, element) {
         if (this.inDiscardedCell) return;
         if (this.parsingNote && !this.notePictures) return;
         (this.parsingNote ? this.notePictures.transforms : this.transformedPictures).push({
@@ -6336,6 +6457,7 @@ class DocxParser {
             turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
             cropped: Boolean(crop) || cropReported,
             turned: Boolean(turn) || turnReported,
+            effects,
             example: this.nearestParagraphText(element),
             location: copyLocation(this.location)
         });
@@ -6354,7 +6476,9 @@ class DocxParser {
      * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
      * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
      * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
-     * crop, rotation or flip. A failing cropper never fails the conversion.
+     * crop, rotation or flip. A picture's color changes, transparency and frame are never
+     * applied, and are always reported, as pictureEffects. A failing cropper never fails the
+     * conversion.
      */
     async applyTransforms() {
         const pictures = this.transformedPictures;
@@ -6365,12 +6489,12 @@ class DocxParser {
     /**
      * Transform pictures queued by queueTransform (see applyTransforms)
      * @param {Array<Object>} pictures - The queued pictures
-     * @param {function(string, string, Object): void} report - Records a croppedImages or
-     *   rotatedImages finding: its code, example and the picture's location
+     * @param {function(string, string, Object): void} report - Records a croppedImages,
+     *   rotatedImages or pictureEffects finding: its code, example and the picture's location
      */
     async transformPictures(pictures, report) {
         const transformed = new Map();
-        for (const { image, path, crop, turn, cropped, turned, example, location } of pictures) {
+        for (const { image, path, crop, turn, cropped, turned, effects, example, location } of pictures) {
             const format = this.imageFormats[path];
             let data = null;
             if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
@@ -6384,6 +6508,7 @@ class DocxParser {
             }
             if (cropped && !(data && crop)) report('croppedImages', example, location);
             if (turned && !(data && turn)) report('rotatedImages', example, location);
+            if (effects) report('pictureEffects', example, location);
         }
     }
 

@@ -24,6 +24,7 @@ const FINDING_KEYS = {
     unsupportedImage: 'notes.unsupportedImage',
     croppedImages: 'notes.croppedImages',
     rotatedImages: 'notes.rotatedImages',
+    pictureEffects: 'notes.pictureEffects',
     unconvertedDrawing: 'notes.unconvertedDrawing',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
@@ -125,7 +126,8 @@ const FINDING_TIERS = {
     characterSpacing: 'formatting',
     characterBorders: 'formatting',
     textEffects: 'formatting',
-    pageDecorations: 'formatting'
+    pageDecorations: 'formatting',
+    pictureEffects: 'formatting'
 };
 
 // The tiers, in the order the notes list them, with the heading each group of notes gets
@@ -149,7 +151,7 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops',
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering'];
