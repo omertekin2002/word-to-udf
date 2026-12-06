@@ -215,6 +215,43 @@ test('a non-.docx file gets a translated error, which follows a language change'
     assert.equal(errorText.textContent, strings.en['error.invalidType']);
 });
 
+// Files that aren't a .docx, refused by their name, and the message each gets
+const REFUSED_BY_NAME = [
+    ['dilekce.doc', 'error.legacyDoc'],
+    ['dilekce.docm', 'error.otherWordFormat'],
+    ['sablon.dotx', 'error.otherWordFormat'],
+    ['sablon.dotm', 'error.otherWordFormat'],
+    ['sablon.dot', 'error.otherWordFormat'],
+    ['dilekce.odt', 'error.otherTextFormat'],
+    ['dilekce.rtf', 'error.otherTextFormat'],
+    ['dilekce.pdf', 'error.pdf'],
+    ['dilekce.udf', 'error.alreadyUdf']
+];
+
+for (const [name, key] of REFUSED_BY_NAME) {
+    test(`${name} gets ${key}, which follows a language change`, async () => {
+        const { window, document, strings } = await loadPage({ app: true });
+        window.app.processFile(fileOf(name, 'not read'));
+
+        const errorText = document.getElementById('errorText');
+        assert.ok(visible(document.getElementById('errorMessage')));
+        assert.equal(errorText.textContent, strings.tr[key]);
+
+        document.querySelector('[data-set-lang="en"]').click();
+        assert.equal(errorText.textContent, strings.en[key]);
+        document.querySelector('[data-set-lang="tr"]').click();
+        assert.equal(errorText.textContent, strings.tr[key]);
+    });
+}
+
+test('a real Word 97–2003 file under its own .doc name gets error.legacyDoc, as it does renamed to .docx', async () => {
+    const { window, document, strings } = await loadPage({ app: true });
+    window.app.processFile(fileOf('dilekce.doc', await compoundFile(['WordDocument', '1Table'])));
+
+    assert.equal(document.getElementById('errorText').textContent, strings.tr['error.legacyDoc']);
+    assert.equal(window.app.selectedFile, null, 'refused before it is selected or read');
+});
+
 test('a corrupt .docx gets a translated error and the raw error still goes to the console', async () => {
     const { window, document, strings, errors } = await loadPage({ url: `${PAGE_URL}?lang=en`, app: true });
     window.app.processFile(fileOf('broken.docx', 'this is not a zip archive'));

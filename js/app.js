@@ -13,6 +13,31 @@ const PARSE_FAILURE_KEYS = {
     tooLarge: 'error.tooLarge'
 };
 
+// Messages for files refused by their extension that say what the file is and how to get a
+// .docx from it. The file isn't read: a .doc renamed to .docx is caught by the parser instead.
+const REFUSED_TYPE_KEYS = {
+    doc: 'error.legacyDoc',
+    docm: 'error.otherWordFormat',
+    dot: 'error.otherWordFormat',
+    dotm: 'error.otherWordFormat',
+    dotx: 'error.otherWordFormat',
+    odt: 'error.otherTextFormat',
+    rtf: 'error.otherTextFormat',
+    pdf: 'error.pdf',
+    udf: 'error.alreadyUdf'
+};
+
+/**
+ * The error for a file that isn't a .docx: a specific one for the formats in
+ * REFUSED_TYPE_KEYS (any case), the generic error.invalidType for anything else
+ * @param {string} filename
+ * @returns {string} An i18n key
+ */
+function refusedTypeKey(filename) {
+    const extension = filename.includes('.') ? getFileExtension(filename) : '';
+    return Object.prototype.hasOwnProperty.call(REFUSED_TYPE_KEYS, extension) ? REFUSED_TYPE_KEYS[extension] : 'error.invalidType';
+}
+
 // Messages for the conversion findings DocxParser reports, by finding code
 const FINDING_KEYS = {
     headersFooters: 'notes.headersFooters',
@@ -356,7 +381,7 @@ class WordToUdfApp {
         // Validate file type
         const extension = getFileExtension(file.name);
         if (extension !== 'docx') {
-            this.showError('error.invalidType');
+            this.showError(refusedTypeKey(file.name));
             return;
         }
 
@@ -415,13 +440,14 @@ class WordToUdfApp {
     /**
      * Replace the source of the result on screen with a new file (usually a new revision of
      * the same document) and convert it straight away. The old download, source line and
-     * notes go at once, before any work; a file that isn't a .docx leaves them in place.
+     * notes go at once, before any work; a file that isn't a .docx leaves them in place and
+     * gets the same message as on the upload zone.
      * @param {File} file
      * @returns {Promise<void>|undefined} The conversion, when one starts
      */
     replaceSource(file) {
         if (getFileExtension(file.name) !== 'docx') {
-            this.showError('error.invalidType');
+            this.showError(refusedTypeKey(file.name));
             return;
         }
         this.clearResult();
