@@ -475,8 +475,12 @@ test('"replace source" with a same-name revision clears the old result and shows
     // The replace button opens a real file chooser; the keyboard reaches it
     const newPath = await revisionOnDisk(t, 'dilekce.docx',
         await buildDocx('<w:p><w:r><w:t>Dilekçe yeni sürüm</w:t></w:r></w:p>'), second);
+    // Start waiting before the focus round trip: Playwright turns on chooser interception without
+    // waiting for the browser, so an Enter that lands first opens an un-intercepted chooser
+    const chooserShown = page.waitForEvent('filechooser');
     await page.locator('#replaceSource').focus();
-    const [chooser] = await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')]);
+    await page.keyboard.press('Enter');
+    const chooser = await chooserShown;
     assert.equal(chooser.isMultiple(), false);
     await chooser.setFiles(newPath);
 
