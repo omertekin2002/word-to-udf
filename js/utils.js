@@ -162,14 +162,19 @@ function childElements(element, localName, namespace = WORD_NS) {
 }
 
 /**
- * First direct child element with the given local name
+ * First direct child element with the given local name. It walks the children until it finds one,
+ * without listing them all first, so asking for a table's w:tblPr or a paragraph's w:pPr once per
+ * row or run doesn't cost the number of rows or runs each time.
  * @param {Element} element - The parent element
  * @param {string} localName - Local name to match
  * @param {string} [namespace] - XML namespace (defaults to Word ML)
  * @returns {Element|null} The child or null
  */
 function childElement(element, localName, namespace = WORD_NS) {
-  return childElements(element, localName, namespace)[0] || null;
+  for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.namespaceURI === namespace && (!localName || child.localName === localName)) return child;
+  }
+  return null;
 }
 
 /**
