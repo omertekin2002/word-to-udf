@@ -5789,9 +5789,10 @@ class DocxParser {
                 }
             } else if (el.localName === 'instrText') {
                 if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
-            } else if (!inFieldInstruction(el)) {
+            } else if (open.some(outer => outer.inResult) && !inFieldInstruction(el)) {
                 // Result content of every open field whose result it is in, a nested field's result
-                // included; content in a field's instruction is in no result
+                // included; content in a field's instruction is in no result. Content in no field's
+                // result counts for none, so its run's formatting isn't worked out
                 const shown = where === 'kept' && !hidden(run);
                 const text = !shown ? '' : el.localName === 't' ? shownRunText(el.textContent || '', formattingOf(run))
                     : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
