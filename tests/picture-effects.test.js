@@ -5,7 +5,8 @@ const { JSDOM } = require('jsdom');
 const { loadConverter, buildDocx, assertOffsetsInBounds } = require('./helpers');
 
 // A picture recolored, made transparent, framed or cut to a shape in Word is embedded in its
-// original colors, without its frame, and reported as pictureEffects, once per picture.
+// original colors, without its frame, and reported as pictureEffects, once per picture. Grayscale
+// and Black and White are applied by the cropper, when there is one (see canvasCropImage).
 
 const { DOMParser } = new JSDOM('').window;
 
@@ -194,7 +195,7 @@ test('a picture with several effects is reported once', async () => {
     }]);
 });
 
-test('a cropped, turned and recolored picture gets croppedImages and rotatedImages as before, plus one pictureEffects', async () => {
+test('a cropped, turned and grayed picture is cropped, turned and grayed in one cropper call, with no note', async () => {
     const recolored = picture('rId_photo', {
         blip: '<a:grayscl/>',
         srcRect: '<a:srcRect b="25000"/>',
@@ -207,26 +208,155 @@ test('a cropped, turned and recolored picture gets croppedImages and rotatedImag
     assert.deepEqual(codes(whole.parsed), ['croppedImages', 'rotatedImages', 'pictureEffects']);
     assert.deepEqual(whole.parsed.findings.map(finding => finding.count), [1, 1, 1]);
 
-    // With one, the crop and turn are applied and only the color change is reported
+    // With one, the crop, turn and color reach it together and nothing is reported
     const visible = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x02]);
     const calls = [];
-    const cut = await convertWith(async (bytes, format, crop, turn) => {
-        calls.push({ crop: { ...crop }, turn: { ...turn } });
+    const cut = await convertWith(async (bytes, format, crop, turn, color) => {
+        calls.push({ crop: { ...crop }, turn: { ...turn }, color: color && { ...color } });
         return visible;
     }, p(r('Tapu') + recolored));
-    assert.deepEqual(calls, [{ crop: { left: 0, top: 0, right: 0, bottom: 0.25 }, turn: { rotation: 90, flipH: false, flipV: false } }]);
+    assert.deepEqual(calls, [{
+        crop: { left: 0, top: 0, right: 0, bottom: 0.25 },
+        turn: { rotation: 90, flipH: false, flipV: false },
+        color: { color: 'grayscale' }
+    }]);
     assert.deepEqual(imageData(cut.doc), [base64(visible)]);
-    assert.deepEqual(codes(cut.parsed), ['pictureEffects']);
+    assert.deepEqual(cut.parsed.findings, []);
 });
 
-test('a recolored picture alone is never passed to the cropper', async () => {
+/** A cropper that records each call's color and returns a PNG marked with the call's number */
+function recordingCropper() {
+    const calls = [];
+    const cropImage = async (bytes, format, crop, turn, color) => {
+        calls.push({ format, crop: { ...crop }, turn: { ...turn }, color: color && { ...color } });
+        return Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x10 + calls.length]);
+    };
+    return { calls, cropImage, output: n => base64(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x10 + n])) };
+}
+
+const WHOLE = { left: 0, top: 0, right: 0, bottom: 0 };
+const UNTURNED = { rotation: 0, flipH: false, flipV: false };
+
+test('Grayscale and Black and White alone reach the cropper with their threshold and give no note', async () => {
+    const { calls, cropImage, output } = recordingCropper();
+    const pictures = [
+        picture('rId_photo', { blip: '<a:grayscl/>' }),
+        picture('rId_photo', { blip: '<a:biLevel thresh="50000"/>' }),
+        picture('rId_photo', { blip: '<a:biLevel thresh="30000"/>' }),
+        picture('rId_photo', { blip: '<a:biLevel thresh="75%"/>' }),
+        // No thresh, an unreadable one, and one out of range
+        picture('rId_photo', { blip: '<a:biLevel/>' }),
+        picture('rId_photo', { blip: '<a:biLevel thresh="half"/>' }),
+        picture('rId_photo', { blip: '<a:biLevel thresh="150000"/>' }),
+        // Both: Black and White wins, its result is already gray
+        picture('rId_photo', { blip: '<a:grayscl/><a:biLevel thresh="40000"/>' }),
+        vmlPicture('rId_photo', { imageData: 'grayscale="t"' }),
+        vmlPicture('rId_photo', { imageData: 'bilevel="true"' }),
+        vmlPicture('rId_photo', { imageData: 'grayscale="t" bilevel="t"' })
+    ];
+    const { doc, parsed } = await convertWith(cropImage, pictures.map(run => p(r('İmza') + run)).join(''));
+    const biLevel = threshold => ({ color: 'biLevel', threshold });
+    assert.deepEqual(calls.map(call => call.color), [
+        { color: 'grayscale' }, biLevel(0.5), biLevel(0.3), biLevel(0.75), biLevel(1), biLevel(0.4)
+    ]);
+    assert.ok(calls.every(call => call.format === 'PNG' && JSON.stringify(call.crop) === JSON.stringify(WHOLE) &&
+        JSON.stringify(call.turn) === JSON.stringify(UNTURNED)));
+    // One transform is applied once: the VML pictures share the DrawingML ones' calls
+    assert.deepEqual(imageData(doc), [1, 2, 3, 4, 2, 2, 5, 6, 1, 2, 2].map(output));
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('a picture shown twice with different colors is transformed separately', async () => {
+    const { calls, cropImage, output } = recordingCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(picture('rId_photo', { blip: '<a:grayscl/>' })) +
+        p(picture('rId_photo', { blip: '<a:biLevel thresh="50000"/>' })) +
+        p(picture('rId_photo', { blip: '<a:biLevel thresh="60000"/>' })) +
+        p(picture('rId_photo', { blip: '<a:grayscl/>', srcRect: '<a:srcRect l="10000"/>' })) +
+        p(picture('rId_photo')));
+    assert.equal(calls.length, 4);
+    assert.deepEqual(imageData(doc), [output(1), output(2), output(3), output(4), base64(PNG)]);
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('Grayscale and Black and White are reported when they can\'t be applied, and the picture embedded as stored', async () => {
+    const body = p(r('Kaşe') + picture('rId_photo', { blip: '<a:grayscl/>' })) +
+        p(r('VML kaşe') + vmlPicture('rId_photo', { imageData: 'bilevel="t"' }));
+    const reported = [{
+        code: 'pictureEffects', count: 2, examples: ['Kaşe', 'VML kaşe'],
+        occurrences: [
+            { example: 'Kaşe', location: { kind: 'paragraph', paragraph: 1 } },
+            { example: 'VML kaşe', location: { kind: 'paragraph', paragraph: 2 } }
+        ]
+    }];
+    const croppers = {
+        'no cropper': null,
+        'a cropper that throws': async () => { throw new Error('decode failed'); },
+        'a cropper that returns a JPEG': async () => Buffer.from([0xFF, 0xD8, 0xFF, 0xE0]),
+        'a cropper that returns nothing': async () => null
+    };
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+        for (const [name, cropImage] of Object.entries(croppers)) {
+            const { doc, parsed } = await convertWith(cropImage, body);
+            assert.deepEqual(imageData(doc), [base64(PNG), base64(PNG)], name);
+            assert.deepEqual(parsed.findings, reported, name);
+        }
+    } finally {
+        console.warn = warn;
+    }
+
+    // A GIF isn't passed to the cropper at all
+    const GIF = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1');
+    const { calls, cropImage } = recordingCropper();
+    const gif = await convertWith(cropImage, p(r('Logo') + picture('rId_logo', { blip: '<a:grayscl/>' })),
+        { media: { 'logo.gif': GIF } });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(imageData(gif.doc), [base64(GIF)]);
+    assert.deepEqual(codes(gif.parsed), ['unsupportedImage', 'pictureEffects']);
+});
+
+test('Grayscale with an effect that isn\'t applied is applied, and the picture still reported once', async () => {
+    const { calls, cropImage, output } = recordingCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Logo') + picture('rId_photo', { blip: '<a:grayscl/><a:lum bright="70000" contrast="-70000"/>' })) +
+        p(r('Çerçeveli') + picture('rId_photo', {
+            blip: '<a:biLevel thresh="50000"/>',
+            spPr: RECT + '<a:ln w="28575"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>'
+        })) +
+        p(r('VML logo') + vmlPicture('rId_photo', { imageData: 'grayscale="t" gain="19661f"' })));
+    assert.deepEqual(calls.map(call => call.color),
+        [{ color: 'grayscale' }, { color: 'biLevel', threshold: 0.5 }]);
+    assert.deepEqual(imageData(doc), [output(1), output(2), output(1)]);
+    assert.deepEqual(parsed.findings, [{
+        code: 'pictureEffects', count: 3, examples: ['Logo', 'Çerçeveli', 'VML logo'],
+        occurrences: [
+            { example: 'Logo', location: { kind: 'paragraph', paragraph: 1 } },
+            { example: 'Çerçeveli', location: { kind: 'paragraph', paragraph: 2 } },
+            { example: 'VML logo', location: { kind: 'paragraph', paragraph: 3 } }
+        ]
+    }]);
+});
+
+test('a VML picture\'s grayscale is applied, while its crop and turn are still only reported', async () => {
+    const { calls, cropImage, output } = recordingCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Tarama') + vmlPicture('rId_photo', { imageData: 'grayscale="t" cropbottom="16384f"', style: 'rotation:90' })));
+    assert.deepEqual(calls, [{ format: 'PNG', crop: WHOLE, turn: UNTURNED, color: { color: 'grayscale' } }]);
+    assert.deepEqual(imageData(doc), [output(1)]);
+    assert.deepEqual(codes(parsed), ['croppedImages', 'rotatedImages']);
+});
+
+test('an effect that isn\'t applied alone is never passed to the cropper', async () => {
     const calls = [];
     const { doc, parsed } = await convertWith(async () => {
         calls.push(true);
         return PNG;
-    }, p(picture('rId_photo', { blip: '<a:grayscl/>' })));
+    }, p(picture('rId_photo', { blip: '<a:lum bright="70000" contrast="-70000"/>' })) +
+        p(vmlPicture('rId_photo', { imageData: 'chromakey="white"' })));
     assert.deepEqual(calls, []);
-    assert.deepEqual(imageData(doc), [base64(PNG)]);
+    assert.deepEqual(imageData(doc), [base64(PNG), base64(PNG)]);
     assert.deepEqual(codes(parsed), ['pictureEffects']);
 });
 
@@ -279,6 +409,30 @@ test('a recolored picture in a table cell, the converted header and a footnote i
         { example: 'Büro logosu', location: { kind: 'header' } },
         { example: 'Ekran görüntüsü', location: { kind: 'cell', table: 1, row: 1, cell: 2 } }
     ]);
+});
+
+test('a grayed picture in a table cell, the converted header and a footnote is grayed there, with no note', async () => {
+    const { calls, cropImage } = recordingCropper();
+    const options = {
+        media: { 'photo.png': PNG },
+        files: { 'word/media/note.png': PNG },
+        footnoteRels: { rIdNotePic: 'media/note.png' },
+        footnotes: { 1: p(footnoteMark + r('Dipnot görseli') + picture('rIdNotePic', { blip: '<a:grayscl/>' })) },
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+            inner: p(r('Büro logosu') + picture('rIdLogo', { blip: '<a:biLevel thresh="50000"/>' })),
+            rels: { rIdLogo: 'media/photo.png' } }]
+    };
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Metin') + footnoteRef(1)) + tbl([p(r('Hücre')), p(r('Ekran görüntüsü') + picture('rId_photo', { blip: '<a:grayscl/>' }))]),
+        options);
+    const embedded = imageData(doc);
+    assert.equal(embedded.length, 3);
+    assert.ok(!embedded.includes(base64(PNG)), 'every picture is replaced by the cropper\'s output');
+    assert.deepEqual(calls.map(call => call.color).sort((a, b) => a.color.localeCompare(b.color)),
+        [{ color: 'biLevel', threshold: 0.5 }, { color: 'grayscale' }, { color: 'grayscale' }]);
+    // A footnote is always moved; nothing is reported of its picture
+    assert.deepEqual(codes(parsed), ['notesMoved']);
 });
 
 test('a shape filled with a picture is reported from its own outline', async () => {
