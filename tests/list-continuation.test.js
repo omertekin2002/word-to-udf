@@ -83,6 +83,18 @@ test('a restarting list used before any other list of its abstract numbering kee
     assert.deepEqual(listIds(later, ['E1', 'E2', 'R1', 'E3']), { E1: '1', E2: '1', R1: '3', E3: '3' });
 });
 
+test('a paragraph Word\'s Accept All removes doesn\'t restart or start a group', async () => {
+    // A deleted item of restarting list 3: its paragraph mark and text are tracked deletions
+    const deleted = p('<w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>silindi</w:delText></w:r></w:del>',
+        numPr(3) + '<w:rPr><w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr>');
+    const result = await convertBody(item('bir', 1) + item('iki', 1) + deleted + item('üç', 1) + item('yeni', 3), {
+        numbering: PROBE_NUMBERING
+    });
+    assert.ok(!result.content.includes('silindi'));
+    // The restart applies at list 3's first converted paragraph
+    assert.deepEqual(listIds(result, ['bir', 'iki', 'üç', 'yeni']), { bir: '1', iki: '1', üç: '1', yeni: '3' });
+});
+
 test('a level override that replaces level 0 restarts like a start override', async () => {
     const replace = `<w:lvlOverride w:ilvl="0">${lvl(0)}</w:lvlOverride>`;
     const result = await convertBody(item('bir', 1) + item('yeni', 2) + item('devam', 1), {

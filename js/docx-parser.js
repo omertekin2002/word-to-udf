@@ -5509,9 +5509,7 @@ class DocxParser {
         const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
         const list = numId !== undefined ? this.numbering[numId] : undefined;
         if (numId !== undefined && numId !== '0' && (list !== undefined || this.numberingUnreadable)) {
-            const { listId, restartLost } = this.listGroup(numId, level);
-            paragraph.numbering = { level, numId, listId };
-            if (restartLost) paragraph.numbering.restartLost = true;
+            paragraph.numbering = { level, numId };
             this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
             const definition = (list || {})[level];
@@ -5544,8 +5542,16 @@ class DocxParser {
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
         // Content controls still showing their placeholder text, written as Word shows it (see
-        // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
-        if (!(paragraphMarkDeleted(para) && nothingLeft(paragraph.runs))) this.meetPlaceholders(para);
+        // meetPlaceholders), and the list group, in a paragraph that is converted: not one Word's
+        // Accept All removes, whose list doesn't count (a restart in it restarts nothing)
+        if (!(paragraphMarkDeleted(para) && nothingLeft(paragraph.runs))) {
+            this.meetPlaceholders(para);
+            if (paragraph.numbering) {
+                const { listId, restartLost } = this.listGroup(numId, level);
+                paragraph.numbering.listId = listId;
+                if (restartLost) paragraph.numbering.restartLost = true;
+            }
+        }
 
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
         // complex ones are met at their begin (see parseRun)
