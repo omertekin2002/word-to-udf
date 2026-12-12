@@ -5,7 +5,7 @@
    ========================================================================== */
 
 :root {
-  --red: #e91d2a;
+  --red: #e81c29;
   --white: #ffffff;
   --ink: #000000;
   --yellow: #fcc20f;
@@ -96,6 +96,12 @@ p {
   padding: 12px 16px;
   background: var(--ink);
   color: var(--white);
+}
+
+/* The page's h1 holds the wordmark and looks like the line it sits on */
+.site-title {
+  margin: 0;
+  font: inherit;
 }
 
 .wordmark {
@@ -544,6 +550,8 @@ p {
   border: 1px solid var(--ink);
   box-shadow: var(--bevel);
   font: 700 11px/1 var(--font-ui);
+  /* Written "Kaldır" / "Remove" so its accessible name ("Dosyayı kaldır") contains it; shown in capitals */
+  text-transform: uppercase;
   cursor: pointer;
 }
 

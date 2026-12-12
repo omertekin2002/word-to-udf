@@ -9,6 +9,7 @@
     "build:editor-kit": "node tools/editor-kit.js"
   },
   "devDependencies": {
+    "axe-core": "4.14.1",
     "jsdom": "^30.1.3",
     "jszip": "3.10.1",
     "playwright": "^1.65.1"
