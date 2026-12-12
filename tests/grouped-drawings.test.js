@@ -188,6 +188,48 @@ test('a picture turned sideways in a group takes each axis\'s scale on its other
     assert.ok(codes(unturned.parsed).includes('rotatedImages'));
 });
 
+test('a Word-saved canvas (mc:Choice Requires="wpc") is read as DrawingML, not its VML fallback', async () => {
+    const choice = `<w:drawing><wp:inline>${size('extent', 300, 200)}<a:graphic><a:graphicData uri="${WPC}">` +
+        canvas(pic('rId_image1', 72, 72) + pic('rId_image2', 36, 36)) + '</a:graphicData></a:graphic></wp:inline></w:drawing>';
+    const fallback = '<w:pict><v:shape style="width:300pt;height:200pt"><v:imagedata r:id="rId_image1"/></v:shape></w:pict>';
+    const run = `<w:r><mc:AlternateContent xmlns:wpc="${WPC}"><mc:Choice Requires="wpc">${choice}</mc:Choice>` +
+        `<mc:Fallback>${fallback}</mc:Fallback></mc:AlternateContent></w:r>`;
+    const { doc, parsed } = await convertBody(p(run + r('Tuval')), MEDIA);
+    assert.deepEqual(images(doc), [{ data: ONE, width: 72, height: 72 }, { data: TWO, width: 36, height: 36 }]);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'groupedDrawings', count: 1, examples: ['Tuval'] }]);
+});
+
+test('a canvas\'s background bitmap and a picture\'s fill overlay are not pictures of their own', async () => {
+    const background = '<wpc:bg><a:blipFill><a:blip r:embed="rId_image2"/><a:stretch><a:fillRect/></a:stretch></a:blipFill></wpc:bg>';
+    const overlay = pic('rId_image1', 36, 36).replace('<a:prstGeom prst="rect"/>', '<a:prstGeom prst="rect"/><a:effectLst><a:fillOverlay blend="mult">' +
+        '<a:blipFill><a:blip r:embed="rId_image2"/></a:blipFill></a:fillOverlay></a:effectLst>');
+    const inner = `<wpc:wpc xmlns:wpc="${WPC}">${background}<wpc:whole/>${pic('rId_image1', 72, 72)}${overlay}</wpc:wpc>`;
+    const { doc, parsed } = await convertBody(p(drawingRun(inner, 300, 200, { uri: WPC }) + r('Arka plan')), MEDIA);
+    assert.deepEqual(images(doc), [{ data: ONE, width: 72, height: 72 }, { data: ONE, width: 36, height: 36 }]);
+    assert.ok(codes(parsed).includes('groupedDrawings'));
+});
+
+test('a group inside an mc:AlternateContent in a:graphicData is still a group', async () => {
+    const wrapped = `<mc:AlternateContent xmlns:wpg="${WPG}"><mc:Choice Requires="wpg">` +
+        group(pic('rId_image1', 72, 72) + pic('rId_image2', 36, 36), 216, 72) + '</mc:Choice></mc:AlternateContent>';
+    const { doc, parsed } = await convertBody(p(drawingRun(wrapped, 216, 72) + r('Sarılı')), MEDIA);
+    assert.deepEqual(images(doc), [{ data: ONE, width: 72, height: 72 }, { data: TWO, width: 36, height: 36 }]);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'groupedDrawings', count: 1, examples: ['Sarılı'] }]);
+});
+
+test('a grouped shape whose only picture is in the unread branch is a shape left out', async () => {
+    const shape = '<wps:wsp><mc:AlternateContent><mc:Choice Requires="wps"><wps:spPr><a:prstGeom prst="rect"/></wps:spPr></mc:Choice>' +
+        '<mc:Fallback><wps:spPr><a:blipFill><a:blip r:embed="rId_image2"/></a:blipFill></wps:spPr></mc:Fallback></mc:AlternateContent><wps:bodyPr/></wps:wsp>';
+    const { doc, parsed } = await convertBody(p(drawingRun(group(pic('rId_image1', 72, 72) + shape, 216, 72), 216, 72) + r('Kutu')), MEDIA);
+    assert.deepEqual(images(doc), [{ data: ONE, width: 72, height: 72 }]);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'groupedDrawings', count: 1, examples: ['Kutu'] }]);
+});
+
+test('a grouped picture thinner than half a point is written 1 point wide, not at the group\'s size', async () => {
+    const { doc } = await convertBody(p(drawingRun(group(pic('rId_image1', 0.4, 36), 220, 100), 220, 100)), MEDIA);
+    assert.deepEqual(images(doc), [{ data: ONE, width: 1, height: 36 }]);
+});
+
 test('a group in a table cell is located at its table, row and cell', async () => {
     const run = drawingRun(group(pic('rId_image1', 72, 72) + line, 216, 72), 216, 72);
     const { doc, parsed } = await convertBody(tbl([p(r('Sol')), p(run + r('Sağ'))]), MEDIA);

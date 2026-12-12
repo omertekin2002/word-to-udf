@@ -13,6 +13,7 @@ const SUPPORTED_CHOICE_NAMESPACES = [
     'http://schemas.microsoft.com/office/word/2010/wordml',
     'http://schemas.microsoft.com/office/word/2010/wordprocessingShape',
     'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup',
+    'http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas',
     'http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing'
 ];
 
@@ -654,15 +655,35 @@ function drawingExtent(extent) {
 }
 
 /**
- * The group (wpg:wgp) or drawing canvas (wpc:wpc) a w:drawing shows, if its graphic is one
+ * The group (wpg:wgp) or drawing canvas (wpc:wpc) a w:drawing shows, if its graphic is one: a
+ * child of its a:graphicData, or of the branch alternateContentBranch picks of an
+ * mc:AlternateContent there
  * @param {Element} drawing - The w:drawing
  * @returns {Element|null}
  */
 function drawingGroup(drawing) {
     const graphicData = drawing.getElementsByTagNameNS(DRAWING_NS, 'graphicData')[0];
-    return (graphicData && Array.from(graphicData.children).find(el =>
+    const payload = element => {
+        if (element.namespaceURI !== MARKUP_COMPATIBILITY_NS || element.localName !== 'AlternateContent') return [element];
+        const branch = alternateContentBranch(element);
+        return branch ? Array.from(branch.children).flatMap(payload) : [];
+    };
+    return (graphicData && Array.from(graphicData.children).flatMap(payload).find(el =>
         (el.namespaceURI === WORDPROCESSING_GROUP_NS && el.localName === 'wgp') ||
         (el.namespaceURI === WORDPROCESSING_CANVAS_NS && el.localName === 'wpc'))) || null;
+}
+
+/**
+ * Whether an a:blip is the picture of a picture (pic:pic) or of a shape filled with one (its
+ * spPr's a:blipFill), not a canvas's or group's background, a fill overlay effect or another
+ * bitmap used in a picture's formatting
+ * @param {Element} blip
+ * @returns {boolean}
+ */
+function isPrimaryPicture(blip) {
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.localName === 'blipFill' ? blipFill.parentElement : null;
+    return Boolean(holder) && ((holder.namespaceURI === PICTURE_NS && holder.localName === 'pic') || holder.localName === 'spPr');
 }
 
 /**
@@ -688,8 +709,8 @@ function isInVmlGroup(element, ancestor) {
  * own rotation and flips aren't applied (see groupedDrawings).
  * @param {Element} blip - The picture's a:blip
  * @param {Element} drawing - The w:drawing holding the group, where to stop looking
- * @returns {{width: number, height: number}|null} Rounded points; null when the picture has no
- *   readable a:ext, or its size rounds to nothing
+ * @returns {{width: number, height: number}|null} Rounded points, at least 1; null when the
+ *   picture has no readable a:ext
  */
 function groupedPictureSize(blip, drawing) {
     const xfrm = pictureTransform(blip);
@@ -711,9 +732,10 @@ function groupedPictureSize(blip, drawing) {
     const sideways = Boolean(turn) && turn.quarter && turn.rotation % 180 !== 0;
     const cx = own.cx * (sideways ? scaleY : scaleX);
     const cy = own.cy * (sideways ? scaleX : scaleY);
-    const width = Math.round(cx / 914400 * 72);
-    const height = Math.round(cy / 914400 * 72);
-    return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : null;
+    // A side under half a point is written 1 point long, not left to the drawing's extent
+    const width = Math.max(1, Math.round(cx / 914400 * 72));
+    const height = Math.max(1, Math.round(cy / 914400 * 72));
+    return Number.isFinite(width) && Number.isFinite(height) ? { width, height } : null;
 }
 
 /**
@@ -6633,11 +6655,13 @@ class DocxParser {
             return [{ type: 'image', ...extent, data: null }];
         }
 
-        // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box
-        const pictures = group ? blips : [blips[0]];
+        // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box. A
+        // group's background or a fill overlay effect isn't a picture of its own.
+        const grouped = group ? blips.filter(isPrimaryPicture) : [];
+        const pictures = grouped.length > 0 ? grouped : [blips[0]];
         let embedded = false;
         const images = pictures.map(blip => {
-            const image = { type: 'image', ...((group && groupedPictureSize(blip, drawing)) || extent), data: null };
+            const image = { type: 'image', ...((grouped.length > 0 && groupedPictureSize(blip, drawing)) || extent), data: null };
             const path = this.embedPicture(image, blip.getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
             if (path) embedded = true;
             const crop = path ? pictureCrop(blip) : null;
@@ -6656,7 +6680,7 @@ class DocxParser {
         if (embedded && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
             this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
         }
-        if (group && (pictures.length > 1 || bareShape)) {
+        if (group && (grouped.length > 1 || bareShape)) {
             this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
         }
         return images;
@@ -6671,10 +6695,11 @@ class DocxParser {
      * @returns {boolean}
      */
     groupHasBareShape(group) {
+        const shown = elements => Array.from(elements).some(element => this.isInReadBranch(element));
         return Array.from(group.getElementsByTagName('*')).some(el => GROUP_SHAPE_ELEMENTS.includes(el.localName) &&
             !this.isInTextBox(el, group) && this.isInReadBranch(el) &&
-            el.getElementsByTagNameNS(DRAWING_NS, 'blip').length === 0 &&
-            el.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0);
+            !shown(el.getElementsByTagNameNS(DRAWING_NS, 'blip')) &&
+            !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
     }
 
     /**
@@ -6744,11 +6769,12 @@ class DocxParser {
      * @returns {boolean}
      */
     vmlGroupHasBareShape(element) {
+        const shown = elements => Array.from(elements).some(child => this.isInReadBranch(child));
         return Array.from(element.getElementsByTagNameNS(VML_NS, '*')).some(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
             el.parentElement && el.parentElement.namespaceURI === VML_NS && el.parentElement.localName === 'group' &&
             !this.isInTextBox(el, element) && this.isInReadBranch(el) &&
-            el.getElementsByTagNameNS(VML_NS, 'imagedata').length === 0 &&
-            el.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0);
+            !shown(el.getElementsByTagNameNS(VML_NS, 'imagedata')) &&
+            !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
     }
 
     /**
