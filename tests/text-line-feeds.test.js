@@ -90,6 +90,18 @@ test('a line feed in text typed in a symbol font, or under All Caps, is written 
     assert.deepEqual(findingSummaries(parsed.findings).find(finding => finding.code === 'symbols').examples, ['Wingdings FE → ☑']);
 });
 
+test('a line feed typed in a w:t inside an equation, or in a MACROBUTTON\'s display text, is written as a space', async () => {
+    const { doc, content } = await convertBody(
+        p(r('Formül: ') + '<m:oMath><m:r><m:t>x=</m:t></m:r><w:r><w:t xml:space="preserve">a\nb</w:t></w:r></m:oMath>') +
+        p('<w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+            '<w:r><w:instrText xml:space="preserve"> MACROBUTTON NoMacro [Ad\nSoyad] </w:instrText></w:r>' +
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r>'));
+
+    assert.deepEqual(bodyParagraphs(doc, content), ['Formül: x=a b', '[Ad Soyad]']);
+});
+
+// Finding examples are also shortened (shortExample folds whitespace), so this guards the examples
+// as a whole rather than each reader on its own
 test('no finding example carries a line feed typed inside w:t', async () => {
     const { content, parsed } = await convertBody(
         p(r('Görünen ') + r('gizli\nnot', '<w:vanish/>')) +
