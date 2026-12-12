@@ -1857,6 +1857,17 @@ function hasColumns(sectPr) {
 }
 
 /**
+ * Whether a footnote or endnote is written with its formatted paragraphs (see parseNoteParagraphs)
+ * rather than an empty note's placeholder: it has text, or a paragraph that shows content
+ * @param {string} text - The note's plain text (see noteText)
+ * @param {?Array<{items: Array<Object>}>} paragraphs - Its parsed paragraphs
+ * @returns {boolean}
+ */
+function noteShows(text, paragraphs) {
+    return Boolean(text) || Boolean(paragraphs && paragraphs.some(({ items }) => items.some(showsContent)));
+}
+
+/**
  * Plain text of a parsed paragraph's text runs
  * @param {Object} paragraph - A parsed paragraph
  * @returns {string}
@@ -3088,7 +3099,11 @@ class DocxParser {
                 notes[id] = this.noteText(note, findings, relationships);
                 this.noteFindings[type][id] = findings;
                 const pictures = { findings: [], transforms: [] };
-                this.noteParagraphs[type][id] = this.parseNoteParagraphs(note, relationships, pictures);
+                const layoutFindings = [];
+                const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
+                this.noteParagraphs[type][id] = paragraphs;
+                // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
+                if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
                 await this.transformPictures(pictures.transforms, (code, example) => findings.push([code, example]));
             }
@@ -3100,19 +3115,79 @@ class DocxParser {
     }
 
     /**
+     * The innermost table holding a paragraph of a footnote or endnote in the note: null outside
+     * one, or in a text box (whose paragraphs don't take the style of a table around it)
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {?Element} The w:tbl element
+     */
+    noteTable(para, note) {
+        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
+            if (element.namespaceURI !== WORD_NS) continue;
+            if (element.localName === 'txbxContent') return null;
+            if (element.localName === 'tbl') return element;
+        }
+        return null;
+    }
+
+    /**
      * The table style run properties (see tableRunLayer) for a paragraph of a footnote or endnote:
-     * those of the innermost table holding it in the note, {} outside one or in a text box
+     * those of the innermost table holding it in the note (see noteTable), {} outside one or in a text box
      * @param {Element} para - The w:p element
      * @param {Element} note - The w:footnote or w:endnote element holding it
      * @returns {Object}
      */
     noteTableRun(para, note) {
-        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
-            if (element.namespaceURI !== WORD_NS) continue;
-            if (element.localName === 'txbxContent') return {};
-            if (element.localName === 'tbl') return this.tableRunLayer(childElement(element, 'tblPr'));
+        const table = this.noteTable(para, note);
+        return table ? this.tableRunLayer(childElement(table, 'tblPr')) : {};
+    }
+
+    /**
+     * The table style paragraph properties (see tableParagraphLayer) for a paragraph of a footnote
+     * or endnote: the whole-table ones of the innermost table holding it in the note (see
+     * noteTable), as a flattened table's text keeps them, {} outside one or in a text box
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {Object}
+     */
+    noteTableParagraph(para, note) {
+        const table = this.noteTable(para, note);
+        return table ? this.tableParagraphLayer(childElement(table, 'tblPr')) : {};
+    }
+
+    /**
+     * The paragraph layout of a footnote or endnote paragraph, resolved as a body paragraph's is
+     * (see parseParagraph): the document defaults, a table's whole-table paragraph properties, the
+     * paragraph style chain (e.g. FootnoteText and its w:basedOn chain), then the paragraph's own
+     * w:pPr. Alignment, indents, space before and after, line spacing and tab stops are kept, and a
+     * hanging indent is settled as in the body (see hangingIndent). A side with HTML auto spacing
+     * keeps no space, and contextual spacing, list numbering, borders and shading are not applied.
+     * @param {Element|null} pPr - The paragraph's w:pPr
+     * @param {Object} style - Its paragraph style (see paragraphStyle)
+     * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
+     * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean}} layout as
+     *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height and
+     *   lostTabStops for a stop the conversion loses (see hasLostTabStops), as the body reports them
+     */
+    noteParagraphLayout(pPr, style, table) {
+        const layers = [this.styles.defaults.paragraph, table, style.paragraph, this.readParagraphProperties(pPr)];
+        const merged = Object.assign({}, ...layers);
+        const layout = { alignment: merged.alignment || 'left' };
+        for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent']) {
+            if (merged[key] !== undefined) layout[key] = merged[key];
         }
-        return {};
+        if (merged.spaceBefore !== undefined && merged.autoBefore !== true) layout.spaceBefore = merged.spaceBefore;
+        if (merged.spaceAfter !== undefined && merged.autoAfter !== true) layout.spaceAfter = merged.spaceAfter;
+        layout.lineSpacing = this.lineSpacing(merged);
+        const tabOperations = layers.flatMap(layer => layer.tabs || []);
+        const tabStops = this.resolveTabStops(tabOperations);
+        if (tabStops.length > 0) layout.tabStops = tabStops;
+        this.hangingIndent(layout);
+        return {
+            layout,
+            lostLineSpacing: LOST_LINE_RULES.includes(merged.lineRule),
+            lostTabStops: this.hasLostTabStops(tabOperations)
+        };
     }
 
     /**
@@ -3435,8 +3510,9 @@ class DocxParser {
     }
 
     /**
-     * The paragraphs of a footnote or endnote, each a list of the parsed items (see parseRun) it
-     * shows: formatted text, tabs, line breaks and pictures. Runs are parsed as in the body, through the
+     * The paragraphs of a footnote or endnote, each the list of the parsed items (see parseRun) it
+     * shows: formatted text, tabs, line breaks and pictures, with its paragraph layout (see
+     * noteParagraphLayout). Runs are parsed as in the body, through the
      * document defaults and the paragraph and character styles (e.g. FootnoteText), so hidden
      * text, All Caps, symbols and non-breaking hyphens behave as they do there. Word's note mark
      * (w:footnoteRef, w:endnoteRef) adds nothing, and the spaces or the one tab Word puts after it
@@ -3444,27 +3520,33 @@ class DocxParser {
      * left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
-     * queueTransform). Other findings are left to noteText, which records them for each reference
-     * to the note.
+     * queueTransform), and the layout the conversion loses (lineSpacing, tabStops) into layoutFindings,
+     * once per written paragraph. Other findings are left to noteText, which records them for each
+     * reference to the note.
+     * A paragraph joined to the next one (a hidden mark, or a mark Accept All removes) keeps its own
+     * layout, with the space after of the paragraph it joins, as in the body (see joinParagraphs).
      * @param {Element} note - The w:footnote or w:endnote element
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @param {{findings: Array<[string, string]>, transforms: Array<Object>}} [pictures] - Receives the
      *   pictures' [code, example] findings and their crops and turns
-     * @returns {Array<Array<Object>>} One list of items per w:p, in document order
+     * @param {Array<[string, string]>} [layoutFindings] - Receives the [code, example] findings of the
+     *   paragraphs' layout
+     * @returns {Array<{items: Array<Object>, layout: Object}>} One per written paragraph, in document order
      */
-    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }) {
+    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }, layoutFindings = []) {
         const paragraphs = [];
         const { parsingNote, tableRun, partRelationships, notePictures } = this;
         this.parsingNote = true;
         this.partRelationships = relationships;
         this.notePictures = pictures;
-        // The items of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed by the
-        // paragraph they are joined to, in front of its own
+        // The items and layout of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed
+        // by the paragraph they are joined to: the items go in front of its own
         const carried = new Map();
         try {
             for (const para of this.noteParagraphElements(note)) {
                 this.tableRun = this.noteTableRun(para, note);
-                const style = this.paragraphStyle(childElement(para, 'pPr'));
+                const pPr = childElement(para, 'pPr');
+                const style = this.paragraphStyle(pPr);
                 // The fallback size is for a run nothing sizes: a table style's size comes first
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
@@ -3473,14 +3555,27 @@ class DocxParser {
                 // what was joined to it goes on to the paragraph after it
                 const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
                 const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
-                const items = [...(carried.get(para) || []), ...own];
+                const before = carried.get(para);
+                const items = [...(before ? before.items : []), ...own];
+                const resolved = this.noteParagraphLayout(pPr, style, this.noteTableParagraph(para, note));
+                // Joined items keep the layout of the paragraph they started in. A removed paragraph
+                // carries only what was joined to it, so its own layout is never shown.
+                const shape = before ? before.shape : resolved;
                 const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
                 if (next) {
-                    if (!showsNothing(items)) carried.set(next, items);
+                    if (!showsNothing(items)) carried.set(next, { items, shape });
                     continue;
                 }
                 if (removed && nothingLeft(items)) continue;
-                paragraphs.push(items);
+                // A joined paragraph has the space after of the paragraph it joins (see joinParagraphs)
+                const layout = { ...shape.layout };
+                if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
+                else layout.spaceAfter = resolved.layout.spaceAfter;
+                const { lostLineSpacing, lostTabStops } = shape;
+                const example = () => shortExample(paragraphText({ runs: items }));
+                if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
+                if (lostTabStops) layoutFindings.push(['tabStops', example()]);
+                paragraphs.push({ items, layout });
             }
         } finally {
             this.parsingNote = parsingNote;
@@ -3490,7 +3585,7 @@ class DocxParser {
         }
 
         // The whitespace after the note mark: leading spaces, and at most one tab
-        const first = paragraphs[0] || [];
+        const first = paragraphs.length > 0 ? paragraphs[0].items : [];
         let tabDropped = false;
         while (first.length > 0) {
             const item = first[0];
@@ -6037,8 +6132,7 @@ class DocxParser {
                     // The formatted paragraphs go with a note that has text or a picture; an empty one
                     // keeps its placeholder
                     const parsedNote = this.noteParagraphs[kind][id];
-                    const shows = notes[id] || (parsedNote && parsedNote.some(items => items.some(showsContent)));
-                    const paragraphs = shows ? parsedNote : null;
+                    const paragraphs = noteShows(notes[id], parsedNote) ? parsedNote : null;
                     const item = {
                         type: `${kind}Ref`,
                         id: id,
