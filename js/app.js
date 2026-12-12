@@ -51,6 +51,7 @@ const FINDING_KEYS = {
     rotatedImages: 'notes.rotatedImages',
     pictureEffects: 'notes.pictureEffects',
     unconvertedDrawing: 'notes.unconvertedDrawing',
+    groupedDrawings: 'notes.groupedDrawings',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
     noteNumbering: 'notes.noteNumbering',
@@ -107,6 +108,8 @@ const FINDING_TIERS = {
     unsupportedImage: 'content',
     croppedImages: 'content',
     unconvertedDrawing: 'content',
+    // A group's lines and shapes are left out, and its pictures no longer sit together
+    groupedDrawings: 'content',
     equations: 'content',
     embeddedContent: 'content',
     trackedChanges: 'content',
@@ -176,7 +179,7 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops',
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering'];
