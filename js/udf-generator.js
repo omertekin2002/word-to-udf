@@ -459,13 +459,15 @@ class UdfGenerator {
     /**
      * Build the list attributes of a list paragraph. A bullet level gets the documented BulletType
      * that draws its bullet character (see bulletType), or BULLET_TYPE_ELLIPSE when none does.
-     * @param {Object} numbering - Paragraph numbering (level, numId and, if numbering.xml defines it,
-     *   format, lvlText and bullet)
+     * The ListId is the paragraph's list group (listId, see DocxParser.listGroup), or its numId
+     * when the parser gives none.
+     * @param {Object} numbering - Paragraph numbering (level, numId, listId and, if numbering.xml
+     *   defines it, format, lvlText and bullet)
      * @returns {string} Attributes string, with a leading space, or '' if the level isn't a list
      */
     buildListAttrs(numbering) {
         const { level, numId, format } = numbering;
-        const list = ` ListLevel="${level}" ListId="${escapeXml(numId)}"`;
+        const list = ` ListLevel="${level}" ListId="${escapeXml(numbering.listId ?? numId)}"`;
 
         if (format === undefined) {
             // A list whose level has no definition (its abstract numbering, list style link or level

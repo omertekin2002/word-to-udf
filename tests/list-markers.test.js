@@ -179,8 +179,10 @@ test('a start value other than 1 is reported: w:start, or the paragraph\'s list\
     for (const text of ['Dörtten', 'Yeniden bir', 'Üçten', 'Düz', 'Sıfırdan', 'Belirsiz']) {
         assert.equal(paragraphOf(doc, content, text).getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT', text);
     }
-    // A level without w:start isn't reported: Word always writes it, and nothing says it isn't 1
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Dörtten', 'Üçten', 'Sıfırdan']);
+    // A level without w:start isn't reported: Word always writes it, and nothing says it isn't 1.
+    // Düz's list shares Üçten's abstract numbering, so it continues Üçten's count (LibreOffice: 3. 4.)
+    // in one list group, which counts from 1: it is reported too, with the list groups.
+    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Dörtten', 'Üçten', 'Sıfırdan', 'Düz']);
 });
 
 test('a start override on a level the list doesn\'t define makes no definition, and a level override\'s own w:start counts', async () => {
