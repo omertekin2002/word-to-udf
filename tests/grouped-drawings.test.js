@@ -246,7 +246,8 @@ test('a lone picture keeps its wp:extent size whatever its own a:ext', async () 
 // VML groups (v:group), as older Word versions write them: each shape is sized through the group
 
 const vmlGroup = (inner, style = 'width:200pt;height:100pt') => `<w:r><w:pict><v:group style="${style}" coordsize="2000,1000">${inner}</v:group></w:pict></w:r>`;
-const vmlImage = (rId, style) => `<v:shape type="#_x0000_t75" style="${style}"><v:imagedata r:id="${rId}"/></v:shape>`;
+// Word positions every shape of a group absolutely within it, whether the group floats or not
+const vmlImage = (rId, style) => `<v:shape type="#_x0000_t75" style="position:absolute;${style}"><v:imagedata r:id="${rId}"/></v:shape>`;
 const vmlLine = '<v:line from="0,0" to="2000,0"/>';
 
 test('a VML group of two pictures and a line writes both pictures at their group-scaled sizes and reports the group', async () => {
@@ -274,6 +275,21 @@ test('a VML group of one picture writes it with no note; a text box and a line, 
     assert.match(boxed.content, /Kutu/);
     assert.ok(codes(boxed.parsed).includes('groupedDrawings'));
     assert.ok(!codes(boxed.parsed).includes('unconvertedDrawing'));
+});
+
+test('a VML drawing canvas\'s background shape is not a shape left out', async () => {
+    // Word writes a VML canvas's own background as the group's first shape, with no picture
+    const background = '<v:shape type="#_x0000_t75" style="position:absolute;left:0;top:0;width:2000;height:1000" ' +
+        'o:preferrelative="f" xmlns:o="urn:schemas-microsoft-com:office:office"><v:fill o:detectmouseclick="t"/>' +
+        '<v:path o:extrusionok="t" o:connecttype="none"/></v:shape>';
+    const canvasRun = inner => `<w:r><w:pict><v:group editas="canvas" style="width:200pt;height:100pt" coordsize="2000,1000">${inner}</v:group></w:pict></w:r>`;
+    const single = await convertBody(p(canvasRun(background + vmlImage('rId_image1', 'width:1000;height:500')) + r('Tuval')), MEDIA);
+    assert.deepEqual(images(single.doc), [{ data: ONE, width: 100, height: 50 }]);
+    assert.deepEqual(plain(single.parsed.findings), []);
+
+    // A line on the canvas is still left out and reported
+    const withLine = await convertBody(p(canvasRun(background + vmlImage('rId_image1', 'width:1000;height:500') + vmlLine) + r('Tuval')), MEDIA);
+    assert.deepEqual(findingSummaries(withLine.parsed.findings), [{ code: 'groupedDrawings', count: 1, examples: ['Tuval'] }]);
 });
 
 // Headers and notes

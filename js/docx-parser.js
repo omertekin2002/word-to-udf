@@ -687,16 +687,40 @@ function isPrimaryPicture(blip) {
 }
 
 /**
+ * The outermost v:group holding a VML element below an ancestor
+ * @param {Element} element
+ * @param {Element} ancestor - Where to stop looking
+ * @returns {Element|null} null when no v:group holds it
+ */
+function outermostVmlGroup(element, ancestor) {
+    let group = null;
+    for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
+        if (el.namespaceURI === VML_NS && el.localName === 'group') group = el;
+    }
+    return group;
+}
+
+/**
  * Whether a VML element is inside a v:group below an ancestor
  * @param {Element} element
  * @param {Element} ancestor - Where to stop looking
  * @returns {boolean}
  */
 function isInVmlGroup(element, ancestor) {
-    for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
-        if (el.namespaceURI === VML_NS && el.localName === 'group') return true;
-    }
-    return false;
+    return outermostVmlGroup(element, ancestor) !== null;
+}
+
+/**
+ * Whether a VML shape is the background Word writes as the first shape of a drawing canvas in VML
+ * (v:group editas="canvas"), which shows nothing of the document's own
+ * @param {Element} shape - A child of a v:group
+ * @returns {boolean}
+ */
+function isVmlCanvasBackground(shape) {
+    const group = shape.parentElement;
+    if (!group || (group.getAttribute('editas') || '').trim().toLowerCase() !== 'canvas') return false;
+    const first = Array.from(group.children).find(child => child.namespaceURI === VML_NS && VML_SHAPE_ELEMENTS.includes(child.localName));
+    return first === shape;
 }
 
 /**
@@ -6725,8 +6749,10 @@ class DocxParser {
                 const shape = picture.parentElement;
                 const image = { type: 'image', ...vmlShapeSize(shape), data: null };
                 const path = this.embedPicture(image, picture.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
-                // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing)
-                if (path && isVmlAbsolute(shape, element)) floating = true;
+                // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing). In
+                // a v:group, Word positions every shape absolutely within the group, so only the
+                // outermost group's own style says whether the picture floats.
+                if (path && isVmlAbsolute(outermostVmlGroup(picture, element) || shape, element)) floating = true;
                 // A VML crop, rotation, flip, other color change or frame isn't applied: it is only
                 // reported. Grayscale and black and white are applied, as for a DrawingML picture.
                 const transform = {
@@ -6764,7 +6790,8 @@ class DocxParser {
     /**
      * Whether a w:pict or w:object holds a v:group with a shape that shows neither a picture nor a
      * text box (see VML_SHAPE_ELEMENTS), such as a v:line, which isn't converted. Shapes inside a
-     * text box, or in an mc:AlternateContent branch that isn't read, don't count.
+     * text box, or in an mc:AlternateContent branch that isn't read, and a VML drawing canvas's
+     * background (see isVmlCanvasBackground) don't count.
      * @param {Element} element - The w:pict or w:object element
      * @returns {boolean}
      */
@@ -6772,7 +6799,7 @@ class DocxParser {
         const shown = elements => Array.from(elements).some(child => this.isInReadBranch(child));
         return Array.from(element.getElementsByTagNameNS(VML_NS, '*')).some(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
             el.parentElement && el.parentElement.namespaceURI === VML_NS && el.parentElement.localName === 'group' &&
-            !this.isInTextBox(el, element) && this.isInReadBranch(el) &&
+            !isVmlCanvasBackground(el) && !this.isInTextBox(el, element) && this.isInReadBranch(el) &&
             !shown(el.getElementsByTagNameNS(VML_NS, 'imagedata')) &&
             !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
     }
