@@ -110,6 +110,49 @@ test('a list paragraph written without its marker doesn\'t restart or start a gr
     assert.deepEqual(listIds(broken, ['önce', 'sonra', 'yeni']), { 'önce': '1', sonra: '1', yeni: '3' });
 });
 
+test('a marker that isn\'t written counts nothing: a level without a number, a paragraph joined by a hidden mark', async () => {
+    // List 2 replaces level 0 with a level without a number (numFmt none)
+    const none = `<w:lvlOverride w:ilvl="0">${lvl(0, 'none', '')}</w:lvlOverride>`;
+    const unnumbered = await convertBody(item('bir', 1) + item('numarasız', 2) + item('iki', 1), {
+        numbering: abstract(10) + num(1, 10) + num(2, 10, none)
+    });
+    assert.deepEqual(listIds(unnumbered, ['bir', 'iki']), { bir: '1', iki: '1' });
+    assert.equal(paragraphOf(unnumbered.doc, unnumbered.content, 'bir').nextElementSibling.getAttribute('ListId'), null);
+
+    // A hidden paragraph mark joins the first item of restarting list 3 to list 1's item, which keeps
+    // list 1's marker: list 3 restarts at its first written item
+    const hiddenMark = p(r('önce'), numPr(1) + '<w:rPr><w:vanish/></w:rPr>');
+    const joined = await convertBody(hiddenMark + item('katılan', 3) + item('sonra', 1) + item('yeni', 3), {
+        numbering: PROBE_NUMBERING
+    });
+    assert.ok(joined.content.includes('öncekatılan'));
+    const ids = listIds(joined, ['sonra', 'yeni']);
+    assert.equal(ids.sonra, '1');
+    assert.notEqual(ids.yeni, '1');
+});
+
+test('a deeper restart to a bullet the UDF keeps gives no note', async () => {
+    const bullet = `<w:lvlOverride w:ilvl="1">${lvl(1, 'bullet', '•')}</w:lvlOverride>`;
+    const result = await convertBody(item('A1', 1) + item('a-sub', 1, 1) + item('nokta', 2, 1), {
+        numbering: abstract(10) + num(1, 10) + num(2, 10, bullet)
+    });
+    assert.equal(paragraphOf(result.doc, result.content, 'nokta').getAttribute('BulletType'), 'BULLET_TYPE_ELLIPSE');
+    assert.deepEqual(findingSummaries(result.parsed.findings), []);
+});
+
+test('a numId too long for a safe integer doesn\'t hold up new ListIds', async () => {
+    // The header takes ids 1 and 5, so the body's groups need new ones
+    const big = '99999999999999999999';
+    const numbering = abstract(1) + abstract(2) + abstract(3) + num(1, 1) + num(5, 2) + num(big, 3);
+    const result = await convertBody(item('Gövde-bir', 1) + item('Gövde-beş', 5) + item('Gövde-büyük', big), {
+        numbering,
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: item('Üst-bir', 1) + item('Üst-beş', 5) }]
+    });
+    const ids = Object.values(listIds(result, ['Üst-bir', 'Üst-beş', 'Gövde-bir', 'Gövde-beş', 'Gövde-büyük']));
+    assert.equal(new Set(ids).size, ids.length, ids.join());
+});
+
 test('a level its list doesn\'t define counts on its own, apart from the abstract numbering\'s count', async () => {
     // Abstract 10 defines only level 0; list 3's level-1 paragraph is written by the numId guess
     const result = await convertBody(item('bir', 1) + item('iki', 3) + item('tahmin', 3, 1) + item('üç', 1), {

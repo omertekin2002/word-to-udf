@@ -2036,12 +2036,22 @@ function paragraphText(paragraph) {
 }
 
 /**
- * No list groups given out yet (see DocxParser.listGroup): the group each count is in now, by
- * counter, and the numIds whose first paragraph has been met
- * @returns {{current: Map<string, {id: string, lists: Set<string>}>, met: Set<string>}}
+ * No list groups given out yet in a part (see DocxParser.listGroup): the group each count is in
+ * now, by counter, and the lists (and lists at a level) whose first paragraph has been met
+ * @returns {{current: Map<string, {id: string, running: Set<number>, outOfStep: Set<number>}>, met: Set<string>}}
  */
 function emptyListGroups() {
     return { current: new Map(), met: new Set() };
+}
+
+/**
+ * Whether a list paragraph's marker is reported as listMarkers for itself: the UDF list attributes
+ * approximate it (see listMarkerApproximated), or its level isn't defined (the numId guess)
+ * @param {Object} numbering - The paragraph's numbering
+ * @returns {boolean}
+ */
+function listMarkerReported(numbering) {
+    return listMarkerApproximated(numbering) || numbering.format === undefined;
 }
 
 /**
@@ -2449,8 +2459,9 @@ class DocxParser {
         this.numbering = {};
         // The counter each list (w:num) numbers with and the levels its overrides restart, by numId (see parseNumbering)
         this.listCounters = new Map();
-        // The list groups (ListId) given out in the part being parsed (see listGroup)
-        this.listGroups = emptyListGroups();
+        // Where each list paragraph's numbering was parsed: its location and whether it is in a cell
+        // written empty (see assignListGroups)
+        this.listPlaces = new WeakMap();
         // The ListIds given out in the whole document, and the first number a new one may take
         this.usedListIds = new Set();
         this.nextListId = 1;
@@ -2540,7 +2551,7 @@ class DocxParser {
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
             this.listCounters = new Map();
-            this.listGroups = emptyListGroups();
+            this.listPlaces = new WeakMap();
             this.usedListIds = new Set();
             this.nextListId = 1;
             this.unresolvedLists = new Set();
@@ -2643,6 +2654,8 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
+            // The list groups, from the paragraphs as they are written (see assignListGroups)
+            this.assignListGroups(headersFooters, elements);
             const pageSetup = await this.parsePageSetup();
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
@@ -2945,10 +2958,8 @@ class DocxParser {
         let lost = false;
         for (const kind of ['header', 'footer']) {
             if (!converted[kind]) continue;
-            // What the part's own paragraphs report is located in it, and its lists are grouped on their own
+            // What the part's own paragraphs report is located in it
             this.location = { kind };
-            const listGroups = this.listGroups;
-            this.listGroups = emptyListGroups();
             try {
                 const { paragraphs, dropped } = await this.parseHeaderFooterPart(converted[kind], kind);
                 result[kind] = paragraphs;
@@ -2956,7 +2967,6 @@ class DocxParser {
             } finally {
                 this.location = { kind: 'document' };
                 this.partRelationships = null;
-                this.listGroups = listGroups;
             }
         }
 
@@ -3930,7 +3940,8 @@ class DocxParser {
                 const counter = abstract && Object.keys(abstract.levels).length > 0 ? `abstract:${abstract.id}` : `list:${numId}`;
                 this.listCounters.set(numId, { counter, restarts });
                 // A new ListId is numbered past every list's numId, so it rarely takes one a list may want
-                if (/^\d+$/.test(numId)) this.nextListId = Math.max(this.nextListId, Number(numId) + 1);
+                // (numIds past nine digits are left out, so the next number stays a safe integer)
+                if (/^\d{1,9}$/.test(numId)) this.nextListId = Math.max(this.nextListId, Number(numId) + 1);
             }
         } catch (error) {
             rethrowFatal(error);
@@ -5553,13 +5564,9 @@ class DocxParser {
         const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
         if (!removed) this.meetPlaceholders(para);
 
-        // The list group, given only to a paragraph written with its list marker: not one Accept All
-        // removes, one in a cell written empty (a vertical merge's continuation) or one written as
-        // only its page breaks, whose list counts nothing (a restart in it restarts nothing)
-        if (paragraph.numbering && !removed && !this.inDiscardedCell && paragraphIsWritten(paragraph, inCell)) {
-            const { listId, restartLost } = this.listGroup(numId, level, paragraph.numbering.format !== undefined);
-            paragraph.numbering.listId = listId;
-            if (restartLost) paragraph.numbering.restartLost = true;
+        // Where the list paragraph is, for its list group (see assignListGroups)
+        if (paragraph.numbering) {
+            this.listPlaces.set(paragraph.numbering, { location: copyLocation(this.location), discarded: this.inDiscardedCell });
         }
 
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
@@ -5609,12 +5616,12 @@ class DocxParser {
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
-            // A list marker the UDF list attributes approximate (see listMarkerApproximated), a list
+            // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
             // item written by the numId guess: its list's abstract numbering, list style link or level
-            // isn't defined, or the numbering part couldn't be read (see parseNumbering), or one whose
-            // list restarts a level its list group doesn't (see listGroup)
+            // isn't defined, or the numbering part couldn't be read (see parseNumbering). A number its
+            // list group puts out of step is reported with the groups (see assignListGroups).
             const numbering = paragraph.numbering;
-            if (numbering && (listMarkerApproximated(numbering) || numbering.format === undefined || numbering.restartLost)) {
+            if (numbering && listMarkerReported(numbering)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
@@ -5636,29 +5643,67 @@ class DocxParser {
     }
 
     /**
-     * The list group (ListId) of a list paragraph written with its marker, given in the order the
-     * part's paragraphs are parsed. Word and LibreOffice keep one count for all the lists (w:num) of
-     * an abstract numbering, so a list that uses the abstract numbering of an earlier one continues
-     * its numbers. Each count is one group. A list that restarts level 0 (a w:lvlOverride with
-     * w:startOverride or w:lvl) starts a new group at its first paragraph, which the later
-     * paragraphs of every list of its count continue. A paragraph at a level its list doesn't
-     * define (the numId guess) counts on its own, with the other such paragraphs of its list.
-     * A group's id is the numId of its first paragraph, unless an earlier group of the document
-     * (the header's, the footer's or the body's) has it; then it is a new number. So no two
-     * groups share an id, and a list with its own abstract numbering keeps its numId as before.
-     * A restart only at a deeper level can't be written, as a ListId is one count: the list stays
-     * in the group, and when the restart changes a number (the group's count at that level is
-     * running) its paragraph is reported (restartLost), and so is every later paragraph at that
-     * level until a shallower one restarts it in Word and in the UDF alike.
-     * @param {string} numId - The paragraph's w:numId
-     * @param {number} level - Its list level
-     * @param {boolean} defined - Whether its list defines the level
-     * @returns {{listId: string, restartLost: boolean}}
+     * Give each list paragraph written with its marker its list group (ListId), in the order the
+     * paragraphs are written: the header's, the footer's, then the body's, table cells and text
+     * boxes included. Paragraphs that write no marker count nothing (a restart in them restarts
+     * nothing): a level without a number (numFmt none), a body paragraph written as only its page
+     * breaks, a paragraph in a cell a vertical merge writes empty, and the paragraphs a hidden
+     * paragraph mark joins to the one before, whose numbering is written instead. Word's Accept All
+     * removals are already left out. The header and the footer each count on their own, as
+     * LibreOffice numbers them. A number the group puts out of step (see listGroup) is reported as
+     * listMarkers, unless the paragraph's marker is reported already.
+     * @param {{header: Array<Object>|null, footer: Array<Object>|null}} headersFooters - Their paragraphs
+     * @param {Array<Object>} elements - The body's blocks
      */
-    listGroup(numId, level, defined) {
-        const known = defined ? this.listCounters.get(numId) : undefined;
+    assignListGroups(headersFooters, elements) {
+        const visit = (paragraph, inCell, groups) => {
+            const numbering = paragraph.numbering;
+            if (!numbering || numbering.format === 'none') return;
+            const place = this.listPlaces.get(numbering) || { location: { kind: 'document' }, discarded: false };
+            if (place.discarded || !paragraphIsWritten(paragraph, inCell)) return;
+            const { listId, outOfStep } = this.listGroup(numbering, groups);
+            numbering.listId = listId;
+            if (outOfStep && !listMarkerReported(numbering)) {
+                this.addFinding('listMarkers', shortExample(paragraphText(paragraph)), place.location);
+            }
+        };
+        const walk = (blocks, inCell, groups) => {
+            for (const block of blocks) {
+                if (block.type === 'paragraph') visit(block, inCell, groups);
+                if (block.type !== 'table') continue;
+                for (const row of block.rows) {
+                    for (const cell of row.cells) walk(cell.blocks || cell.paragraphs, true, groups);
+                }
+            }
+        };
+        for (const kind of ['header', 'footer']) {
+            if (headersFooters[kind]) walk(headersFooters[kind], false, emptyListGroups());
+        }
+        walk(elements, false, emptyListGroups());
+    }
+
+    /**
+     * The list group (ListId) of a list paragraph written with its marker. Word and LibreOffice keep
+     * one count for all the lists (w:num) of an abstract numbering, so a list that uses the abstract
+     * numbering of an earlier one continues its numbers. Each count is one group. A list that
+     * restarts level 0 (a w:lvlOverride with w:startOverride or w:lvl) starts a new group at its
+     * first paragraph, which the later paragraphs of every list of its count continue. A paragraph
+     * at a level its list doesn't define (the numId guess) counts on its own, with the other such
+     * paragraphs of its list. A group's id is the numId of its first paragraph, unless an earlier
+     * group of the document has it; then it is a new number. So no two groups share an id, and a
+     * list with its own abstract numbering keeps its numId as before.
+     * A ListId is one count starting at 1, so a numbered level is out of step when its count
+     * starts elsewhere: a level that starts at a number other than 1, or a restart only at a deeper
+     * level while the group's count at that level is running (Word restarts it, the UDF group goes
+     * on). Its paragraphs at that level are out of step until a shallower item restarts the level
+     * in Word and in the UDF alike.
+     * @param {{numId: string, level: number, format?: string, start?: number}} numbering - The paragraph's numbering
+     * @param {{current: Map, met: Set}} groups - The groups of the part being written (see emptyListGroups)
+     * @returns {{listId: string, outOfStep: boolean}}
+     */
+    listGroup({ numId, level, format, start }, groups) {
+        const known = format !== undefined ? this.listCounters.get(numId) : undefined;
         const { counter, restarts } = known || { counter: `list:${numId}`, restarts: new Set() };
-        const groups = this.listGroups;
         const met = key => {
             const first = !groups.met.has(key);
             groups.met.add(key);
@@ -5668,17 +5713,22 @@ class DocxParser {
         const firstAtLevel = met(`${counter} ${numId} ${level}`);
         let group = groups.current.get(counter);
         if (!group || (first && restarts.has(0))) {
-            group = { id: this.newListId(numId), running: new Set(), misaligned: new Set() };
+            group = { id: this.newListId(numId), running: new Set(), outOfStep: new Set() };
             groups.current.set(counter, group);
         }
 
         // An item restarts the counts of the levels below it, in Word and in the UDF
-        for (const set of [group.running, group.misaligned]) {
+        for (const set of [group.running, group.outOfStep]) {
             for (const deeper of [...set]) if (deeper > level) set.delete(deeper);
         }
-        if (level > 0 && restarts.has(level) && firstAtLevel && group.running.has(level)) group.misaligned.add(level);
+        const numbered = format !== undefined && format !== 'bullet';
+        if (numbered) {
+            const begins = !group.running.has(level);
+            const restarted = level > 0 && restarts.has(level) && firstAtLevel && !begins;
+            if ((begins && start !== undefined && start !== 1) || restarted) group.outOfStep.add(level);
+        }
         group.running.add(level);
-        return { listId: group.id, restartLost: group.misaligned.has(level) };
+        return { listId: group.id, outOfStep: numbered && group.outOfStep.has(level) };
     }
 
     /**
