@@ -810,6 +810,146 @@ test('a picture set to Grayscale or Black and White in Word is embedded gray or 
     assertClean(problems);
 });
 
+/**
+ * A 4x2 GIF89a with a 4-colour palette (red, blue, unused, black) whose index 2 is transparent:
+ * red over blue on the left half, transparent on the right. A second frame, all black, follows,
+ * as in an animated GIF; Word prints the first.
+ */
+function transparentGif() {
+    const frame = indices => {
+        // LZW with 2-bit pixels (3-bit codes): a clear code before every two pixels keeps the
+        // code width at 3 bits
+        const codes = [];
+        for (let i = 0; i < indices.length; i += 2) codes.push(4, ...indices.slice(i, i + 2));
+        codes.push(5);
+        const bytes = [];
+        let bits = 0;
+        let count = 0;
+        for (const code of codes) {
+            bits |= code << count;
+            count += 3;
+            while (count >= 8) {
+                bytes.push(bits & 0xFF);
+                bits >>= 8;
+                count -= 8;
+            }
+        }
+        if (count > 0) bytes.push(bits & 0xFF);
+        return [
+            // Graphic control extension: transparent colour index 2, keep the previous frame
+            0x21, 0xF9, 0x04, 0x05, 0x0A, 0x00, 0x02, 0x00,
+            // Image descriptor: 4x2 at 0,0, no local palette
+            0x2C, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x02, 0x00, 0x00,
+            0x02, bytes.length, ...bytes, 0x00
+        ];
+    };
+    return Buffer.from([
+        ...Buffer.from('GIF89a', 'latin1'), 0x04, 0x00, 0x02, 0x00, 0x91, 0x00, 0x00,
+        0xFF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00,
+        ...frame([0, 0, 2, 2, 1, 1, 2, 2]),
+        ...frame([3, 3, 3, 3, 3, 3, 3, 3]),
+        0x3B
+    ]);
+}
+
+/** A 3x2 24-bit BMP: red, green, blue on top, then white, black, white */
+function rgbBmp() {
+    const rowSize = 12; // 3 pixels of 3 bytes, padded to 4
+    const header = Buffer.alloc(54);
+    header.write('BM', 0, 'latin1');
+    header.writeUInt32LE(54 + rowSize * 2, 2);
+    header.writeUInt32LE(54, 10);
+    header.writeUInt32LE(40, 14);
+    header.writeInt32LE(3, 18);
+    header.writeInt32LE(2, 22);
+    header.writeUInt16LE(1, 26);
+    header.writeUInt16LE(24, 28);
+    // Rows bottom up, pixels in BGR order
+    const row = pixels => Buffer.concat([Buffer.from(pixels.flatMap(([r, g, b]) => [b, g, r])), Buffer.alloc(3)]);
+    return Buffer.concat([header,
+        row([[255, 255, 255], [0, 0, 0], [255, 255, 255]]),
+        row([[255, 0, 0], [0, 255, 0], [0, 0, 255]])]);
+}
+
+test('a GIF, BMP and WebP picture, in the body, the header and a footnote, is embedded as PNG with its size and transparency, with no unsupportedImage note', async t => {
+    const { page, problems } = await openPage(t);
+
+    // A 6x4 WebP, red on its left half and transparent on its right, encoded by the page's own canvas
+    const webp = Buffer.from(await page.evaluate(async () => {
+        const canvas = new OffscreenCanvas(6, 4);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ff0000';
+        context.fillRect(0, 0, 3, 4);
+        const blob = await canvas.convertToBlob({ type: 'image/webp', quality: 1 });
+        return [...new Uint8Array(await blob.arrayBuffer())];
+    }));
+    assert.equal(webp.toString('latin1', 8, 12), 'WEBP', 'the page encodes WebP');
+    const gif = transparentGif();
+    const bmp = rgbBmp();
+
+    const picture = rId => '<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill></pic:pic>` +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    const docx = await buildDocx(
+        `<w:p><w:r><w:t>Baro logosu</w:t></w:r>${picture('rId_logo')}</w:p>` +
+        `<w:p><w:r><w:t>Kaşe</w:t></w:r>${picture('rId_stamp')}</w:p>` +
+        `<w:p><w:r><w:t>İmza</w:t></w:r>${picture('rId_sign')}</w:p>` +
+        '<w:p><w:r><w:t>Dipnotlu</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r></w:p>', {
+            media: { 'logo.gif': gif, 'stamp.bmp': bmp, 'sign.webp': webp },
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+            parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+                inner: `<w:p><w:r><w:t>Hukuk Bürosu</w:t></w:r>${picture('rIdLogo')}</w:p>`, rels: { rIdLogo: 'media/logo.gif' } }],
+            footnotes: { 1: `<w:p><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Ek</w:t></w:r>${picture('rIdNoteLogo')}</w:p>` },
+            footnoteRels: { rIdNoteLogo: 'media/logo.gif' }
+        });
+    await convertFile(page, 'logolu.docx', docx);
+    assert.equal(await page.locator('#conversionNotesList li.conversion-note[data-code="unsupportedImage"]').count(), 0);
+
+    // Decode each embedded picture in the page: its format, size and every pixel's RGBA
+    const pictures = await page.evaluate(async () => {
+        const udf = await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer());
+        const xml = await udf.file('content.xml').async('string');
+        const doc = new DOMParser().parseFromString(xml, 'application/xml');
+        return Promise.all([...doc.querySelectorAll('image')].map(async image => {
+            const bytes = Uint8Array.from(atob(image.getAttribute('imageData')), c => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes]), { premultiplyAlpha: 'none' });
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
+            const pixels = [];
+            for (let i = 0; i < data.length; i += 4) pixels.push(Array.from(data.slice(i, i + 4)));
+            return {
+                png: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A].every((byte, i) => bytes[i] === byte),
+                in: image.closest('header') ? 'header' : 'body',
+                width: bitmap.width, height: bitmap.height,
+                pixels
+            };
+        }));
+    });
+    assert.deepEqual(pictures.map(({ png, width, height, ...rest }) => ({ png, in: rest.in, width, height })), [
+        { png: true, in: 'header', width: 4, height: 2 },
+        { png: true, in: 'body', width: 4, height: 2 },
+        { png: true, in: 'body', width: 3, height: 2 },
+        { png: true, in: 'body', width: 6, height: 4 },
+        { png: true, in: 'body', width: 4, height: 2 }
+    ]);
+    const RED = [255, 0, 0, 255];
+    const BLUE = [0, 0, 255, 255];
+    const CLEAR = [0, 0, 0, 0];
+    // The GIF's first frame, its transparent pixels kept transparent, in the header, body and footnote
+    for (const index of [0, 1, 4]) {
+        assert.deepEqual(pictures[index].pixels.map(([r, g, b, a]) => a === 0 ? CLEAR : [r, g, b, a]),
+            [RED, RED, CLEAR, CLEAR, BLUE, BLUE, CLEAR, CLEAR], `GIF picture ${index + 1}`);
+    }
+    assert.deepEqual(pictures[2].pixels, [RED, [0, 255, 0, 255], BLUE, [255, 255, 255, 255], [0, 0, 0, 255], [255, 255, 255, 255]]);
+    const sign = pictures[3].pixels;
+    assert.ok(sign.every((pixel, i) => (i % 6 < 3 ? pixel[0] > 240 && pixel[3] === 255 : pixel[3] === 0)),
+        'the WebP keeps its red half opaque and its other half transparent');
+    assertClean(problems);
+});
+
 test('the notes save as a .txt receipt with the source\'s and the .udf\'s SHA-256, and print as only the result', async t => {
     const { page, problems } = await openPage(t);
     const { createHash } = require('node:crypto');

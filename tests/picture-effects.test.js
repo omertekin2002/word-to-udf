@@ -307,14 +307,26 @@ test('Grayscale and Black and White are reported when they can\'t be applied, an
         console.warn = warn;
     }
 
-    // A GIF isn't passed to the cropper at all
-    const GIF = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1');
+    // A TIFF, which browsers can't decode, isn't passed to the cropper at all
+    const TIFF = Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08]);
     const { calls, cropImage } = recordingCropper();
-    const gif = await convertWith(cropImage, p(r('Logo') + picture('rId_logo', { blip: '<a:grayscl/>' })),
-        { media: { 'logo.gif': GIF } });
+    const tiff = await convertWith(cropImage, p(r('Logo') + picture('rId_logo', { blip: '<a:grayscl/>' })),
+        { media: { 'logo.tif': TIFF } });
     assert.deepEqual(calls, []);
-    assert.deepEqual(imageData(gif.doc), [base64(GIF)]);
-    assert.deepEqual(codes(gif.parsed), ['unsupportedImage', 'pictureEffects']);
+    assert.deepEqual(imageData(tiff.doc), [base64(TIFF)]);
+    assert.deepEqual(codes(tiff.parsed), ['unsupportedImage', 'pictureEffects']);
+});
+
+test('a Grayscale or Black and White GIF is recolored and written as PNG, with no note', async () => {
+    const { calls, cropImage, output } = recordingCropper();
+    const GIF = Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1');
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Logo') + picture('rId_logo', { blip: '<a:grayscl/>' })) + p(r('İmza') + vmlPicture('rId_logo', { imageData: 'bilevel="t"' })),
+        { media: { 'logo.gif': GIF } });
+    assert.deepEqual(calls.map(call => [call.format, call.color]),
+        [['GIF', { color: 'grayscale' }], ['GIF', { color: 'biLevel', threshold: 0.5 }]]);
+    assert.deepEqual(imageData(doc), [output(1), output(2)]);
+    assert.deepEqual(parsed.findings, []);
 });
 
 test('Grayscale with an effect that isn\'t applied is applied, and the picture still reported once', async () => {

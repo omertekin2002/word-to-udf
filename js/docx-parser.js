@@ -535,13 +535,15 @@ const MAX_HEADING_OUTLINE_LEVEL = 8;
 const MAX_PETITION_HEADING_LENGTH = 80;
 
 // Picture formats, told apart by their leading bytes rather than the part's file extension.
-// UDF documents only PNG and JPEG. EMF starts with an EMR_HEADER record (type 1) whose
+// UDF documents only PNG and JPEG. WebP is a RIFF file whose form type "WEBP" sits at byte 8
+// (see imageFormat). EMF starts with an EMR_HEADER record (type 1) whose
 // signature " EMF" sits at byte 40; WMF either starts with a placeable header or with a
 // METAHEADER of type 1 or 2 and header size 9.
 const IMAGE_SIGNATURES = [
     ['PNG', [0x89, 0x50, 0x4E, 0x47]],
     ['JPEG', [0xFF, 0xD8, 0xFF]],
     ['GIF', [0x47, 0x49, 0x46, 0x38]],
+    ['BMP', [0x42, 0x4D]],
     ['TIFF', [0x49, 0x49, 0x2A, 0x00]],
     ['TIFF', [0x4D, 0x4D, 0x00, 0x2A]],
     ['WMF', [0xD7, 0xCD, 0xC6, 0x9A]],
@@ -549,6 +551,9 @@ const IMAGE_SIGNATURES = [
     ['WMF', [0x02, 0x00, 0x09, 0x00]]
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
+// Formats UDF doesn't define but every supported browser decodes: such a picture is written as
+// PNG by the canvas pass (see transformPictures), keeping its transparency
+const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP'];
 
 // The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
 // either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
@@ -559,9 +564,9 @@ const CROP_UNITS = 100000;
 // The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
 const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
 
-// The MIME type a cropped or turned picture is decoded from and written back as, by format,
-// and the quality such a JPEG is written at
-const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
+// The MIME type a picture is decoded from in the canvas pass, by format (a PNG or JPEG is also
+// written back as it), and the quality such a JPEG is written at
+const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg', GIF: 'image/gif', BMP: 'image/bmp', WebP: 'image/webp' };
 const CROPPED_JPEG_QUALITY = 0.92;
 
 // A DrawingML angle's units (ST_Angle, 60000ths of a degree), a full turn and a quarter turn in them
@@ -819,27 +824,41 @@ function hasVmlPictureEffects(imageData) {
 }
 
 /**
+ * The format a picture is embedded in after the canvas pass: a PNG or JPEG keeps its own, and a
+ * GIF, BMP or WebP becomes PNG, which UDF defines
+ * @param {string} format - See imageFormat
+ * @returns {string}
+ */
+function canvasOutputFormat(format) {
+    return CONVERTIBLE_IMAGE_FORMATS.includes(format) ? 'PNG' : format;
+}
+
+/**
  * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, then
- * recolor it, with the browser's canvas, in one pass, keeping its format. The crop comes first,
+ * recolor it, with the browser's canvas, in one pass, keeping its format. A GIF, BMP or WebP
+ * goes through the same pass and is written as PNG (see canvasOutputFormat): an animated GIF's
+ * first frame, as Word prints it, with its transparency. The crop comes first,
  * as a:srcRect is in the source picture's coordinates; then the flips, within the picture's box;
  * then the turn, clockwise about its centre, as DrawingML draws it (see pictureTurn); then the
  * color change, pixel by pixel (see recolorPixels).
  * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
  * @param {Uint8Array} bytes - The picture
- * @param {string} format - 'PNG' or 'JPEG'
+ * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
  * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
  *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
  * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
  *   270 degrees clockwise; no turn by default
  * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White (see
  *   pictureColor); none by default
- * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format
+ * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format, or
+ *   as PNG for a GIF, BMP or WebP
  * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel, the
  *   rotation isn't a quarter turn or the color change isn't one of those
  */
 async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const outputType = CROP_MIME_TYPES[canvasOutputFormat(format)];
     const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
     if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
     if (color && !['grayscale', 'biLevel'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
@@ -874,13 +893,13 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null
         if (typeof OffscreenCanvas === 'function') {
             const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
             draw(canvas.getContext('2d'));
-            blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
+            blob = await canvas.convertToBlob({ type: outputType, quality: CROPPED_JPEG_QUALITY });
         } else {
             const canvas = document.createElement('canvas');
             canvas.width = canvasWidth;
             canvas.height = canvasHeight;
             draw(canvas.getContext('2d'));
-            blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
+            blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, CROPPED_JPEG_QUALITY));
         }
         if (!blob) throw new Error('The cropped picture could not be encoded');
         return new Uint8Array(await blob.arrayBuffer());
@@ -912,11 +931,12 @@ function recolorPixels(data, color) {
 /**
  * Name of a picture's format from its leading bytes
  * @param {Uint8Array} bytes - The picture part
- * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'TIFF', 'SVG' or 'unknown'
+ * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'BMP', 'WebP', 'TIFF', 'SVG' or 'unknown'
  */
 function imageFormat(bytes) {
     const startsWith = (signature, offset = 0) => signature.every((byte, i) => bytes[offset + i] === byte);
     if (startsWith([0x01, 0x00, 0x00, 0x00]) && startsWith([0x20, 0x45, 0x4D, 0x46], 40)) return 'EMF';
+    if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) return 'WebP';
     const match = IMAGE_SIGNATURES.find(([, signature]) => startsWith(signature));
     if (match) return match[0];
     // SVG is XML text: look for its root element near the start, past any prolog or comment
@@ -2235,10 +2255,11 @@ class DocxParser {
         // The cropped, turned, flipped or recolored pictures found while parsing, in document order (see
         // applyTransforms)
         this.transformedPictures = [];
-        // Cuts a picture down to its crop, then flips, turns and recolors it:
-        // (bytes, format, crop, turn, color) => Promise<Uint8Array> (see canvasCropImage). Without
-        // one, as outside a browser, such a picture is embedded as it is stored and reported
-        // (croppedImages, rotatedImages, pictureEffects). Tests give their own.
+        // Cuts a picture down to its crop, then flips, turns and recolors it, writing a GIF, BMP
+        // or WebP as PNG: (bytes, format, crop, turn, color) => Promise<Uint8Array> (see
+        // canvasCropImage). Without one, as outside a browser, such a picture is embedded as it
+        // is stored and reported (croppedImages, rotatedImages, pictureEffects, unsupportedImage).
+        // Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
@@ -6407,7 +6428,9 @@ class DocxParser {
             // changes, transparency and frames are only reported
             const color = path ? pictureColor(blips[0]) : null;
             const effects = Boolean(path) && hasPictureEffects(blips[0]);
-            if (crop || turn || color || effects) this.queueTransform(image, path, { crop, turn, color, effects }, drawing);
+            if (crop || turn || color || effects || this.needsConversion(path)) {
+                this.queueTransform(image, path, { crop, turn, color, effects }, drawing);
+            }
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -6442,7 +6465,8 @@ class DocxParser {
                 turnReported: Boolean(path) && isVmlTurned(imageData.parentElement),
                 effects: Boolean(path) && hasVmlPictureEffects(imageData)
             };
-            if (transform.color || transform.cropReported || transform.turnReported || transform.effects) {
+            if (transform.color || transform.cropReported || transform.turnReported || transform.effects ||
+                this.needsConversion(path)) {
                 this.queueTransform(image, path, transform, element);
             }
             return image;
@@ -6475,10 +6499,11 @@ class DocxParser {
     }
 
     /**
-     * Set a parsed image's data from the picture a relationship points at. A picture that
-     * isn't PNG or JPEG is embedded as-is, though UDF documents only those, and reported as
-     * unsupportedImage; one with no relationship or media part is reported as missingImage
-     * and keeps no data, so the generator skips it.
+     * Set a parsed image's data from the picture a relationship points at. A GIF, BMP or WebP
+     * is left to the canvas pass, which writes it as PNG (see needsConversion and
+     * transformPictures); another picture that isn't PNG or JPEG is embedded as-is, though UDF
+     * documents only those, and reported as unsupportedImage. One with no relationship or media
+     * part is reported as missingImage and keeps no data, so the generator skips it.
      * @param {Object} image - The parsed image
      * @param {string} relationshipId - r:embed of an a:blip, or r:id of a v:imagedata
      * @param {Element} element - The picture's element, for the location hint
@@ -6493,7 +6518,9 @@ class DocxParser {
         if (path && this.images[path]) {
             image.data = this.images[path];
             const format = this.imageFormats[path];
-            if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.pictureFinding('unsupportedImage', format);
+            if (!SUPPORTED_IMAGE_FORMATS.includes(format) && !CONVERTIBLE_IMAGE_FORMATS.includes(format)) {
+                this.pictureFinding('unsupportedImage', format);
+            }
             return path;
         }
         this.pictureFinding('missingImage', this.nearestParagraphText(element));
@@ -6501,7 +6528,17 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped, turned, flipped, recolored or framed picture (see pictureColor and
+     * Whether an embedded picture is in a format the canvas pass writes as PNG (GIF, BMP, WebP)
+     * @param {string|null} path - Its part name, as embedPicture gives it
+     * @returns {boolean}
+     */
+    needsConversion(path) {
+        return Boolean(path) && CONVERTIBLE_IMAGE_FORMATS.includes(this.imageFormats[path]);
+    }
+
+    /**
+     * Remember a picture to convert to PNG (a GIF, BMP or WebP), or a cropped, turned, flipped,
+     * recolored or framed picture (see pictureColor and
      * hasPictureEffects), and where it is, for applyTransforms. A
      * picture whose content isn't converted (in a cell written empty) is left out, as its
      * findings are. One in a note goes into notePictures, which parseNotes transforms.
@@ -6541,21 +6578,25 @@ class DocxParser {
 
     /**
      * Replace each cropped, turned, flipped or grayed picture's data with what Word shows, in its
-     * own format: only its visible part, so what the user cut away in Word isn't filed, mirrored
-     * and turned in quarter turns, so a page scanned sideways and turned upright in Word is filed
-     * upright, and in Grayscale or Black and White when Word shows it so. Each drawing is transformed on its own, since two can show one picture with
-     * different crops, turns and colors, but one transform is applied once. A picture turned sideways
-     * (90 or 270 degrees) is written with its width and height swapped, as wp:extent holds the
-     * unturned shape's size.
+     * own format, or as PNG for a GIF, BMP or WebP, which UDF doesn't define (one with nothing
+     * else to apply is only converted): only its visible part, so what the user cut away in Word
+     * isn't filed, mirrored and turned in quarter turns, so a page scanned sideways and turned
+     * upright in Word is filed upright, and in Grayscale or Black and White when Word shows it so.
+     * Each drawing is transformed on its own, since two can show one picture with different crops,
+     * turns and colors, but one transform is applied once. A picture turned sideways (90 or 270
+     * degrees) is written with its width and height swapped, as wp:extent holds the unturned
+     * shape's size.
      * What can't be applied leaves the picture embedded as it is stored, at its extent, and is
      * reported where the picture is: croppedImages for a crop, rotatedImages for a rotation or
-     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
-     * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
-     * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
-     * crop, rotation or flip. Grayscale and Black and White are reported as pictureEffects when
-     * they can't be applied (no cropper, a failing one, a picture that isn't PNG or JPEG); a
-     * picture's other color changes, transparency and frame are never applied, and are always
-     * reported, as pictureEffects, once per picture. A failing cropper never fails the conversion.
+     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG, JPEG,
+     * GIF, BMP or WebP; for a crop that pads outward or leaves nothing (the turn is still
+     * applied); for a rotation other than a quarter turn (the crop is still applied); and for a
+     * VML picture's crop, rotation or flip. Grayscale and Black and White are reported as
+     * pictureEffects when they can't be applied (no cropper, a failing one, a picture that isn't
+     * PNG, JPEG, GIF, BMP or WebP); a picture's other color changes, transparency and frame are
+     * never applied, and are always reported, as pictureEffects, once per picture. A GIF, BMP or
+     * WebP that can't be converted (no cropper, a failing one) is embedded as stored and reported
+     * as unsupportedImage, with its format. A failing cropper never fails the conversion.
      */
     async applyTransforms() {
         const pictures = this.transformedPictures;
@@ -6567,14 +6608,16 @@ class DocxParser {
      * Transform pictures queued by queueTransform (see applyTransforms)
      * @param {Array<Object>} pictures - The queued pictures
      * @param {function(string, string, Object): void} report - Records a croppedImages,
-     *   rotatedImages or pictureEffects finding: its code, example and the picture's location
+     *   rotatedImages, pictureEffects or unsupportedImage finding: its code, example and the
+     *   picture's location
      */
     async transformPictures(pictures, report) {
         const transformed = new Map();
         for (const { image, path, crop, turn, color = null, cropped, turned, effects, example, location } of pictures) {
             const format = this.imageFormats[path];
+            const convert = CONVERTIBLE_IMAGE_FORMATS.includes(format);
             let data = null;
-            if ((crop || turn || color) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
+            if ((crop || turn || color || convert) && this.cropImage && (convert || SUPPORTED_IMAGE_FORMATS.includes(format))) {
                 const key = JSON.stringify([path, crop, turn, color]);
                 if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn, color));
                 data = await transformed.get(key);
@@ -6583,6 +6626,7 @@ class DocxParser {
                 image.data = data;
                 if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
             }
+            if (convert && !data) report('unsupportedImage', format, location);
             if (cropped && !(data && crop)) report('croppedImages', example, location);
             if (turned && !(data && turn)) report('rotatedImages', example, location);
             if (effects || (color && !data)) report('pictureEffects', example, location);
@@ -6590,16 +6634,18 @@ class DocxParser {
     }
 
     /**
-     * One picture as Word shows it, base64-encoded
+     * One picture as Word shows it, base64-encoded, in its own format or as PNG for a GIF, BMP
+     * or WebP (see canvasOutputFormat)
      * @param {string} path - The picture's part name
-     * @param {string} format - 'PNG' or 'JPEG'
+     * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
      * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
      *   pictureCrop; null to keep the whole picture
      * @param {{rotation: number, flipH: boolean, flipV: boolean}|null} turn - A quarter turn and
      *   flips; null for none
      * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White
      *   (see pictureColor); null for none
-     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
+     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the
+     *   expected format
      */
     async transformPicture(path, format, crop, turn, color = null) {
         try {
@@ -6608,10 +6654,10 @@ class DocxParser {
             const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
                 { ...(turn || NO_TURN) }, color ? { ...color } : null);
             const visible = new Uint8Array(result || []);
-            if (visible.length === 0 || imageFormat(visible) !== format) return null;
+            if (visible.length === 0 || imageFormat(visible) !== canvasOutputFormat(format)) return null;
             return arrayBufferToBase64(visible);
         } catch (error) {
-            console.warn('Could not crop, turn or recolor a picture; embedding it as stored:', error);
+            console.warn('Could not crop, turn, recolor or convert a picture; embedding it as stored:', error);
             return null;
         }
     }

@@ -22,6 +22,10 @@ const IMAGES = {
     png: Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
     jpeg: Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]),
     gif: Buffer.from('GIF89a\x01\x00\x01\x00', 'latin1'),
+    bmp: Buffer.from('BM\x3A\x00\x00\x00\x00\x00', 'latin1'),
+    webp: Buffer.from('RIFF\x1A\x00\x00\x00WEBPVP8L', 'latin1'),
+    // A RIFF file that isn't WebP (a WAV) is unknown
+    riffWave: Buffer.from('RIFF\x1A\x00\x00\x00WAVEfmt ', 'latin1'),
     tiff: Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]),
     tiffBigEndian: Buffer.from([0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08]),
     wmf: Buffer.from([0xD7, 0xCD, 0xC6, 0x9A, 0x00, 0x00]),
@@ -220,11 +224,12 @@ test('a drawing with only a text box, and no picture, gives only textBoxes', asy
 });
 
 for (const [name, format] of [
-    ['emf', 'EMF'], ['wmf', 'WMF'], ['wmfNoPlaceable', 'WMF'], ['gif', 'GIF'], ['tiff', 'TIFF'],
-    ['tiffBigEndian', 'TIFF'], ['svg', 'SVG'], ['unknown', 'unknown']
+    ['emf', 'EMF'], ['wmf', 'WMF'], ['wmfNoPlaceable', 'WMF'], ['gif', 'GIF'], ['bmp', 'BMP'], ['webp', 'WebP'], ['tiff', 'TIFF'],
+    ['tiffBigEndian', 'TIFF'], ['svg', 'SVG'], ['riffWave', 'unknown'], ['unknown', 'unknown']
 ]) {
     test(`a ${format} picture (${name}) gives unsupportedImage naming ${format}`, async () => {
-        // Named .png on purpose: the format comes from the bytes, not the extension
+        // Named .png on purpose: the format comes from the bytes, not the extension. Outside a
+        // browser there is no cropper, so a GIF, BMP or WebP isn't written as PNG either.
         const findings = await findingsOf(p(picture()), { media: { 'image1.png': IMAGES[name] } });
         assert.deepEqual(findings, [{ code: 'unsupportedImage', count: 1, examples: [format] }]);
     });
