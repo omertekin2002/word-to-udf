@@ -311,6 +311,21 @@ const FEATURES = [
         }
     },
     {
+        // Note paragraphs with their own alignment, indents, spacing, line spacing and tab stops,
+        // written with the body's paragraph attributes
+        name: 'laid-out footnote and endnote',
+        body: p(r('Cited') + footnoteRef(1) +
+            '<w:r><w:rPr><w:rStyle w:val="EndnoteReference"/></w:rPr><w:endnoteReference w:id="1"/></w:r>'),
+        options: {
+            footnotes: {
+                1: p('<w:r><w:footnoteRef/></w:r>' + r(' ') + r('Justified'), '<w:jc w:val="both"/><w:spacing w:before="120" w:after="240" w:line="360" w:lineRule="auto"/>') +
+                    p(r('Hanging') + '<w:r><w:tab/></w:r>' + r('stop'),
+                        '<w:jc w:val="center"/><w:ind w:left="720" w:right="360" w:hanging="360"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="4000"/></w:tabs>')
+            },
+            endnotes: { 1: p('<w:r><w:endnoteRef/></w:r>' + r('Endnote'), '<w:jc w:val="right"/><w:ind w:firstLine="284"/>') }
+        }
+    },
+    {
         // The header's logo is an <image> inside <header>, related through the header part's own rels
         name: 'header and footer',
         body: p(r('Body')),
