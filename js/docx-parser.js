@@ -682,7 +682,10 @@ function isInVmlGroup(element, ancestor) {
  * The size a picture in a DrawingML group or drawing canvas is shown at: its own a:xfrm/a:ext,
  * scaled through each group holding it (its wpg:grpSpPr/a:xfrm's a:ext over a:chExt, which maps
  * the group's child coordinates onto its box in its parent's). A drawing canvas's children are
- * in EMUs already. The group's own rotation and flips aren't applied (see groupedDrawings).
+ * in EMUs already. A picture turned sideways (90 or 270 degrees) shows its a:ext's width along
+ * the group's vertical axis, so each side takes the other axis's scale; its width and height are
+ * swapped once the turn is applied, as for a lone picture (see transformPictures). The group's
+ * own rotation and flips aren't applied (see groupedDrawings).
  * @param {Element} blip - The picture's a:blip
  * @param {Element} drawing - The w:drawing holding the group, where to stop looking
  * @returns {{width: number, height: number}|null} Rounded points; null when the picture has no
@@ -692,7 +695,8 @@ function groupedPictureSize(blip, drawing) {
     const xfrm = pictureTransform(blip);
     const own = drawingExtent(xfrm && childElement(xfrm, 'ext', DRAWING_NS));
     if (!own) return null;
-    let { cx, cy } = own;
+    let scaleX = 1;
+    let scaleY = 1;
     for (let el = blip.parentElement; el && el !== drawing; el = el.parentElement) {
         const groupProperties = Array.from(el.children).find(child => child.localName === 'grpSpPr');
         const groupXfrm = groupProperties && childElement(groupProperties, 'xfrm', DRAWING_NS);
@@ -700,9 +704,13 @@ function groupedPictureSize(blip, drawing) {
         const outer = drawingExtent(childElement(groupXfrm, 'ext', DRAWING_NS));
         const inner = drawingExtent(childElement(groupXfrm, 'chExt', DRAWING_NS));
         if (!outer || !inner) continue;
-        cx *= outer.cx / inner.cx;
-        cy *= outer.cy / inner.cy;
+        scaleX *= outer.cx / inner.cx;
+        scaleY *= outer.cy / inner.cy;
     }
+    const turn = pictureTurn(blip);
+    const sideways = Boolean(turn) && turn.quarter && turn.rotation % 180 !== 0;
+    const cx = own.cx * (sideways ? scaleY : scaleX);
+    const cy = own.cy * (sideways ? scaleX : scaleY);
     const width = Math.round(cx / 914400 * 72);
     const height = Math.round(cy / 914400 * 72);
     return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : null;

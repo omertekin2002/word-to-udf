@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { convertBody, findingSummaries } = require('./helpers');
+const { loadConverter, buildDocx, convertBody, findingSummaries } = require('./helpers');
+const { JSDOM } = require('jsdom');
+const JSZip = require('jszip');
 
 // Pictures Word groups (Insert › Shapes, then Group) or puts on a drawing canvas are written one
 // after another, each at its own size scaled through the groups holding it, and the group is
@@ -20,9 +22,9 @@ const emu = points => Math.round(points * 12700);
 const size = (name, width, height) => `<${name === 'extent' ? 'wp' : 'a'}:${name} cx="${emu(width)}" cy="${emu(height)}"/>`;
 
 /** A picture of a group or canvas, sized in its group's child coordinates (none: no a:xfrm) */
-const pic = (rId, width, height, blipFill = '') => '<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Resim"/><pic:cNvPicPr/></pic:nvPicPr>' +
+const pic = (rId, width, height, blipFill = '', xfrmAttributes = '') => '<pic:pic><pic:nvPicPr><pic:cNvPr id="1" name="Resim"/><pic:cNvPicPr/></pic:nvPicPr>' +
     `<pic:blipFill><a:blip r:embed="${rId}"/>${blipFill}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
-    `<pic:spPr>${width ? `<a:xfrm><a:off x="0" y="0"/>${size('ext', width, height)}</a:xfrm>` : ''}<a:prstGeom prst="rect"/></pic:spPr></pic:pic>`;
+    `<pic:spPr>${width ? `<a:xfrm${xfrmAttributes}><a:off x="0" y="0"/>${size('ext', width, height)}</a:xfrm>` : ''}<a:prstGeom prst="rect"/></pic:spPr></pic:pic>`;
 /** A line (a shape with no picture and no text box) */
 const line = '<wps:wsp><wps:cNvCnPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="0"/></a:xfrm>' +
     '<a:prstGeom prst="line"/></wps:spPr><wps:bodyPr/></wps:wsp>';
@@ -163,6 +165,27 @@ test('each grouped picture keeps its own crop', async () => {
         { code: 'croppedImages', count: 1, examples: ['Kırpık'] },
         { code: 'groupedDrawings', count: 1, examples: ['Kırpık'] }
     ]);
+});
+
+test('a picture turned sideways in a group takes each axis\'s scale on its other side, then is written with its sides swapped', async () => {
+    // The group doubles its children horizontally. A 100 by 40 picture turned 90 degrees shows
+    // 40 wide and 100 tall in the group's coordinates, so 80 by 100 on the page.
+    const { DocxParser, UdfGenerator } = loadConverter();
+    const parser = new DocxParser();
+    // A cropper that turns nothing, but gives back a PNG, so the turn counts as applied
+    parser.cropImage = async () => PNG2;
+    const inner = pic('rId_image1', 100, 40, '', ' rot="5400000"') + pic('rId_image1', 100, 40);
+    const parsed = await parser.parse(await buildDocx(p(drawingRun(group(inner, 400, 100, 200, 100), 400, 100)), MEDIA));
+    const blob = await new UdfGenerator().generate(parsed);
+    const xml = await (await JSZip.loadAsync(await blob.arrayBuffer())).file('content.xml').async('string');
+    const doc = new (new JSDOM('').window.DOMParser)().parseFromString(xml, 'application/xml');
+    assert.deepEqual(images(doc), [{ data: TWO, width: 80, height: 100 }, { data: ONE, width: 200, height: 40 }]);
+
+    // With no cropper the turn isn't applied: the picture is written unturned, at the scaled
+    // sides it has before the turn, and reported
+    const unturned = await convertBody(p(drawingRun(group(inner, 400, 100, 200, 100), 400, 100) + r('Dik')), MEDIA);
+    assert.deepEqual(images(unturned.doc), [{ data: ONE, width: 100, height: 80 }, { data: ONE, width: 200, height: 40 }]);
+    assert.ok(codes(unturned.parsed).includes('rotatedImages'));
 });
 
 test('a group in a table cell is located at its table, row and cell', async () => {
