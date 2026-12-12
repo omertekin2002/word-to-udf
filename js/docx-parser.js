@@ -1210,6 +1210,19 @@ function symbolFontText(text, formatting) {
 }
 
 /**
+ * A w:t's text as Word shows it. Word writes a line break as w:br; a line feed (U+000A) typed
+ * inside w:t, as templating and mail-merge tools sometimes leave, doesn't break the line in Word
+ * and LibreOffice shows it as a space, so it is read as one. A literal CR LF in the file reaches
+ * here as a line feed (XML normalises line ends). A carriage return (U+000D, only reachable as
+ * &#13;) is left as written, a line break, as LibreOffice shows it; a tab stays a tab.
+ * @param {Element} t - The w:t element
+ * @returns {string}
+ */
+function wordText(t) {
+    return (t.textContent || '').replace(/\n/g, ' ');
+}
+
+/**
  * The text a w:t shows in a run of these fonts: read through a symbol font's table when the run's
  * ASCII font is one (see symbolFontText), else as written
  * @param {string} text - The w:t text
@@ -1438,7 +1451,7 @@ function hiddenRunContent(run) {
     // A legacy form field begun in the run would show its value (see formField): a check box
     // its glyph, a drop-down its entry, a text field the text of its own result runs
     const fields = named('fldChar').map(formField).filter(Boolean);
-    const text = named('t').map(t => t.textContent || '').join('') +
+    const text = named('t').map(wordText).join('') +
         fields.map(field => field.value || '').join('');
     const shows = text !== '' || fields.length > 0 || children.some(child =>
         HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
@@ -1536,7 +1549,7 @@ function fieldResults(doc) {
                 if (outer && outer.inResult) outer.text += field.text;
             }
         } else if (field && field.inResult) {
-            field.text += name === 't' ? el.textContent || '' : symbolText(el).text;
+            field.text += name === 't' ? wordText(el) : symbolText(el).text;
         }
     }
     return results;
@@ -3189,7 +3202,7 @@ class DocxParser {
                 const text = shortExample(this.paragraphRuns(paragraphs[i])
                     .flatMap(run => this.runContent(run))
                     .filter(({ child }) => child.localName === 't' && !inFieldInstruction(child))
-                    .map(({ child }) => child.textContent || '')
+                    .map(({ child }) => wordText(child))
                     .join(''));
                 if (text) return text;
             }
@@ -3561,11 +3574,11 @@ class DocxParser {
                     if (isInWordElement(child, run, 'ruby')) continue;
                     if (child.localName === 't' && isSymbolFont(formatting.fontFamily)) {
                         // Text typed in a symbol font, as in the body (see parseRun)
-                        const typed = symbolFontText(child.textContent || '', formatting);
+                        const typed = symbolFontText(wordText(child), formatting);
                         add(typed.text);
                         for (const example of typed.examples) findings.push(['symbols', example]);
                     } else if (child.localName === 't') {
-                        add(child.textContent || '');
+                        add(wordText(child));
                     } else if (child.localName === 'sym' && child.parentNode === run) {
                         const symbol = symbolText(child, formatting.fontFamily);
                         add(symbol.text);
@@ -5690,7 +5703,7 @@ class DocxParser {
                 } else if (!hidden && (LINK_TEXT_ELEMENTS.includes(child.localName) || NOTE_WHITESPACE_ELEMENTS.includes(child.localName)) &&
                     !inFieldInstruction(child)) {
                     // The text parseRun writes: a symbol as its Unicode text, a non-breaking hyphen as a hyphen
-                    const text = child.localName === 't' ? shownRunText(child.textContent || '', formatting)
+                    const text = child.localName === 't' ? shownRunText(wordText(child), formatting)
                         : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
                             : child.localName === 'noBreakHyphen' ? '-' : ' ';
                     for (const link of wrappers) link.text += text;
@@ -5741,7 +5754,7 @@ class DocxParser {
                 const formatting = this.parseRunFormatting(run, paragraphRun);
                 if (shownOnly && formatting.hidden) return '';
                 return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
-                    : child.localName === 't' ? shownRunText(child.textContent || '', formatting)
+                    : child.localName === 't' ? shownRunText(wordText(child), formatting)
                         : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
                             : child.localName === 'noBreakHyphen' ? '-' : '').join('');
             })
@@ -5788,7 +5801,7 @@ class DocxParser {
             return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
                 : child.localName === 'ruby' ? rubyText(child)
                     : formatting.hidden ? ''
-                        : child.localName === 't' ? shownRunText(child.textContent || '', formatting)
+                        : child.localName === 't' ? shownRunText(wordText(child), formatting)
                             : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
                                 : child.localName === 'noBreakHyphen' ? '-'
                                     : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
@@ -6070,7 +6083,7 @@ class DocxParser {
                 // included; content in a field's instruction is in no result. Content in no field's
                 // result counts for none, so its run's formatting isn't worked out
                 const shown = where === 'kept' && !hidden(run);
-                const text = !shown ? '' : el.localName === 't' ? shownRunText(el.textContent || '', formattingOf(run))
+                const text = !shown ? '' : el.localName === 't' ? shownRunText(wordText(el), formattingOf(run))
                     : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
                         : el.localName === 'noBreakHyphen' ? '-' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : '';
                 for (const outer of open) {
@@ -6241,11 +6254,11 @@ class DocxParser {
 
             if (localName === 't' && symbolFont) {
                 // Reported as a symbol (w:sym) is; a symbol is a fixed glyph, which All Caps doesn't change
-                const typed = symbolFontText(child.textContent || '', resolved);
+                const typed = symbolFontText(wordText(child), resolved);
                 for (const example of typed.examples) this.addFinding('symbols', example);
                 addText(typed.text, true);
             } else if (localName === 't') {
-                addText(child.textContent || '');
+                addText(wordText(child));
             } else if (localName === 'noBreakHyphen') {
                 // A plain hyphen: whether the UYAP editor's fonts show U+2011 is unknown
                 addText('-');
@@ -6427,7 +6440,7 @@ class DocxParser {
             return text;
         }
         if (ns === WORD_NS) {
-            if (name === 't') return element.textContent || '';
+            if (name === 't') return wordText(element);
             if (name === 'sym') return symbolText(element).text;
             if (MATH_SKIPPED_WORD_ELEMENTS.includes(name)) return '';
             return children(element);
