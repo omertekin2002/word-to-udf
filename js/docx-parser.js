@@ -2036,6 +2036,15 @@ function paragraphText(paragraph) {
 }
 
 /**
+ * No list groups given out yet (see DocxParser.listGroup): the group each count is in now, by
+ * counter, and the numIds whose first paragraph has been met
+ * @returns {{current: Map<string, {id: string, lists: Set<string>}>, met: Set<string>}}
+ */
+function emptyListGroups() {
+    return { current: new Map(), met: new Set() };
+}
+
+/**
  * Whether a paragraph's mark is deleted or moved away (w:pPr/w:rPr/w:del or w:moveFrom), so
  * Word's Accept All joins it to the next paragraph
  * @param {Element} para - The w:p element
@@ -2438,6 +2447,10 @@ class DocxParser {
         // The formatted paragraphs of each note (see parseNoteParagraphs), keyed like footnotes and endnotes
         this.noteParagraphs = { footnote: {}, endnote: {} };
         this.numbering = {};
+        // The counter each list (w:num) numbers with and the levels its overrides restart, by numId (see parseNumbering)
+        this.listCounters = {};
+        // The list groups (ListId) given out in the part being parsed (see listGroup)
+        this.listGroups = emptyListGroups();
         // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
         this.unresolvedLists = new Set();
         // Whether the numbering part exists but couldn't be read, so a list missing from this.numbering may exist
@@ -2523,6 +2536,8 @@ class DocxParser {
             this.noteFindings = { footnote: {}, endnote: {} };
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
+            this.listCounters = {};
+            this.listGroups = emptyListGroups();
             this.unresolvedLists = new Set();
             this.numberingUnreadable = false;
             this.themeFonts = { major: null, minor: null };
@@ -2925,8 +2940,10 @@ class DocxParser {
         let lost = false;
         for (const kind of ['header', 'footer']) {
             if (!converted[kind]) continue;
-            // What the part's own paragraphs report is located in it
+            // What the part's own paragraphs report is located in it, and its lists are grouped on their own
             this.location = { kind };
+            const listGroups = this.listGroups;
+            this.listGroups = emptyListGroups();
             try {
                 const { paragraphs, dropped } = await this.parseHeaderFooterPart(converted[kind], kind);
                 result[kind] = paragraphs;
@@ -2934,6 +2951,7 @@ class DocxParser {
             } finally {
                 this.location = { kind: 'document' };
                 this.partRelationships = null;
+                this.listGroups = listGroups;
             }
         }
 
@@ -3858,7 +3876,9 @@ class DocxParser {
                     levels[lvl.getAttribute('w:ilvl') || '0'] = this.parseLevel(lvl);
                 }
                 const numStyleLink = childElement(abstractNum, 'numStyleLink');
-                abstracts[abstractNum.getAttribute('w:abstractNumId')] = {
+                const id = abstractNum.getAttribute('w:abstractNumId');
+                abstracts[id] = {
+                    id,
                     levels,
                     numStyleLink: numStyleLink ? numStyleLink.getAttribute('w:val') : null
                 };
@@ -3888,15 +3908,22 @@ class DocxParser {
 
                 // A level override replaces the whole abstract level, defaults included. A start
                 // override (Word's Restart at or Set Numbering Value) replaces only its start value.
+                // Either restarts the level's count (see listGroup).
+                const restarts = new Set();
                 for (const override of childElements(num, 'lvlOverride')) {
                     const ilvl = override.getAttribute('w:ilvl') || '0';
                     const lvl = childElement(override, 'lvl');
                     if (lvl) levels[ilvl] = this.parseLevel(lvl);
                     const start = integerValue(childElement(override, 'startOverride'));
                     if (start !== null && levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start };
+                    if (lvl || start !== null) restarts.add(Number(ilvl));
                 }
 
                 this.numbering[numId] = levels;
+                // The lists of one abstract numbering count on together, as Word and LibreOffice
+                // number them; a list whose levels aren't found counts on its own
+                const counter = abstract && Object.keys(abstract.levels).length > 0 ? `abstract:${abstract.id}` : `list:${numId}`;
+                this.listCounters[numId] = { counter, restarts };
             }
         } catch (error) {
             rethrowFatal(error);
@@ -5482,7 +5509,9 @@ class DocxParser {
         const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
         const list = numId !== undefined ? this.numbering[numId] : undefined;
         if (numId !== undefined && numId !== '0' && (list !== undefined || this.numberingUnreadable)) {
-            paragraph.numbering = { level, numId };
+            const { listId, restartLost } = this.listGroup(numId, level);
+            paragraph.numbering = { level, numId, listId };
+            if (restartLost) paragraph.numbering.restartLost = true;
             this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
             const definition = (list || {})[level];
@@ -5565,11 +5594,12 @@ class DocxParser {
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
-            // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
+            // A list marker the UDF list attributes approximate (see listMarkerApproximated), a list
             // item written by the numId guess: its list's abstract numbering, list style link or level
-            // isn't defined, or the numbering part couldn't be read (see parseNumbering)
+            // isn't defined, or the numbering part couldn't be read (see parseNumbering), or one whose
+            // list restarts a level its list group doesn't (see listGroup)
             const numbering = paragraph.numbering;
-            if (numbering && (listMarkerApproximated(numbering) || numbering.format === undefined)) {
+            if (numbering && (listMarkerApproximated(numbering) || numbering.format === undefined || numbering.restartLost)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
@@ -5588,6 +5618,36 @@ class DocxParser {
         }
 
         return paragraph;
+    }
+
+    /**
+     * The list group (ListId) of a list paragraph, given in the order the part's paragraphs are
+     * parsed. Word and LibreOffice keep one count for all the lists (w:num) of an abstract
+     * numbering, so a list that uses the abstract numbering of an earlier one continues its numbers.
+     * Each count is one group, and its id is the numId of its first paragraph: no two groups get
+     * the same id, since a list's paragraphs belong to one count, and a list that doesn't share
+     * its abstract numbering keeps its own numId as before. A list that restarts level 0 (a
+     * w:lvlOverride with w:startOverride or w:lvl) starts a new group at its first paragraph, which
+     * the later paragraphs of every list of its count continue. A restart only at a deeper level
+     * can't be written, as a ListId is one count: the list stays in the group, and its paragraphs
+     * at a restarted level are reported (restartLost) when another list shares the group.
+     * @param {string} numId - The paragraph's w:numId
+     * @param {number} level - Its list level
+     * @returns {{listId: string, restartLost: boolean}}
+     */
+    listGroup(numId, level) {
+        const { counter, restarts } = this.listCounters[numId] || { counter: `list:${numId}`, restarts: new Set() };
+        const groups = this.listGroups;
+        let group = groups.current.get(counter);
+        const first = !groups.met.has(numId);
+        groups.met.add(numId);
+        if (!group || (first && restarts.has(0))) {
+            group = { id: numId, lists: new Set() };
+            groups.current.set(counter, group);
+        }
+        group.lists.add(numId);
+        const restartLost = !restarts.has(0) && restarts.has(level) && group.lists.size > 1;
+        return { listId: group.id, restartLost };
     }
 
     /**
