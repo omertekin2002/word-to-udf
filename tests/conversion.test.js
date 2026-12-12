@@ -75,10 +75,15 @@ test('text on both sides of a page break in one run is kept', async () => {
     assert.deepEqual(contentElements(doc).map(el => textOf(el, content)), ['X', 'Y', 'Z']);
 });
 
+// List 1, numbered 1., 2., 3.
+const DECIMAL_LIST = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+    '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+
 test('a list paragraph split by a page break stays one list item', async () => {
     const { doc } = await convertBody(p(
         '<w:r><w:t>X</w:t><w:br w:type="page"/><w:t>Y</w:t></w:r>',
-        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:firstLine="360"/></w:pPr>'));
+        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:firstLine="360"/></w:pPr>'),
+        { numbering: DECIMAL_LIST });
 
     const [before, after] = doc.querySelectorAll('elements paragraph');
     assert.equal(before.getAttribute('Numbered'), 'true');
@@ -92,7 +97,8 @@ test('a list paragraph split by a page break stays one list item', async () => {
 test('a list paragraph that starts with a page break keeps its numbering', async () => {
     const { doc } = await convertBody(p(
         '<w:r><w:br w:type="page"/><w:t>Y</w:t></w:r>',
-        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:firstLine="360"/></w:pPr>'));
+        '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="720" w:firstLine="360"/></w:pPr>'),
+        { numbering: DECIMAL_LIST });
 
     const order = [...doc.querySelector('elements').children].map(el => el.localName);
     assert.deepEqual(order, ['page-break', 'paragraph']);
@@ -601,25 +607,32 @@ test('a w:lvlOverride with only a startOverride keeps the abstract level', async
     assert.equal(listParagraphs(doc, content).Restarted.getAttribute('NumberType'), 'NUMBER_TYPE_CHAR_SMALL_PARENTHESIS');
 });
 
-test('list paragraphs still convert without numbering.xml or a matching definition', async () => {
+test('list paragraphs whose list numbering.xml doesn\'t have, or with no numbering.xml, convert unnumbered', async () => {
     const body = listItem('Odd', 1) + listItem('Even', 2);
 
     for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(7, 0) }]) {
-        const { doc, content } = await convertBody(body, options);
+        const { doc, content, parsed } = await convertBody(body, options);
+        assert.equal(content, 'OddEven');
         const paras = listParagraphs(doc, content);
-        // The numId guess from before numbering.xml was read
-        assert.equal(paras.Odd.getAttribute('Numbered'), 'true');
-        assert.equal(paras.Odd.getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
-        assert.equal(paras.Odd.getAttribute('ListId'), '1');
-        assert.equal(paras.Even.getAttribute('Bulleted'), 'true');
-        assert.equal(paras.Even.getAttribute('ListId'), '2');
+        // Word and LibreOffice draw no marker for a numId that names no list
+        for (const para of [paras.Odd, paras.Even]) {
+            for (const name of ['Numbered', 'NumberType', 'Bulleted', 'BulletType', 'ListLevel', 'ListId']) {
+                assert.equal(para.getAttribute(name), null, `${JSON.stringify(options)} ${name}`);
+            }
+        }
+        assert.equal(parsed.findings.some(f => f.code === 'listMarkers'), false);
     }
 });
 
-test('a malformed numbering.xml does not stop the conversion', async () => {
-    const { doc, content } = await convertBody(listItem('Item', 1), { numbering: '<w:num w:numId="1">' });
-    assert.equal(content, 'Item');
-    assert.equal(listParagraphs(doc, content).Item.getAttribute('Numbered'), 'true');
+test('a malformed numbering.xml does not stop the conversion, and its list paragraphs keep the numId guess and are reported', async () => {
+    for (const numbering of ['<w:num w:numId="1">', abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) + '<w:num>']) {
+        const { doc, content, parsed } = await convertBody(listItem('Item', 1), { numbering });
+        assert.equal(content, 'Item');
+        assert.equal(listParagraphs(doc, content).Item.getAttribute('Numbered'), 'true');
+        assert.equal(listParagraphs(doc, content).Item.getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
+        const listMarkers = parsed.findings.find(f => f.code === 'listMarkers');
+        assert.deepEqual(listMarkers && [...listMarkers.occurrences.map(o => o.example)], ['Item']);
+    }
 });
 
 test('list attributes from numbering.xml apply inside table cells', async () => {
@@ -641,8 +654,12 @@ test('a reused parser does not carry list definitions into the next document', a
     assert.equal(first.elements[0].numbering.format, 'bullet');
 
     const second = await parser.parse(await buildDocx(body));
-    assert.equal(second.elements[0].numbering.format, undefined);
-    assert.equal(second.elements[0].numbering.numId, '1');
+    assert.equal(second.elements[0].numbering, null);
+
+    // Nor an unreadable numbering part into a document whose numbering.xml is read
+    await parser.parse(await buildDocx(body, { numbering: '<w:num w:numId="1">' }));
+    const fourth = await parser.parse(await buildDocx(listItem('Item', 2), { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) }));
+    assert.equal(fourth.elements[0].numbering, null);
 });
 
 const run = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t>${text}</w:t></w:r>`;
@@ -900,7 +917,7 @@ test('a w:ilvl without any w:numId is not a list item', async () => {
     assert.deepEqual(listAttrs(doc, content, 'Style level only'), {});
 });
 
-test('style numbering survives a looping or dangling w:basedOn and a numId missing from numbering.xml', async () => {
+test('style numbering survives a looping or dangling w:basedOn, and a numId missing from numbering.xml numbers nothing', async () => {
     const { doc, content } = await convertBody(
         styled('A', run('Cycle')) + styled('Dangling', run('Dangling')) +
         styled('Unknown', run('Odd unknown')) + styled('UnknownEven', run('Even unknown')), {
@@ -916,11 +933,9 @@ test('style numbering survives a looping or dangling w:basedOn and a numId missi
         { Numbered: 'true', NumberType: 'NUMBER_TYPE_CHAR_SMALL_PARENTHESIS', ListLevel: '1', ListId: '5' });
     assert.deepEqual(listAttrs(doc, content, 'Dangling'),
         { Bulleted: 'true', BulletType: 'BULLET_TYPE_ELLIPSE', ListLevel: '0', ListId: '6' });
-    // The same numId guess a paragraph w:numPr without a list definition gets
-    assert.deepEqual(listAttrs(doc, content, 'Odd unknown'),
-        { Numbered: 'true', NumberType: 'NUMBER_TYPE_NUMBER_TRE', ListLevel: '0', ListId: '7' });
-    assert.deepEqual(listAttrs(doc, content, 'Even unknown'),
-        { Bulleted: 'true', BulletType: 'BULLET_TYPE_ELLIPSE', ListLevel: '0', ListId: '8' });
+    // A style's numId with no w:num names no list, as a paragraph's own does
+    assert.deepEqual(listAttrs(doc, content, 'Odd unknown'), {});
+    assert.deepEqual(listAttrs(doc, content, 'Even unknown'), {});
 });
 
 test('the default paragraph style\'s w:numPr numbers paragraphs without a w:pStyle', async () => {

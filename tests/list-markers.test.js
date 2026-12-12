@@ -189,12 +189,12 @@ test('a start override on a level the list doesn\'t define makes no definition, 
             num(1, 0, '<w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride>') +
             num(2, 0, `<w:lvlOverride w:ilvl="0">${lvl(0, 'decimal', '%1.', { start: 7 })}</w:lvlOverride>`)
     });
-    // Level 1 of list 1 has no definition: the numId guess, as before, and no note
+    // Level 1 of list 1 has no definition: the numId guess, as before, reported
     assert.equal(paragraphOf(doc, content, 'Tanımsız').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Geçersiz kılınan']);
+    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Tanımsız', 'Geçersiz kılınan']);
 });
 
-test('a list missing from numbering.xml and a level without a number (numFmt none) give no note', async () => {
+test('a list missing from numbering.xml (written unnumbered) and a level without a number (numFmt none) give no note', async () => {
     for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'none', '')) + num(1, 0) }]) {
         const { parsed } = await convertBody(item('Bir', 1) + item('İki', 2), options);
         assert.equal(finding(parsed, 'listMarkers'), undefined, JSON.stringify(options));

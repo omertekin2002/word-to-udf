@@ -182,7 +182,7 @@ const FEATURES = [
             '<w:p/>'
     },
     {
-        // numId 3 isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
+        // numId 3's abstract numbering isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
         name: 'bulleted, numbered, undefined and unnumbered lists',
         body: p(r('Bullet'), numPr(1)) + p(r('Number'), numPr(2)) + p(r('Guessed'), numPr(3)) + p(r('None'), numPr(4)),
         options: {
@@ -191,19 +191,21 @@ const FEATURES = [
                 `<w:abstractNum w:abstractNumId="2">${level(0, 'none', '')}</w:abstractNum>` +
                 '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
                 '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>' +
+                '<w:num w:numId="3"><w:abstractNumId w:val="9"/></w:num>' +
                 '<w:num w:numId="4"><w:abstractNumId w:val="2"/></w:num>'
         }
     },
     {
         // Every other documented NumberType and BulletType, one list each (Docs.md's "Numara
         // Türleri" and "Madde İşareti Türleri" tables), a `1-` list, an undocumented bullet, and
-        // a list missing from numbering.xml whose even numId makes it a guessed bullet list
+        // a list whose abstract numbering is missing and whose even numId makes it a guessed bullet list
         name: 'every documented number and bullet type',
         body: LIST_TYPES.map(([, , text], i) => p(r(text), numPr(10 + i))).join('') + p(r('Guessed bullet'), numPr(8)),
         options: {
             numbering: LIST_TYPES.map(([format, lvlText], i) =>
                 `<w:abstractNum w:abstractNumId="${10 + i}">${level(0, format, lvlText)}</w:abstractNum>`).join('') +
-                LIST_TYPES.map((_, i) => `<w:num w:numId="${10 + i}"><w:abstractNumId w:val="${10 + i}"/></w:num>`).join('')
+                LIST_TYPES.map((_, i) => `<w:num w:numId="${10 + i}"><w:abstractNumId w:val="${10 + i}"/></w:num>`).join('') +
+                '<w:num w:numId="8"><w:abstractNumId w:val="99"/></w:num>'
         }
     },
     {

@@ -422,9 +422,9 @@ function bulletType(bullet) {
  * Whether the UDF list attributes can't keep a list paragraph's marker as Word draws it: a bullet
  * with no documented BulletType (another character, several, none, or a picture bullet), or a
  * numbered level whose format has no NumberType family, whose level text isn't just its own
- * number followed by a suffix its NumberType keeps, or whose numbering doesn't start at 1. A list
- * missing from numbering.xml (format undefined) or a level without a number (none) has no marker
- * to compare, so it isn't approximated.
+ * number followed by a suffix its NumberType keeps, or whose numbering doesn't start at 1. A level
+ * numbering.xml doesn't define (format undefined, written by the numId guess and reported on its
+ * own) or a level without a number (none) has no marker to compare, so it isn't approximated.
  * @param {Object} numbering - Paragraph numbering (level, and from numbering.xml format, lvlText,
  *   bullet, picture and start)
  * @returns {boolean}

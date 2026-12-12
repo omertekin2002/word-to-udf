@@ -468,7 +468,9 @@ class UdfGenerator {
         const list = ` ListLevel="${level}" ListId="${escapeXml(numId)}"`;
 
         if (format === undefined) {
-            // No list definition in numbering.xml: guess from the numId as before
+            // A list whose level has no definition (its abstract numbering, list style link or level
+            // is missing, or numbering.xml couldn't be read; the parser reports these as listMarkers):
+            // guess from the numId as before
             return parseInt(numId) % 2 === 0
                 ? ` Bulleted="true" BulletType="BULLET_TYPE_ELLIPSE"${list}`
                 : ` Numbered="true" NumberType="NUMBER_TYPE_NUMBER_TRE"${list}`;

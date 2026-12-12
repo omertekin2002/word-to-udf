@@ -2281,6 +2281,8 @@ class DocxParser {
         this.numbering = {};
         // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
         this.unresolvedLists = new Set();
+        // Whether the numbering part exists but couldn't be read, so a list missing from this.numbering may exist
+        this.numberingUnreadable = false;
         // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
@@ -2363,6 +2365,7 @@ class DocxParser {
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
             this.unresolvedLists = new Set();
+            this.numberingUnreadable = false;
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
@@ -3673,6 +3676,8 @@ class DocxParser {
      * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
      * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
      * list without levels and records its numId in this.unresolvedLists, so its paragraphs are reported.
+     * A numbering part that can't be read sets this.numberingUnreadable: a list missing from
+     * this.numbering may then exist, so its paragraphs are still written as lists (see parseParagraph).
      */
     async parseNumbering() {
         const numberingFile = this.zip.file(this.relatedPart('numbering', 'word/numbering.xml'));
@@ -3681,6 +3686,12 @@ class DocxParser {
         try {
             const numberingDoc = parseXml(await this.readXmlPart(numberingFile));
             const root = numberingDoc.documentElement;
+            // A malformed part parses to a parsererror document instead of throwing (or, in
+            // Chromium, keeps a partial w:numbering with a parsererror inside)
+            if (!root || numberingDoc.getElementsByTagName('parsererror').length > 0 ||
+                root.namespaceURI !== WORD_NS || root.localName !== 'numbering') {
+                throw new Error('The numbering part is not a well-formed w:numbering part');
+            }
 
             const abstracts = {};
             for (const abstractNum of childElements(root, 'abstractNum')) {
@@ -3731,6 +3742,7 @@ class DocxParser {
             }
         } catch (error) {
             rethrowFatal(error);
+            this.numberingUnreadable = true;
             console.warn('Could not parse numbering:', error);
         }
     }
@@ -5306,13 +5318,16 @@ class DocxParser {
 
         // Numbering: the paragraph style chain, then the paragraph's own w:numPr, each value
         // on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
+        // A numId with no w:num in a readable numbering part, or with no numbering part at all,
+        // names no list: Word and LibreOffice draw no marker, so the paragraph isn't a list item.
         const ownNumPr = this.readNumberingProperties(pPr);
         const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
-        if (numId !== undefined && numId !== '0') {
+        const list = numId !== undefined ? this.numbering[numId] : undefined;
+        if (numId !== undefined && numId !== '0' && (list !== undefined || this.numberingUnreadable)) {
             paragraph.numbering = { level, numId };
             this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
-            const definition = (this.numbering[numId] || {})[level];
+            const definition = (list || {})[level];
             if (definition) {
                 // A level without w:numFmt is decimal
                 paragraph.numbering.format = definition.format || 'decimal';
@@ -5393,10 +5408,10 @@ class DocxParser {
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
             // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
-            // whose list style can't be resolved, written by the numId guess (see parseNumbering)
+            // item written by the numId guess: its list's abstract numbering, list style link or level
+            // isn't defined, or the numbering part couldn't be read (see parseNumbering)
             const numbering = paragraph.numbering;
-            if (numbering && (listMarkerApproximated(numbering) ||
-                (numbering.format === undefined && this.unresolvedLists.has(numbering.numId)))) {
+            if (numbering && (listMarkerApproximated(numbering) || numbering.format === undefined)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
