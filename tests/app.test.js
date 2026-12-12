@@ -794,6 +794,73 @@ test('cancelling the replace picker leaves the result alone; a non-.docx replace
     assert.match(await udfText(downloads[0].blob), /Dilekçe metni/);
 });
 
+// A file of a format people pick by mistake gets a message naming the fix, in any case;
+// anything else that isn't a .docx gets the generic one
+const REFUSED_NAMES = [
+    ['dilekce.doc', 'error.legacyDoc'],
+    ['DILEKCE.DOC', 'error.legacyDoc'],
+    ['dilekce.docm', 'error.otherWordFormat'],
+    ['sablon.dotx', 'error.otherWordFormat'],
+    ['sablon.dotm', 'error.otherWordFormat'],
+    ['SABLON.DOT', 'error.otherWordFormat'],
+    ['dilekce.odt', 'error.otherTextFormat'],
+    ['dilekce.rtf', 'error.otherTextFormat'],
+    ['dilekce.pdf', 'error.pdf'],
+    ['Dilekce.Pdf', 'error.pdf'],
+    ['dilekce.udf', 'error.alreadyUdf'],
+    ['notlar.txt', 'error.invalidType'],
+    ['dilekce', 'error.invalidType'],
+    ['doc', 'error.invalidType'],
+    ['dilekce.doc.zip', 'error.invalidType']
+];
+
+test('a refused file, chosen or dropped, gets the message for its format and is never read', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const parser = stubParser(page);
+    const errorText = document.getElementById('errorText');
+
+    for (const [name, key] of REFUSED_NAMES) {
+        for (const [how, pick] of [['chosen', chooseFile], ['dropped', dropFile]]) {
+            document.getElementById('errorMessage').classList.add('hidden');
+            pick(window, document, fileOf(name, 'not read'));
+            assert.ok(visible(document.getElementById('errorMessage')), `${name} ${how}`);
+            assert.equal(errorText.textContent, strings.tr[key], `${name} ${how}`);
+            assert.ok(visible(document.getElementById('uploadZone')), `${name} ${how}: upload zone stays`);
+            assert.equal(window.app.selectedFile, null, `${name} ${how}: not selected`);
+        }
+    }
+    await settle();
+    assert.equal(parser.calls.length, 0, 'no refused file was parsed');
+});
+
+test('a refused replacement gets the message for its format and leaves the result in place', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const downloads = captureDownloads(page);
+
+    window.app.processFile(fileOf('dilekce.docx', await docxWith('Dilekçe metni'), REVISION_1));
+    await window.app.handleConvert();
+    const blob = window.app.convertedBlob;
+    const lines = sourceLines(document);
+    const notes = document.getElementById('conversionNotes').innerHTML;
+
+    for (const [name, key] of REFUSED_NAMES) {
+        pickReplacement(window, document, fileOf(name, 'not read', REVISION_2));
+        await settle();
+        assert.ok(visible(document.getElementById('errorMessage')), name);
+        assert.equal(document.getElementById('errorText').textContent, strings.tr[key], name);
+        assert.ok(visible(document.getElementById('downloadSection')), `${name}: download stays`);
+        assert.equal(window.app.convertedBlob, blob, `${name}: result stays`);
+        assert.deepEqual(sourceLines(document), lines, `${name}: source line stays`);
+        assert.equal(document.getElementById('conversionNotes').innerHTML, notes, `${name}: notes stay`);
+        assert.equal(window.app.selectedFile.lastModified, REVISION_1, `${name}: not selected`);
+    }
+    document.getElementById('downloadBtn').click();
+    assert.equal(downloads[0].filename, 'dilekce.udf');
+    assert.match(await udfText(downloads[0].blob), /Dilekçe metni/);
+});
+
 test('replacing again while a replacement still converts drops the earlier one', async () => {
     const page = await loadPage({ app: true });
     const { window, document } = page;

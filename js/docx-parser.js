@@ -338,7 +338,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -535,13 +535,15 @@ const MAX_HEADING_OUTLINE_LEVEL = 8;
 const MAX_PETITION_HEADING_LENGTH = 80;
 
 // Picture formats, told apart by their leading bytes rather than the part's file extension.
-// UDF documents only PNG and JPEG. EMF starts with an EMR_HEADER record (type 1) whose
+// UDF documents only PNG and JPEG. WebP is a RIFF file whose form type "WEBP" sits at byte 8
+// (see imageFormat). EMF starts with an EMR_HEADER record (type 1) whose
 // signature " EMF" sits at byte 40; WMF either starts with a placeable header or with a
 // METAHEADER of type 1 or 2 and header size 9.
 const IMAGE_SIGNATURES = [
     ['PNG', [0x89, 0x50, 0x4E, 0x47]],
     ['JPEG', [0xFF, 0xD8, 0xFF]],
     ['GIF', [0x47, 0x49, 0x46, 0x38]],
+    ['BMP', [0x42, 0x4D]],
     ['TIFF', [0x49, 0x49, 0x2A, 0x00]],
     ['TIFF', [0x4D, 0x4D, 0x00, 0x2A]],
     ['WMF', [0xD7, 0xCD, 0xC6, 0x9A]],
@@ -549,6 +551,9 @@ const IMAGE_SIGNATURES = [
     ['WMF', [0x02, 0x00, 0x09, 0x00]]
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
+// Formats UDF doesn't define but every supported browser decodes: such a picture is written as
+// PNG by the canvas pass (see transformPictures), keeping its transparency
+const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP'];
 
 // The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
 // either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
@@ -559,9 +564,9 @@ const CROP_UNITS = 100000;
 // The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
 const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
 
-// The MIME type a cropped or turned picture is decoded from and written back as, by format,
-// and the quality such a JPEG is written at
-const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
+// The MIME type a picture is decoded from in the canvas pass, by format (a PNG or JPEG is also
+// written back as it), and the quality such a JPEG is written at
+const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg', GIF: 'image/gif', BMP: 'image/bmp', WebP: 'image/webp' };
 const CROPPED_JPEG_QUALITY = 0.92;
 
 // A DrawingML angle's units (ST_Angle, 60000ths of a degree), a full turn and a quarter turn in them
@@ -667,26 +672,196 @@ function isVmlCropped(imageData) {
 }
 
 /**
- * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, with
- * the browser's canvas, in one pass, keeping its format. The crop comes first, as a:srcRect is
- * in the source picture's coordinates; then the flips, within the picture's box; then the
- * turn, clockwise about its centre, as DrawingML draws it (see pictureTurn).
+ * A DrawingML percentage (ST_Percentage and its kin): 1000ths of a percent, or a number with a %
+ * sign, in 1000ths of a percent
+ * @param {string|null} value - The attribute's value
+ * @returns {number|null} null when it is missing or unreadable
+ */
+function drawingPercentage(value) {
+    const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((value || '').trim());
+    return match ? Number(match[1]) * (match[2] ? 1000 : 1) : null;
+}
+
+// The shape-property children that frame a picture whatever their content: a 3-D scene or body
+const PICTURE_FRAME_3D = ['scene3d', 'sp3d'];
+
+// The fills that make a picture's outline (a:ln) visible
+const VISIBLE_LINE_FILLS = ['solidFill', 'gradFill', 'pattFill'];
+
+// The a:blip effects the canvas pass can apply (see pictureColor): Grayscale and Black and White
+const APPLICABLE_BLIP_EFFECTS = ['grayscl', 'biLevel'];
+
+// Black and White's threshold when its thresh is missing or unreadable: half the luminance
+const DEFAULT_BILEVEL_THRESHOLD = 0.5;
+
+/**
+ * The color change of a picture's that the canvas pass applies (see canvasCropImage): Word's
+ * Grayscale (a:grayscl) or Black and White (a:biLevel, split at its thresh, ECMA-376 Part 1,
+ * 20.1.8.11). With both, Black and White wins, as its result is already gray.
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{color: 'grayscale'}|{color: 'biLevel', threshold: number}|null} threshold is a
+ *   fraction of full luminance, 0 to 1; null when the picture has neither
+ */
+function pictureColor(blip) {
+    const effects = Array.from(blip.children).filter(el => el.namespaceURI === DRAWING_NS);
+    const biLevel = effects.find(el => el.localName === 'biLevel');
+    if (biLevel) {
+        const thresh = drawingPercentage(biLevel.getAttribute('thresh'));
+        const threshold = thresh === null ? DEFAULT_BILEVEL_THRESHOLD : Math.min(Math.max(thresh / 100000, 0), 1);
+        return { color: 'biLevel', threshold };
+    }
+    return effects.some(el => el.localName === 'grayscl') ? { color: 'grayscale' } : null;
+}
+
+/**
+ * Whether a DrawingML picture has a color change, transparency or frame Word shows but the UDF
+ * can't keep: an effect in its a:blip (Washout, Brightness, Recolor, Set Transparent Color,
+ * Transparency; Grayscale and Black and White are left out, as the canvas pass applies them (see
+ * pictureColor), and so is the a:extLst holding Word 2010+ artistic effects and color
+ * corrections, as Word embeds their result as the picture itself), or in the shape properties
+ * that hold it (see pictureTurn) a visible outline, a shadow, glow or other effect, a shape other
+ * than a rectangle (Crop to Shape) or a 3-D scene. An a:lum with neither brightness nor contrast
+ * and an a:alphaModFix at full opacity change nothing.
+ * @param {Element} blip - The picture's a:blip
+ * @returns {boolean}
+ */
+function hasPictureEffects(blip) {
+    const drawingChildren = element => Array.from(element ? element.children : [])
+        .filter(el => el.namespaceURI === DRAWING_NS);
+    const blipEffect = drawingChildren(blip).some(effect => {
+        if (effect.localName === 'extLst' || APPLICABLE_BLIP_EFFECTS.includes(effect.localName)) return false;
+        if (effect.localName === 'lum') {
+            return ['bright', 'contrast'].some(name => (drawingPercentage(effect.getAttribute(name)) || 0) !== 0);
+        }
+        if (effect.localName === 'alphaModFix') {
+            const amount = drawingPercentage(effect.getAttribute('amt'));
+            return amount !== null && amount !== 100000;
+        }
+        return true;
+    });
+    if (blipEffect) return true;
+
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.parentElement;
+    if (!holder) return false;
+    const shapeProperties = holder.localName === 'spPr' ? holder
+        : Array.from(holder.children).find(el => el.localName === 'spPr');
+    return drawingChildren(shapeProperties).some(property => {
+        switch (property.localName) {
+        case 'ln':
+            return drawingChildren(property).some(fill => VISIBLE_LINE_FILLS.includes(fill.localName));
+        case 'effectLst':
+        case 'effectDag':
+            return property.children.length > 0;
+        case 'prstGeom':
+            return (property.getAttribute('prst') || 'rect').trim() !== 'rect';
+        case 'custGeom':
+            return true;
+        default:
+            return PICTURE_FRAME_3D.includes(property.localName);
+        }
+    });
+}
+
+/**
+ * A VML boolean attribute's value
+ * @param {Element|null} element
+ * @param {string} name
+ * @returns {boolean|null} null when it is missing or unreadable
+ */
+function vmlBoolean(element, name) {
+    const value = ((element && element.getAttribute(name)) || '').trim().toLowerCase();
+    if (['t', 'true', 'on', '1'].includes(value)) return true;
+    if (['f', 'false', 'off', '0'].includes(value)) return false;
+    return null;
+}
+
+/**
+ * A VML number that may be fixed point: a number, or 65536ths of one with an f suffix
+ * @param {string|null} value
+ * @returns {number|null} null when it is missing or unreadable
+ */
+function vmlFixed(value) {
+    const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(f?)$/.exec((value || '').trim().toLowerCase());
+    return match ? Number(match[1]) / (match[2] ? 65536 : 1) : null;
+}
+
+/**
+ * The color change of a VML picture's that the canvas pass applies (see pictureColor):
+ * v:imagedata in black and white (bilevel, split at half the luminance) or grayscale
+ * @param {Element} imageData - The v:imagedata
+ * @returns {{color: 'grayscale'}|{color: 'biLevel', threshold: number}|null}
+ */
+function vmlPictureColor(imageData) {
+    if (vmlBoolean(imageData, 'bilevel')) return { color: 'biLevel', threshold: DEFAULT_BILEVEL_THRESHOLD };
+    return vmlBoolean(imageData, 'grayscale') ? { color: 'grayscale' } : null;
+}
+
+/**
+ * Whether a VML picture has a color change, transparency or frame Word shows but the UDF can't
+ * keep: v:imagedata with a gain, black level or gamma other than their defaults (Word's Washout
+ * and Brightness/Contrast) or a chroma key (Set Transparent Color); or its shape with an outline
+ * (stroked, or a v:stroke turned on; Word's picture shape type keeps it off unless one is set)
+ * or a shadow. Grayscale and black and white are left out, as the canvas pass applies them (see
+ * vmlPictureColor).
+ * @param {Element} imageData - The v:imagedata
+ * @returns {boolean}
+ */
+function hasVmlPictureEffects(imageData) {
+    for (const [name, identity] of [['gain', 1], ['blacklevel', 0], ['gamma', 1]]) {
+        const value = vmlFixed(imageData.getAttribute(name));
+        if (value !== null && value !== identity) return true;
+    }
+    if ((imageData.getAttribute('chromakey') || '').trim()) return true;
+
+    const shape = imageData.parentElement;
+    if (!shape) return false;
+    const vmlChild = name => Array.from(shape.children).find(el => el.namespaceURI === VML_NS && el.localName === name);
+    const stroke = vmlChild('stroke');
+    const strokeOn = vmlBoolean(stroke, 'on');
+    if (strokeOn !== null ? strokeOn : vmlBoolean(shape, 'stroked')) return true;
+    return Boolean(vmlBoolean(vmlChild('shadow'), 'on'));
+}
+
+/**
+ * The format a picture is embedded in after the canvas pass: a PNG or JPEG keeps its own, and a
+ * GIF, BMP or WebP becomes PNG, which UDF defines
+ * @param {string} format - See imageFormat
+ * @returns {string}
+ */
+function canvasOutputFormat(format) {
+    return CONVERTIBLE_IMAGE_FORMATS.includes(format) ? 'PNG' : format;
+}
+
+/**
+ * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, then
+ * recolor it, with the browser's canvas, in one pass, keeping its format. A GIF, BMP or WebP
+ * goes through the same pass and is written as PNG (see canvasOutputFormat): an animated GIF's
+ * first frame, as Word prints it, with its transparency. The crop comes first,
+ * as a:srcRect is in the source picture's coordinates; then the flips, within the picture's box;
+ * then the turn, clockwise about its centre, as DrawingML draws it (see pictureTurn); then the
+ * color change, pixel by pixel (see recolorPixels).
  * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
  * @param {Uint8Array} bytes - The picture
- * @param {string} format - 'PNG' or 'JPEG'
+ * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
  * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
  *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
  * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
  *   270 degrees clockwise; no turn by default
- * @returns {Promise<Uint8Array>} The visible part, turned, in the same format
- * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel or the
- *   rotation isn't a quarter turn
+ * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White (see
+ *   pictureColor); none by default
+ * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format, or
+ *   as PNG for a GIF, BMP or WebP
+ * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel, the
+ *   rotation isn't a quarter turn or the color change isn't one of those
  */
-async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
+async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const outputType = CROP_MIME_TYPES[canvasOutputFormat(format)];
     const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
     if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
+    if (color && !['grayscale', 'biLevel'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
     const bitmap = await createImageBitmap(new Blob([bytes], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
@@ -706,19 +881,25 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
         const draw = context => {
             context.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, canvasWidth / 2, canvasHeight / 2);
             context.drawImage(bitmap, x, y, width, height, -width / 2, -height / 2, width, height);
+            if (color) {
+                // getImageData and putImageData ignore the transform: they address the whole canvas
+                const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight);
+                recolorPixels(pixels.data, color);
+                context.putImageData(pixels, 0, 0);
+            }
         };
 
         let blob;
         if (typeof OffscreenCanvas === 'function') {
             const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
             draw(canvas.getContext('2d'));
-            blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
+            blob = await canvas.convertToBlob({ type: outputType, quality: CROPPED_JPEG_QUALITY });
         } else {
             const canvas = document.createElement('canvas');
             canvas.width = canvasWidth;
             canvas.height = canvasHeight;
             draw(canvas.getContext('2d'));
-            blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
+            blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, CROPPED_JPEG_QUALITY));
         }
         if (!blob) throw new Error('The cropped picture could not be encoded');
         return new Uint8Array(await blob.arrayBuffer());
@@ -728,13 +909,34 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
 }
 
 /**
+ * Recolor RGBA pixels in place, keeping their alpha: Grayscale sets each to its luma; Black and
+ * White sets each to black when its luma, as a fraction of full, is below the threshold, and to
+ * white otherwise (ECMA-376 Part 1, 20.1.8.11). The luma uses the ITU-R BT.601 weights (0.299,
+ * 0.587, 0.114): Word doesn't document its own, so its gray may differ slightly, never in hue.
+ * @param {Uint8ClampedArray} data - Pixels as from getImageData: R, G, B, A for each
+ * @param {{color: string, threshold?: number}} color - See pictureColor
+ */
+function recolorPixels(data, color) {
+    const biLevel = color.color === 'biLevel';
+    const threshold = biLevel ? color.threshold * 255 : 0;
+    for (let i = 0; i < data.length; i += 4) {
+        const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const value = biLevel ? (luma < threshold ? 0 : 255) : Math.round(luma);
+        data[i] = value;
+        data[i + 1] = value;
+        data[i + 2] = value;
+    }
+}
+
+/**
  * Name of a picture's format from its leading bytes
  * @param {Uint8Array} bytes - The picture part
- * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'TIFF', 'SVG' or 'unknown'
+ * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'BMP', 'WebP', 'TIFF', 'SVG' or 'unknown'
  */
 function imageFormat(bytes) {
     const startsWith = (signature, offset = 0) => signature.every((byte, i) => bytes[offset + i] === byte);
     if (startsWith([0x01, 0x00, 0x00, 0x00]) && startsWith([0x20, 0x45, 0x4D, 0x46], 40)) return 'EMF';
+    if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) return 'WebP';
     const match = IMAGE_SIGNATURES.find(([, signature]) => startsWith(signature));
     if (match) return match[0];
     // SVG is XML text: look for its root element near the start, past any prolog or comment
@@ -1655,6 +1857,17 @@ function hasColumns(sectPr) {
 }
 
 /**
+ * Whether a footnote or endnote is written with its formatted paragraphs (see parseNoteParagraphs)
+ * rather than an empty note's placeholder: it has text, or a paragraph that shows content
+ * @param {string} text - The note's plain text (see noteText)
+ * @param {?Array<{items: Array<Object>}>} paragraphs - Its parsed paragraphs
+ * @returns {boolean}
+ */
+function noteShows(text, paragraphs) {
+    return Boolean(text) || Boolean(paragraphs && paragraphs.some(({ items }) => items.some(showsContent)));
+}
+
+/**
  * Plain text of a parsed paragraph's text runs
  * @param {Object} paragraph - A parsed paragraph
  * @returns {string}
@@ -2050,13 +2263,14 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
-        // The cropped, turned or flipped pictures found while parsing, in document order (see
+        // The cropped, turned, flipped or recolored pictures found while parsing, in document order (see
         // applyTransforms)
         this.transformedPictures = [];
-        // Cuts a picture down to its crop, then flips and turns it:
-        // (bytes, format, crop, turn) => Promise<Uint8Array> (see canvasCropImage). Without one,
-        // as outside a browser, such a picture is embedded as it is stored and reported
-        // (croppedImages, rotatedImages). Tests give their own.
+        // Cuts a picture down to its crop, then flips, turns and recolors it, writing a GIF, BMP
+        // or WebP as PNG: (bytes, format, crop, turn, color) => Promise<Uint8Array> (see
+        // canvasCropImage). Without one, as outside a browser, such a picture is embedded as it
+        // is stored and reported (croppedImages, rotatedImages, pictureEffects, unsupportedImage).
+        // Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
@@ -2067,6 +2281,8 @@ class DocxParser {
         this.numbering = {};
         // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
         this.unresolvedLists = new Set();
+        // Whether the numbering part exists but couldn't be read, so a list missing from this.numbering may exist
+        this.numberingUnreadable = false;
         // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
@@ -2149,6 +2365,7 @@ class DocxParser {
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
             this.unresolvedLists = new Set();
+            this.numberingUnreadable = false;
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
@@ -2885,7 +3102,11 @@ class DocxParser {
                 notes[id] = this.noteText(note, findings, relationships);
                 this.noteFindings[type][id] = findings;
                 const pictures = { findings: [], transforms: [] };
-                this.noteParagraphs[type][id] = this.parseNoteParagraphs(note, relationships, pictures);
+                const layoutFindings = [];
+                const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
+                this.noteParagraphs[type][id] = paragraphs;
+                // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
+                if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
                 await this.transformPictures(pictures.transforms, (code, example) => findings.push([code, example]));
             }
@@ -2897,19 +3118,79 @@ class DocxParser {
     }
 
     /**
+     * The innermost table holding a paragraph of a footnote or endnote in the note: null outside
+     * one, or in a text box (whose paragraphs don't take the style of a table around it)
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {?Element} The w:tbl element
+     */
+    noteTable(para, note) {
+        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
+            if (element.namespaceURI !== WORD_NS) continue;
+            if (element.localName === 'txbxContent') return null;
+            if (element.localName === 'tbl') return element;
+        }
+        return null;
+    }
+
+    /**
      * The table style run properties (see tableRunLayer) for a paragraph of a footnote or endnote:
-     * those of the innermost table holding it in the note, {} outside one or in a text box
+     * those of the innermost table holding it in the note (see noteTable), {} outside one or in a text box
      * @param {Element} para - The w:p element
      * @param {Element} note - The w:footnote or w:endnote element holding it
      * @returns {Object}
      */
     noteTableRun(para, note) {
-        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
-            if (element.namespaceURI !== WORD_NS) continue;
-            if (element.localName === 'txbxContent') return {};
-            if (element.localName === 'tbl') return this.tableRunLayer(childElement(element, 'tblPr'));
+        const table = this.noteTable(para, note);
+        return table ? this.tableRunLayer(childElement(table, 'tblPr')) : {};
+    }
+
+    /**
+     * The table style paragraph properties (see tableParagraphLayer) for a paragraph of a footnote
+     * or endnote: the whole-table ones of the innermost table holding it in the note (see
+     * noteTable), as a flattened table's text keeps them, {} outside one or in a text box
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {Object}
+     */
+    noteTableParagraph(para, note) {
+        const table = this.noteTable(para, note);
+        return table ? this.tableParagraphLayer(childElement(table, 'tblPr')) : {};
+    }
+
+    /**
+     * The paragraph layout of a footnote or endnote paragraph, resolved as a body paragraph's is
+     * (see parseParagraph): the document defaults, a table's whole-table paragraph properties, the
+     * paragraph style chain (e.g. FootnoteText and its w:basedOn chain), then the paragraph's own
+     * w:pPr. Alignment, indents, space before and after, line spacing and tab stops are kept, and a
+     * hanging indent is settled as in the body (see hangingIndent). A side with HTML auto spacing
+     * keeps no space, and contextual spacing, list numbering, borders and shading are not applied.
+     * @param {Element|null} pPr - The paragraph's w:pPr
+     * @param {Object} style - Its paragraph style (see paragraphStyle)
+     * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
+     * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean}} layout as
+     *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height and
+     *   lostTabStops for a stop the conversion loses (see hasLostTabStops), as the body reports them
+     */
+    noteParagraphLayout(pPr, style, table) {
+        const layers = [this.styles.defaults.paragraph, table, style.paragraph, this.readParagraphProperties(pPr)];
+        const merged = Object.assign({}, ...layers);
+        const layout = { alignment: merged.alignment || 'left' };
+        for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent']) {
+            if (merged[key] !== undefined) layout[key] = merged[key];
         }
-        return {};
+        if (merged.spaceBefore !== undefined && merged.autoBefore !== true) layout.spaceBefore = merged.spaceBefore;
+        if (merged.spaceAfter !== undefined && merged.autoAfter !== true) layout.spaceAfter = merged.spaceAfter;
+        layout.lineSpacing = this.lineSpacing(merged);
+        const tabOperations = layers.flatMap(layer => layer.tabs || []);
+        const tabStops = this.resolveTabStops(tabOperations);
+        if (tabStops.length > 0) layout.tabStops = tabStops;
+        this.hangingIndent(layout);
+        return {
+            layout,
+            lostLineSpacing: LOST_LINE_RULES.includes(merged.lineRule),
+            lostTabStops: this.hasLostTabStops(tabOperations)
+        };
     }
 
     /**
@@ -3232,8 +3513,9 @@ class DocxParser {
     }
 
     /**
-     * The paragraphs of a footnote or endnote, each a list of the parsed items (see parseRun) it
-     * shows: formatted text, tabs, line breaks and pictures. Runs are parsed as in the body, through the
+     * The paragraphs of a footnote or endnote, each the list of the parsed items (see parseRun) it
+     * shows: formatted text, tabs, line breaks and pictures, with its paragraph layout (see
+     * noteParagraphLayout). Runs are parsed as in the body, through the
      * document defaults and the paragraph and character styles (e.g. FootnoteText), so hidden
      * text, All Caps, symbols and non-breaking hyphens behave as they do there. Word's note mark
      * (w:footnoteRef, w:endnoteRef) adds nothing, and the spaces or the one tab Word puts after it
@@ -3241,27 +3523,33 @@ class DocxParser {
      * left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
-     * queueTransform). Other findings are left to noteText, which records them for each reference
-     * to the note.
+     * queueTransform), and the layout the conversion loses (lineSpacing, tabStops) into layoutFindings,
+     * once per written paragraph. Other findings are left to noteText, which records them for each
+     * reference to the note.
+     * A paragraph joined to the next one (a hidden mark, or a mark Accept All removes) keeps its own
+     * layout, with the space after of the paragraph it joins, as in the body (see joinParagraphs).
      * @param {Element} note - The w:footnote or w:endnote element
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @param {{findings: Array<[string, string]>, transforms: Array<Object>}} [pictures] - Receives the
      *   pictures' [code, example] findings and their crops and turns
-     * @returns {Array<Array<Object>>} One list of items per w:p, in document order
+     * @param {Array<[string, string]>} [layoutFindings] - Receives the [code, example] findings of the
+     *   paragraphs' layout
+     * @returns {Array<{items: Array<Object>, layout: Object}>} One per written paragraph, in document order
      */
-    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }) {
+    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }, layoutFindings = []) {
         const paragraphs = [];
         const { parsingNote, tableRun, partRelationships, notePictures } = this;
         this.parsingNote = true;
         this.partRelationships = relationships;
         this.notePictures = pictures;
-        // The items of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed by the
-        // paragraph they are joined to, in front of its own
+        // The items and layout of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed
+        // by the paragraph they are joined to: the items go in front of its own
         const carried = new Map();
         try {
             for (const para of this.noteParagraphElements(note)) {
                 this.tableRun = this.noteTableRun(para, note);
-                const style = this.paragraphStyle(childElement(para, 'pPr'));
+                const pPr = childElement(para, 'pPr');
+                const style = this.paragraphStyle(pPr);
                 // The fallback size is for a run nothing sizes: a table style's size comes first
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
@@ -3270,14 +3558,27 @@ class DocxParser {
                 // what was joined to it goes on to the paragraph after it
                 const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
                 const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
-                const items = [...(carried.get(para) || []), ...own];
+                const before = carried.get(para);
+                const items = [...(before ? before.items : []), ...own];
+                const resolved = this.noteParagraphLayout(pPr, style, this.noteTableParagraph(para, note));
+                // Joined items keep the layout of the paragraph they started in. A removed paragraph
+                // carries only what was joined to it, so its own layout is never shown.
+                const shape = before ? before.shape : resolved;
                 const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
                 if (next) {
-                    if (!showsNothing(items)) carried.set(next, items);
+                    if (!showsNothing(items)) carried.set(next, { items, shape });
                     continue;
                 }
                 if (removed && nothingLeft(items)) continue;
-                paragraphs.push(items);
+                // A joined paragraph has the space after of the paragraph it joins (see joinParagraphs)
+                const layout = { ...shape.layout };
+                if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
+                else layout.spaceAfter = resolved.layout.spaceAfter;
+                const { lostLineSpacing, lostTabStops } = shape;
+                const example = () => shortExample(paragraphText({ runs: items }));
+                if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
+                if (lostTabStops) layoutFindings.push(['tabStops', example()]);
+                paragraphs.push({ items, layout });
             }
         } finally {
             this.parsingNote = parsingNote;
@@ -3287,7 +3588,7 @@ class DocxParser {
         }
 
         // The whitespace after the note mark: leading spaces, and at most one tab
-        const first = paragraphs[0] || [];
+        const first = paragraphs.length > 0 ? paragraphs[0].items : [];
         let tabDropped = false;
         while (first.length > 0) {
             const item = first[0];
@@ -3375,6 +3676,8 @@ class DocxParser {
      * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
      * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
      * list without levels and records its numId in this.unresolvedLists, so its paragraphs are reported.
+     * A numbering part that can't be read sets this.numberingUnreadable: a list missing from
+     * this.numbering may then exist, so its paragraphs are still written as lists (see parseParagraph).
      */
     async parseNumbering() {
         const numberingFile = this.zip.file(this.relatedPart('numbering', 'word/numbering.xml'));
@@ -3383,6 +3686,12 @@ class DocxParser {
         try {
             const numberingDoc = parseXml(await this.readXmlPart(numberingFile));
             const root = numberingDoc.documentElement;
+            // A malformed part parses to a parsererror document instead of throwing (or, in
+            // Chromium, keeps a partial w:numbering with a parsererror inside)
+            if (!root || numberingDoc.getElementsByTagName('parsererror').length > 0 ||
+                root.namespaceURI !== WORD_NS || root.localName !== 'numbering') {
+                throw new Error('The numbering part is not a well-formed w:numbering part');
+            }
 
             const abstracts = {};
             for (const abstractNum of childElements(root, 'abstractNum')) {
@@ -3433,6 +3742,7 @@ class DocxParser {
             }
         } catch (error) {
             rethrowFatal(error);
+            this.numberingUnreadable = true;
             console.warn('Could not parse numbering:', error);
         }
     }
@@ -5008,13 +5318,16 @@ class DocxParser {
 
         // Numbering: the paragraph style chain, then the paragraph's own w:numPr, each value
         // on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
+        // A numId with no w:num in a readable numbering part, or with no numbering part at all,
+        // names no list: Word and LibreOffice draw no marker, so the paragraph isn't a list item.
         const ownNumPr = this.readNumberingProperties(pPr);
         const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
-        if (numId !== undefined && numId !== '0') {
+        const list = numId !== undefined ? this.numbering[numId] : undefined;
+        if (numId !== undefined && numId !== '0' && (list !== undefined || this.numberingUnreadable)) {
             paragraph.numbering = { level, numId };
             this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
-            const definition = (this.numbering[numId] || {})[level];
+            const definition = (list || {})[level];
             if (definition) {
                 // A level without w:numFmt is decimal
                 paragraph.numbering.format = definition.format || 'decimal';
@@ -5095,10 +5408,10 @@ class DocxParser {
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
             // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
-            // whose list style can't be resolved, written by the numId guess (see parseNumbering)
+            // item written by the numId guess: its list's abstract numbering, list style link or level
+            // isn't defined, or the numbering part couldn't be read (see parseNumbering)
             const numbering = paragraph.numbering;
-            if (numbering && (listMarkerApproximated(numbering) ||
-                (numbering.format === undefined && this.unresolvedLists.has(numbering.numId)))) {
+            if (numbering && (listMarkerApproximated(numbering) || numbering.format === undefined)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
@@ -5607,9 +5920,10 @@ class DocxParser {
                 }
             } else if (el.localName === 'instrText') {
                 if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
-            } else if (!inFieldInstruction(el)) {
+            } else if (open.some(outer => outer.inResult) && !inFieldInstruction(el)) {
                 // Result content of every open field whose result it is in, a nested field's result
-                // included; content in a field's instruction is in no result
+                // included; content in a field's instruction is in no result. Content in no field's
+                // result counts for none, so its run's formatting isn't worked out
                 const shown = where === 'kept' && !hidden(run);
                 const text = !shown ? '' : el.localName === 't' ? shownRunText(el.textContent || '', formattingOf(run))
                     : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
@@ -5833,8 +6147,7 @@ class DocxParser {
                     // The formatted paragraphs go with a note that has text or a picture; an empty one
                     // keeps its placeholder
                     const parsedNote = this.noteParagraphs[kind][id];
-                    const shows = notes[id] || (parsedNote && parsedNote.some(items => items.some(showsContent)));
-                    const paragraphs = shows ? parsedNote : null;
+                    const paragraphs = noteShows(notes[id], parsedNote) ? parsedNote : null;
                     const item = {
                         type: `${kind}Ref`,
                         id: id,
@@ -6220,7 +6533,13 @@ class DocxParser {
             }
             const crop = path ? pictureCrop(blips[0]) : null;
             const turn = path ? pictureTurn(blips[0]) : null;
-            if (crop || turn) this.queueTransform(image, path, { crop, turn }, drawing);
+            // Grayscale and Black and White are applied with the crop and turn; other color
+            // changes, transparency and frames are only reported
+            const color = path ? pictureColor(blips[0]) : null;
+            const effects = Boolean(path) && hasPictureEffects(blips[0]);
+            if (crop || turn || color || effects || this.needsConversion(path)) {
+                this.queueTransform(image, path, { crop, turn, color, effects }, drawing);
+            }
             if (blips.length > 1) image.omittedPictures = true;
         } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             // A chart, SmartArt diagram or shape with no picture and no text box to keep
@@ -6247,13 +6566,18 @@ class DocxParser {
             if (path && isVmlAbsolute(imageData.parentElement, element)) {
                 this.pictureFinding('floatingImages', this.nearestParagraphText(element));
             }
-            // A VML crop, rotation or flip isn't applied: the picture is embedded as it is
-            // stored and reported
-            const reported = {
+            // A VML crop, rotation, flip, other color change or frame isn't applied: it is only
+            // reported. Grayscale and black and white are applied, as for a DrawingML picture.
+            const transform = {
+                color: path ? vmlPictureColor(imageData) : null,
                 cropReported: Boolean(path) && isVmlCropped(imageData),
-                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement)
+                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement),
+                effects: Boolean(path) && hasVmlPictureEffects(imageData)
             };
-            if (reported.cropReported || reported.turnReported) this.queueTransform(image, path, reported, element);
+            if (transform.color || transform.cropReported || transform.turnReported || transform.effects ||
+                this.needsConversion(path)) {
+                this.queueTransform(image, path, transform, element);
+            }
             return image;
         }
 
@@ -6284,10 +6608,11 @@ class DocxParser {
     }
 
     /**
-     * Set a parsed image's data from the picture a relationship points at. A picture that
-     * isn't PNG or JPEG is embedded as-is, though UDF documents only those, and reported as
-     * unsupportedImage; one with no relationship or media part is reported as missingImage
-     * and keeps no data, so the generator skips it.
+     * Set a parsed image's data from the picture a relationship points at. A GIF, BMP or WebP
+     * is left to the canvas pass, which writes it as PNG (see needsConversion and
+     * transformPictures); another picture that isn't PNG or JPEG is embedded as-is, though UDF
+     * documents only those, and reported as unsupportedImage. One with no relationship or media
+     * part is reported as missingImage and keeps no data, so the generator skips it.
      * @param {Object} image - The parsed image
      * @param {string} relationshipId - r:embed of an a:blip, or r:id of a v:imagedata
      * @param {Element} element - The picture's element, for the location hint
@@ -6302,7 +6627,9 @@ class DocxParser {
         if (path && this.images[path]) {
             image.data = this.images[path];
             const format = this.imageFormats[path];
-            if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.pictureFinding('unsupportedImage', format);
+            if (!SUPPORTED_IMAGE_FORMATS.includes(format) && !CONVERTIBLE_IMAGE_FORMATS.includes(format)) {
+                this.pictureFinding('unsupportedImage', format);
+            }
             return path;
         }
         this.pictureFinding('missingImage', this.nearestParagraphText(element));
@@ -6310,7 +6637,18 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped, turned or flipped picture, and where it is, for applyTransforms. A
+     * Whether an embedded picture is in a format the canvas pass writes as PNG (GIF, BMP, WebP)
+     * @param {string|null} path - Its part name, as embedPicture gives it
+     * @returns {boolean}
+     */
+    needsConversion(path) {
+        return Boolean(path) && CONVERTIBLE_IMAGE_FORMATS.includes(this.imageFormats[path]);
+    }
+
+    /**
+     * Remember a picture to convert to PNG (a GIF, BMP or WebP), or a cropped, turned, flipped,
+     * recolored or framed picture (see pictureColor and
+     * hasPictureEffects), and where it is, for applyTransforms. A
      * picture whose content isn't converted (in a cell written empty) is left out, as its
      * findings are. One in a note goes into notePictures, which parseNotes transforms.
      * @param {Object} image - The parsed image, already holding the whole picture's data
@@ -6320,12 +6658,16 @@ class DocxParser {
      *   See pictureCrop
      * @param {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} [transform.turn] -
      *   See pictureTurn
+     * @param {{color: string, threshold?: number}|null} [transform.color] - Grayscale or Black
+     *   and White, which are applied (see pictureColor and vmlPictureColor)
      * @param {boolean} [transform.cropReported] - A crop that is only reported (a VML picture's)
      * @param {boolean} [transform.turnReported] - A rotation or flip that is only reported (a VML
      *   picture's)
+     * @param {boolean} [transform.effects] - Other color changes, transparency or a frame, which
+     *   are only reported (see hasPictureEffects and hasVmlPictureEffects)
      * @param {Element} element - The picture's element, for the location hint
      */
-    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false }, element) {
+    queueTransform(image, path, { crop = null, turn = null, color = null, cropReported = false, turnReported = false, effects = false }, element) {
         if (this.inDiscardedCell) return;
         if (this.parsingNote && !this.notePictures) return;
         (this.parsingNote ? this.notePictures.transforms : this.transformedPictures).push({
@@ -6334,27 +6676,36 @@ class DocxParser {
             // turns with any flips. A rotation by another angle isn't applied at all, flips included.
             crop: crop && isApplicableCrop(crop) ? crop : null,
             turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
+            color,
             cropped: Boolean(crop) || cropReported,
             turned: Boolean(turn) || turnReported,
+            effects,
             example: this.nearestParagraphText(element),
             location: copyLocation(this.location)
         });
     }
 
     /**
-     * Replace each cropped, turned or flipped picture's data with what Word shows, in its own
-     * format: only its visible part, so what the user cut away in Word isn't filed, mirrored
-     * and turned in quarter turns, so a page scanned sideways and turned upright in Word is filed
-     * upright. Each drawing is transformed on its own, since two can show one picture with
-     * different crops and turns, but one transform is applied once. A picture turned sideways
-     * (90 or 270 degrees) is written with its width and height swapped, as wp:extent holds the
-     * unturned shape's size.
+     * Replace each cropped, turned, flipped or grayed picture's data with what Word shows, in its
+     * own format, or as PNG for a GIF, BMP or WebP, which UDF doesn't define (one with nothing
+     * else to apply is only converted): only its visible part, so what the user cut away in Word
+     * isn't filed, mirrored and turned in quarter turns, so a page scanned sideways and turned
+     * upright in Word is filed upright, and in Grayscale or Black and White when Word shows it so.
+     * Each drawing is transformed on its own, since two can show one picture with different crops,
+     * turns and colors, but one transform is applied once. A picture turned sideways (90 or 270
+     * degrees) is written with its width and height swapped, as wp:extent holds the unturned
+     * shape's size.
      * What can't be applied leaves the picture embedded as it is stored, at its extent, and is
      * reported where the picture is: croppedImages for a crop, rotatedImages for a rotation or
-     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
-     * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
-     * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
-     * crop, rotation or flip. A failing cropper never fails the conversion.
+     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG, JPEG,
+     * GIF, BMP or WebP; for a crop that pads outward or leaves nothing (the turn is still
+     * applied); for a rotation other than a quarter turn (the crop is still applied); and for a
+     * VML picture's crop, rotation or flip. Grayscale and Black and White are reported as
+     * pictureEffects when they can't be applied (no cropper, a failing one, a picture that isn't
+     * PNG, JPEG, GIF, BMP or WebP); a picture's other color changes, transparency and frame are
+     * never applied, and are always reported, as pictureEffects, once per picture. A GIF, BMP or
+     * WebP that can't be converted (no cropper, a failing one) is embedded as stored and reported
+     * as unsupportedImage, with its format. A failing cropper never fails the conversion.
      */
     async applyTransforms() {
         const pictures = this.transformedPictures;
@@ -6365,49 +6716,57 @@ class DocxParser {
     /**
      * Transform pictures queued by queueTransform (see applyTransforms)
      * @param {Array<Object>} pictures - The queued pictures
-     * @param {function(string, string, Object): void} report - Records a croppedImages or
-     *   rotatedImages finding: its code, example and the picture's location
+     * @param {function(string, string, Object): void} report - Records a croppedImages,
+     *   rotatedImages, pictureEffects or unsupportedImage finding: its code, example and the
+     *   picture's location
      */
     async transformPictures(pictures, report) {
         const transformed = new Map();
-        for (const { image, path, crop, turn, cropped, turned, example, location } of pictures) {
+        for (const { image, path, crop, turn, color = null, cropped, turned, effects, example, location } of pictures) {
             const format = this.imageFormats[path];
+            const convert = CONVERTIBLE_IMAGE_FORMATS.includes(format);
             let data = null;
-            if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
-                const key = JSON.stringify([path, crop, turn]);
-                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn));
+            if ((crop || turn || color || convert) && this.cropImage && (convert || SUPPORTED_IMAGE_FORMATS.includes(format))) {
+                const key = JSON.stringify([path, crop, turn, color]);
+                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn, color));
                 data = await transformed.get(key);
             }
             if (data) {
                 image.data = data;
                 if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
             }
+            if (convert && !data) report('unsupportedImage', format, location);
             if (cropped && !(data && crop)) report('croppedImages', example, location);
             if (turned && !(data && turn)) report('rotatedImages', example, location);
+            if (effects || (color && !data)) report('pictureEffects', example, location);
         }
     }
 
     /**
-     * One picture as Word shows it, base64-encoded
+     * One picture as Word shows it, base64-encoded, in its own format or as PNG for a GIF, BMP
+     * or WebP (see canvasOutputFormat)
      * @param {string} path - The picture's part name
-     * @param {string} format - 'PNG' or 'JPEG'
+     * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
      * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
      *   pictureCrop; null to keep the whole picture
      * @param {{rotation: number, flipH: boolean, flipV: boolean}|null} turn - A quarter turn and
      *   flips; null for none
-     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
+     * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White
+     *   (see pictureColor); null for none
+     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the
+     *   expected format
      */
-    async transformPicture(path, format, crop, turn) {
+    async transformPicture(path, format, crop, turn, color = null) {
         try {
             // Already read once, so this doesn't count against the decompression limits again
             const bytes = await this.readPart(this.zip.file(path));
             const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
-                { ...(turn || NO_TURN) });
+                { ...(turn || NO_TURN) }, color ? { ...color } : null);
             const visible = new Uint8Array(result || []);
-            if (visible.length === 0 || imageFormat(visible) !== format) return null;
+            if (visible.length === 0 || imageFormat(visible) !== canvasOutputFormat(format)) return null;
             return arrayBufferToBase64(visible);
         } catch (error) {
-            console.warn('Could not crop or turn a picture; embedding it as stored:', error);
+            console.warn('Could not crop, turn, recolor or convert a picture; embedding it as stored:', error);
             return null;
         }
     }

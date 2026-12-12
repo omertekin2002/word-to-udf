@@ -336,11 +336,12 @@ class UdfGenerator {
      * The first starts with the superscript "<mark>. ", unless the note is custom-marked (an empty
      * number): its own text already starts with its mark, as Word shows it. Text keeps its run formatting, tabs
      * become <tab>, line breaks the body's newline, and a picture with data an <image> covering one
-     * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. A note without
-     * parsed paragraphs (an empty one's placeholder) is its plain text.
-     * Note paragraphs are left-aligned, without indents.
-     * @param {Array<{number: string, text: string, paragraphs: ?Array<Array<Object>>}>} notes - Footnotes
-     *   or endnotes in reference order
+     * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. Each paragraph
+     * gets its own layout (alignment, indents, spacing and tab stops, see
+     * DocxParser.noteParagraphLayout), written as a body paragraph's is. A note without parsed
+     * paragraphs (an empty one's placeholder) is its plain text, in a left-aligned paragraph without indents.
+     * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object}>}>} notes
+     *   Footnotes or endnotes in reference order
      */
     appendNotesSection(notes) {
         // Empty line before separator (element references this newline)
@@ -354,11 +355,11 @@ class UdfGenerator {
         this.currentOffset += NOTE_SEPARATOR.length;
 
         for (const note of notes) {
-            const paragraphs = note.paragraphs && note.paragraphs.some(items => items.length > 0)
+            const paragraphs = note.paragraphs && note.paragraphs.some(({ items }) => items.length > 0)
                 ? note.paragraphs
-                : [[{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }]];
+                : [{ items: [{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }], layout: { alignment: 'left' } }];
 
-            paragraphs.forEach((items, index) => {
+            paragraphs.forEach(({ items, layout }, index) => {
                 const paraElements = [];
                 const write = (text, element) => {
                     paraElements.push(element);
@@ -389,7 +390,7 @@ class UdfGenerator {
                     write('\u200B', `<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="${NOTE_TEXT_SIZE}" />`);
                 }
 
-                this.elements.push(`<paragraph Alignment="0" LeftIndent="0.0" RightIndent="0.0">${paraElements.join('')}</paragraph>`);
+                this.elements.push(this.buildParagraphElement(layout, paraElements));
             });
         }
     }
@@ -467,7 +468,9 @@ class UdfGenerator {
         const list = ` ListLevel="${level}" ListId="${escapeXml(numId)}"`;
 
         if (format === undefined) {
-            // No list definition in numbering.xml: guess from the numId as before
+            // A list whose level has no definition (its abstract numbering, list style link or level
+            // is missing, or numbering.xml couldn't be read; the parser reports these as listMarkers):
+            // guess from the numId as before
             return parseInt(numId) % 2 === 0
                 ? ` Bulleted="true" BulletType="BULLET_TYPE_ELLIPSE"${list}`
                 : ` Numbered="true" NumberType="NUMBER_TYPE_NUMBER_TRE"${list}`;
