@@ -85,10 +85,12 @@ test('each sample starts with its name, then what to look for in Turkish, then i
 
 test('tabset-origin: the same 96 pt stop on a line at indent 0 and at 36 pt, between reference marks at 96 and 132 pt', () => {
     const paragraphs = bodyParagraphs(parse(samples['tabset-origin'].xml)).slice(3);
+    // The 96 pt stop, then Word's default stops past it (every 36 pt) up to the text width
+    const TABSET = '96.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0';
     assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('TabSet')]), [
         ['| ← 96 pt (başvuru / reference)', '96.0', null],
-        ['etiket\t|', '0.0', '96.0:0:0'],
-        ['etiket\t|', '36.0', '96.0:0:0'],
+        ['etiket\t|', '0.0', TABSET],
+        ['etiket\t|', '36.0', TABSET],
         ['| ← 132 pt (başvuru / reference)', '132.0', null]
     ]);
     for (const { el } of paragraphs.slice(1, 3)) assert.equal(el.querySelectorAll('tab').length, 1);

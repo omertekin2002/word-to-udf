@@ -187,7 +187,8 @@ test('header and footer paragraphs resolve styles, fonts, emphasis and alignment
     assert.equal(shape(footer.firstElementChild), bodyShape);
 
     assert.equal(body.getAttribute('Alignment'), '1');
-    assert.equal(body.getAttribute('TabSet'), '226.8:1:0,453.6:2:0');
+    // Past the right stop, Word's default stops up to the text width (no w:sectPr: the default margins)
+    assert.equal(body.getAttribute('TabSet'), '226.8:1:0,453.6:2:0,468.0:0:0,504.0:0:0');
     const runs = header.querySelectorAll('content');
     assert.equal(textOf(runs[0], content), 'Üstte');
     assert.equal(runs[0].getAttribute('family'), 'Arial');

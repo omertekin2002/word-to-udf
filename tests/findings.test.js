@@ -579,7 +579,7 @@ const pageBreak = '<w:r><w:br w:type="page"/></w:r>';
 // A paragraph of these runs with an exact line height, a bar stop and a left stop: converted, it
 // gives one lineSpacing and one tabStops finding and is written with TabSet="72.0:0:0"
 const lossyRuns = runs => `<w:p><w:pPr>${spacing('exact') + tabsOf(stop('bar', 720), stop('left', 1440))}</w:pPr>${runs}</w:p>`;
-const writtenLossy = doc => doc.querySelectorAll('elements paragraph[TabSet="72.0:0:0"]').length;
+const writtenLossy = doc => doc.querySelectorAll('elements paragraph[TabSet^="72.0:0:0"]').length;
 const topLevel = doc => [...doc.querySelector('elements').children].map(el => el.localName);
 
 test('a body paragraph holding only a page break is written as the break alone, and gives no findings', async () => {
