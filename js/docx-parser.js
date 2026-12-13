@@ -355,7 +355,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -2537,6 +2537,9 @@ class DocxParser {
         this.contextualSpacing = new WeakMap();
         // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
         this.autoSpacing = new WeakMap();
+        // Each parsed paragraph pulled into the page margin, with its marginIndents location,
+        // reported once its layout is known to be written (see reportMarginIndents)
+        this.marginIndentNotes = new WeakMap();
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
         // rather than its paragraph style (see applyAutoSpacing)
         this.listItems = new WeakMap();
@@ -2602,6 +2605,7 @@ class DocxParser {
             this.placeholders = new Map();
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
+            this.marginIndentNotes = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -3174,6 +3178,7 @@ class DocxParser {
         let joined = false;
         const write = paragraph => {
             if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
+            this.reportMarginIndents(paragraph);
             carried = null;
             joined = false;
             parsed.push(paragraph);
@@ -3381,20 +3386,22 @@ class DocxParser {
      * (see parseParagraph): the document defaults, a table's whole-table paragraph properties, the
      * paragraph style chain (e.g. FootnoteText and its w:basedOn chain), then the paragraph's own
      * w:pPr. Alignment, indents, space before and after, line spacing and tab stops are kept, and a
-     * hanging indent is settled as in the body (see hangingIndent). A side with HTML auto spacing
+     * hanging indent and an indent into the page margin are settled as in the body (see
+     * clampMarginIndents and hangingIndent). A side with HTML auto spacing
      * keeps no space, and contextual spacing, list numbering, borders and shading are not applied.
      * @param {Element|null} pPr - The paragraph's w:pPr
      * @param {Object} style - Its paragraph style (see paragraphStyle)
      * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
-     * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean}} layout as
-     *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height and
-     *   lostTabStops for a stop the conversion loses (see hasLostTabStops), as the body reports them
+     * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean, marginIndents: boolean}} layout as
+     *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height,
+     *   lostTabStops for a stop the conversion loses (see hasLostTabStops) and marginIndents for an
+     *   indent brought back from the page margin (see clampMarginIndents), as the body reports them
      */
     noteParagraphLayout(pPr, style, table) {
         const layers = [this.styles.defaults.paragraph, table, style.paragraph, this.readParagraphProperties(pPr)];
         const merged = Object.assign({}, ...layers);
         const layout = { alignment: merged.alignment || 'left' };
-        for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent']) {
+        for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips']) {
             if (merged[key] !== undefined) layout[key] = merged[key];
         }
         if (merged.spaceBefore !== undefined && merged.autoBefore !== true) layout.spaceBefore = merged.spaceBefore;
@@ -3403,11 +3410,13 @@ class DocxParser {
         const tabOperations = layers.flatMap(layer => layer.tabs || []);
         const tabStops = this.resolveTabStops(tabOperations);
         if (tabStops.length > 0) layout.tabStops = tabStops;
+        const inMargin = this.clampMarginIndents(layout);
         this.hangingIndent(layout);
         return {
             layout,
             lostLineSpacing: LOST_LINE_RULES.includes(merged.lineRule),
-            lostTabStops: this.hasLostTabStops(tabOperations)
+            lostTabStops: this.hasLostTabStops(tabOperations),
+            marginIndents: inMargin
         };
     }
 
@@ -3742,7 +3751,7 @@ class DocxParser {
      * left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
-     * queueTransform), and the layout the conversion loses (lineSpacing, tabStops) into layoutFindings,
+     * queueTransform), and the layout the conversion loses (lineSpacing, tabStops, marginIndents) into layoutFindings,
      * once per written paragraph. Other findings are left to noteText, which records them for each
      * reference to the note.
      * A paragraph joined to the next one (a hidden mark, or a mark Accept All removes) keeps its own
@@ -3793,10 +3802,11 @@ class DocxParser {
                 const layout = { ...shape.layout };
                 if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
                 else layout.spaceAfter = resolved.layout.spaceAfter;
-                const { lostLineSpacing, lostTabStops } = shape;
+                const { lostLineSpacing, lostTabStops, marginIndents } = shape;
                 const example = () => shortExample(paragraphText({ runs: items }));
                 if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
                 if (lostTabStops) layoutFindings.push(['tabStops', example()]);
+                if (marginIndents) layoutFindings.push(['marginIndents', example()]);
                 paragraphs.push({ items, layout });
             }
         } finally {
@@ -4488,14 +4498,20 @@ class DocxParser {
             // Word 2010–365 filter writes the newer names. When a w:ind carries both, w:left/w:right win.
             for (const [key, names] of [['leftIndent', ['w:left', 'w:start']], ['rightIndent', ['w:right', 'w:end']]]) {
                 const name = names.find(attribute => ind.hasAttribute(attribute));
-                if (name) props[key] = this.twipsToPoints(ind.getAttribute(name));
+                if (name) {
+                    props[key] = this.twipsToPoints(ind.getAttribute(name));
+                    // Exact, for where the first line of a paragraph pulled into the margin starts (see clampMarginIndents)
+                    if (key === 'leftIndent') props.leftIndentTwips = parseInt(ind.getAttribute(name));
+                }
             }
             // A hanging indent is a negative first-line indent (see hangingIndent). It replaces an
             // inherited first-line indent, and wins over w:firstLine on the same w:ind (ECMA-376 17.3.1.12).
             if (ind.hasAttribute('w:hanging')) {
                 props.firstLineIndent = -this.twipsToPoints(ind.getAttribute('w:hanging')) || 0;
+                props.firstLineIndentTwips = -parseInt(ind.getAttribute('w:hanging'));
             } else if (ind.hasAttribute('w:firstLine')) {
                 props.firstLineIndent = this.twipsToPoints(ind.getAttribute('w:firstLine'));
+                props.firstLineIndentTwips = parseInt(ind.getAttribute('w:firstLine'));
             }
         }
 
@@ -5142,7 +5158,22 @@ class DocxParser {
             };
         }
         if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(current.paragraph)));
+        if (current.paragraph) this.reportMarginIndents(current.paragraph);
         return current;
+    }
+
+    /**
+     * Report a written paragraph's marginIndents finding (see clampMarginIndents), at the place
+     * recorded when it was parsed, with the text it is written with (a join's included). Only a paragraph whose layout is written
+     * is reported: not one Word's Accept All removes, nor one joined to the paragraph before it,
+     * whose layout the joined paragraph keeps instead (see joinParagraphs).
+     * @param {Object} paragraph - The parsed paragraph as written
+     */
+    reportMarginIndents(paragraph) {
+        const location = this.marginIndentNotes.get(paragraph);
+        if (!location) return;
+        this.marginIndentNotes.delete(paragraph);
+        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
     }
 
     /**
@@ -5584,6 +5615,7 @@ class DocxParser {
             }
         }
 
+        const inMargin = this.clampMarginIndents(paragraph);
         this.hangingIndent(paragraph);
 
         // The paragraph mark's font and size, which set an empty paragraph's height: resolved as a
@@ -5679,6 +5711,11 @@ class DocxParser {
             }
             if (this.hasLostTabStops(tabOperations)) {
                 this.addFinding('tabStops', shortExample(paragraphText(paragraph)));
+            }
+            // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
+            // or a hidden mark before it join it to a paragraph whose layout is written (see reportMarginIndents)
+            if (inMargin && !this.inDiscardedCell) {
+                this.marginIndentNotes.set(paragraph, copyLocation(this.location));
             }
         }
 
@@ -5784,6 +5821,44 @@ class DocxParser {
         while (this.usedListIds.has(id)) id = String(this.nextListId++);
         this.usedListIds.add(id);
         return id;
+    }
+
+    /**
+     * Bring a paragraph Word pulls into the page margin (a negative left or right indent, which
+     * dragging the ruler's indent markers past the margin gives) back to the margin: a negative
+     * side indent becomes 0. The format's indents aren't negative, and how the UYAP editor would
+     * draw a negative paragraph inset is unverified. Where the left indent was negative, the first
+     * line keeps its place from the margin when that is at or right of it, and starts at the margin
+     * otherwise: with L the left indent and F the first-line indent, it is written at max(L + F, 0),
+     * summed in twips before rounding (w:left="-567" w:firstLine="1134" starts 567 twips, 28 pt, in).
+     * Tab stops are measured from the margin, so they stay where they are. Indents are whole points
+     * (see twipsToPoints): a side that rounds to 0 points is written as 0 and gives no note, though
+     * a left one still places the first line from its exact twips.
+     * Run before hangingIndent, which then sees no negative left indent. The exact twips
+     * readParagraphProperties keeps for this (leftIndentTwips, firstLineIndentTwips) are removed.
+     * @param {Object} paragraph - The parsed paragraph or note layout, its indents resolved
+     * @returns {boolean} Whether a side indent was moved by a whole point or more (marginIndents)
+     */
+    clampMarginIndents(paragraph) {
+        const { leftIndentTwips, firstLineIndentTwips } = paragraph;
+        delete paragraph.leftIndentTwips;
+        delete paragraph.firstLineIndentTwips;
+        let moved = false;
+        const left = paragraph.leftIndent || 0;
+        const leftTwips = Number.isFinite(leftIndentTwips) ? leftIndentTwips : left * 20;
+        if (leftTwips < 0) {
+            const twips = leftTwips + (Number.isFinite(firstLineIndentTwips) ? firstLineIndentTwips : (paragraph.firstLineIndent || 0) * 20);
+            paragraph.firstLineIndent = Math.max(this.twipsToPoints(twips), 0);
+            paragraph.leftIndent = 0;
+            // One that rounds to 0 points moved nothing worth a note
+            moved = left < 0;
+        }
+        const right = paragraph.rightIndent || 0;
+        if (right < 0) {
+            paragraph.rightIndent = 0;
+            moved = true;
+        }
+        return moved;
     }
 
     /**

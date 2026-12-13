@@ -182,6 +182,20 @@ const FEATURES = [
             '<w:p/>'
     },
     {
+        // Indents into the page margin (#238): direct, through a style, and w:start/w:end, in the body
+        // and in a table cell. They are written at the margin, so the points check sees no negative indent.
+        name: 'negative indents into the page margin',
+        body: p(r('T.C. ANKARA 5. ASLİYE HUKUK MAHKEMESİ'), '<w:jc w:val="center"/><w:ind w:left="-567" w:right="-567"/>') +
+            p(r('Styled'), '<w:pStyle w:val="Pulled"/>') +
+            p(r('Start and end'), '<w:ind w:start="-567" w:end="-200"/>') +
+            p(r('First line'), '<w:ind w:left="-567" w:firstLine="1134"/>') +
+            '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>' +
+            p(r('Cell'), '<w:ind w:left="-108" w:right="-108"/>') + '</w:tc></w:tr></w:tbl>',
+        options: {
+            styles: '<w:style w:type="paragraph" w:styleId="Pulled"><w:name w:val="Pulled"/><w:pPr><w:ind w:left="-284" w:right="-284"/></w:pPr></w:style>'
+        }
+    },
+    {
         // numId 3's abstract numbering isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
         name: 'bulleted, numbered, undefined and unnumbered lists',
         body: p(r('Bullet'), numPr(1)) + p(r('Number'), numPr(2)) + p(r('Guessed'), numPr(3)) + p(r('None'), numPr(4)),
