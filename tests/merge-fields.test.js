@@ -114,6 +114,41 @@ test('an IF choosing by a merge field is reported once, as the IF, with the text
     assert.equal(finding(plainIf.parsed, 'mergeFields'), undefined);
 });
 
+test('a formula or IF choosing by a simple merge field is reported once, with its code', async () => {
+    const formula = field([' = ', field(' MERGEFIELD Tutar ', r('1000')), ' * 1,18 \\# "#.##0,00" '], r('1.180,00'));
+    const simpleIn = field([' IF ', simple(' MERGEFIELD Cinsiyet ', r('E')), ' = "E" "Sayın Bay" "Sayın Bayan" '], r('Sayın Bay'));
+    const { doc, content, parsed } = await convertBody(p(r('Toplam: ') + formula) + p(simpleIn));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Toplam: 1.180,00', 'Sayın Bay']);
+    assert.deepEqual(occurrences(parsed), [{ example: '= → 1.180,00', location: at(1) }, { example: 'IF → Sayın Bay', location: at(2) }]);
+});
+
+test('an IF choosing by a merge field is reported in a table cell, a text box, a footnote and an endnote', async () => {
+    const ifField = field([' IF ', field(' MERGEFIELD Cinsiyet ', r('E')), ' = "E" "Sayın Bay" "Sayın Bayan" '], r('Sayın Bay'));
+    const { parsed } = await convertBody(
+        tbl([p(r('Hitap')), p(ifField)]) +
+        p(r('Kutulu') + textBox(p(ifField) + p(field(' MERGEFIELD Dosya ', r('«Dosya»'))))) +
+        p(r('Dipnot') + footnoteRef(1)) +
+        p(r('Son') + endnoteRef(1)),
+        { footnotes: { 1: p(ifField) }, endnotes: { 1: p(ifField) } });
+    // Notes' findings are recorded as the notes are read, before the body's fields are reported
+    const key = o => JSON.stringify(o);
+    assert.deepEqual(occurrences(parsed).map(key).sort(), [
+        { example: 'IF → Sayın Bay', location: { kind: 'cell', table: 1, row: 1, cell: 2 } },
+        { example: 'IF → Sayın Bay', location: at(1) },
+        { example: 'MERGEFIELD Dosya → «Dosya»', location: at(1) },
+        { example: 'IF → Sayın Bay', location: { ...at(2), note: { kind: 'footnote' } } },
+        { example: 'IF → Sayın Bay', location: { ...at(3), note: { kind: 'endnote' } } }
+    ].map(key).sort());
+    assert.equal(finding(parsed, 'mergeFields').count, 5);
+});
+
+test('in a field that never ends, the IF whose result is written is the one reported', async () => {
+    const ifField = field([' IF ', field(' MERGEFIELD C ', r('E')), ' = "E" "Bay" "Bayan" '], r('Bay'));
+    const { content, parsed } = await convertBody(p(r('Önce ') + fldChar('begin') + instr(' QUOTE ') + ifField + r(' devam')));
+    assert.ok(content.includes('Önce Bay devam'), content);
+    assert.deepEqual(examples(parsed), ['IF → Bay']);
+});
+
 test('a merge field nested in a reported merge field\'s result is covered by the outer one', async () => {
     const { parsed } = await convertBody(
         p(field(' MERGEFIELD Dış ', r('Önce ') + field(' MERGEFIELD İç ', r('«İç»')))) +

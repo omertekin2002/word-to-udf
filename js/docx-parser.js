@@ -6284,17 +6284,22 @@ class DocxParser {
         const prompts = new Map();
         const numbering = new Set();
         const merge = new Map();
+        // A formula's code is its = sign, as in { = { MERGEFIELD Tutar } * 1,18 }
         const codeOf = field => {
-            const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
+            const match = /^\s*(=|[A-Za-z]+)/.exec(field.instruction);
             return match ? match[1].toUpperCase() : '';
         };
         // The fields with a merge field in their instruction, at any depth, such as the IF of
-        // { IF { MERGEFIELD Cinsiyet } = "E" "Sayın Bay" "Sayın Bayan" }, which shows one record's choice
+        // { IF { MERGEFIELD Cinsiyet } = "E" "Sayın Bay" "Sayın Bayan" }, which shows one record's
+        // choice. Only the instruction of a field that ends counts (see inFieldInstruction), so a
+        // field that never ends (a damaged file) isn't reported for what a field in it shows. A text
+        // box is a story of its own, so a merge field in a text box anchored in an instruction
+        // doesn't make that field one; such a text box isn't written (see fieldInstructionContent).
         const mergeInInstruction = new Set();
         for (const field of fields) {
             if (!MERGE_FIELDS.includes(codeOf(field))) continue;
             for (let inner = field; inner.parent; inner = inner.parent) {
-                if (inner.inParentInstruction) mergeInInstruction.add(inner.parent);
+                if (inner.inParentInstruction && inner.inInstruction) mergeInInstruction.add(inner.parent);
             }
         }
         for (const field of fields) {
