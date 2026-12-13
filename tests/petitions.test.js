@@ -126,8 +126,11 @@ test('dava dilekçesi: heading, party block, footnotes and signature keep their 
         const el = elementWithText(doc, content, label);
         assert.equal(el.getAttribute('bold'), 'true', label);
         assert.equal(el.closest('paragraph').querySelectorAll('tab').length, 2, `${label} line keeps its tabs`);
-        // PARTY_TABS: left stops at 1985 and 2268 twips line up the colon and the value
-        assert.equal(el.closest('paragraph').getAttribute('TabSet'), '99.3:0:0,113.4:0:0', `${label} line keeps its tab stops`);
+        // PARTY_TABS: left stops at 1985 and 2268 twips line up the colon and the value, then Word's
+        // default stops (every 36 pt without w:defaultTabStop) up to the text width
+        assert.equal(el.closest('paragraph').getAttribute('TabSet'),
+            '99.3:0:0,113.4:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0',
+            `${label} line keeps its tab stops`);
         // w:left="2268" w:hanging="2268": the label starts at the margin, wrapped lines under the value
         assert.equal(el.closest('paragraph').getAttribute('LeftIndent'), '113.0', `${label} line's left indent`);
         assert.equal(el.closest('paragraph').getAttribute('FirstLineIndent'), '-113.0', `${label} line hangs`);

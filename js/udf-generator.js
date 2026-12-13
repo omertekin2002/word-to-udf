@@ -15,6 +15,14 @@ const DEFAULT_PAGE_FORMAT = {
     footerFOffset: '20.0'
 };
 
+// A4, the only paper the <pageFormat> describes (mediaSizeName="1"), in points: width and height.
+// The parser has its own A4_TWIPS and DEFAULT_TAB_INTERVAL; these are kept here on purpose, so the
+// generator doesn't depend on the parser's script being loaded.
+const A4_POINTS = [595.3, 841.9];
+
+// Word's default tab interval in points (720 twips), when the parser gives none
+const FALLBACK_TAB_INTERVAL = 36;
+
 // <cell align> for Word's w:vAlign. Top is the default, so it is left out.
 const VERTICAL_ALIGN = new Map([
     ['center', 'vcenter'],
@@ -56,6 +64,7 @@ class UdfGenerator {
     constructor() {
         this.content = '';
         this.pageSetup = {};
+        this.defaultTabStop = FALLBACK_TAB_INTERVAL; // Points between the default tab stops (see withDefaultTabStops)
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = []; // Store footnotes to append at end
@@ -90,6 +99,7 @@ class UdfGenerator {
         this.endnoteFormat = document.endnoteFormat || 'lowerRoman';
         this.endnoteStart = noteStart(document.endnoteStart);
         this.pageSetup = document.pageSetup || {};
+        this.defaultTabStop = document.defaultTabStop >= 1 / 20 ? document.defaultTabStop : FALLBACK_TAB_INTERVAL;
 
         // Header text and pictures come first in the content, before the body (UDF: <header> is the first element)
         if (document.header) {
@@ -442,9 +452,14 @@ class UdfGenerator {
             attrs += ` LineSpacing="${decimal(extraLineSpacing)}"`;
         }
 
-        // Tab stops as position:alignment:leader, positions in points from the left margin
-        if (paragraph.tabStops && paragraph.tabStops.length > 0) {
-            const stops = paragraph.tabStops.map(stop => `${stop.position.toFixed(1)}:${stop.alignment}:${stop.leader}`);
+        // Tab stops as position:alignment:leader, positions in points from the left margin. A paragraph
+        // that holds a tab also gets Word's default stops past its own (see withDefaultTabStops).
+        const ownStops = paragraph.tabStops || [];
+        const tabStops = childElements.some(element => element.startsWith('<tab '))
+            ? this.withDefaultTabStops(ownStops)
+            : ownStops;
+        if (tabStops.length > 0) {
+            const stops = tabStops.map(stop => `${stop.position.toFixed(1)}:${stop.alignment}:${stop.leader}`);
             attrs += ` TabSet="${stops.join(',')}"`;
         }
 
@@ -454,6 +469,52 @@ class UdfGenerator {
         }
 
         return `<paragraph ${attrs}>${childElements.join('')}</paragraph>`;
+    }
+
+    /**
+     * A paragraph's tab stops followed by the default stops Word puts past them: a left stop
+     * without a leader at each multiple of the document's default tab interval (defaultTabStop),
+     * measured from the left margin as the paragraph's own stops are, past its last stop and up to
+     * the text width (see textWidth). Without them, the editor would place a tab past the last stop
+     * by its own defaults instead of the document's, and a party block padded with tabs to Word's
+     * default stops would lose its column. When the last stop is the one a hanging indent implies
+     * (implied, see DocxParser.hangingIndent), a default stop must lie more than half a point past
+     * it: indents are whole points, so the implied stop at a 708-twip left indent is written at 35.0,
+     * and the default stop at 35.4 is that same stop. Positions are rounded to a tenth of a point,
+     * as the paragraph's own are, each once.
+     * @param {Array<{position: number, alignment: number, leader: number, implied?: boolean}>} stops -
+     *   The paragraph's own stops, in position order
+     * @returns {Array<{position: number, alignment: number, leader: number}>} In position order
+     */
+    withDefaultTabStops(stops) {
+        const interval = this.defaultTabStop;
+        const limit = Math.round(this.textWidth() * 10);
+        const lastStop = stops[stops.length - 1];
+        // In tenths of a point: the position a default stop must lie past, then the last one written
+        let past = lastStop ? Math.round(lastStop.position * 10) + (lastStop.implied ? 5 : 0) : 0;
+        const result = [...stops];
+        // From the first multiple that can lie past it
+        for (let k = Math.max(1, Math.floor(past / 10 / interval)); ; k++) {
+            const tenths = Math.round(k * interval * 10);
+            if (tenths > limit) break;
+            if (tenths <= past) continue;
+            result.push({ position: tenths / 10, alignment: 0, leader: 0 });
+            past = tenths;
+        }
+        return result;
+    }
+
+    /**
+     * The width the text runs across on the written page: A4, in the orientation the <pageFormat>
+     * gives, less its left and right margins as written (see generatePageFormat)
+     * @returns {number} Points
+     */
+    textWidth() {
+        const setup = this.pageSetup;
+        const margin = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : Number(fallback));
+        const pageWidth = setup.landscape === true ? A4_POINTS[1] : A4_POINTS[0];
+        return pageWidth - margin(setup.leftMargin, DEFAULT_PAGE_FORMAT.leftMargin) -
+            margin(setup.rightMargin, DEFAULT_PAGE_FORMAT.rightMargin);
     }
 
     /**

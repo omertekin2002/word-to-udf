@@ -35,7 +35,7 @@ test('w:start with w:hanging is written exactly as w:left with w:hanging', async
         p(run('DAVACI') + TAB + run(': Ahmet'), ind({ left: 720, hanging: 360 })) +
         p(run('DAVALI') + TAB + run(': Mehmet'), ind({ start: 720, hanging: 360 })));
 
-    const expected = { left: '36.0', right: '0.0', firstLine: '-18.0', tabSet: '36.0:0:0' };
+    const expected = { left: '36.0', right: '0.0', firstLine: '-18.0', tabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' };
     assert.deepEqual(indentsOf(doc, content, 'DAVACI'), expected);
     assert.deepEqual(indentsOf(doc, content, 'DAVALI'), expected);
     assert.deepEqual(findingSummaries(parsed.findings), []);

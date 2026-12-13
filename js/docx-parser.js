@@ -192,6 +192,9 @@ const DEFAULT_NOTE_FORMATS = { footnote: 'decimal', endnote: 'lowerRoman' };
 // Start at box stops well below it, and it keeps a damaged value from writing a huge mark.
 const MAX_NOTE_START = 32767;
 
+// Word's default tab interval in points (720 twips), when word/settings.xml gives none (see readDefaultTabStop)
+const DEFAULT_TAB_INTERVAL = 36;
+
 // Signature of an OLE compound file: a Word 97-2003 .doc, or a password-protected .docx
 // UDF TabSet alignment codes for Word's w:tab w:val (left, center, right, decimal).
 // A num stop is a left stop; a bar stop draws a line and positions no text, so it isn't listed.
@@ -2679,6 +2682,7 @@ class DocxParser {
             // The list groups, from the paragraphs as they are written (see assignListGroups)
             this.assignListGroups(headersFooters, elements);
             const pageSetup = await this.parsePageSetup();
+            const defaultTabStop = await this.readDefaultTabStop();
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
             this.reportPlaceholders();
@@ -2706,6 +2710,7 @@ class DocxParser {
                 endnoteFormat: this.noteNumbering.endnote.format,
                 endnoteStart: this.noteNumbering.endnote.start,
                 pageSetup,
+                defaultTabStop,
                 findings: this.listFindings()
             };
         } catch (error) {
@@ -4110,6 +4115,21 @@ class DocxParser {
         const compat = settings && childElement(settings, 'compat');
         const option = compat && childElement(compat, 'doNotUseHTMLParagraphAutoSpacing');
         return !(option && this.isOn(option));
+    }
+
+    /**
+     * The document's default tab interval (w:defaultTabStop in word/settings.xml), the distance
+     * between the tab stops Word puts past a paragraph's own: twips, or a universal measure such
+     * as "1.25cm". Turkish Word writes 708 (35.4 pt), English Word 720.
+     * @returns {Promise<number>} Points; Word's default, 36, when the setting is missing,
+     *   unreadable, or under one twip (zero or negative included), the smallest length a w:val in
+     *   twips can give
+     */
+    async readDefaultTabStop() {
+        const settings = await this.settingsRoot();
+        const defaultTabStop = settings && childElement(settings, 'defaultTabStop');
+        const points = defaultTabStop && this.measureToPoints(defaultTabStop.getAttribute('w:val'));
+        return points >= 1 / 20 ? points : DEFAULT_TAB_INTERVAL;
     }
 
     /**
@@ -5794,7 +5814,9 @@ class DocxParser {
         const stops = paragraph.tabStops || [];
         const between = stop => Math.round(stop.position) > firstLineStart && Math.round(stop.position) <= leftIndent;
         if (stops.some(between)) return;
-        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0 }]
+        // implied: the generator's default stops (UdfGenerator.withDefaultTabStops) treat it as Word's stop
+        // at the unrounded left indent
+        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0, implied: true }]
             .sort((a, b) => a.position - b.position);
     }
 
