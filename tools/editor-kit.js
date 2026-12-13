@@ -40,6 +40,8 @@ const BOLD = '<w:b/>';
 const twips = points => Math.round(points * 20);
 const indent = (left, extra = '') => `<w:ind w:left="${twips(left)}"${extra}/>`;
 const leftTab = position => `<w:tabs><w:tab w:val="left" w:pos="${twips(position)}"/></w:tabs>`;
+// Justified (both edges), which the generator writes as Alignment="3"
+const JUSTIFIED = '<w:jc w:val="both"/>';
 const EDGES = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'];
 const tableBorders = val => `<w:tblBorders>${EDGES.map(edge => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:tblBorders>`;
 const cellBorders = edges => `<w:tcBorders>${Object.entries(edges)
@@ -423,6 +425,33 @@ const SAMPLES = [
             p(r('düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt'),
                 numPr(1) + indent(36, ` w:hanging="${twips(18)}"`)),
         options: () => ({ numbering: LEVEL_INDENT_NUMBERING })
+    },
+    {
+        id: 'tabs-justified',
+        title: {
+            tr: 'Sekme durakları (TabSet) iki yana yaslı bir paragrafta (Alignment="3") da uygulanıyor mu?',
+            en: 'Are tab stops (TabSet) applied in a justified paragraph (Alignment="3") too?'
+        },
+        lookFor: {
+            tr: 'Başvuru satırı 96 pt konumunu gösterir. Altındaki üç "etiket" satırının ilki sola yaslı, ikincisi ve ' +
+                'üçüncüsü iki yana yaslıdır; üçünün de 96 pt\'de bir sekme durağı vardır. Üç | de 96 pt işaretinin altındaysa ' +
+                'editör iki yana yaslı paragrafta da TabSet\'i uyguluyor. Sola yaslı satırdaki | işaretin altında, iki yana ' +
+                'yaslı satırlardakiler "etiket"ten kısa bir boşluk sonra duruyorsa TabSet iki yana yaslı paragrafta yok ' +
+                'sayılıyor. Hiçbiri işaretin altında değilse bu, tabset-origin örneğinin sorusudur. Son paragrafın öteki ' +
+                'satırlarının iki yana yaslanıp yaslanmadığını da yazın. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The reference line marks 96 pt. Of the three "etiket" lines below it, the first is left-aligned, the second ' +
+                'and third justified; all three have a tab stop at 96 pt. All three | under the 96 pt mark: the editor applies ' +
+                'TabSet in justified paragraphs too. The | of the left-aligned line under the mark, and those of the justified ' +
+                'lines a short gap after "etiket": TabSet is ignored in a justified paragraph. None under the mark: that is ' +
+                'the tabset-origin sample\'s question. Also note whether the last paragraph\'s other lines are justified. ' +
+                'Anything else: inconclusive.'
+        },
+        body: () => p(r('| ← 96 pt (başvuru / reference)'), indent(96)) +
+            p(r('etiket') + TAB + r('|'), leftTab(96)) +
+            p(r('etiket') + TAB + r('|'), leftTab(96) + JUSTIFIED) +
+            p(r('etiket') + TAB + r('| İki yana yaslı, birden çok satırlı paragraf / justified paragraph of several lines: ' +
+                'Örnek Mahallesi Örnek Sokak No: 0, Örnek İlçe / Örnek İl; bu paragraf sayfa genişliğini aşacak kadar uzundur, ' +
+                'alt satırlara kaymalı ve son satırı dışında her satırı iki kenara yaslanmalıdır.'), leftTab(96) + JUSTIFIED)
     }
 ];
 
