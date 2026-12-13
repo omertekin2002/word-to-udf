@@ -21,7 +21,8 @@ const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
 const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
-    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent'];
+    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent',
+    'tabs-justified'];
 
 let kit;
 let samples;
@@ -286,6 +287,32 @@ test('list-level-indent: level 0 and 1 items written at LeftIndent 0 though thei
     const numbering = await zip.file('word/numbering.xml').async('string');
     assert.match(numbering, /<w:lvl w:ilvl="0">.*?<w:ind w:left="720" w:hanging="360"\/>/);
     assert.match(numbering, /<w:lvl w:ilvl="1">.*?<w:ind w:left="1440" w:hanging="360"\/>/);
+});
+
+test('tabs-justified: the same 96 pt stop on a left-aligned line, a justified one and a justified paragraph long enough to wrap, under a 96 pt reference', () => {
+    const paragraphs = bodyParagraphs(parse(samples['tabs-justified'].xml)).slice(3);
+    assert.equal(paragraphs.length, 4);
+    const [reference, left, justified, wrapped] = paragraphs;
+    assert.equal(reference.text, '| ← 96 pt (başvuru / reference)');
+    assert.equal(reference.el.getAttribute('LeftIndent'), '96.0');
+    assert.equal(reference.el.hasAttribute('TabSet'), false);
+    assert.deepEqual([left, justified, wrapped].map(({ el, text }) => [text.slice(0, 8), el.getAttribute('Alignment'),
+        el.getAttribute('LeftIndent'), el.getAttribute('TabSet').split(',')[0]]), [
+        ['etiket\t|', '0', '0.0', '96.0:0:0'],
+        ['etiket\t|', '3', '0.0', '96.0:0:0'],
+        ['etiket\t|', '3', '0.0', '96.0:0:0']
+    ]);
+    assert.equal(left.text, 'etiket\t|');
+    assert.equal(justified.text, 'etiket\t|');
+    // Only the probes differ in alignment: the left-aligned one and the justified ones carry the same stops
+    assert.equal(left.el.getAttribute('TabSet'), justified.el.getAttribute('TabSet'));
+    assert.equal(left.el.getAttribute('TabSet'), wrapped.el.getAttribute('TabSet'));
+    for (const { el } of [left, justified, wrapped]) {
+        assert.equal(el.querySelectorAll('tab').length, 1);
+        assert.equal(el.hasAttribute('FirstLineIndent'), false);
+    }
+    assert.match(wrapped.text, /^etiket\t\| /);
+    assert.ok(wrapped.text.length > 200, 'long enough to wrap onto several lines');
 });
 
 test('every editor check is listed for at least one sample', () => {
