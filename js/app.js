@@ -89,6 +89,7 @@ const FINDING_KEYS = {
     hyperlinks: 'notes.hyperlinks',
     formFields: 'notes.formFields',
     placeholderText: 'notes.placeholderText',
+    mergeFields: 'notes.mergeFields',
     fieldResults: 'notes.fieldResults',
     fieldNumbering: 'notes.fieldNumbering',
     phoneticGuides: 'notes.phoneticGuides',
@@ -115,6 +116,8 @@ const FINDING_TIERS = {
     trackedChanges: 'content',
     formFields: 'content',
     placeholderText: 'content',
+    // A merge template's «field names», or one previewed record's data, read as ordinary text
+    mergeFields: 'content',
     fieldResults: 'content',
     fieldNumbering: 'content',
     phoneticGuides: 'content',
