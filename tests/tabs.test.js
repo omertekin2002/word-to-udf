@@ -325,12 +325,39 @@ test('a paragraph with no tab gets no default stops: no TabSet, or only its own'
 
 test('a paragraph whose own stop is at or past the text width gets no default stops', async () => {
     const { doc, content } = await convertBody(
-        p(run('Past') + TAB_RUN + run('x'), tabs(tab('right', 9072))) + p(run('At') + TAB_RUN + run('x'), tabs(tab('left', 9070))),
+        p(run('At') + TAB_RUN + run('x'), tabs(tab('right', 9072))) + p(run('Past') + TAB_RUN + run('x'), tabs(tab('left', 9300))),
         { settings: settingsWith(708), sectPr: A4_25CM });
 
-    // 9072 twips = 453.6 pt, the text width itself; 9070 = 453.5 pt, just inside it
-    assert.equal(tabSetOf(doc, content, 'Past'), '453.6:2:0');
-    assert.equal(tabSetOf(doc, content, 'At'), '453.5:0:0');
+    // 9072 twips = 453.6 pt, the text width itself; 9300 = 465 pt, past it
+    assert.equal(tabSetOf(doc, content, 'At'), '453.6:2:0');
+    assert.equal(tabSetOf(doc, content, 'Past'), '465.0:0:0');
+});
+
+test('a default stop exactly at the text width is written', async () => {
+    // 595.3 - 2 × 81.65 = 432.0 pt of text, 12 × 36
+    const sectPr = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1633" w:bottom="1417" w:left="1633"/>';
+    const { doc, content } = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(720), sectPr });
+
+    assert.equal(tabSetOf(doc, content, 'Ad'), defaultStops(36, 1, 12));
+});
+
+test('a default stop just past a paragraph\'s own stop is written: only the implied hanging stop absorbs one', async () => {
+    const { doc, content } = await convertBody(
+        p(run('Own') + TAB_RUN + run('x'), tabs(tab('left', 2120))),
+        { settings: settingsWith(708), sectPr: A4_25CM });
+
+    // 2120 twips = 106.0 pt; Word's default stop at 106.2 still follows it
+    assert.equal(tabSetOf(doc, content, 'Own'), `106.0:0:0,${defaultStops(35.4, 3, 12)}`);
+});
+
+test('a tiny default tab interval gives its multiples, each written position once', async () => {
+    // One twip: multiples of 0.05 pt, two to each tenth of a point
+    const { doc, content } = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(1), sectPr: A4_25CM });
+
+    const positions = tabSetOf(doc, content, 'Ad').split(',').map(stop => Number(stop.split(':')[0]));
+    assert.equal(positions.length, 4536);
+    assert.deepEqual(positions.slice(0, 4), [0.1, 0.2, 0.3, 0.4]);
+    assert.equal(positions.at(-1), 453.6);
 });
 
 test('the text width follows the written margins and orientation', async () => {

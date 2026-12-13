@@ -15,7 +15,9 @@ const DEFAULT_PAGE_FORMAT = {
     footerFOffset: '20.0'
 };
 
-// A4, the only paper the <pageFormat> describes (mediaSizeName="1"), in points: width and height
+// A4, the only paper the <pageFormat> describes (mediaSizeName="1"), in points: width and height.
+// The parser has its own A4_TWIPS and DEFAULT_TAB_INTERVAL; these are kept here on purpose, so the
+// generator doesn't depend on the parser's script being loaded.
 const A4_POINTS = [595.3, 841.9];
 
 // Word's default tab interval in points (720 twips), when the parser gives none
@@ -475,26 +477,29 @@ class UdfGenerator {
      * measured from the left margin as the paragraph's own stops are, past its last stop and up to
      * the text width (see textWidth). Without them, the editor would place a tab past the last stop
      * by its own defaults instead of the document's, and a party block padded with tabs to Word's
-     * default stops would lose its column. A default stop is left out unless it lies more than half
-     * a point past the last stop: indents are whole points, so the stop a hanging indent implies at
-     * a 708-twip left indent is written at 35.0, and the default stop at 35.4 is that same stop.
-     * Positions are rounded to a tenth of a point, as the paragraph's own are, each once.
-     * @param {Array<{position: number, alignment: number, leader: number}>} stops - The paragraph's
-     *   own stops, in position order
+     * default stops would lose its column. When the last stop is the one a hanging indent implies
+     * (implied, see DocxParser.hangingIndent), a default stop must lie more than half a point past
+     * it: indents are whole points, so the implied stop at a 708-twip left indent is written at 35.0,
+     * and the default stop at 35.4 is that same stop. Positions are rounded to a tenth of a point,
+     * as the paragraph's own are, each once.
+     * @param {Array<{position: number, alignment: number, leader: number, implied?: boolean}>} stops -
+     *   The paragraph's own stops, in position order
      * @returns {Array<{position: number, alignment: number, leader: number}>} In position order
      */
     withDefaultTabStops(stops) {
         const interval = this.defaultTabStop;
         const limit = Math.round(this.textWidth() * 10);
-        let last = stops.length > 0 ? Math.round(stops[stops.length - 1].position * 10) : null;
+        const lastStop = stops[stops.length - 1];
+        // In tenths of a point: the position a default stop must lie past, then the last one written
+        let past = lastStop ? Math.round(lastStop.position * 10) + (lastStop.implied ? 5 : 0) : 0;
         const result = [...stops];
-        // From the first multiple that can lie past the last stop
-        for (let k = Math.max(1, Math.floor((last ?? 0) / 10 / interval)); ; k++) {
+        // From the first multiple that can lie past it
+        for (let k = Math.max(1, Math.floor(past / 10 / interval)); ; k++) {
             const tenths = Math.round(k * interval * 10);
             if (tenths > limit) break;
-            if (last !== null && tenths - last <= 5) continue;
+            if (tenths <= past) continue;
             result.push({ position: tenths / 10, alignment: 0, leader: 0 });
-            last = tenths;
+            past = tenths;
         }
         return result;
     }

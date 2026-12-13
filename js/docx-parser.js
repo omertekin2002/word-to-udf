@@ -4122,8 +4122,8 @@ class DocxParser {
      * between the tab stops Word puts past a paragraph's own: twips, or a universal measure such
      * as "1.25cm". Turkish Word writes 708 (35.4 pt), English Word 720.
      * @returns {Promise<number>} Points; Word's default, 36, when the setting is missing,
-     *   unreadable, or under one twip (zero or negative included): positions are written to a tenth
-     *   of a point, so a smaller interval would only repeat them
+     *   unreadable, or under one twip (zero or negative included), the smallest length a w:val in
+     *   twips can give
      */
     async readDefaultTabStop() {
         const settings = await this.settingsRoot();
@@ -5814,7 +5814,9 @@ class DocxParser {
         const stops = paragraph.tabStops || [];
         const between = stop => Math.round(stop.position) > firstLineStart && Math.round(stop.position) <= leftIndent;
         if (stops.some(between)) return;
-        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0 }]
+        // implied: the generator's default stops (UdfGenerator.withDefaultTabStops) treat it as Word's stop
+        // at the unrounded left indent
+        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0, implied: true }]
             .sort((a, b) => a.position - b.position);
     }
 
