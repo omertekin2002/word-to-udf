@@ -84,7 +84,7 @@ The site itself still has no build step; `package.json` holds only the tests and
 
 ### Editor validation kit
 
-Some of what the generator writes hasn't been checked in the official UYAP Document Editor yet: where `TabSet` positions are measured from, a negative `FirstLineIndent`, `columnSpans`, offsets after a character outside the BMP, paragraphs without a `\n` between them in the text, and the undocumented attributes and values listed under **UDF Format** below. For whoever opens that editor, the kit builds one small synthetic sample per question, through the real parser and generator:
+Some of what the generator writes hasn't been checked in the official UYAP Document Editor yet: where `TabSet` positions are measured from, a negative `FirstLineIndent`, `columnSpans`, offsets after a character outside the BMP, paragraphs without a `\n` between them in the text, how a `ListId` is counted (after an unnumbered paragraph, under a new parent item, across separate lists), whether list paragraphs are indented by their `ListLevel`, and the undocumented attributes and values listed under **UDF Format** below. For whoever opens that editor, the kit builds one small synthetic sample per question, through the real parser and generator:
 
 ```bash
 bun run build:editor-kit

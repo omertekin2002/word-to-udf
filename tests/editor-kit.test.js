@@ -21,7 +21,7 @@ const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
 const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
-    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer'];
+    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent'];
 
 let kit;
 let samples;
@@ -230,6 +230,60 @@ test('header-footer: a header and a footer, each with text and a PNG, and a body
         assert.equal(png.readUInt32BE(16), 32, 'a real PNG header: 32 px wide');
         assert.equal(image.getAttribute('width'), '24');
     }
+});
+
+/** A paragraph's list attributes, null when it has none */
+const listAttrs = el => (el.hasAttribute('ListId')
+    ? [el.getAttribute('NumberType'), el.getAttribute('ListLevel'), el.getAttribute('ListId')]
+    : null);
+
+test('list-numbering: one ListId across both lists of a shared numbering and an unnumbered paragraph, levels "1." and "a)", a separate list apart', async () => {
+    const paragraphs = bodyParagraphs(parse(samples['list-numbering'].xml)).slice(3);
+    const DOT = 'NUMBER_TYPE_NUMBER_DOT';
+    const LETTER = 'NUMBER_TYPE_CHAR_SMALL_PARENTHESIS';
+    const separate = paragraphs.at(-1).el.getAttribute('ListId');
+    assert.deepEqual(paragraphs.map(({ el, text }) => [text, listAttrs(el)]), [
+        ['bir — Word: 1.', [DOT, '0', '1']],
+        ['a — Word: a)', [LETTER, '1', '1']],
+        ['b — Word: b)', [LETTER, '1', '1']],
+        ['iki — Word: 2.', [DOT, '0', '1']],
+        ['a — Word: a) (yeni üst madde altında yeniden / restarted under a new parent)', [LETTER, '1', '1']],
+        ['Numarasız paragraf; liste sürüyor / unnumbered paragraph; the list goes on', null],
+        ['üç — Word: 3. (aynı listenin ikinci w:num\'u / the same list\'s second w:num)', [DOT, '0', '1']],
+        ['Ayrı liste / separate list:', null],
+        ['ayrı liste — Word: 1.', [DOT, '0', separate]]
+    ]);
+    assert.notEqual(separate, '1', 'the separate list has its own ListId');
+    // The gap holds no list attribute at all
+    const gap = paragraphs[5].el;
+    for (const name of ['Numbered', 'Bulleted', 'NumberType', 'BulletType', 'ListLevel', 'ListId']) {
+        assert.equal(gap.hasAttribute(name), false, name);
+    }
+    // "üç" comes through the second w:num of the shared abstract numbering, the separate list through its own
+    const zip = await JSZip.loadAsync(samples['list-numbering'].docx);
+    const xml = await zip.file('word/document.xml').async('string');
+    assert.match(xml, /<w:numId w:val="2"\/><\/w:numPr><\/w:pPr><w:r><w:t xml:space="preserve">üç/);
+    const numbering = await zip.file('word/numbering.xml').async('string');
+    assert.match(numbering, /<w:num w:numId="1"><w:abstractNumId w:val="0"\/><\/w:num><w:num w:numId="2"><w:abstractNumId w:val="0"\/>/);
+    assert.match(numbering, /<w:num w:numId="3"><w:abstractNumId w:val="1"\/>/);
+});
+
+test('list-level-indent: level 0 and 1 items written at LeftIndent 0 though their levels indent them, one at its own 36 pt, between 36 and 72 pt marks', async () => {
+    const paragraphs = bodyParagraphs(parse(samples['list-level-indent'].xml)).slice(3);
+    assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('ListLevel'),
+        el.hasAttribute('FirstLineIndent')]), [
+        ['| ← 36 pt (başvuru / reference)', '36.0', null, false],
+        ['| ← 72 pt (başvuru / reference)', '72.0', null, false],
+        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '0.0', '0', false],
+        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '0.0', '1', false],
+        ['düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt', '36.0', '0', false]
+    ]);
+    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items Word shows there don't repeat
+    assert.equal(new Set(paragraphs.slice(2).map(({ el }) => el.getAttribute('ListId'))).size, 1);
+    const zip = await JSZip.loadAsync(samples['list-level-indent'].docx);
+    const numbering = await zip.file('word/numbering.xml').async('string');
+    assert.match(numbering, /<w:lvl w:ilvl="0">.*?<w:ind w:left="720" w:hanging="360"\/>/);
+    assert.match(numbering, /<w:lvl w:ilvl="1">.*?<w:ind w:left="1440" w:hanging="360"\/>/);
 });
 
 test('every editor check is listed for at least one sample', () => {
