@@ -14,7 +14,7 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 const { loadConverter, convert, assertOffsetsInBounds, textOf } = require('./helpers');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
-const { buildEditorKit, withBodyNewlines, kitIndex, SHEET } = require('../tools/editor-kit');
+const { buildEditorKit, withBodyNewlines, withDocumentedPageNumber, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
 
 const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
@@ -22,7 +22,9 @@ const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
 const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
     'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent',
-    'tabs-justified'];
+    'tabs-justified', 'page-number'];
+// The samples whose .udf is the generator's output with the kit's own edit
+const EDITED = ['body-newline-b', 'page-number'];
 
 let kit;
 let samples;
@@ -65,9 +67,9 @@ test('every sample is a .docx and a .udf whose content.xml is the one returned, 
     }
 });
 
-test('every sample but B is the unedited conversion of its own .docx', async () => {
+test('every sample but the edited ones is the unedited conversion of its own .docx', async () => {
     for (const { id, docx, xml } of kit) {
-        if (id === 'body-newline-b') continue;
+        if (EDITED.includes(id)) continue;
         assert.equal((await convert(docx)).xml, xml, id);
     }
 });
@@ -313,6 +315,45 @@ test('tabs-justified: the same 96 pt stop on a left-aligned line, a justified on
     }
     assert.match(wrapped.text, /^etiket\t\| /);
     assert.ok(wrapped.text.length > 200, 'long enough to wrap onto several lines');
+});
+
+test('page-number: a two-page body and a footer whose PAGE field the converter leaves out, with Docs.md\'s six pageNumber-* attributes added by the kit', async () => {
+    const { docx, xml } = samples['page-number'];
+    const { doc, content } = parse(xml);
+    const children = [...doc.querySelector('elements').children].map(el => el.localName);
+    assert.equal(children.at(-1), 'footer');
+    assert.equal(children.includes('header'), false);
+    assert.equal(children.filter(name => name === 'page-break').length, 1, 'two pages');
+    assert.ok(children.indexOf('page-break') < children.lastIndexOf('paragraph'), 'text follows the page break');
+    const footer = doc.querySelector('elements > footer');
+    // Exactly Docs.md's example attributes, with its values, and no other
+    assert.deepEqual([...footer.attributes].map(({ name, value }) => [name, value]), [
+        ['pageNumber-spec', 'BSP32_40'],
+        ['pageNumber-fontBold', 'false'],
+        ['pageNumber-fontItalic', 'false'],
+        ['pageNumber-fontFace', 'Arial'],
+        ['pageNumber-fontSize', '11'],
+        ['pageNumber-color', '-16777216']
+    ]);
+    assert.deepEqual(DOCUMENTED_PAGE_NUMBER, [...footer.attributes].map(({ name, value }) => [name, value]));
+    // The footer text, without the PAGE field's frozen result
+    const footerText = [...footer.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join('');
+    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: ');
+    // The source footer holds a PAGE field the generator leaves out
+    const zip = await JSZip.loadAsync(docx);
+    assert.match(await zip.file('word/footer1.xml').async('string'), /<w:fldSimple w:instr=" PAGE ">/);
+    // The converter's own output writes no pageNumber-* attribute; the kit's edit changes nothing else
+    const converted = (await convert(docx)).xml;
+    assert.doesNotMatch(converted, / pageNumber-[a-zA-Z]+="/);
+    assert.match(converted, /<footer><paragraph/);
+    // The text pool says "<footer>" too; only the element is edited
+    assert.ok(content.includes('(<footer>)'));
+    assert.equal(xml, withDocumentedPageNumber(converted));
+    assert.equal(xml.replace(/ pageNumber-[a-zA-Z]+="[^"]*"/g, ''), converted);
+});
+
+test('withDocumentedPageNumber refuses a content.xml without exactly one <footer>', () => {
+    assert.throws(() => withDocumentedPageNumber(samples['body-newline-a'].xml), /expected one <footer>, found 0/);
 });
 
 test('every editor check is listed for at least one sample', () => {
