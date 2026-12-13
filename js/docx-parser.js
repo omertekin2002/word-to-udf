@@ -356,7 +356,7 @@ const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'placeholderText', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
+    'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -388,6 +388,12 @@ const DISPLAY_TEXT_FIELDS = ['MACROBUTTON', 'GOTOBUTTON'];
 // Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
 // store as a result (ECMA-376 Part 1, 17.16.5.31 LISTNUM), reported as fieldNumbering
 const NUMBERING_FIELDS = ['LISTNUM', 'AUTONUM', 'AUTONUMLGL', 'AUTONUMOUT'];
+
+// Field codes of mail merge (ECMA-376 Part 1, 17.16.5), which a merge's main document holds: Word
+// shows a MERGEFIELD as «Name», or with Preview Results on as one record's data, and the others
+// insert an address block, a greeting line or a record's number, or move between records. The
+// converted text is a template, not the petition to file, so these are reported (mergeFields).
+const MERGE_FIELDS = ['MERGEFIELD', 'ADDRESSBLOCK', 'GREETINGLINE', 'MERGEREC', 'MERGESEQ', 'NEXT', 'NEXTIF', 'SKIPIF'];
 
 // Run content that isn't content of a field's result (see recalculatedFields): the run's properties, the
 // field's code, and a phonetic guide, whose base text runs count on their own
@@ -1685,6 +1691,22 @@ function formFieldContent(fldChar, field) {
     const text = field.value !== null && result.trim() === '' ? field.value : '';
     const shown = shortExample(text || result);
     return { text, example: shown ? `${field.code} → ${shown}` : field.code };
+}
+
+/**
+ * The mergeFields example of a merge field, or of a field with a merge field in its instruction
+ * (see findPartFields): its code in capitals, and for a MERGEFIELD the merge field's name (quotes
+ * around it left off), then → and the result shown, e.g. "MERGEFIELD AdSoyad → «AdSoyad»",
+ * "IF → Sayın Bay"; with no arrow when the result is empty, e.g. "NEXT"
+ * @param {string} code - The field's code, in capitals
+ * @param {string} instruction - The field instruction
+ * @param {string} result - The field's shown result, already a short example (see shortExample)
+ * @returns {string}
+ */
+function mergeFieldExample(code, instruction, result) {
+    const name = code === 'MERGEFIELD' ? /^\s*[A-Za-z]+\s+(?:"([^"]*)"|([^\s\\]+))/.exec(instruction) : null;
+    const label = name ? `${code} ${(name[1] ?? name[2]).trim()}`.trim() : code;
+    return shortExample(result ? `${label} → ${result}` : label);
 }
 
 /**
@@ -3524,6 +3546,7 @@ class DocxParser {
                 const fields = this.partFields(element.ownerDocument);
                 if (fields.recalculated.has(element)) findings.push(['fieldResults', fields.recalculated.get(element)]);
                 if (fields.prompts.has(element)) findings.push(['placeholderText', fields.prompts.get(element)]);
+                if (fields.merge.has(element)) findings.push(['mergeFields', fields.merge.get(element)]);
                 if (fields.numbering.has(element)) numberingFields++;
             };
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
@@ -6037,17 +6060,18 @@ class DocxParser {
 
     /**
      * Report the body's fields where each was met (see partFields): those Word recalculates
-     * (fieldResults), MACROBUTTON type-over prompts (placeholderText) and field numbering with no
+     * (fieldResults), MACROBUTTON type-over prompts (placeholderText), mail-merge fields (mergeFields) and field numbering with no
      * stored number (fieldNumbering, with the text of the paragraph the field begins in as the
      * example, see meetParagraphFields). It waits for the whole body to be parsed, so whether a
      * field's result shows is decided by its runs as they were parsed, through the table style of
      * the cell holding them.
      */
     reportBodyFields() {
-        const { recalculated, prompts, numbering } = this.partFields(this.document);
+        const { recalculated, prompts, numbering, merge } = this.partFields(this.document);
         for (const { element, location, paragraphText: text = '' } of this.bodyFields) {
             if (recalculated.has(element)) this.addFinding('fieldResults', recalculated.get(element), location);
             if (prompts.has(element)) this.addFinding('placeholderText', prompts.get(element), location);
+            if (merge.has(element)) this.addFinding('mergeFields', merge.get(element), location);
             if (numbering.has(element)) this.addFinding('fieldNumbering', text, location);
         }
         this.bodyFields = [];
@@ -6109,10 +6133,16 @@ class DocxParser {
      * - numbering: the LISTNUM, AUTONUM, AUTONUMLGL and AUTONUMOUT fields (NUMBERING_FIELDS) with no
      *   shown result, whose numbers aren't in the file (fieldNumbering). One that shows a result keeps
      *   writing it, unreported, and one whose code is hidden hides its number too.
+     * - merge: the mail-merge fields (MERGE_FIELDS), and the fields with one nested in their
+     *   instruction, such as an IF choosing by a MERGEFIELD, which a merge's main document holds and
+     *   whose result is a field name in «» or one previewed record's data (mergeFields), each with its
+     *   example (see mergeFieldExample). Not reported, as in recalculated: one whose result has content
+     *   but none shown, and one nested in another reported merge field's result.
      * Fields nested in another field's instruction aren't among any of them, nor are fields that are
      * deleted or moved away or in a branch of mc:AlternateContent that isn't read.
      * @param {Document} doc - A parsed XML part
-     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>}}
+     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>,
+     *   merge: Map<Element, string>}}
      *   By the field's w:fldChar begin or its w:fldSimple
      */
     partFields(doc) {
@@ -6123,7 +6153,8 @@ class DocxParser {
     /**
      * Work out the reported fields of a part (see partFields)
      * @param {Document} doc - A parsed XML part
-     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>}}
+     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>,
+     *   merge: Map<Element, string>}}
      */
     findPartFields(doc) {
         // Every field, in the order it begins, so a field comes before the fields nested in it
@@ -6137,7 +6168,8 @@ class DocxParser {
         };
         const begin = (open, element, instruction, simple) => {
             // A field begun in another field's instruction isn't shown (see inFieldInstruction)
-            const field = { element, instruction, simple, inResult: simple, parent: open[open.length - 1] || null,
+            const parent = open[open.length - 1] || null;
+            const field = { element, instruction, simple, inResult: simple, parent, inParentInstruction: Boolean(parent) && !parent.inResult,
                 text: '', content: false, shown: false, inInstruction: inFieldInstruction(element) };
             fields.push(field);
             open.push(field);
@@ -6251,9 +6283,22 @@ class DocxParser {
         const reported = new Map();
         const prompts = new Map();
         const numbering = new Set();
-        for (const field of fields) {
+        const merge = new Map();
+        const codeOf = field => {
             const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
-            const code = match ? match[1].toUpperCase() : '';
+            return match ? match[1].toUpperCase() : '';
+        };
+        // The fields with a merge field in their instruction, at any depth, such as the IF of
+        // { IF { MERGEFIELD Cinsiyet } = "E" "Sayın Bay" "Sayın Bayan" }, which shows one record's choice
+        const mergeInInstruction = new Set();
+        for (const field of fields) {
+            if (!MERGE_FIELDS.includes(codeOf(field))) continue;
+            for (let inner = field; inner.parent; inner = inner.parent) {
+                if (inner.inParentInstruction) mergeInInstruction.add(inner.parent);
+            }
+        }
+        for (const field of fields) {
+            const code = codeOf(field);
             if (field.inInstruction) continue;
             const result = shortExample(field.text);
             if (this.promptFields.has(field.element) && result) prompts.set(field.element, result);
@@ -6261,13 +6306,18 @@ class DocxParser {
             if (NUMBERING_FIELDS.includes(code) && !result && (field.simple || !hidden(field.element.parentElement))) {
                 numbering.add(field.element);
             }
+            if ((MERGE_FIELDS.includes(code) || mergeInInstruction.has(field)) && !(field.content && !field.shown)) {
+                let nested = false;
+                for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = merge.has(outer.element);
+                if (!nested) merge.set(field.element, mergeFieldExample(code, field.instruction, result));
+            }
             if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
             let nested = false;
             for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
             if (nested) continue;
             reported.set(field.element, result ? `${code} → ${result}` : code);
         }
-        return { recalculated: reported, prompts, numbering };
+        return { recalculated: reported, prompts, numbering, merge };
     }
 
     /**
