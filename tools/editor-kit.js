@@ -111,7 +111,27 @@ function framedSquarePng(size) {
 const DASH_NUMBERING = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
     '<w:lvlText w:val="%1-"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
-const numbered = text => p(r(text), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>');
+const numPr = (numId, level = 0) => `<w:numPr><w:ilvl w:val="${level}"/><w:numId w:val="${numId}"/></w:numPr>`;
+const numbered = text => p(r(text), numPr(1));
+
+/**
+ * A list level: decimal or lowerLetter, its level text, and the indent Word gives its paragraphs
+ * (left 36 pt per level, a hanging 18 pt) in numbering.xml
+ */
+const listLevel = (ilvl, format, lvlText) => `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="${format}"/>` +
+    `<w:lvlText w:val="${lvlText}"/><w:pPr><w:ind w:left="${twips(36 * (ilvl + 1))}" w:hanging="${twips(18)}"/></w:pPr></w:lvl>`;
+// "1." at level 0, "a)" at level 1
+const OUTLINE_LEVELS = listLevel(0, 'decimal', '%1.') + listLevel(1, 'lowerLetter', '%2)');
+// list-numbering: lists 1 and 2 share abstract numbering 0, so Word counts them as one list (one
+// ListId, see DocxParser.listGroup); list 3 has its own abstract numbering, so its own count
+const SHARED_NUMBERING = `<w:abstractNum w:abstractNumId="0">${OUTLINE_LEVELS}</w:abstractNum>` +
+    `<w:abstractNum w:abstractNumId="1">${listLevel(0, 'decimal', '%1.')}</w:abstractNum>` +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
+    '<w:num w:numId="2"><w:abstractNumId w:val="0"/></w:num>' +
+    '<w:num w:numId="3"><w:abstractNumId w:val="1"/></w:num>';
+// list-level-indent: one list whose levels set their indent in numbering.xml only
+const LEVEL_INDENT_NUMBERING = `<w:abstractNum w:abstractNumId="0">${OUTLINE_LEVELS}</w:abstractNum>` +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
 
 // The paragraphs body-newline-a and body-newline-b share
 const NEWLINE_PROBE = p(r('Birinci paragraf.')) + p(r('İkinci ') + r('paragraf', BOLD) + r(' (bu sözcük kalın).')) +
@@ -348,6 +368,61 @@ const SAMPLES = [
                 files: { 'word/media/square.png': picture }
             };
         }
+    },
+    {
+        id: 'list-numbering',
+        title: {
+            tr: 'Editör bir listenin (ListId) numaralarını nasıl sayıyor: numarasız bir paragraftan sonra, yeni bir üst maddenin altında ve ayrı bir ListId\'de?',
+            en: 'How does the editor count a list\'s (ListId) numbers: after an unnumbered paragraph, under a new parent item, and in a separate ListId?'
+        },
+        lookFor: {
+            tr: 'Her maddenin metni Word\'ün orada gösterdiği numarayı söyler. Numaralar sırayla 1., a), b), 2., a), numarasız ' +
+                'paragraf, 3., sonra ayrı listede 1. olmalı. Öyleyse editör bir ListId\'yi Word gibi sayıyor. "üç" 1. gösteriyorsa ' +
+                'liste numarasız paragraftan sonra yeniden başlıyor. İkinci "a" c) gösteriyorsa alt düzey yeni üst maddenin altında ' +
+                'yeniden başlamıyor. Ayrı liste 4. (ya da 1. dışında bir numara) gösteriyorsa editör ListId başına saymıyor. Birden ' +
+                'çok fark varsa hepsini yazın; başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'Each item\'s text says the number Word shows there. The numbers should run 1., a), b), 2., a), the unnumbered ' +
+                'paragraph, 3., then 1. in the separate list. Then the editor counts a ListId as Word does. "üç" showing 1.: the ' +
+                'list restarts after an unnumbered paragraph. The second "a" showing c): the sub-level doesn\'t restart under a new ' +
+                'parent item. The separate list showing 4. (or any number other than 1.): the editor doesn\'t count per ListId. ' +
+                'More than one difference: note each. Anything else: inconclusive.'
+        },
+        body: () => p(r('bir — Word: 1.'), numPr(1)) +
+            p(r('a — Word: a)'), numPr(1, 1)) +
+            p(r('b — Word: b)'), numPr(1, 1)) +
+            p(r('iki — Word: 2.'), numPr(1)) +
+            p(r('a — Word: a) (yeni üst madde altında yeniden / restarted under a new parent)'), numPr(1, 1)) +
+            p(r('Numarasız paragraf; liste sürüyor / unnumbered paragraph; the list goes on')) +
+            p(r('üç — Word: 3. (aynı listenin ikinci w:num\'u / the same list\'s second w:num)'), numPr(2)) +
+            p(r('Ayrı liste / separate list:')) +
+            p(r('ayrı liste — Word: 1.'), numPr(3)),
+        options: () => ({ numbering: SHARED_NUMBERING })
+    },
+    {
+        id: 'list-level-indent',
+        title: {
+            tr: 'Editör liste paragraflarını ListLevel\'e göre kendiliğinden girintiliyor mu?',
+            en: 'Does the editor indent list paragraphs by their ListLevel on its own?'
+        },
+        lookFor: {
+            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 36 pt\'de ' +
+                'başlar; ilk ikisinin kendi girintisi yoktur (dönüştürücü LeftIndent 0 yazar), üçüncünün paragraf girintisi 36 ' +
+                'pt\'dir. İlk iki madde 36 ve 72 pt işaretlerinin altında, üçüncü 36 pt\'de başlıyorsa editör düzeye göre ' +
+                'girintiliyor. İlk ikisi sol kenardaysa düzey girintisi yok. Üçüncü 72 pt\'de başlıyorsa editör kendi düzey ' +
+                'girintisini LeftIndent\'e ekliyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 36 pt; the first ' +
+                'two have no indent of their own (the converter writes LeftIndent 0), the third has a 36 pt paragraph indent. The ' +
+                'first two under the 36 and 72 pt marks and the third at 36 pt: the editor indents by level. The first two at ' +
+                'the margin: no level indent. The third at 72 pt: the editor adds its own level indent to LeftIndent. Anything ' +
+                'else: inconclusive.'
+        },
+        body: () => p(r('| ← 36 pt (başvuru / reference)'), indent(36)) +
+            p(r('| ← 72 pt (başvuru / reference)'), indent(72)) +
+            p(r('düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt'), numPr(1)) +
+            p(r('düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt'), numPr(1, 1)) +
+            p(r('düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt'),
+                numPr(1) + indent(36, ` w:hanging="${twips(18)}"`)),
+        options: () => ({ numbering: LEVEL_INDENT_NUMBERING })
     }
 ];
 
