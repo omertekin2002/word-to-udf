@@ -2537,6 +2537,9 @@ class DocxParser {
         this.contextualSpacing = new WeakMap();
         // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
         this.autoSpacing = new WeakMap();
+        // Each parsed paragraph pulled into the page margin, with its marginIndents location,
+        // reported once its layout is known to be written (see reportMarginIndents)
+        this.marginIndentNotes = new WeakMap();
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
         // rather than its paragraph style (see applyAutoSpacing)
         this.listItems = new WeakMap();
@@ -2602,6 +2605,7 @@ class DocxParser {
             this.placeholders = new Map();
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
+            this.marginIndentNotes = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -3174,6 +3178,7 @@ class DocxParser {
         let joined = false;
         const write = paragraph => {
             if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
+            this.reportMarginIndents(paragraph);
             carried = null;
             joined = false;
             parsed.push(paragraph);
@@ -5153,7 +5158,22 @@ class DocxParser {
             };
         }
         if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(current.paragraph)));
+        if (current.paragraph) this.reportMarginIndents(current.paragraph);
         return current;
+    }
+
+    /**
+     * Report a written paragraph's marginIndents finding (see clampMarginIndents), at the place
+     * recorded when it was parsed, with the text it is written with (a join's included). Only a paragraph whose layout is written
+     * is reported: not one Word's Accept All removes, nor one joined to the paragraph before it,
+     * whose layout the joined paragraph keeps instead (see joinParagraphs).
+     * @param {Object} paragraph - The parsed paragraph as written
+     */
+    reportMarginIndents(paragraph) {
+        const location = this.marginIndentNotes.get(paragraph);
+        if (!location) return;
+        this.marginIndentNotes.delete(paragraph);
+        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
     }
 
     /**
@@ -5692,7 +5712,11 @@ class DocxParser {
             if (this.hasLostTabStops(tabOperations)) {
                 this.addFinding('tabStops', shortExample(paragraphText(paragraph)));
             }
-            if (inMargin) this.addFinding('marginIndents', shortExample(paragraphText(paragraph)));
+            // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
+            // or a hidden mark before it join it to a paragraph whose layout is written (see reportMarginIndents)
+            if (inMargin && !this.inDiscardedCell) {
+                this.marginIndentNotes.set(paragraph, copyLocation(this.location));
+            }
         }
 
         return paragraph;
@@ -5808,7 +5832,8 @@ class DocxParser {
      * otherwise: with L the left indent and F the first-line indent, it is written at max(L + F, 0),
      * summed in twips before rounding (w:left="-567" w:firstLine="1134" starts 567 twips, 28 pt, in).
      * Tab stops are measured from the margin, so they stay where they are. Indents are whole points
-     * (see twipsToPoints), so a side that rounds to 0 is not negative and is left alone.
+     * (see twipsToPoints): a side that rounds to 0 points is written as 0 and gives no note, though
+     * a left one still places the first line from its exact twips.
      * Run before hangingIndent, which then sees no negative left indent. The exact twips
      * readParagraphProperties keeps for this (leftIndentTwips, firstLineIndentTwips) are removed.
      * @param {Object} paragraph - The parsed paragraph or note layout, its indents resolved
@@ -5820,12 +5845,13 @@ class DocxParser {
         delete paragraph.firstLineIndentTwips;
         let moved = false;
         const left = paragraph.leftIndent || 0;
-        if (left < 0) {
-            const twips = (Number.isFinite(leftIndentTwips) ? leftIndentTwips : left * 20) +
-                (Number.isFinite(firstLineIndentTwips) ? firstLineIndentTwips : (paragraph.firstLineIndent || 0) * 20);
+        const leftTwips = Number.isFinite(leftIndentTwips) ? leftIndentTwips : left * 20;
+        if (leftTwips < 0) {
+            const twips = leftTwips + (Number.isFinite(firstLineIndentTwips) ? firstLineIndentTwips : (paragraph.firstLineIndent || 0) * 20);
             paragraph.firstLineIndent = Math.max(this.twipsToPoints(twips), 0);
             paragraph.leftIndent = 0;
-            moved = true;
+            // One that rounds to 0 points moved nothing worth a note
+            moved = left < 0;
         }
         const right = paragraph.rightIndent || 0;
         if (right < 0) {

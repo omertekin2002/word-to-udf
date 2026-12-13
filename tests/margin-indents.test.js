@@ -184,3 +184,40 @@ test('the note is listed with the layout notes, on the page and in the saved rec
         assert.ok(lines.some(line => line.includes(`“${HEADING}”`) || line.includes(`"${HEADING}"`)), lines.join('\n'));
     }
 });
+
+test('the first line is placed from the exact left indent, even one that rounds to 0 points', async () => {
+    // -1 + 570 twips is 569 (28.45 pt); the rounded indents would give 0 + 29
+    const result = await convertBody(p(r('Bir twip içeride'), ind({ left: -1, firstLine: 570 })));
+    assert.deepEqual(layoutOf(result, 'Bir twip içeride'), { alignment: '0', left: '0.0', right: '0.0', firstLine: '28.0', tabSet: null });
+    assert.deepEqual(findingSummaries(result.parsed.findings), []);
+});
+
+// The mark of a paragraph ended by Word's Style Separator, and a deleted paragraph mark
+const SEPARATOR = '<w:rPr><w:vanish/><w:specVanish/></w:rPr>';
+const DELETED_MARK = '<w:rPr><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr>';
+const deletedRun = text => `<w:del w:id="2" w:author="A" w:date="2026-01-01T00:00:00Z"><w:r><w:delText>${text}</w:delText></w:r></w:del>`;
+
+test('only a paragraph whose layout is written is reported: not one joined to the paragraph before it, nor one Accept All removes', async () => {
+    const pulled = ind({ left: -567 });
+    // Joined: the run-in heading's layout is written, so the pulled paragraph after it isn't reported
+    const joinedIn = await convertBody(p(r('Başlık:'), SEPARATOR) + p(r(' metin'), pulled));
+    assert.deepEqual(layoutOf(joinedIn, 'Başlık:').left, '0.0');
+    assert.deepEqual(findingSummaries(joinedIn.parsed.findings).map(f => f.code), ['joinedParagraphs']);
+
+    // The pulled paragraph's own layout is written when it comes first, so it is reported once
+    const joinedFrom = await convertBody(p(r('Başlık:'), pulled + SEPARATOR) + p(r(' metin')));
+    assert.deepEqual(occurrences(joinedFrom.parsed, 'marginIndents'),
+        [{ example: 'Başlık: metin', location: { kind: 'paragraph', paragraph: 1 } }]);
+
+    // A paragraph whose mark is a tracked deletion and that has nothing left is removed
+    const removed = await convertBody(p(r('Önce')) + p(deletedRun('silinen'), pulled + DELETED_MARK) + p(r('Sonra')));
+    assert.deepEqual(findingSummaries(removed.parsed.findings).map(f => f.code), ['trackedChanges']);
+
+    // The same in the header
+    const header = { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+        inner: p(r('Büro:'), SEPARATOR) + p(r(' Ad Soyad'), pulled) + p(deletedRun('silinen'), pulled + DELETED_MARK) + p(r('Adres'), pulled) };
+    const inHeader = await convertBody(p(r('Metin')), {
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>', parts: [header]
+    });
+    assert.deepEqual(occurrences(inHeader.parsed, 'marginIndents'), [{ example: 'Adres', location: { kind: 'header' } }]);
+});
