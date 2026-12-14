@@ -340,8 +340,9 @@ class UdfGenerator {
 
     /**
      * Append a notes section: an empty line, the separator line, then each note's paragraphs.
-     * The first starts with the superscript "<mark>. ", unless the note is custom-marked (an empty
-     * number): its own text already starts with its mark, as Word shows it. Text keeps its run formatting, tabs
+     * The first starts with the superscript "<mark>. " (or "<mark>." when the note starts with its
+     * own tab), unless the note is custom-marked (an empty number): its own text already starts
+     * with its mark, as Word shows it. Text keeps its run formatting, tabs
      * become <tab>, line breaks the body's newline, and a picture with data an <image> covering one
      * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. Each paragraph
      * gets its own layout (alignment, indents, spacing and tab stops, see
@@ -374,9 +375,9 @@ class UdfGenerator {
                     this.currentOffset += text.length;
                 };
 
-                // Superscript number
+                // Superscript number (omit the trailing space when the note starts with its own tab)
                 if (index === 0 && note.number) {
-                    const numPart = note.number + '. ';
+                    const numPart = items[0] && items[0].type === 'tab' ? `${note.number}.` : `${note.number}. `;
                     write(numPart, `<content startOffset="${this.currentOffset}" length="${numPart.length}" family="Times New Roman" size="${NOTE_TEXT_SIZE}" superscript="true" />`);
                 }
 

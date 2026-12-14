@@ -190,40 +190,83 @@ test('an exception\'s cell spacing or cell margins that differ from the table\'s
     assert.equal(finding(own.parsed, 'cellLayout'), undefined);
 });
 
-test('a filled row-exception or table shading is reported as tableShading; an unfilled one, or one every cell covers, is not', async () => {
-    // Row exception shading, at the row's first cell; the UDF is as without it
+test('a filled row-exception or table shading is reported as tableShading only where effective cell spacing is nonzero, even when every cell has its own shading', async () => {
+    const spacing = w => `<w:tblCellSpacing w:w="${w}" w:type="dxa"/>`;
     const plainRows = [{ cells: ['Davacı', 'Ali'] }, { cells: ['Harç', '500 TL'] }];
-    const before = await convertBody(table(plainRows), STYLES);
-    const row = await convertBody(table([plainRows[0], { tblPrEx: shd('FFFF00'), cells: plainRows[1].cells }]), STYLES);
-    assert.deepEqual(findingSummaries(row.parsed.findings), [{ code: 'tableShading', count: 1, examples: ['Harç'] }]);
+    const before = await convertBody(table(plainRows, spacing(40)), STYLES);
+
+    // Zero cell spacing: Word draws neither table nor row shading (MS-OE376 2.1.148, MS-OI29500 2.1.142)
+    const zeroRow = await convertBody(table([plainRows[0], { tblPrEx: shd('FFFF00'), cells: plainRows[1].cells }]), STYLES);
+    assert.deepEqual(findingSummaries(zeroRow.parsed.findings), []);
+    const zeroTable = await convertBody(table(plainRows, shd('FFFF00')), STYLES);
+    assert.deepEqual(findingSummaries(zeroTable.parsed.findings), []);
+
+    // Row exception shading with nonzero spacing, at the row's first cell; the UDF is as without it
+    const row = await convertBody(table([plainRows[0], { tblPrEx: shd('FFFF00'), cells: plainRows[1].cells }], spacing(40)), STYLES);
     assert.deepEqual(occurrences(row.parsed, 'tableShading'), [{ example: 'Harç', location: cellAt(2, 1) }]);
     assert.equal(row.xml, before.xml);
 
-    // Table-level shading, at the table's first cell; the UDF is as without it
-    const whole = await convertBody(table(plainRows, shd('FFFF00')), STYLES);
+    // Table-level shading with nonzero spacing, at the table's first cell; the UDF is as without it
+    const whole = await convertBody(table(plainRows, spacing(40) + shd('FFFF00')), STYLES);
     assert.deepEqual(occurrences(whole.parsed, 'tableShading'), [{ example: 'Davacı', location: cellAt(1, 1) }]);
     assert.equal(whole.xml, before.xml);
     assert.doesNotMatch(whole.xml, /fillColor/);
 
-    // No fill: not reported
-    for (const unfilled of ['<w:shd w:val="clear" w:color="auto" w:fill="auto"/>', '<w:shd w:val="clear" w:color="auto"/>']) {
-        const rowUnfilled = await convertBody(table([plainRows[0], { tblPrEx: unfilled, cells: plainRows[1].cells }]), STYLES);
-        assert.deepEqual(findingSummaries(rowUnfilled.parsed.findings), [], unfilled);
-        const tableUnfilled = await convertBody(table(plainRows, unfilled), STYLES);
-        assert.deepEqual(findingSummaries(tableUnfilled.parsed.findings), [], unfilled);
+    // No fill (or missing w:val): not reported even with nonzero spacing
+    for (const unfilled of ['<w:shd w:val="clear" w:color="auto" w:fill="auto"/>', '<w:shd w:val="clear" w:color="auto"/>',
+        '<w:shd w:val="nil" w:fill="FFFF00"/>', '<w:shd w:fill="FFFF00"/>']) {
+        const rowUnfilled = await convertBody(table([plainRows[0], { tblPrEx: unfilled, cells: plainRows[1].cells }], spacing(40)), STYLES);
+        assert.equal(finding(rowUnfilled.parsed, 'tableShading'), undefined, unfilled);
+        const tableUnfilled = await convertBody(table(plainRows, spacing(40) + unfilled), STYLES);
+        assert.equal(finding(tableUnfilled.parsed, 'tableShading'), undefined, unfilled);
     }
 
-    // Every cell has its own shading: nothing of the table's or row's shows
-    const shadedCells = [{ cells: [['Davacı', shd('DDDDDD')], ['Ali', shd('DDDDDD')]] }];
-    const covered = await convertBody(table([{ tblPrEx: shd('FFFF00'), cells: shadedCells[0].cells }], shd('FFFF00')), STYLES);
-    assert.equal(finding(covered.parsed, 'tableShading'), undefined);
-    assert.deepEqual(attributes(covered.doc, 'fillColor'), [['-2236963', '-2236963']]);
+    // Nonzero spacing with every cell shaded: Word still draws the table/row fill in the gaps between cells
+    const shadedCells = [['Davacı', shd('DDDDDD')], ['Ali', shd('DDDDDD')]];
+    const gappedRow = await convertBody(table([{ tblPrEx: shd('FFFF00'), cells: shadedCells }], spacing(40) + shd('FFFF00')), STYLES);
+    assert.deepEqual(occurrences(gappedRow.parsed, 'tableShading'), [{ example: 'Davacı', location: cellAt(1, 1) }]);
+    assert.deepEqual(attributes(gappedRow.doc, 'fillColor'), [['-2236963', '-2236963']]);
+    const gappedTable = await convertBody(table([{ cells: shadedCells }], spacing(40) + shd('FFFF00')), STYLES);
+    assert.deepEqual(occurrences(gappedTable.parsed, 'tableShading'), [{ example: 'Davacı', location: cellAt(1, 1) }]);
 
-    // A table whose only uncovered rows set their own shading reports the rows', not the table's
-    const rowsOnly = await convertBody(table([
-        { cells: [['Davacı', shd('DDDDDD')]] },
-        { tblPrEx: shd('00FF00'), cells: ['Harç'] }
+    // Spacing resolved per row: w:trPr spacing 0 suppresses shading, w:tblPrEx spacing enables it
+    const trZero = await convertBody(table([
+        { trPr: spacing(0), tblPrEx: shd('FFFF00'), cells: ['Davacı'] }
+    ], spacing(40) + shd('FFFF00')), STYLES);
+    assert.equal(finding(trZero.parsed, 'tableShading'), undefined);
+
+    // Explicit auto and pct spacing resolve to 0 at every level instead of inheriting positive spacing (MS-OI29500 2.1.153)
+    const spacedStyle = NORMAL_TABLE + '<w:style w:type="table" w:styleId="Spaced"><w:name w:val="Spaced"/>' +
+        `<w:tblPr>${spacing(40)}</w:tblPr></w:style>`;
+    for (const type of ['auto', 'pct']) {
+        const zeroType = `<w:tblCellSpacing w:w="500" w:type="${type}"/>`;
+        const byTr = await convertBody(table([
+            { trPr: zeroType, tblPrEx: shd('FFFF00'), cells: ['Davacı'] }
+        ], spacing(40) + shd('FFFF00')), STYLES);
+        assert.equal(finding(byTr.parsed, 'tableShading'), undefined, `trPr ${type}`);
+
+        const byEx = await convertBody(table([
+            { tblPrEx: zeroType + shd('FFFF00'), cells: ['Davacı'] }
+        ], spacing(40) + shd('FFFF00')), STYLES);
+        assert.equal(finding(byEx.parsed, 'tableShading'), undefined, `tblPrEx ${type}`);
+
+        const byTbl = await convertBody(table([
+            { cells: ['Davacı'] }
+        ], `<w:tblStyle w:val="Spaced"/>${zeroType}${shd('FFFF00')}`), { styles: spacedStyle });
+        assert.equal(finding(byTbl.parsed, 'tableShading'), undefined, `tblPr ${type}`);
+    }
+
+    const exSpacing = await convertBody(table([
+        { cells: ['Davacı'] },
+        { tblPrEx: spacing(40), cells: ['Harç'] }
     ], shd('FFFF00')), STYLES);
+    assert.deepEqual(occurrences(exSpacing.parsed, 'tableShading'), [{ example: 'Davacı', location: cellAt(1, 1) }]);
+
+    // A table whose only spaced row overrides shading with its own exception reports only the row's
+    const rowsOnly = await convertBody(table([
+        { trPr: spacing(0), cells: ['Davacı'] },
+        { tblPrEx: shd('00FF00'), cells: ['Harç'] }
+    ], spacing(40) + shd('FFFF00')), STYLES);
     assert.deepEqual(occurrences(rowsOnly.parsed, 'tableShading'), [{ example: 'Harç', location: cellAt(2, 1) }]);
 });
 
@@ -257,7 +300,7 @@ test('a row deleted as a tracked change keeps its exceptions out of the table', 
 test('a nested table\'s row exceptions apply to its cells and are reported at the outer cell', async () => {
     const inner = table([
         { cells: ['İç 1'] },
-        { tblPrEx: tblBorders(edges('single', ...ALL_EDGES)) + shd('FFFF00'), cells: ['İç 2'] }
+        { tblPrEx: tblBorders(edges('single', ...ALL_EDGES)) + '<w:tblCellSpacing w:w="40" w:type="dxa"/>' + shd('FFFF00'), cells: ['İç 2'] }
     ]);
     const { doc, parsed } = await convertBody(
         '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' + p('Dış') + inner + p('') + '</w:tc></w:tr></w:tbl>',

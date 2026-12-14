@@ -1346,6 +1346,19 @@ function cellFill(shd) {
 }
 
 /**
+ * The fill a table-level or row-exception shading (w:tblPr/w:shd, w:tblPrEx/w:shd) draws in cell
+ * spacing gaps: Word treats w:val as required (MS-OE376 2.1.148, MS-OI29500 2.1.142), so an
+ * element without w:val is ignored; w:val="nil" clears any inherited table shading.
+ * @param {Element|null} shd - The w:shd element
+ * @returns {string|null|undefined} '#RRGGBB'; null when it clears shading; undefined without a
+ *   valid element
+ */
+function tableShadingFill(shd) {
+    if (!shd || !(shd.getAttribute('w:val') || '').trim()) return undefined;
+    return shd.getAttribute('w:val') === 'nil' ? null : cellFill(shd);
+}
+
+/**
  * Whether resolved run formatting (see parseRunFormatting) has an underline the UDF can only write
  * as a single one (see STYLED_UNDERLINES)
  * @param {Object} formatting
@@ -2527,8 +2540,6 @@ class DocxParser {
         // The ListIds given out in the whole document, and the first number a new one may take
         this.usedListIds = new Set();
         this.nextListId = 1;
-        // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
-        this.unresolvedLists = new Set();
         // Whether the numbering part exists but couldn't be read, so a list missing from this.numbering may exist
         this.numberingUnreadable = false;
         // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
@@ -2624,7 +2635,6 @@ class DocxParser {
             this.listPlaces = new WeakMap();
             this.usedListIds = new Set();
             this.nextListId = 1;
-            this.unresolvedLists = new Set();
             this.numberingUnreadable = false;
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
@@ -3795,9 +3805,10 @@ class DocxParser {
      * noteParagraphLayout). Runs are parsed as in the body, through the
      * document defaults and the paragraph and character styles (e.g. FootnoteText), so hidden
      * text, All Caps, symbols and non-breaking hyphens behave as they do there. Word's note mark
-     * (w:footnoteRef, w:endnoteRef) adds nothing, and the spaces or the one tab Word puts after it
-     * at the start of the first paragraph are dropped. Page breaks and nested note references are
-     * left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
+     * (w:footnoteRef, w:endnoteRef) adds nothing, and leading spaces after it at the start of the
+     * first paragraph are dropped; a tab after it stays so hanging layouts align to their stop.
+     * Page breaks and nested note references are left out. A run whose size nothing sets is
+     * NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
      * queueTransform), and the layout the conversion loses (lineSpacing, tabStops, marginIndents) into layoutFindings,
@@ -3872,15 +3883,11 @@ class DocxParser {
             this.notePictures = notePictures;
         }
 
-        // The whitespace after the note mark: leading spaces, and at most one tab
+        // Leading spaces after the note mark; a tab stays so hanging layouts align to their stop
         const first = paragraphs.length > 0 ? paragraphs[0].items : [];
-        let tabDropped = false;
         while (first.length > 0) {
             const item = first[0];
-            if (item.type === 'tab' && !tabDropped) {
-                tabDropped = true;
-                first.shift();
-            } else if (item.type === 'text' && item.text.startsWith(' ')) {
+            if (item.type === 'text' && item.text.startsWith(' ')) {
                 const rest = item.text.replace(/^ +/, '');
                 if (rest) first[0] = { ...item, text: rest };
                 else first.shift();
@@ -3968,7 +3975,7 @@ class DocxParser {
      * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel).
      * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
      * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
-     * list without levels and records its numId in this.unresolvedLists, so its paragraphs are reported.
+     * list without levels, so its paragraphs are reported as listMarkers.
      * A numbering part that can't be read sets this.numberingUnreadable: a list missing from
      * this.numbering may then exist, so its paragraphs are still written as lists (see parseParagraph).
      */
@@ -4015,13 +4022,10 @@ class DocxParser {
             for (const num of nums) {
                 const numId = num.getAttribute('w:numId');
                 let abstract = abstracts[abstractOf[numId]];
-                let resolved = true;
                 if (abstract && Object.keys(abstract.levels).length === 0 && abstract.numStyleLink !== null) {
                     abstract = this.listStyleLevels(abstract, abstracts, abstractOf, listStyles);
-                    resolved = abstract !== null;
                 }
                 const levels = { ...(abstract && abstract.levels) };
-                if (!resolved) this.unresolvedLists.add(numId);
 
                 // A level override replaces the whole abstract level, defaults included. A start
                 // override (Word's Restart at or Set Numbering Value) replaces only its start value.
@@ -4350,7 +4354,7 @@ class DocxParser {
                         // cell margins, cell spacing and layout (w:tblLayout), and its cells' own margins
                         // and no-wrap and fit-text options (its w:tcPr)
                         cellMargins: this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')),
-                        cellSpacing: this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')),
+                        cellSpacing: this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')),
                         tableLayout: this.readTableLayout(tblPr),
                         cellOptions: this.readCellOptions(tcPr),
                         // The paragraph properties for the whole table (its direct w:pPr)
@@ -7687,7 +7691,7 @@ class DocxParser {
                 // The exceptions the row's cells can't be written with, located at its first cell
                 if (!flattened) {
                     const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
-                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), written)) {
+                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat())) {
                         if (enterCell) enterCell(rowNumbers[i], 1);
                         this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
                     }
@@ -7715,14 +7719,14 @@ class DocxParser {
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
             // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them
             if (!flattened && this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2))) tableNote('cellLayout');
-            // Table-level shading (w:tblPr/w:shd), which Word draws behind cells with no shading of
-            // their own: not applied, so reported when such a cell is written unshaded in a row
-            // whose exceptions don't set their own shading
-            const tableFill = cellFill(tblPr && childElement(tblPr, 'shd'));
+            // Table-level shading (w:tblPr/w:shd), which Word draws only in the cell spacing gaps
+            // (MS-OE376 2.1.148): reported when a row whose exceptions don't override shading has
+            // nonzero effective cell spacing
+            const tableFill = tableShadingFill(tblPr && childElement(tblPr, 'shd'));
             if (!flattened && tableFill && table.rows.some((row, i) => {
                 const tblPrEx = rowExceptions[i];
-                return cellFill(tblPrEx && childElement(tblPrEx, 'shd')) === undefined &&
-                    row.cells.some((cell, j) => !merges[i][j].joinsAbove && !cell.bgColor);
+                return tableShadingFill(tblPrEx && childElement(tblPrEx, 'shd')) === undefined &&
+                    this.rowCellSpacing(tblPr, tblPrEx, rowProperties[i]) > 0;
             })) tableNote('tableShading');
         } finally {
             this.tableDepth = depth - 1;
@@ -8231,6 +8235,24 @@ class DocxParser {
     }
 
     /**
+     * Effective cell spacing for a table row, in twips: the row's own w:trPr/w:tblCellSpacing,
+     * else its exceptions' w:tblPrEx/w:tblCellSpacing, else the table's w:tblPr/w:tblCellSpacing,
+     * else its table style chain's, else 0.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @param {Element|null} trPr - The row's w:trPr
+     * @returns {number}
+     */
+    rowCellSpacing(tblPr, tblPrEx, trPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+            (style ? style.cellSpacing : undefined) ?? 0;
+        return this.readCellSpacing(trPr && childElement(trPr, 'tblCellSpacing')) ??
+            this.readCellSpacing(tblPrEx && childElement(tblPrEx, 'tblCellSpacing')) ??
+            tableSpacing;
+    }
+
+    /**
      * The notes for a row's table property exceptions (w:tr/w:tblPrEx) that the UDF can't keep,
      * in order (its borders are applied, see rowBorders; its w:tblW, w:tblLayout and w:tblLook
      * aren't reported: the widths come from the grid, and the look only drives conditional
@@ -8244,17 +8266,15 @@ class DocxParser {
      *   chain's, else 0), unless the row's w:trPr sets its own; or its w:tblCellMar gives a cell
      *   of the row a margin on some side more than CELL_MARGIN_TOLERANCE from the one it has
      *   without the exception (resolved as in cellLayoutLost).
-     * - tableShading: its w:shd has a fill (see cellFill) and a written cell of the row has no
-     *   shading of its own or from its table style.
+     * - tableShading: its w:shd has a fill (see tableShadingFill) and the row has nonzero
+     *   effective cell spacing, where Word draws row shading (MS-OI29500 2.1.142).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Element|null} tblPrEx - The row's w:tblPrEx
      * @param {Element|null} trPr - The row's w:trPr
      * @param {Array<Element>} tcs - The row's w:tc elements
-     * @param {Array<Object>} written - The row's parsed cells the generator writes with content
-     *   (not those continuing a vertical merge)
      * @returns {string[]} Finding codes
      */
-    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, written) {
+    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs) {
         if (!tblPrEx) return [];
         const codes = [];
         const style = this.resolvedTableStyle(tblPr);
@@ -8272,11 +8292,11 @@ class DocxParser {
             }
         }
 
-        const tableSpacing = this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+        const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
             (style ? style.cellSpacing : undefined) ?? 0;
-        const spacing = this.readTableWidth(childElement(tblPrEx, 'tblCellSpacing'));
-        const spacingLost = spacing !== undefined && spacing !== tableSpacing &&
-            this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) === undefined;
+        const trSpacing = this.readCellSpacing(trPr && childElement(trPr, 'tblCellSpacing'));
+        const spacing = this.readCellSpacing(childElement(tblPrEx, 'tblCellSpacing'));
+        const spacingLost = spacing !== undefined && spacing !== tableSpacing && trSpacing === undefined;
         const margins = this.readCellMargins(childElement(tblPrEx, 'tblCellMar'));
         const styleCells = style ? style.cellOptions : { margins: {} };
         const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
@@ -8289,7 +8309,9 @@ class DocxParser {
         });
         if (spacingLost || marginsLost) codes.push('cellLayout');
 
-        if (cellFill(childElement(tblPrEx, 'shd')) && written.some(cell => !cell.bgColor)) codes.push('tableShading');
+        if ((trSpacing ?? spacing ?? tableSpacing) > 0 && tableShadingFill(childElement(tblPrEx, 'shd'))) {
+            codes.push('tableShading');
+        }
         return codes;
     }
 
@@ -8309,6 +8331,20 @@ class DocxParser {
             }
         }
         return set;
+    }
+
+    /**
+     * A cell spacing measurement (w:tblCellSpacing, ST_TblWidth), in twips: as readTableWidth,
+     * except explicit w:type="auto" or "pct" resolve to 0 instead of inheriting an outer layer
+     * (MS-OI29500 2.1.153).
+     * @param {Element|null} el - The w:tblCellSpacing element
+     * @returns {number|undefined}
+     */
+    readCellSpacing(el) {
+        if (!el) return undefined;
+        const type = el.getAttribute('w:type') || 'dxa';
+        if (type === 'auto' || type === 'pct') return 0;
+        return this.readTableWidth(el);
     }
 
     /**
@@ -8374,9 +8410,9 @@ class DocxParser {
      */
     cellLayoutLost(tblPr, rowProperties, cells) {
         const style = this.resolvedTableStyle(tblPr);
-        const tableSpacing = this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+        const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
             (style ? style.cellSpacing : undefined) ?? 0;
-        if (rowProperties.some(trPr => (this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
+        if (rowProperties.some(trPr => (this.readCellSpacing(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
             return true;
         }
         const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';

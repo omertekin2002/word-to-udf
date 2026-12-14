@@ -198,6 +198,7 @@ p {
 }
 
 /* The page's dotted black focus ring would be invisible on the black banner */
+.top-banner a:focus-visible,
 .lang-btn:focus-visible {
   outline-color: var(--white);
 }

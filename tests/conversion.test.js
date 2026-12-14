@@ -436,8 +436,8 @@ test('a tab or line break inside a note is written as one, and its plain text ke
 
         assert.equal(parsed.footnotes[1], 'Source A Source B', inner);
         assert.equal(parsed.endnotes[1], 'Source A Source B', inner);
-        // The tab Word puts after the note mark is dropped
-        assert.equal(content, `A1Bi\n${SEPARATOR}1. Source A${written}Source B\n${SEPARATOR}i. Source A${written}Source B`, inner);
+        // The tab after the note mark stays in place of the generated trailing space
+        assert.equal(content, `A1Bi\n${SEPARATOR}1.\tSource A${written}Source B\n${SEPARATOR}i.\tSource A${written}Source B`, inner);
     }
 });
 

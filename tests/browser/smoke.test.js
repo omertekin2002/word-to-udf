@@ -520,7 +520,22 @@ const activeId = page => page.evaluate(() =>
 test('the loop works by keyboard alone: focus follows each step and the result is announced', async t => {
     const { page, problems } = await openPage(t);
 
-    // From the top of the page to the file input; the upload zone shows the dotted focus ring
+    // Banner links sit on the black banner, so their keyboard focus outline must be white
+    for (const selector of ['.wordmark', '.sticker-tab']) {
+        await page.keyboard.press('Tab');
+        const focus = await page.evaluate(sel => {
+            const el = document.activeElement;
+            const style = el ? getComputedStyle(el) : null;
+            return {
+                matches: Boolean(el && el.matches(sel)),
+                outlineStyle: style?.outlineStyle,
+                outlineColor: style?.outlineColor
+            };
+        }, selector);
+        assert.deepEqual(focus, { matches: true, outlineStyle: 'dotted', outlineColor: 'rgb(255, 255, 255)' }, selector);
+    }
+
+    // From the banner to the file input; the upload zone shows the dotted focus ring
     await tabTo(page, 'fileInput');
     assert.equal(await page.locator('#uploadZone').evaluate(el => getComputedStyle(el).outlineStyle), 'dotted');
 

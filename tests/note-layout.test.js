@@ -115,6 +115,25 @@ test('a hanging indent in a note is written exactly as the same w:ind on a body 
     assert.equal(note.attributes.TabSet, '36.0:0:0');
 });
 
+test('a tab after a footnote or endnote mark is kept instead of a generated space, so hanging layouts align to their stop', async () => {
+    const hanging = '<w:ind w:left="720" w:hanging="720"/>';
+    const result = await convertBody(p(r('Gövde') + footnoteRef(1) + endnoteRef(1)), {
+        footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + TAB + r('Asılı dipnot'), hanging) },
+        endnotes: { 1: p('<w:r><w:endnoteRef/></w:r>' + TAB + r('Asılı son not'), hanging) }
+    });
+    const [foot, end] = noteParagraphs(result);
+    assert.equal(foot.text, '1.\tAsılı dipnot');
+    assert.equal(foot.attributes.LeftIndent, '36.0');
+    assert.equal(foot.attributes.FirstLineIndent, '-36.0');
+    assert.ok(foot.attributes.TabSet.startsWith('36.0:0:0,'));
+    assert.equal(end.text, 'i.\tAsılı son not');
+    assert.equal(end.attributes.LeftIndent, '36.0');
+    assert.equal(end.attributes.FirstLineIndent, '-36.0');
+    assert.ok(end.attributes.TabSet.startsWith('36.0:0:0,'));
+    const tabEls = [...result.doc.querySelectorAll('elements > paragraph > tab')];
+    assert.equal(tabEls.length, 2);
+});
+
 test('right and first-line indents, w:start and w:end included, are written as in the body', async () => {
     const ind = '<w:ind w:start="567" w:end="283" w:firstLine="284"/>';
     const result = await convertBody(p(r('Gövde') + footnoteRef(1), ind), {
