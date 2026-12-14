@@ -362,7 +362,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
@@ -7559,6 +7559,10 @@ class DocxParser {
         const headerRows = [];
         // Each kept row's w:trPr, for its cell spacing (see cellLayoutLost)
         const rowProperties = [];
+        // Each kept row's table property exceptions (w:tblPrEx, ECMA-376 17.4.61): the table
+        // properties that row has in place of its table's, as Word writes when two tables with
+        // different borders are joined or rows are pasted from another table
+        const rowExceptions = [];
         // The numbers of the deleted rows before each kept row, and after the last one
         const deletedRows = [[]];
         let rowNumber = 0;
@@ -7575,9 +7579,14 @@ class DocxParser {
             cellElements.push(groups.map(group => group.map(position => tcs[position])));
             cellPositions.push(groups);
             rowNumbers.push(rowNumber);
-            changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
+            const tblPrEx = childElement(tr, 'tblPrEx');
+            // A tracked change to the row's exceptions (w:tblPrExChange) is reported like one to its
+            // w:trPr; its old values aren't read
+            changedRows.push((Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name))) ||
+                (Boolean(tblPrEx) && Boolean(childElement(tblPrEx, 'tblPrExChange'))));
             tallRows.push(this.rowHeightLost(trPr));
             rowProperties.push(trPr);
+            rowExceptions.push(tblPrEx);
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
@@ -7607,7 +7616,8 @@ class DocxParser {
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
         }));
 
-        this.resolveCellBorders(table, edges, cellElements, formats);
+        // Each row's edges: the table's, with its own exceptions' w:tblBorders over them
+        this.resolveCellBorders(table, rowExceptions.map(tblPrEx => this.rowBorders(edges, tblPrEx)), cellElements, formats);
         if (!table.rows.some(row => row.cells.some(cell => Object.values(cell.borders).some(Boolean)))) {
             table.border = 'borderNone';
         }
@@ -7674,6 +7684,14 @@ class DocxParser {
                     if (enterCell) enterCell(rowNumbers[i], 1);
                     this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
                 }
+                // The exceptions the row's cells can't be written with, located at its first cell
+                if (!flattened) {
+                    const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
+                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), written)) {
+                        if (enterCell) enterCell(rowNumbers[i], 1);
+                        this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
+                    }
+                }
                 // An inserted row, or a row formatting change, located at its first cell
                 if (changedRows[i]) {
                     if (enterCell) enterCell(rowNumbers[i], 1);
@@ -7697,6 +7715,15 @@ class DocxParser {
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
             // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them
             if (!flattened && this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2))) tableNote('cellLayout');
+            // Table-level shading (w:tblPr/w:shd), which Word draws behind cells with no shading of
+            // their own: not applied, so reported when such a cell is written unshaded in a row
+            // whose exceptions don't set their own shading
+            const tableFill = cellFill(tblPr && childElement(tblPr, 'shd'));
+            if (!flattened && tableFill && table.rows.some((row, i) => {
+                const tblPrEx = rowExceptions[i];
+                return cellFill(tblPrEx && childElement(tblPrEx, 'shd')) === undefined &&
+                    row.cells.some((cell, j) => !merges[i][j].joinsAbove && !cell.bgColor);
+            })) tableNote('tableShading');
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
@@ -8191,6 +8218,82 @@ class DocxParser {
     }
 
     /**
+     * The line each of a row's six table edges draws: its table's (see tableBorders), with the
+     * edges its table property exceptions' w:tblBorders (w:tr/w:tblPrEx, ECMA-376 17.4.61) set over
+     * them, edge by edge, as a table's own w:tblBorders sets them over its style's
+     * @param {Object} edges - The table's edges (see tableBorders)
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @returns {Object} The row's edges, the table's own object when the row sets none
+     */
+    rowBorders(edges, tblPrEx) {
+        const own = this.readBorders(tblPrEx && childElement(tblPrEx, 'tblBorders'), TABLE_EDGES);
+        return Object.keys(own).length === 0 ? edges : Object.assign({}, edges, own);
+    }
+
+    /**
+     * The notes for a row's table property exceptions (w:tr/w:tblPrEx) that the UDF can't keep,
+     * in order (its borders are applied, see rowBorders; its w:tblW, w:tblLayout and w:tblLook
+     * aren't reported: the widths come from the grid, and the look only drives conditional
+     * formatting, see tableStyleConditional):
+     * - tablePlacement: its w:jc or w:tblInd moves the row from where its table is. The table's
+     *   alignment and indent resolve as in tableMoved; the row's are those with its own over them.
+     *   Center differs from right or end, and either from left (start, both or none). Indents
+     *   are compared only between left-aligned rows, as dxa widths (nil is 0; pct and auto aren't
+     *   read) more than TABLE_INDENT_TOLERANCE apart.
+     * - cellLayout: its w:tblCellSpacing differs from the table's (its own, else its style
+     *   chain's, else 0), unless the row's w:trPr sets its own; or its w:tblCellMar gives a cell
+     *   of the row a margin on some side more than CELL_MARGIN_TOLERANCE from the one it has
+     *   without the exception (resolved as in cellLayoutLost).
+     * - tableShading: its w:shd has a fill (see cellFill) and a written cell of the row has no
+     *   shading of its own or from its table style.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @param {Element|null} trPr - The row's w:trPr
+     * @param {Array<Element>} tcs - The row's w:tc elements
+     * @param {Array<Object>} written - The row's parsed cells the generator writes with content
+     *   (not those continuing a vertical merge)
+     * @returns {string[]} Finding codes
+     */
+    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, written) {
+        if (!tblPrEx) return [];
+        const codes = [];
+        const style = this.resolvedTableStyle(tblPr);
+
+        const own = this.readTablePlacement(tblPrEx);
+        if (own.jc !== undefined || own.ind !== undefined) {
+            const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
+            const rowPlacement = Object.assign({}, tablePlacement, own);
+            const side = ({ jc }) => jc === 'center' ? 'center' : MOVED_TABLE_ALIGNMENTS.includes(jc) ? 'right' : 'left';
+            const indent = ({ ind }) => !ind ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
+            const [tableIndent, rowIndent] = [indent(tablePlacement), indent(rowPlacement)];
+            if (side(rowPlacement) !== side(tablePlacement) || (side(rowPlacement) === 'left' &&
+                tableIndent !== undefined && rowIndent !== undefined && Math.abs(rowIndent - tableIndent) > TABLE_INDENT_TOLERANCE)) {
+                codes.push('tablePlacement');
+            }
+        }
+
+        const tableSpacing = this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+            (style ? style.cellSpacing : undefined) ?? 0;
+        const spacing = this.readTableWidth(childElement(tblPrEx, 'tblCellSpacing'));
+        const spacingLost = spacing !== undefined && spacing !== tableSpacing &&
+            this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) === undefined;
+        const margins = this.readCellMargins(childElement(tblPrEx, 'tblCellMar'));
+        const styleCells = style ? style.cellOptions : { margins: {} };
+        const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
+            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')));
+        const marginsLost = Object.keys(margins).length > 0 && tcs.some(tc => {
+            const cellMargins = this.readCellOptions(childElement(tc, 'tcPr')).margins;
+            const without = Object.assign({}, tableMargins, styleCells.margins, cellMargins);
+            const withException = Object.assign({}, tableMargins, margins, styleCells.margins, cellMargins);
+            return Object.keys(DEFAULT_CELL_MARGINS).some(side => Math.abs(withException[side] - without[side]) > CELL_MARGIN_TOLERANCE);
+        });
+        if (spacingLost || marginsLost) codes.push('cellLayout');
+
+        if (cellFill(childElement(tblPrEx, 'shd')) && written.some(cell => !cell.bgColor)) codes.push('tableShading');
+        return codes;
+    }
+
+    /**
      * The margins a w:tcMar or w:tblCellMar sets, in twips, by side (see CELL_MARGIN_SIDES): each
      * side's width as readTableWidth reads it. A side it leaves out, or whose width can't be read, isn't set.
      * @param {Element|null} margins - The w:tcMar or w:tblCellMar
@@ -8345,14 +8448,17 @@ class DocxParser {
      * when it runs along that cell's whole edge, so it doesn't reach past a narrower cell along
      * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
      * @param {Object} table - Parsed table, its rows' cells without borders yet
-     * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
+     * @param {Array<Object<string,?Object>>} rowEdges - Each row's table edges: the table's (see
+     *   tableBorders), with the row's exceptions over them (see rowBorders). A row's cells take
+     *   their edges from their own row's, so where a row with borders meets one without, the
+     *   shared edge resolves like any two cells' edges.
      * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each cell, row by
      *   row: one, or several joined by w:hMerge, whose first gives the cell's edges but its right
      *   one, which comes from its last
      * @param {Array<Array<{borders: Object<string,?Object>}>>} [formats] - Each cell's table style
      *   formats (see tableCellFormats): the edges its conditional formats set
      */
-    resolveCellBorders(table, edges, cellElements, formats = []) {
+    resolveCellBorders(table, rowEdges, cellElements, formats = []) {
         const { rows } = table;
         const columns = rows.map(row => {
             let column = row.gridBefore || 0;
@@ -8373,6 +8479,7 @@ class DocxParser {
                 return this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
             };
             const tcs = cellElements[i][j];
+            const edges = rowEdges[i];
             const format = formats[i] && formats[i][j];
             const conditional = format ? format.borders : {};
             const conditionalLayers = (format && format.borderLayers) || {};
