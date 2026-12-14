@@ -206,6 +206,12 @@ const TAB_LEADERS = { dot: 1, middleDot: 1, hyphen: 2 };
 // Word leaders that are drawn, but have no UDF code, so they become no leader
 const LOST_TAB_LEADERS = ['underscore', 'heavy'];
 
+// UDF TabSet alignment codes for a positional tab's w:alignment (ECMA-376 Part 1, 17.3.3.23)
+const POSITIONAL_TAB_ALIGNMENTS = { left: 0, center: 1, right: 2 };
+
+// What a positional tab's w:relativeTo measures its position between: the margins, or the paragraph's indents
+const POSITIONAL_TAB_BASES = ['margin', 'indent'];
+
 // Decimal places of a point that tell two tab stop positions apart (see tabStopKey)
 const TAB_POSITION_PRECISION = 6;
 
@@ -355,7 +361,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'marginIndents', 'symbols', 'tableBorders',
+    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -2061,6 +2067,37 @@ function paragraphText(paragraph) {
 }
 
 /**
+ * What a positional tab (w:ptab, ECMA-376 Part 1, 17.3.3.23) aligns the text after it to
+ * @param {Element} ptab - The w:ptab element
+ * @returns {{alignment: ?number, relativeTo: ?string, leader: number, lostLeader: boolean}} alignment as
+ *   a TabSet code (see POSITIONAL_TAB_ALIGNMENTS) and relativeTo ('margin' or 'indent'), each null when
+ *   missing or unknown; leader as a TabSet code (see TAB_LEADERS), lostLeader for one with no UDF code
+ */
+function positionalTab(ptab) {
+    const alignment = ptab.getAttribute('w:alignment');
+    const relativeTo = ptab.getAttribute('w:relativeTo');
+    const leader = ptab.getAttribute('w:leader');
+    return {
+        alignment: Object.hasOwn(POSITIONAL_TAB_ALIGNMENTS, alignment) ? POSITIONAL_TAB_ALIGNMENTS[alignment] : null,
+        relativeTo: POSITIONAL_TAB_BASES.includes(relativeTo) ? relativeTo : null,
+        leader: Object.hasOwn(TAB_LEADERS, leader) ? TAB_LEADERS[leader] : 0,
+        lostLeader: LOST_TAB_LEADERS.includes(leader)
+    };
+}
+
+/**
+ * Whether an element is in a table cell (w:tc), however deep
+ * @param {Element} element - The element to check
+ * @returns {boolean}
+ */
+function inTableCell(element) {
+    for (let el = element.parentElement; el; el = el.parentElement) {
+        if (el.namespaceURI === WORD_NS && el.localName === 'tc') return true;
+    }
+    return false;
+}
+
+/**
  * No list groups given out yet in a part (see DocxParser.listGroup): the group each count is in
  * now, by counter, and the lists (and lists at a level) whose first paragraph has been met
  * @returns {{current: Map<string, {id: string, running: Set<number>, outOfStep: Set<number>}>, met: Set<string>}}
@@ -2540,6 +2577,11 @@ class DocxParser {
         // Each parsed paragraph pulled into the page margin, with its marginIndents location,
         // reported once its layout is known to be written (see reportMarginIndents)
         this.marginIndentNotes = new WeakMap();
+        // Each parsed paragraph holding a positional tab, with where it is, settled once the
+        // paragraph is known as written, joins included (see settlePositionalTabs)
+        this.positionalTabPlaces = new WeakMap();
+        // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
+        this.textWidth = writtenTextWidth({});
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
         // rather than its paragraph style (see applyAutoSpacing)
         this.listItems = new WeakMap();
@@ -2606,6 +2648,7 @@ class DocxParser {
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
             this.marginIndentNotes = new WeakMap();
+            this.positionalTabPlaces = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -2638,10 +2681,6 @@ class DocxParser {
             // How paragraphs with HTML auto spacing are spaced (see applyAutoSpacing)
             this.htmlAutoSpacing = await this.readHtmlAutoSpacing();
 
-            // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves through
-            this.footnotes = await this.parseNotes('footnote');
-            this.endnotes = await this.parseNotes('endnote');
-
             // Parse the main document content. A malformed part parses to a parsererror
             // document instead of throwing (or, in Chromium, keeps a partial w:document with a
             // parsererror inside), and would convert to a blank UDF
@@ -2664,6 +2703,16 @@ class DocxParser {
             // Column breaks start a new page in a document with no multi-column section (see parseRun)
             this.columnBreaksPage = !this.bodySections().some(sectPr => sectPr && hasColumns(sectPr));
 
+            // The page setup is written once, from the final section; its text width places
+            // positional tabs wherever they are (see placePositionalTabs)
+            const pageSetup = await this.parsePageSetup();
+            this.textWidth = writtenTextWidth(pageSetup);
+
+            // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves
+            // through and the text width their positional tabs are placed by
+            this.footnotes = await this.parseNotes('footnote');
+            this.endnotes = await this.parseNotes('endnote');
+
             // The final section's default header and footer are converted; other header and
             // footer text, and comments, are not, and are noted
             const headersFooters = await this.parseHeadersFooters();
@@ -2685,7 +2734,6 @@ class DocxParser {
             const elements = await this.extractElements();
             // The list groups, from the paragraphs as they are written (see assignListGroups)
             this.assignListGroups(headersFooters, elements);
-            const pageSetup = await this.parsePageSetup();
             const defaultTabStop = await this.readDefaultTabStop();
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
@@ -3179,6 +3227,7 @@ class DocxParser {
         const write = paragraph => {
             if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
             this.reportMarginIndents(paragraph);
+            this.settlePositionalTabs(paragraph);
             carried = null;
             joined = false;
             parsed.push(paragraph);
@@ -3766,6 +3815,8 @@ class DocxParser {
      */
     parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }, layoutFindings = []) {
         const paragraphs = [];
+        // The written paragraphs holding a positional tab, settled once the note mark's whitespace is dropped
+        const positionalParagraphs = [];
         const { parsingNote, tableRun, partRelationships, notePictures } = this;
         this.parsingNote = true;
         this.partRelationships = relationships;
@@ -3789,6 +3840,8 @@ class DocxParser {
                 const before = carried.get(para);
                 const items = [...(before ? before.items : []), ...own];
                 const resolved = this.noteParagraphLayout(pPr, style, this.noteTableParagraph(para, note));
+                // A note paragraph in a table or text box isn't as wide as the text (see placePositionalTabs)
+                resolved.measurable = !this.noteTable(para, note) && !this.isInTextBox(para, note);
                 // Joined items keep the layout of the paragraph they started in. A removed paragraph
                 // carries only what was joined to it, so its own layout is never shown.
                 const shape = before ? before.shape : resolved;
@@ -3802,10 +3855,13 @@ class DocxParser {
                 const layout = { ...shape.layout };
                 if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
                 else layout.spaceAfter = resolved.layout.spaceAfter;
-                const { lostLineSpacing, lostTabStops, marginIndents } = shape;
+                const { lostLineSpacing, lostTabStops, marginIndents, measurable } = shape;
                 const example = () => shortExample(paragraphText({ runs: items }));
                 if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
-                if (lostTabStops) layoutFindings.push(['tabStops', example()]);
+                // A paragraph holding a positional tab reports its stops once they are settled, below
+                const positional = items.some(item => item.type === 'tab' && item.positional);
+                if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
+                else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
                 if (marginIndents) layoutFindings.push(['marginIndents', example()]);
                 paragraphs.push({ items, layout });
             }
@@ -3831,6 +3887,14 @@ class DocxParser {
             } else {
                 break;
             }
+        }
+
+        // Positional tabs, placed as in the body (see settlePositionalTabs)
+        for (const { items, layout, lostTabStops, measurable } of positionalParagraphs) {
+            const result = this.placePositionalTabs(items, layout, measurable);
+            const example = shortExample(paragraphText({ runs: items }));
+            if (result && result.placed ? result.lostLeader : lostTabStops) layoutFindings.push(['tabStops', example]);
+            if (result && !result.placed) layoutFindings.push(['positionalTabs', example]);
         }
         return paragraphs;
     }
@@ -5158,7 +5222,10 @@ class DocxParser {
             };
         }
         if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(current.paragraph)));
-        if (current.paragraph) this.reportMarginIndents(current.paragraph);
+        if (current.paragraph) {
+            this.reportMarginIndents(current.paragraph);
+            this.settlePositionalTabs(current.paragraph);
+        }
         return current;
     }
 
@@ -5174,6 +5241,102 @@ class DocxParser {
         if (!location) return;
         this.marginIndentNotes.delete(paragraph);
         this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
+    }
+
+    /**
+     * Settle the positional tabs of a written paragraph (see placePositionalTabs), with the text
+     * it is written with (a join's included) and the layout it keeps, and report them at the place
+     * recorded when it was parsed: positionalTabs when they couldn't be placed, and tabStops for a
+     * stop the conversion loses, among the positional tabs' when they were placed, else among the
+     * paragraph's resolved stops (see hasLostTabStops). Only a paragraph written as one reports.
+     * @param {Object} paragraph - The parsed paragraph as written
+     */
+    settlePositionalTabs(paragraph) {
+        const place = this.positionalTabPlaces.get(paragraph);
+        if (!place) return;
+        this.positionalTabPlaces.delete(paragraph);
+        const result = this.placePositionalTabs(paragraph.runs, paragraph, place.measurable);
+        if (!place.report) return;
+        const example = shortExample(paragraphText(paragraph));
+        if (result && result.placed ? result.lostLeader : place.lostTabStops) this.addFinding('tabStops', example, place.location);
+        if (result && !result.placed) this.addFinding('positionalTabs', example, place.location);
+    }
+
+    /**
+     * Place a paragraph's positional tabs (w:ptab, see positionalTab) as its tab stops. Word aligns
+     * the text after a positional tab at a point it computes, ignoring the paragraph's tab stops:
+     * relativeTo="margin" measures between the margins (left 0, center half the text width, right
+     * the text width), relativeTo="indent" between the left indent and the text width less the right
+     * indent, in points from the left margin, as every TabSet position is. The text width is the
+     * written page's (see writtenTextWidth). When every tab of the paragraph is positional and each
+     * line's positions strictly increase past where the line starts (the first line at the first-line
+     * indent, the others at the left indent), and each line reaches the stops in order from the first
+     * (no stop lies between two of its own), the stops become exactly those positions: no inherited,
+     * implied or default stops, which a tab would otherwise reach first. Otherwise, and in a table cell
+     * or text box, whose width isn't the text width, the stops are left as they are. The tab items lose
+     * their positional field either way.
+     * @param {Array<Object>} items - The paragraph's parsed items (see parseRun)
+     * @param {Object} layout - The paragraph or note paragraph layout: its leftIndent, rightIndent and
+     *   firstLineIndent are read, and tabStops and positionalTabStops set when placed
+     * @param {boolean} measurable - Whether the paragraph's lines are as wide as the text
+     * @returns {{placed: boolean, lostLeader: boolean}|null} null when it holds no positional tab;
+     *   lostLeader when a placed stop's leader has no UDF code (see LOST_TAB_LEADERS)
+     */
+    placePositionalTabs(items, layout, measurable) {
+        const tabs = items.filter(item => item.type === 'tab');
+        const specs = tabs.map(item => item.positional);
+        for (const item of tabs) delete item.positional;
+        if (!specs.some(Boolean)) return null;
+        const unplaced = { placed: false, lostLeader: false };
+        if (!measurable || !specs.every(spec => spec && spec.alignment !== null && spec.relativeTo !== null)) return unplaced;
+
+        const width = this.textWidth;
+        const left = Math.max(layout.leftIndent || 0, 0);
+        const right = Math.max(layout.rightIndent || 0, 0);
+        // In tenths of a point, as TabSet positions are written
+        const tenths = value => Math.round(value * 10);
+        const position = ({ alignment, relativeTo }) => {
+            const [from, to] = relativeTo === 'indent' ? [left, width - right] : [0, width];
+            if (to <= from) return null;
+            return tenths(alignment === 1 ? (from + to) / 2 : alignment === 2 ? to : from);
+        };
+
+        // Each line's stops, in order: a line break starts a line at the left indent
+        const lines = [[]];
+        let lineStart = tenths(Math.max(left + (layout.firstLineIndent || 0), 0));
+        const starts = [lineStart];
+        let next = 0;
+        for (const item of items) {
+            if (item.type === 'break' || item.type === 'pageBreak') {
+                lines.push([]);
+                starts.push(tenths(left));
+            } else if (item.type === 'tab') {
+                const spec = specs[next++];
+                const at = position(spec);
+                if (at === null) return unplaced;
+                lines[lines.length - 1].push({ at, alignment: spec.alignment, leader: spec.leader, lostLeader: spec.lostLeader });
+            }
+        }
+
+        // One stop per position, the same on every line
+        const stops = new Map();
+        for (const [index, line] of lines.entries()) {
+            let past = starts[index];
+            for (const stop of line) {
+                if (stop.at <= past) return unplaced;
+                past = stop.at;
+                const known = stops.get(stop.at);
+                if (known && (known.alignment !== stop.alignment || known.leader !== stop.leader)) return unplaced;
+                if (!known) stops.set(stop.at, stop);
+                else if (stop.lostLeader) known.lostLeader = true;
+            }
+        }
+        const sorted = [...stops.values()].sort((a, b) => a.at - b.at);
+        if (!lines.every(line => line.every((stop, i) => stop.at === sorted[i].at))) return unplaced;
+
+        layout.tabStops = sorted.map(({ at, alignment, leader }) => ({ position: at / 10, alignment, leader }));
+        layout.positionalTabStops = true;
+        return { placed: true, lostLeader: sorted.some(stop => stop.lostLeader) };
     }
 
     /**
@@ -5195,6 +5358,10 @@ class DocxParser {
         if (auto.before || auto.after) this.autoSpacing.set(first, auto);
         else this.autoSpacing.delete(first);
         this.contextualSpacing.set(first, { ...this.contextualSpacing.get(first), end: this.contextAfter(second) });
+        // The second's positional tabs are settled with the first's layout (see settlePositionalTabs).
+        // The first's lost stops, if it held no positional tab, were reported when it was parsed.
+        const place = this.positionalTabPlaces.get(second);
+        if (place && !this.positionalTabPlaces.has(first)) this.positionalTabPlaces.set(first, { ...place, lostTabStops: false });
         return first;
     }
 
@@ -5686,6 +5853,19 @@ class DocxParser {
         if (lost.characterBorder) this.addFinding('characterBorders', shortExample(paragraphText(paragraph)));
         if (lost.textEffects) this.addFinding('textEffects', shortExample(paragraphText(paragraph)));
 
+        // Positional tabs are placed once the paragraph is known as written, joins included (see
+        // settlePositionalTabs): only where the text width is the line's, not in a table cell or text box
+        let positional = null;
+        if (paragraph.runs.some(item => item.type === 'tab' && item.positional)) {
+            positional = {
+                location: copyLocation(this.location),
+                measurable: !this.isInTextBox(para, null) && !inTableCell(para),
+                report: false,
+                lostTabStops: false
+            };
+            this.positionalTabPlaces.set(paragraph, positional);
+        }
+
         // Line heights, tab stops, borders and shading the conversion loses, with the paragraph's text as
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
@@ -5709,7 +5889,11 @@ class DocxParser {
             if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
                 this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)));
             }
-            if (this.hasLostTabStops(tabOperations)) {
+            // A paragraph holding a positional tab reports its stops once they are settled (see settlePositionalTabs)
+            if (positional) {
+                positional.report = true;
+                positional.lostTabStops = this.hasLostTabStops(tabOperations);
+            } else if (this.hasLostTabStops(tabOperations)) {
                 this.addFinding('tabStops', shortExample(paragraphText(paragraph)));
             }
             // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
@@ -6572,9 +6756,13 @@ class DocxParser {
                 const symbol = symbolText(child, resolved.fontFamily);
                 this.addFinding('symbols', symbol.example);
                 addText(symbol.text, true);
-            } else if (localName === 'tab' || localName === 'ptab') {
-                // A positional tab (w:ptab) aligns to a margin Word computes; it is written as a plain tab
+            } else if (localName === 'tab') {
                 items.push({ type: 'tab' });
+            } else if (localName === 'ptab') {
+                // A positional tab (w:ptab) aligns the text after it at a point Word computes from the
+                // margins or indents, ignoring the paragraph's tab stops. It is written as a tab, and
+                // its paragraph's stops are settled once the paragraph is (see placePositionalTabs).
+                items.push({ type: 'tab', positional: positionalTab(child) });
             } else if (localName === 'br') {
                 // A column break starts a new page when no section has more than one column (see
                 // columnBreaksPage), marked so parseParagraph can keep it a line break where the
