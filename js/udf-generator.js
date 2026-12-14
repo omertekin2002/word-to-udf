@@ -6,8 +6,8 @@
 // <pageFormat> values for anything the document's page setup doesn't give, as written
 // before page setup was read from the document
 const DEFAULT_PAGE_FORMAT = {
-    leftMargin: '42.51968479156494',
-    rightMargin: '28.34645652770996',
+    leftMargin: DEFAULT_SIDE_MARGINS.left,
+    rightMargin: DEFAULT_SIDE_MARGINS.right,
     topMargin: '14.17322826385498',
     bottomMargin: '14.17322826385498',
     paperOrientation: '1',
@@ -15,12 +15,9 @@ const DEFAULT_PAGE_FORMAT = {
     footerFOffset: '20.0'
 };
 
-// A4, the only paper the <pageFormat> describes (mediaSizeName="1"), in points: width and height.
-// The parser has its own A4_TWIPS and DEFAULT_TAB_INTERVAL; these are kept here on purpose, so the
-// generator doesn't depend on the parser's script being loaded.
-const A4_POINTS = [595.3, 841.9];
-
-// Word's default tab interval in points (720 twips), when the parser gives none
+// Word's default tab interval in points (720 twips), when the parser gives none. The parser has its
+// own DEFAULT_TAB_INTERVAL; this one is kept here on purpose, so the generator doesn't depend on the
+// parser's script being loaded. A4 and the written text width are in js/utils.js (writtenTextWidth).
 const FALLBACK_TAB_INTERVAL = 36;
 
 // <cell align> for Word's w:vAlign. Top is the default, so it is left out.
@@ -453,9 +450,11 @@ class UdfGenerator {
         }
 
         // Tab stops as position:alignment:leader, positions in points from the left margin. A paragraph
-        // that holds a tab also gets Word's default stops past its own (see withDefaultTabStops).
+        // that holds a tab also gets Word's default stops past its own (see withDefaultTabStops), unless
+        // its stops are those of its positional tabs (see DocxParser.placePositionalTabs), which
+        // Word aligns ignoring every other stop.
         const ownStops = paragraph.tabStops || [];
-        const tabStops = childElements.some(element => element.startsWith('<tab '))
+        const tabStops = !paragraph.positionalTabStops && childElements.some(element => element.startsWith('<tab '))
             ? this.withDefaultTabStops(ownStops)
             : ownStops;
         if (tabStops.length > 0) {
@@ -510,11 +509,7 @@ class UdfGenerator {
      * @returns {number} Points
      */
     textWidth() {
-        const setup = this.pageSetup;
-        const margin = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : Number(fallback));
-        const pageWidth = setup.landscape === true ? A4_POINTS[1] : A4_POINTS[0];
-        return pageWidth - margin(setup.leftMargin, DEFAULT_PAGE_FORMAT.leftMargin) -
-            margin(setup.rightMargin, DEFAULT_PAGE_FORMAT.rightMargin);
+        return writtenTextWidth(this.pageSetup);
     }
 
     /**

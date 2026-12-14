@@ -182,6 +182,16 @@ const FEATURES = [
             '<w:p/>'
     },
     {
+        // Positional tabs (#240): margin- and indent-relative ones written as their own TabSet stops,
+        // with a dot leader, and one mixed with a plain tab, which keeps the default stops
+        name: 'positional tabs',
+        body: p(r('Av. Örnek Hukuk Bürosu') + '<w:r><w:ptab w:relativeTo="margin" w:alignment="center" w:leader="none"/></w:r>' +
+            r('Dilekçe') + '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/></w:r>' + r('Sayfa')) +
+            p(r('Indented') + '<w:r><w:ptab w:relativeTo="indent" w:alignment="right" w:leader="none"/></w:r>' + r('x'),
+                '<w:ind w:left="720" w:right="360"/>') +
+            p(r('Mixed') + '<w:r><w:tab/></w:r>' + r('y') + '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>' + r('z'))
+    },
+    {
         // Indents into the page margin (#238): direct, through a style, and w:start/w:end, in the body
         // and in a table cell. They are written at the margin, so the points check sees no negative indent.
         name: 'negative indents into the page margin',
