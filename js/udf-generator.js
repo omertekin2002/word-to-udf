@@ -6,14 +6,19 @@
 // <pageFormat> values for anything the document's page setup doesn't give, as written
 // before page setup was read from the document
 const DEFAULT_PAGE_FORMAT = {
-    leftMargin: '42.51968479156494',
-    rightMargin: '28.34645652770996',
+    leftMargin: DEFAULT_SIDE_MARGINS.left,
+    rightMargin: DEFAULT_SIDE_MARGINS.right,
     topMargin: '14.17322826385498',
     bottomMargin: '14.17322826385498',
     paperOrientation: '1',
     headerFOffset: '20.0',
     footerFOffset: '20.0'
 };
+
+// Word's default tab interval in points (720 twips), when the parser gives none. The parser has its
+// own DEFAULT_TAB_INTERVAL; this one is kept here on purpose, so the generator doesn't depend on the
+// parser's script being loaded. A4 and the written text width are in js/utils.js (writtenTextWidth).
+const FALLBACK_TAB_INTERVAL = 36;
 
 // <cell align> for Word's w:vAlign. Top is the default, so it is left out.
 const VERTICAL_ALIGN = new Map([
@@ -56,6 +61,7 @@ class UdfGenerator {
     constructor() {
         this.content = '';
         this.pageSetup = {};
+        this.defaultTabStop = FALLBACK_TAB_INTERVAL; // Points between the default tab stops (see withDefaultTabStops)
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = []; // Store footnotes to append at end
@@ -90,6 +96,7 @@ class UdfGenerator {
         this.endnoteFormat = document.endnoteFormat || 'lowerRoman';
         this.endnoteStart = noteStart(document.endnoteStart);
         this.pageSetup = document.pageSetup || {};
+        this.defaultTabStop = document.defaultTabStop >= 1 / 20 ? document.defaultTabStop : FALLBACK_TAB_INTERVAL;
 
         // Header text and pictures come first in the content, before the body (UDF: <header> is the first element)
         if (document.header) {
@@ -333,14 +340,16 @@ class UdfGenerator {
 
     /**
      * Append a notes section: an empty line, the separator line, then each note's paragraphs.
-     * The first starts with the superscript "<mark>. ", unless the note is custom-marked (an empty
-     * number): its own text already starts with its mark, as Word shows it. Text keeps its run formatting, tabs
+     * The first starts with the superscript "<mark>. " (or "<mark>." when the note starts with its
+     * own tab), unless the note is custom-marked (an empty number): its own text already starts
+     * with its mark, as Word shows it. Text keeps its run formatting, tabs
      * become <tab>, line breaks the body's newline, and a picture with data an <image> covering one
-     * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. A note without
-     * parsed paragraphs (an empty one's placeholder) is its plain text.
-     * Note paragraphs are left-aligned, without indents.
-     * @param {Array<{number: string, text: string, paragraphs: ?Array<Array<Object>>}>} notes - Footnotes
-     *   or endnotes in reference order
+     * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. Each paragraph
+     * gets its own layout (alignment, indents, spacing and tab stops, see
+     * DocxParser.noteParagraphLayout), written as a body paragraph's is. A note without parsed
+     * paragraphs (an empty one's placeholder) is its plain text, in a left-aligned paragraph without indents.
+     * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object}>}>} notes
+     *   Footnotes or endnotes in reference order
      */
     appendNotesSection(notes) {
         // Empty line before separator (element references this newline)
@@ -354,11 +363,11 @@ class UdfGenerator {
         this.currentOffset += NOTE_SEPARATOR.length;
 
         for (const note of notes) {
-            const paragraphs = note.paragraphs && note.paragraphs.some(items => items.length > 0)
+            const paragraphs = note.paragraphs && note.paragraphs.some(({ items }) => items.length > 0)
                 ? note.paragraphs
-                : [[{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }]];
+                : [{ items: [{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }], layout: { alignment: 'left' } }];
 
-            paragraphs.forEach((items, index) => {
+            paragraphs.forEach(({ items, layout }, index) => {
                 const paraElements = [];
                 const write = (text, element) => {
                     paraElements.push(element);
@@ -366,9 +375,9 @@ class UdfGenerator {
                     this.currentOffset += text.length;
                 };
 
-                // Superscript number
+                // Superscript number (omit the trailing space when the note starts with its own tab)
                 if (index === 0 && note.number) {
-                    const numPart = note.number + '. ';
+                    const numPart = items[0] && items[0].type === 'tab' ? `${note.number}.` : `${note.number}. `;
                     write(numPart, `<content startOffset="${this.currentOffset}" length="${numPart.length}" family="Times New Roman" size="${NOTE_TEXT_SIZE}" superscript="true" />`);
                 }
 
@@ -389,7 +398,7 @@ class UdfGenerator {
                     write('\u200B', `<content startOffset="${this.currentOffset}" length="1" family="Times New Roman" size="${NOTE_TEXT_SIZE}" />`);
                 }
 
-                this.elements.push(`<paragraph Alignment="0" LeftIndent="0.0" RightIndent="0.0">${paraElements.join('')}</paragraph>`);
+                this.elements.push(this.buildParagraphElement(layout, paraElements));
             });
         }
     }
@@ -441,9 +450,16 @@ class UdfGenerator {
             attrs += ` LineSpacing="${decimal(extraLineSpacing)}"`;
         }
 
-        // Tab stops as position:alignment:leader, positions in points from the left margin
-        if (paragraph.tabStops && paragraph.tabStops.length > 0) {
-            const stops = paragraph.tabStops.map(stop => `${stop.position.toFixed(1)}:${stop.alignment}:${stop.leader}`);
+        // Tab stops as position:alignment:leader, positions in points from the left margin. A paragraph
+        // that holds a tab also gets Word's default stops past its own (see withDefaultTabStops), unless
+        // its stops are those of its positional tabs (see DocxParser.placePositionalTabs), which
+        // Word aligns ignoring every other stop.
+        const ownStops = paragraph.tabStops || [];
+        const tabStops = !paragraph.positionalTabStops && childElements.some(element => element.startsWith('<tab '))
+            ? this.withDefaultTabStops(ownStops)
+            : ownStops;
+        if (tabStops.length > 0) {
+            const stops = tabStops.map(stop => `${stop.position.toFixed(1)}:${stop.alignment}:${stop.leader}`);
             attrs += ` TabSet="${stops.join(',')}"`;
         }
 
@@ -456,18 +472,64 @@ class UdfGenerator {
     }
 
     /**
+     * A paragraph's tab stops followed by the default stops Word puts past them: a left stop
+     * without a leader at each multiple of the document's default tab interval (defaultTabStop),
+     * measured from the left margin as the paragraph's own stops are, past its last stop and up to
+     * the text width (see textWidth). Without them, the editor would place a tab past the last stop
+     * by its own defaults instead of the document's, and a party block padded with tabs to Word's
+     * default stops would lose its column. When the last stop is the one a hanging indent implies
+     * (implied, see DocxParser.hangingIndent), a default stop must lie more than half a point past
+     * it: indents are whole points, so the implied stop at a 708-twip left indent is written at 35.0,
+     * and the default stop at 35.4 is that same stop. Positions are rounded to a tenth of a point,
+     * as the paragraph's own are, each once.
+     * @param {Array<{position: number, alignment: number, leader: number, implied?: boolean}>} stops -
+     *   The paragraph's own stops, in position order
+     * @returns {Array<{position: number, alignment: number, leader: number}>} In position order
+     */
+    withDefaultTabStops(stops) {
+        const interval = this.defaultTabStop;
+        const limit = Math.round(this.textWidth() * 10);
+        const lastStop = stops[stops.length - 1];
+        // In tenths of a point: the position a default stop must lie past, then the last one written
+        let past = lastStop ? Math.round(lastStop.position * 10) + (lastStop.implied ? 5 : 0) : 0;
+        const result = [...stops];
+        // From the first multiple that can lie past it
+        for (let k = Math.max(1, Math.floor(past / 10 / interval)); ; k++) {
+            const tenths = Math.round(k * interval * 10);
+            if (tenths > limit) break;
+            if (tenths <= past) continue;
+            result.push({ position: tenths / 10, alignment: 0, leader: 0 });
+            past = tenths;
+        }
+        return result;
+    }
+
+    /**
+     * The width the text runs across on the written page: A4, in the orientation the <pageFormat>
+     * gives, less its left and right margins as written (see generatePageFormat)
+     * @returns {number} Points
+     */
+    textWidth() {
+        return writtenTextWidth(this.pageSetup);
+    }
+
+    /**
      * Build the list attributes of a list paragraph. A bullet level gets the documented BulletType
      * that draws its bullet character (see bulletType), or BULLET_TYPE_ELLIPSE when none does.
-     * @param {Object} numbering - Paragraph numbering (level, numId and, if numbering.xml defines it,
-     *   format, lvlText and bullet)
+     * The ListId is the paragraph's list group (listId, see DocxParser.listGroup), or its numId
+     * when the parser gives none.
+     * @param {Object} numbering - Paragraph numbering (level, numId, listId and, if numbering.xml
+     *   defines it, format, lvlText and bullet)
      * @returns {string} Attributes string, with a leading space, or '' if the level isn't a list
      */
     buildListAttrs(numbering) {
         const { level, numId, format } = numbering;
-        const list = ` ListLevel="${level}" ListId="${escapeXml(numId)}"`;
+        const list = ` ListLevel="${level}" ListId="${escapeXml(numbering.listId ?? numId)}"`;
 
         if (format === undefined) {
-            // No list definition in numbering.xml: guess from the numId as before
+            // A list whose level has no definition (its abstract numbering, list style link or level
+            // is missing, or numbering.xml couldn't be read; the parser reports these as listMarkers):
+            // guess from the numId as before
             return parseInt(numId) % 2 === 0
                 ? ` Bulleted="true" BulletType="BULLET_TYPE_ELLIPSE"${list}`
                 : ` Numbered="true" NumberType="NUMBER_TYPE_NUMBER_TRE"${list}`;

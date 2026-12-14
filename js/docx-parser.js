@@ -13,6 +13,7 @@ const SUPPORTED_CHOICE_NAMESPACES = [
     'http://schemas.microsoft.com/office/word/2010/wordml',
     'http://schemas.microsoft.com/office/word/2010/wordprocessingShape',
     'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup',
+    'http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas',
     'http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing'
 ];
 
@@ -68,6 +69,19 @@ const HIDDEN_CONTENT_ELEMENTS = ['tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'sy
 
 // Width and height of a picture whose size the document doesn't give, in points
 const DEFAULT_IMAGE_SIZE = 100;
+
+// Graphics of a w:drawing that hold several shapes and pictures: a group (wpg:wgp, Insert › Shapes
+// then Group) and a drawing canvas (wpc:wpc, Insert › Shapes › New Drawing Canvas)
+const WORDPROCESSING_GROUP_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+const WORDPROCESSING_CANVAS_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas';
+
+// Elements of a DrawingML group or canvas that are a shape of their own (a picture is pic:pic or a
+// shape filled with one): a shape, line or text box (wps:wsp), a chart or SmartArt diagram
+// (graphicFrame) and ink (contentPart)
+const GROUP_SHAPE_ELEMENTS = ['wsp', 'graphicFrame', 'contentPart'];
+
+// VML elements that are a shape of their own inside a v:group
+const VML_SHAPE_ELEMENTS = ['shape', 'rect', 'roundrect', 'oval', 'line', 'polyline', 'curve', 'arc', 'image'];
 
 // Points per unit of a CSS length in a VML shape's style (e.g. "width:120pt"); a number
 // without a unit is in pixels, at 96 per inch
@@ -178,6 +192,9 @@ const DEFAULT_NOTE_FORMATS = { footnote: 'decimal', endnote: 'lowerRoman' };
 // Start at box stops well below it, and it keeps a damaged value from writing a huge mark.
 const MAX_NOTE_START = 32767;
 
+// Word's default tab interval in points (720 twips), when word/settings.xml gives none (see readDefaultTabStop)
+const DEFAULT_TAB_INTERVAL = 36;
+
 // Signature of an OLE compound file: a Word 97-2003 .doc, or a password-protected .docx
 // UDF TabSet alignment codes for Word's w:tab w:val (left, center, right, decimal).
 // A num stop is a left stop; a bar stop draws a line and positions no text, so it isn't listed.
@@ -188,6 +205,12 @@ const TAB_LEADERS = { dot: 1, middleDot: 1, hyphen: 2 };
 
 // Word leaders that are drawn, but have no UDF code, so they become no leader
 const LOST_TAB_LEADERS = ['underscore', 'heavy'];
+
+// UDF TabSet alignment codes for a positional tab's w:alignment (ECMA-376 Part 1, 17.3.3.23)
+const POSITIONAL_TAB_ALIGNMENTS = { left: 0, center: 1, right: 2 };
+
+// What a positional tab's w:relativeTo measures its position between: the margins, or the paragraph's indents
+const POSITIONAL_TAB_BASES = ['margin', 'indent'];
 
 // Decimal places of a point that tell two tab stop positions apart (see tabStopKey)
 const TAB_POSITION_PRECISION = 6;
@@ -338,11 +361,11 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'unconvertedDrawing', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'placeholderText', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
+    'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -374,6 +397,12 @@ const DISPLAY_TEXT_FIELDS = ['MACROBUTTON', 'GOTOBUTTON'];
 // Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
 // store as a result (ECMA-376 Part 1, 17.16.5.31 LISTNUM), reported as fieldNumbering
 const NUMBERING_FIELDS = ['LISTNUM', 'AUTONUM', 'AUTONUMLGL', 'AUTONUMOUT'];
+
+// Field codes of mail merge (ECMA-376 Part 1, 17.16.5), which a merge's main document holds: Word
+// shows a MERGEFIELD as «Name», or with Preview Results on as one record's data, and the others
+// insert an address block, a greeting line or a record's number, or move between records. The
+// converted text is a template, not the petition to file, so these are reported (mergeFields).
+const MERGE_FIELDS = ['MERGEFIELD', 'ADDRESSBLOCK', 'GREETINGLINE', 'MERGEREC', 'MERGESEQ', 'NEXT', 'NEXTIF', 'SKIPIF'];
 
 // Run content that isn't content of a field's result (see recalculatedFields): the run's properties, the
 // field's code, and a phonetic guide, whose base text runs count on their own
@@ -535,13 +564,15 @@ const MAX_HEADING_OUTLINE_LEVEL = 8;
 const MAX_PETITION_HEADING_LENGTH = 80;
 
 // Picture formats, told apart by their leading bytes rather than the part's file extension.
-// UDF documents only PNG and JPEG. EMF starts with an EMR_HEADER record (type 1) whose
+// UDF documents only PNG and JPEG. WebP is a RIFF file whose form type "WEBP" sits at byte 8
+// (see imageFormat). EMF starts with an EMR_HEADER record (type 1) whose
 // signature " EMF" sits at byte 40; WMF either starts with a placeable header or with a
 // METAHEADER of type 1 or 2 and header size 9.
 const IMAGE_SIGNATURES = [
     ['PNG', [0x89, 0x50, 0x4E, 0x47]],
     ['JPEG', [0xFF, 0xD8, 0xFF]],
     ['GIF', [0x47, 0x49, 0x46, 0x38]],
+    ['BMP', [0x42, 0x4D]],
     ['TIFF', [0x49, 0x49, 0x2A, 0x00]],
     ['TIFF', [0x4D, 0x4D, 0x00, 0x2A]],
     ['WMF', [0xD7, 0xCD, 0xC6, 0x9A]],
@@ -549,6 +580,9 @@ const IMAGE_SIGNATURES = [
     ['WMF', [0x02, 0x00, 0x09, 0x00]]
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
+// Formats UDF doesn't define but every supported browser decodes: such a picture is written as
+// PNG by the canvas pass (see transformPictures), keeping its transparency
+const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP'];
 
 // The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
 // either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
@@ -559,9 +593,9 @@ const CROP_UNITS = 100000;
 // The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
 const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
 
-// The MIME type a cropped or turned picture is decoded from and written back as, by format,
-// and the quality such a JPEG is written at
-const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg' };
+// The MIME type a picture is decoded from in the canvas pass, by format (a PNG or JPEG is also
+// written back as it), and the quality such a JPEG is written at
+const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg', GIF: 'image/gif', BMP: 'image/bmp', WebP: 'image/webp' };
 const CROPPED_JPEG_QUALITY = 0.92;
 
 // A DrawingML angle's units (ST_Angle, 60000ths of a degree), a full turn and a quarter turn in them
@@ -605,6 +639,145 @@ function isApplicableCrop(crop) {
 }
 
 /**
+ * The a:xfrm of the shape properties that hold a DrawingML picture's a:blipFill: a pic:pic keeps
+ * it in its own pic:spPr; a shape filled with a picture keeps the a:blipFill in its spPr, beside
+ * the a:xfrm
+ * @param {Element} blip - The picture's a:blip
+ * @returns {Element|null}
+ */
+function pictureTransform(blip) {
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.parentElement;
+    if (!holder) return null;
+    const shapeProperties = holder.localName === 'spPr' ? holder : Array.from(holder.children).find(el => el.localName === 'spPr');
+    return (shapeProperties && childElement(shapeProperties, 'xfrm', DRAWING_NS)) || null;
+}
+
+/**
+ * The cx and cy of a DrawingML a:ext or a:chExt, in EMUs
+ * @param {Element|null} extent
+ * @returns {{cx: number, cy: number}|null} null when either is missing, unreadable or not positive
+ */
+function drawingExtent(extent) {
+    if (!extent) return null;
+    const read = name => {
+        const value = (extent.getAttribute(name) || '').trim();
+        return /^\d+$/.test(value) ? Number(value) : NaN;
+    };
+    const cx = read('cx');
+    const cy = read('cy');
+    return cx > 0 && cy > 0 ? { cx, cy } : null;
+}
+
+/**
+ * The group (wpg:wgp) or drawing canvas (wpc:wpc) a w:drawing shows, if its graphic is one: a
+ * child of its a:graphicData, or of the branch alternateContentBranch picks of an
+ * mc:AlternateContent there
+ * @param {Element} drawing - The w:drawing
+ * @returns {Element|null}
+ */
+function drawingGroup(drawing) {
+    const graphicData = drawing.getElementsByTagNameNS(DRAWING_NS, 'graphicData')[0];
+    const payload = element => {
+        if (element.namespaceURI !== MARKUP_COMPATIBILITY_NS || element.localName !== 'AlternateContent') return [element];
+        const branch = alternateContentBranch(element);
+        return branch ? Array.from(branch.children).flatMap(payload) : [];
+    };
+    return (graphicData && Array.from(graphicData.children).flatMap(payload).find(el =>
+        (el.namespaceURI === WORDPROCESSING_GROUP_NS && el.localName === 'wgp') ||
+        (el.namespaceURI === WORDPROCESSING_CANVAS_NS && el.localName === 'wpc'))) || null;
+}
+
+/**
+ * Whether an a:blip is the picture of a picture (pic:pic) or of a shape filled with one (its
+ * spPr's a:blipFill), not a canvas's or group's background, a fill overlay effect or another
+ * bitmap used in a picture's formatting
+ * @param {Element} blip
+ * @returns {boolean}
+ */
+function isPrimaryPicture(blip) {
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.localName === 'blipFill' ? blipFill.parentElement : null;
+    return Boolean(holder) && ((holder.namespaceURI === PICTURE_NS && holder.localName === 'pic') || holder.localName === 'spPr');
+}
+
+/**
+ * The outermost v:group holding a VML element below an ancestor
+ * @param {Element} element
+ * @param {Element} ancestor - Where to stop looking
+ * @returns {Element|null} null when no v:group holds it
+ */
+function outermostVmlGroup(element, ancestor) {
+    let group = null;
+    for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
+        if (el.namespaceURI === VML_NS && el.localName === 'group') group = el;
+    }
+    return group;
+}
+
+/**
+ * Whether a VML element is inside a v:group below an ancestor
+ * @param {Element} element
+ * @param {Element} ancestor - Where to stop looking
+ * @returns {boolean}
+ */
+function isInVmlGroup(element, ancestor) {
+    return outermostVmlGroup(element, ancestor) !== null;
+}
+
+/**
+ * Whether a VML shape is the background Word writes as the first shape of a drawing canvas in VML
+ * (v:group editas="canvas"), which shows nothing of the document's own
+ * @param {Element} shape - A child of a v:group
+ * @returns {boolean}
+ */
+function isVmlCanvasBackground(shape) {
+    const group = shape.parentElement;
+    if (!group || (group.getAttribute('editas') || '').trim().toLowerCase() !== 'canvas') return false;
+    const first = Array.from(group.children).find(child => child.namespaceURI === VML_NS && VML_SHAPE_ELEMENTS.includes(child.localName));
+    return first === shape;
+}
+
+/**
+ * The size a picture in a DrawingML group or drawing canvas is shown at: its own a:xfrm/a:ext,
+ * scaled through each group holding it (its wpg:grpSpPr/a:xfrm's a:ext over a:chExt, which maps
+ * the group's child coordinates onto its box in its parent's). A drawing canvas's children are
+ * in EMUs already. A picture turned sideways (90 or 270 degrees) shows its a:ext's width along
+ * the group's vertical axis, so each side takes the other axis's scale; its width and height are
+ * swapped once the turn is applied, as for a lone picture (see transformPictures). The group's
+ * own rotation and flips aren't applied (see groupedDrawings).
+ * @param {Element} blip - The picture's a:blip
+ * @param {Element} drawing - The w:drawing holding the group, where to stop looking
+ * @returns {{width: number, height: number}|null} Rounded points, at least 1; null when the
+ *   picture has no readable a:ext
+ */
+function groupedPictureSize(blip, drawing) {
+    const xfrm = pictureTransform(blip);
+    const own = drawingExtent(xfrm && childElement(xfrm, 'ext', DRAWING_NS));
+    if (!own) return null;
+    let scaleX = 1;
+    let scaleY = 1;
+    for (let el = blip.parentElement; el && el !== drawing; el = el.parentElement) {
+        const groupProperties = Array.from(el.children).find(child => child.localName === 'grpSpPr');
+        const groupXfrm = groupProperties && childElement(groupProperties, 'xfrm', DRAWING_NS);
+        if (!groupXfrm) continue;
+        const outer = drawingExtent(childElement(groupXfrm, 'ext', DRAWING_NS));
+        const inner = drawingExtent(childElement(groupXfrm, 'chExt', DRAWING_NS));
+        if (!outer || !inner) continue;
+        scaleX *= outer.cx / inner.cx;
+        scaleY *= outer.cy / inner.cy;
+    }
+    const turn = pictureTurn(blip);
+    const sideways = Boolean(turn) && turn.quarter && turn.rotation % 180 !== 0;
+    const cx = own.cx * (sideways ? scaleY : scaleX);
+    const cy = own.cy * (sideways ? scaleX : scaleY);
+    // A side under half a point is written 1 point long, not left to the drawing's extent
+    const width = Math.max(1, Math.round(cx / 914400 * 72));
+    const height = Math.max(1, Math.round(cy / 914400 * 72));
+    return Number.isFinite(width) && Number.isFinite(height) ? { width, height } : null;
+}
+
+/**
  * How a DrawingML picture is turned and mirrored: the a:xfrm of the shape properties that hold
  * its a:blipFill (pic:pic/pic:spPr/a:xfrm), whose rot is clockwise in 60000ths of a degree and
  * whose flipH and flipV mirror it within its box. DrawingML flips the picture first, then
@@ -615,14 +788,7 @@ function isApplicableCrop(crop) {
  *   when the picture isn't turned or flipped. An unreadable rot counts as 0.
  */
 function pictureTurn(blip) {
-    const blipFill = blip.parentElement;
-    const holder = blipFill && blipFill.parentElement;
-    if (!holder) return null;
-    const children = element => Array.from(element ? element.children : []);
-    // A pic:pic keeps its a:xfrm in its own pic:spPr; a shape filled with a picture keeps the
-    // a:blipFill in its spPr, beside the a:xfrm
-    const shapeProperties = holder.localName === 'spPr' ? holder : children(holder).find(el => el.localName === 'spPr');
-    const xfrm = children(shapeProperties).find(el => el.namespaceURI === DRAWING_NS && el.localName === 'xfrm');
+    const xfrm = pictureTransform(blip);
     if (!xfrm) return null;
     const rot = (xfrm.getAttribute('rot') || '').trim();
     const units = /^[+-]?\d+$/.test(rot) ? ((Number(rot) % FULL_TURN) + FULL_TURN) % FULL_TURN : 0;
@@ -667,26 +833,196 @@ function isVmlCropped(imageData) {
 }
 
 /**
- * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, with
- * the browser's canvas, in one pass, keeping its format. The crop comes first, as a:srcRect is
- * in the source picture's coordinates; then the flips, within the picture's box; then the
- * turn, clockwise about its centre, as DrawingML draws it (see pictureTurn).
+ * A DrawingML percentage (ST_Percentage and its kin): 1000ths of a percent, or a number with a %
+ * sign, in 1000ths of a percent
+ * @param {string|null} value - The attribute's value
+ * @returns {number|null} null when it is missing or unreadable
+ */
+function drawingPercentage(value) {
+    const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((value || '').trim());
+    return match ? Number(match[1]) * (match[2] ? 1000 : 1) : null;
+}
+
+// The shape-property children that frame a picture whatever their content: a 3-D scene or body
+const PICTURE_FRAME_3D = ['scene3d', 'sp3d'];
+
+// The fills that make a picture's outline (a:ln) visible
+const VISIBLE_LINE_FILLS = ['solidFill', 'gradFill', 'pattFill'];
+
+// The a:blip effects the canvas pass can apply (see pictureColor): Grayscale and Black and White
+const APPLICABLE_BLIP_EFFECTS = ['grayscl', 'biLevel'];
+
+// Black and White's threshold when its thresh is missing or unreadable: half the luminance
+const DEFAULT_BILEVEL_THRESHOLD = 0.5;
+
+/**
+ * The color change of a picture's that the canvas pass applies (see canvasCropImage): Word's
+ * Grayscale (a:grayscl) or Black and White (a:biLevel, split at its thresh, ECMA-376 Part 1,
+ * 20.1.8.11). With both, Black and White wins, as its result is already gray.
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{color: 'grayscale'}|{color: 'biLevel', threshold: number}|null} threshold is a
+ *   fraction of full luminance, 0 to 1; null when the picture has neither
+ */
+function pictureColor(blip) {
+    const effects = Array.from(blip.children).filter(el => el.namespaceURI === DRAWING_NS);
+    const biLevel = effects.find(el => el.localName === 'biLevel');
+    if (biLevel) {
+        const thresh = drawingPercentage(biLevel.getAttribute('thresh'));
+        const threshold = thresh === null ? DEFAULT_BILEVEL_THRESHOLD : Math.min(Math.max(thresh / 100000, 0), 1);
+        return { color: 'biLevel', threshold };
+    }
+    return effects.some(el => el.localName === 'grayscl') ? { color: 'grayscale' } : null;
+}
+
+/**
+ * Whether a DrawingML picture has a color change, transparency or frame Word shows but the UDF
+ * can't keep: an effect in its a:blip (Washout, Brightness, Recolor, Set Transparent Color,
+ * Transparency; Grayscale and Black and White are left out, as the canvas pass applies them (see
+ * pictureColor), and so is the a:extLst holding Word 2010+ artistic effects and color
+ * corrections, as Word embeds their result as the picture itself), or in the shape properties
+ * that hold it (see pictureTurn) a visible outline, a shadow, glow or other effect, a shape other
+ * than a rectangle (Crop to Shape) or a 3-D scene. An a:lum with neither brightness nor contrast
+ * and an a:alphaModFix at full opacity change nothing.
+ * @param {Element} blip - The picture's a:blip
+ * @returns {boolean}
+ */
+function hasPictureEffects(blip) {
+    const drawingChildren = element => Array.from(element ? element.children : [])
+        .filter(el => el.namespaceURI === DRAWING_NS);
+    const blipEffect = drawingChildren(blip).some(effect => {
+        if (effect.localName === 'extLst' || APPLICABLE_BLIP_EFFECTS.includes(effect.localName)) return false;
+        if (effect.localName === 'lum') {
+            return ['bright', 'contrast'].some(name => (drawingPercentage(effect.getAttribute(name)) || 0) !== 0);
+        }
+        if (effect.localName === 'alphaModFix') {
+            const amount = drawingPercentage(effect.getAttribute('amt'));
+            return amount !== null && amount !== 100000;
+        }
+        return true;
+    });
+    if (blipEffect) return true;
+
+    const blipFill = blip.parentElement;
+    const holder = blipFill && blipFill.parentElement;
+    if (!holder) return false;
+    const shapeProperties = holder.localName === 'spPr' ? holder
+        : Array.from(holder.children).find(el => el.localName === 'spPr');
+    return drawingChildren(shapeProperties).some(property => {
+        switch (property.localName) {
+        case 'ln':
+            return drawingChildren(property).some(fill => VISIBLE_LINE_FILLS.includes(fill.localName));
+        case 'effectLst':
+        case 'effectDag':
+            return property.children.length > 0;
+        case 'prstGeom':
+            return (property.getAttribute('prst') || 'rect').trim() !== 'rect';
+        case 'custGeom':
+            return true;
+        default:
+            return PICTURE_FRAME_3D.includes(property.localName);
+        }
+    });
+}
+
+/**
+ * A VML boolean attribute's value
+ * @param {Element|null} element
+ * @param {string} name
+ * @returns {boolean|null} null when it is missing or unreadable
+ */
+function vmlBoolean(element, name) {
+    const value = ((element && element.getAttribute(name)) || '').trim().toLowerCase();
+    if (['t', 'true', 'on', '1'].includes(value)) return true;
+    if (['f', 'false', 'off', '0'].includes(value)) return false;
+    return null;
+}
+
+/**
+ * A VML number that may be fixed point: a number, or 65536ths of one with an f suffix
+ * @param {string|null} value
+ * @returns {number|null} null when it is missing or unreadable
+ */
+function vmlFixed(value) {
+    const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(f?)$/.exec((value || '').trim().toLowerCase());
+    return match ? Number(match[1]) / (match[2] ? 65536 : 1) : null;
+}
+
+/**
+ * The color change of a VML picture's that the canvas pass applies (see pictureColor):
+ * v:imagedata in black and white (bilevel, split at half the luminance) or grayscale
+ * @param {Element} imageData - The v:imagedata
+ * @returns {{color: 'grayscale'}|{color: 'biLevel', threshold: number}|null}
+ */
+function vmlPictureColor(imageData) {
+    if (vmlBoolean(imageData, 'bilevel')) return { color: 'biLevel', threshold: DEFAULT_BILEVEL_THRESHOLD };
+    return vmlBoolean(imageData, 'grayscale') ? { color: 'grayscale' } : null;
+}
+
+/**
+ * Whether a VML picture has a color change, transparency or frame Word shows but the UDF can't
+ * keep: v:imagedata with a gain, black level or gamma other than their defaults (Word's Washout
+ * and Brightness/Contrast) or a chroma key (Set Transparent Color); or its shape with an outline
+ * (stroked, or a v:stroke turned on; Word's picture shape type keeps it off unless one is set)
+ * or a shadow. Grayscale and black and white are left out, as the canvas pass applies them (see
+ * vmlPictureColor).
+ * @param {Element} imageData - The v:imagedata
+ * @returns {boolean}
+ */
+function hasVmlPictureEffects(imageData) {
+    for (const [name, identity] of [['gain', 1], ['blacklevel', 0], ['gamma', 1]]) {
+        const value = vmlFixed(imageData.getAttribute(name));
+        if (value !== null && value !== identity) return true;
+    }
+    if ((imageData.getAttribute('chromakey') || '').trim()) return true;
+
+    const shape = imageData.parentElement;
+    if (!shape) return false;
+    const vmlChild = name => Array.from(shape.children).find(el => el.namespaceURI === VML_NS && el.localName === name);
+    const stroke = vmlChild('stroke');
+    const strokeOn = vmlBoolean(stroke, 'on');
+    if (strokeOn !== null ? strokeOn : vmlBoolean(shape, 'stroked')) return true;
+    return Boolean(vmlBoolean(vmlChild('shadow'), 'on'));
+}
+
+/**
+ * The format a picture is embedded in after the canvas pass: a PNG or JPEG keeps its own, and a
+ * GIF, BMP or WebP becomes PNG, which UDF defines
+ * @param {string} format - See imageFormat
+ * @returns {string}
+ */
+function canvasOutputFormat(format) {
+    return CONVERTIBLE_IMAGE_FORMATS.includes(format) ? 'PNG' : format;
+}
+
+/**
+ * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, then
+ * recolor it, with the browser's canvas, in one pass, keeping its format. A GIF, BMP or WebP
+ * goes through the same pass and is written as PNG (see canvasOutputFormat): an animated GIF's
+ * first frame, as Word prints it, with its transparency. The crop comes first,
+ * as a:srcRect is in the source picture's coordinates; then the flips, within the picture's box;
+ * then the turn, clockwise about its centre, as DrawingML draws it (see pictureTurn); then the
+ * color change, pixel by pixel (see recolorPixels).
  * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
  * @param {Uint8Array} bytes - The picture
- * @param {string} format - 'PNG' or 'JPEG'
+ * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
  * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
  *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
  * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
  *   270 degrees clockwise; no turn by default
- * @returns {Promise<Uint8Array>} The visible part, turned, in the same format
- * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel or the
- *   rotation isn't a quarter turn
+ * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White (see
+ *   pictureColor); none by default
+ * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format, or
+ *   as PNG for a GIF, BMP or WebP
+ * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel, the
+ *   rotation isn't a quarter turn or the color change isn't one of those
  */
-async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
+async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
+    const outputType = CROP_MIME_TYPES[canvasOutputFormat(format)];
     const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
     if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
+    if (color && !['grayscale', 'biLevel'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
     const bitmap = await createImageBitmap(new Blob([bytes], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
@@ -706,19 +1042,25 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
         const draw = context => {
             context.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, canvasWidth / 2, canvasHeight / 2);
             context.drawImage(bitmap, x, y, width, height, -width / 2, -height / 2, width, height);
+            if (color) {
+                // getImageData and putImageData ignore the transform: they address the whole canvas
+                const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight);
+                recolorPixels(pixels.data, color);
+                context.putImageData(pixels, 0, 0);
+            }
         };
 
         let blob;
         if (typeof OffscreenCanvas === 'function') {
             const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
             draw(canvas.getContext('2d'));
-            blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
+            blob = await canvas.convertToBlob({ type: outputType, quality: CROPPED_JPEG_QUALITY });
         } else {
             const canvas = document.createElement('canvas');
             canvas.width = canvasWidth;
             canvas.height = canvasHeight;
             draw(canvas.getContext('2d'));
-            blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
+            blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, CROPPED_JPEG_QUALITY));
         }
         if (!blob) throw new Error('The cropped picture could not be encoded');
         return new Uint8Array(await blob.arrayBuffer());
@@ -728,13 +1070,34 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN) {
 }
 
 /**
+ * Recolor RGBA pixels in place, keeping their alpha: Grayscale sets each to its luma; Black and
+ * White sets each to black when its luma, as a fraction of full, is below the threshold, and to
+ * white otherwise (ECMA-376 Part 1, 20.1.8.11). The luma uses the ITU-R BT.601 weights (0.299,
+ * 0.587, 0.114): Word doesn't document its own, so its gray may differ slightly, never in hue.
+ * @param {Uint8ClampedArray} data - Pixels as from getImageData: R, G, B, A for each
+ * @param {{color: string, threshold?: number}} color - See pictureColor
+ */
+function recolorPixels(data, color) {
+    const biLevel = color.color === 'biLevel';
+    const threshold = biLevel ? color.threshold * 255 : 0;
+    for (let i = 0; i < data.length; i += 4) {
+        const luma = 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+        const value = biLevel ? (luma < threshold ? 0 : 255) : Math.round(luma);
+        data[i] = value;
+        data[i + 1] = value;
+        data[i + 2] = value;
+    }
+}
+
+/**
  * Name of a picture's format from its leading bytes
  * @param {Uint8Array} bytes - The picture part
- * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'TIFF', 'SVG' or 'unknown'
+ * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'BMP', 'WebP', 'TIFF', 'SVG' or 'unknown'
  */
 function imageFormat(bytes) {
     const startsWith = (signature, offset = 0) => signature.every((byte, i) => bytes[offset + i] === byte);
     if (startsWith([0x01, 0x00, 0x00, 0x00]) && startsWith([0x20, 0x45, 0x4D, 0x46], 40)) return 'EMF';
+    if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) return 'WebP';
     const match = IMAGE_SIGNATURES.find(([, signature]) => startsWith(signature));
     if (match) return match[0];
     // SVG is XML text: look for its root element near the start, past any prolog or comment
@@ -862,6 +1225,19 @@ function symbolFontText(text, formatting) {
 }
 
 /**
+ * A w:t's text as Word shows it. Word writes a line break as w:br; a line feed (U+000A) typed
+ * inside w:t, as templating and mail-merge tools sometimes leave, doesn't break the line in Word
+ * and LibreOffice shows it as a space, so it is read as one. A literal CR LF in the file reaches
+ * here as a line feed (XML normalises line ends). A carriage return (U+000D, only reachable as
+ * &#13;) is left as written, a line break, as LibreOffice shows it; a tab stays a tab.
+ * @param {Element} t - The w:t element
+ * @returns {string}
+ */
+function wordText(t) {
+    return (t.textContent || '').replace(/\n/g, ' ');
+}
+
+/**
  * The text a w:t shows in a run of these fonts: read through a symbol font's table when the run's
  * ASCII font is one (see symbolFontText), else as written
  * @param {string} text - The w:t text
@@ -967,6 +1343,19 @@ function cellFill(shd) {
     const solidColor = shd.getAttribute('w:val') === 'solid' ? shd.getAttribute('w:color') : '';
     const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
     return fill && fill !== 'auto' ? '#' + fill : null;
+}
+
+/**
+ * The fill a table-level or row-exception shading (w:tblPr/w:shd, w:tblPrEx/w:shd) draws in cell
+ * spacing gaps: Word treats w:val as required (MS-OE376 2.1.148, MS-OI29500 2.1.142), so an
+ * element without w:val is ignored; w:val="nil" clears any inherited table shading.
+ * @param {Element|null} shd - The w:shd element
+ * @returns {string|null|undefined} '#RRGGBB'; null when it clears shading; undefined without a
+ *   valid element
+ */
+function tableShadingFill(shd) {
+    if (!shd || !(shd.getAttribute('w:val') || '').trim()) return undefined;
+    return shd.getAttribute('w:val') === 'nil' ? null : cellFill(shd);
 }
 
 /**
@@ -1090,7 +1479,7 @@ function hiddenRunContent(run) {
     // A legacy form field begun in the run would show its value (see formField): a check box
     // its glyph, a drop-down its entry, a text field the text of its own result runs
     const fields = named('fldChar').map(formField).filter(Boolean);
-    const text = named('t').map(t => t.textContent || '').join('') +
+    const text = named('t').map(wordText).join('') +
         fields.map(field => field.value || '').join('');
     const shows = text !== '' || fields.length > 0 || children.some(child =>
         HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
@@ -1188,7 +1577,7 @@ function fieldResults(doc) {
                 if (outer && outer.inResult) outer.text += field.text;
             }
         } else if (field && field.inResult) {
-            field.text += name === 't' ? el.textContent || '' : symbolText(el).text;
+            field.text += name === 't' ? wordText(el) : symbolText(el).text;
         }
     }
     return results;
@@ -1324,6 +1713,22 @@ function formFieldContent(fldChar, field) {
     const text = field.value !== null && result.trim() === '' ? field.value : '';
     const shown = shortExample(text || result);
     return { text, example: shown ? `${field.code} → ${shown}` : field.code };
+}
+
+/**
+ * The mergeFields example of a merge field, or of a field with a merge field in its instruction
+ * (see findPartFields): its code in capitals, and for a MERGEFIELD the merge field's name (quotes
+ * around it left off), then → and the result shown, e.g. "MERGEFIELD AdSoyad → «AdSoyad»",
+ * "IF → Sayın Bay"; with no arrow when the result is empty, e.g. "NEXT"
+ * @param {string} code - The field's code, in capitals
+ * @param {string} instruction - The field instruction
+ * @param {string} result - The field's shown result, already a short example (see shortExample)
+ * @returns {string}
+ */
+function mergeFieldExample(code, instruction, result) {
+    const name = code === 'MERGEFIELD' ? /^\s*[A-Za-z]+\s+(?:"([^"]*)"|([^\s\\]+))/.exec(instruction) : null;
+    const label = name ? `${code} ${(name[1] ?? name[2]).trim()}`.trim() : code;
+    return shortExample(result ? `${label} → ${result}` : label);
 }
 
 /**
@@ -1655,12 +2060,73 @@ function hasColumns(sectPr) {
 }
 
 /**
+ * Whether a footnote or endnote is written with its formatted paragraphs (see parseNoteParagraphs)
+ * rather than an empty note's placeholder: it has text, or a paragraph that shows content
+ * @param {string} text - The note's plain text (see noteText)
+ * @param {?Array<{items: Array<Object>}>} paragraphs - Its parsed paragraphs
+ * @returns {boolean}
+ */
+function noteShows(text, paragraphs) {
+    return Boolean(text) || Boolean(paragraphs && paragraphs.some(({ items }) => items.some(showsContent)));
+}
+
+/**
  * Plain text of a parsed paragraph's text runs
  * @param {Object} paragraph - A parsed paragraph
  * @returns {string}
  */
 function paragraphText(paragraph) {
     return paragraph.runs.filter(run => run.type === 'text').map(run => run.text).join('');
+}
+
+/**
+ * What a positional tab (w:ptab, ECMA-376 Part 1, 17.3.3.23) aligns the text after it to
+ * @param {Element} ptab - The w:ptab element
+ * @returns {{alignment: ?number, relativeTo: ?string, leader: number, lostLeader: boolean}} alignment as
+ *   a TabSet code (see POSITIONAL_TAB_ALIGNMENTS) and relativeTo ('margin' or 'indent'), each null when
+ *   missing or unknown; leader as a TabSet code (see TAB_LEADERS), lostLeader for one with no UDF code
+ */
+function positionalTab(ptab) {
+    const alignment = ptab.getAttribute('w:alignment');
+    const relativeTo = ptab.getAttribute('w:relativeTo');
+    const leader = ptab.getAttribute('w:leader');
+    return {
+        alignment: Object.hasOwn(POSITIONAL_TAB_ALIGNMENTS, alignment) ? POSITIONAL_TAB_ALIGNMENTS[alignment] : null,
+        relativeTo: POSITIONAL_TAB_BASES.includes(relativeTo) ? relativeTo : null,
+        leader: Object.hasOwn(TAB_LEADERS, leader) ? TAB_LEADERS[leader] : 0,
+        lostLeader: LOST_TAB_LEADERS.includes(leader)
+    };
+}
+
+/**
+ * Whether an element is in a table cell (w:tc), however deep
+ * @param {Element} element - The element to check
+ * @returns {boolean}
+ */
+function inTableCell(element) {
+    for (let el = element.parentElement; el; el = el.parentElement) {
+        if (el.namespaceURI === WORD_NS && el.localName === 'tc') return true;
+    }
+    return false;
+}
+
+/**
+ * No list groups given out yet in a part (see DocxParser.listGroup): the group each count is in
+ * now, by counter, and the lists (and lists at a level) whose first paragraph has been met
+ * @returns {{current: Map<string, {id: string, running: Set<number>, outOfStep: Set<number>}>, met: Set<string>}}
+ */
+function emptyListGroups() {
+    return { current: new Map(), met: new Set() };
+}
+
+/**
+ * Whether a list paragraph's marker is reported as listMarkers for itself: the UDF list attributes
+ * approximate it (see listMarkerApproximated), or its level isn't defined (the numId guess)
+ * @param {Object} numbering - The paragraph's numbering
+ * @returns {boolean}
+ */
+function listMarkerReported(numbering) {
+    return listMarkerApproximated(numbering) || numbering.format === undefined;
 }
 
 /**
@@ -2050,13 +2516,14 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
-        // The cropped, turned or flipped pictures found while parsing, in document order (see
+        // The cropped, turned, flipped or recolored pictures found while parsing, in document order (see
         // applyTransforms)
         this.transformedPictures = [];
-        // Cuts a picture down to its crop, then flips and turns it:
-        // (bytes, format, crop, turn) => Promise<Uint8Array> (see canvasCropImage). Without one,
-        // as outside a browser, such a picture is embedded as it is stored and reported
-        // (croppedImages, rotatedImages). Tests give their own.
+        // Cuts a picture down to its crop, then flips, turns and recolors it, writing a GIF, BMP
+        // or WebP as PNG: (bytes, format, crop, turn, color) => Promise<Uint8Array> (see
+        // canvasCropImage). Without one, as outside a browser, such a picture is embedded as it
+        // is stored and reported (croppedImages, rotatedImages, pictureEffects, unsupportedImage).
+        // Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
         this.footnotes = {};
         this.endnotes = {};
@@ -2065,8 +2532,16 @@ class DocxParser {
         // The formatted paragraphs of each note (see parseNoteParagraphs), keyed like footnotes and endnotes
         this.noteParagraphs = { footnote: {}, endnote: {} };
         this.numbering = {};
-        // The numIds of lists whose list style link (w:numStyleLink) can't be resolved (see parseNumbering)
-        this.unresolvedLists = new Set();
+        // The counter each list (w:num) numbers with and the levels its overrides restart, by numId (see parseNumbering)
+        this.listCounters = new Map();
+        // Where each list paragraph's numbering was parsed: its location and whether it is in a cell
+        // written empty (see assignListGroups)
+        this.listPlaces = new WeakMap();
+        // The ListIds given out in the whole document, and the first number a new one may take
+        this.usedListIds = new Set();
+        this.nextListId = 1;
+        // Whether the numbering part exists but couldn't be read, so a list missing from this.numbering may exist
+        this.numberingUnreadable = false;
         // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
         this.themeFonts = { major: null, minor: null };
         this.styles = this.emptyStyles();
@@ -2110,6 +2585,14 @@ class DocxParser {
         this.contextualSpacing = new WeakMap();
         // Each parsed paragraph's sides with HTML auto spacing (see applyAutoSpacing)
         this.autoSpacing = new WeakMap();
+        // Each parsed paragraph pulled into the page margin, with its marginIndents location,
+        // reported once its layout is known to be written (see reportMarginIndents)
+        this.marginIndentNotes = new WeakMap();
+        // Each parsed paragraph holding a positional tab, with where it is, settled once the
+        // paragraph is known as written, joins included (see settlePositionalTabs)
+        this.positionalTabPlaces = new WeakMap();
+        // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
+        this.textWidth = writtenTextWidth({});
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
         // rather than its paragraph style (see applyAutoSpacing)
         this.listItems = new WeakMap();
@@ -2148,7 +2631,11 @@ class DocxParser {
             this.noteFindings = { footnote: {}, endnote: {} };
             this.noteParagraphs = { footnote: {}, endnote: {} };
             this.numbering = {};
-            this.unresolvedLists = new Set();
+            this.listCounters = new Map();
+            this.listPlaces = new WeakMap();
+            this.usedListIds = new Set();
+            this.nextListId = 1;
+            this.numberingUnreadable = false;
             this.themeFonts = { major: null, minor: null };
             this.styles = this.emptyStyles();
             this.findings = {};
@@ -2170,6 +2657,8 @@ class DocxParser {
             this.placeholders = new Map();
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
+            this.marginIndentNotes = new WeakMap();
+            this.positionalTabPlaces = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -2202,10 +2691,6 @@ class DocxParser {
             // How paragraphs with HTML auto spacing are spaced (see applyAutoSpacing)
             this.htmlAutoSpacing = await this.readHtmlAutoSpacing();
 
-            // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves through
-            this.footnotes = await this.parseNotes('footnote');
-            this.endnotes = await this.parseNotes('endnote');
-
             // Parse the main document content. A malformed part parses to a parsererror
             // document instead of throwing (or, in Chromium, keeps a partial w:document with a
             // parsererror inside), and would convert to a blank UDF
@@ -2228,6 +2713,16 @@ class DocxParser {
             // Column breaks start a new page in a document with no multi-column section (see parseRun)
             this.columnBreaksPage = !this.bodySections().some(sectPr => sectPr && hasColumns(sectPr));
 
+            // The page setup is written once, from the final section; its text width places
+            // positional tabs wherever they are (see placePositionalTabs)
+            const pageSetup = await this.parsePageSetup();
+            this.textWidth = writtenTextWidth(pageSetup);
+
+            // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves
+            // through and the text width their positional tabs are placed by
+            this.footnotes = await this.parseNotes('footnote');
+            this.endnotes = await this.parseNotes('endnote');
+
             // The final section's default header and footer are converted; other header and
             // footer text, and comments, are not, and are noted
             const headersFooters = await this.parseHeadersFooters();
@@ -2247,7 +2742,9 @@ class DocxParser {
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
             const elements = await this.extractElements();
-            const pageSetup = await this.parsePageSetup();
+            // The list groups, from the paragraphs as they are written (see assignListGroups)
+            this.assignListGroups(headersFooters, elements);
+            const defaultTabStop = await this.readDefaultTabStop();
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
             this.reportPlaceholders();
@@ -2275,6 +2772,7 @@ class DocxParser {
                 endnoteFormat: this.noteNumbering.endnote.format,
                 endnoteStart: this.noteNumbering.endnote.start,
                 pageSetup,
+                defaultTabStop,
                 findings: this.listFindings()
             };
         } catch (error) {
@@ -2738,6 +3236,8 @@ class DocxParser {
         let joined = false;
         const write = paragraph => {
             if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
+            this.reportMarginIndents(paragraph);
+            this.settlePositionalTabs(paragraph);
             carried = null;
             joined = false;
             parsed.push(paragraph);
@@ -2753,7 +3253,6 @@ class DocxParser {
             }
             let paragraph = this.parseParagraph(block, this.paragraphRuns(block), true);
             if (paragraphMarkDeleted(block) && nothingLeft(paragraph.runs)) continue;
-            if (paragraph.runs.some(run => run.omittedPictures)) dropped = true;
             paragraph.runs = paragraph.runs.filter(run => HEADER_FOOTER_RUN_TYPES.includes(run.type));
             // One that shows nothing else adds nothing
             if (carried && !showsNothing(carried.runs)) {
@@ -2827,7 +3326,7 @@ class DocxParser {
                 const text = shortExample(this.paragraphRuns(paragraphs[i])
                     .flatMap(run => this.runContent(run))
                     .filter(({ child }) => child.localName === 't' && !inFieldInstruction(child))
-                    .map(({ child }) => child.textContent || '')
+                    .map(({ child }) => wordText(child))
                     .join(''));
                 if (text) return text;
             }
@@ -2885,7 +3384,11 @@ class DocxParser {
                 notes[id] = this.noteText(note, findings, relationships);
                 this.noteFindings[type][id] = findings;
                 const pictures = { findings: [], transforms: [] };
-                this.noteParagraphs[type][id] = this.parseNoteParagraphs(note, relationships, pictures);
+                const layoutFindings = [];
+                const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
+                this.noteParagraphs[type][id] = paragraphs;
+                // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
+                if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
                 await this.transformPictures(pictures.transforms, (code, example) => findings.push([code, example]));
             }
@@ -2897,19 +3400,83 @@ class DocxParser {
     }
 
     /**
+     * The innermost table holding a paragraph of a footnote or endnote in the note: null outside
+     * one, or in a text box (whose paragraphs don't take the style of a table around it)
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {?Element} The w:tbl element
+     */
+    noteTable(para, note) {
+        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
+            if (element.namespaceURI !== WORD_NS) continue;
+            if (element.localName === 'txbxContent') return null;
+            if (element.localName === 'tbl') return element;
+        }
+        return null;
+    }
+
+    /**
      * The table style run properties (see tableRunLayer) for a paragraph of a footnote or endnote:
-     * those of the innermost table holding it in the note, {} outside one or in a text box
+     * those of the innermost table holding it in the note (see noteTable), {} outside one or in a text box
      * @param {Element} para - The w:p element
      * @param {Element} note - The w:footnote or w:endnote element holding it
      * @returns {Object}
      */
     noteTableRun(para, note) {
-        for (let element = para.parentElement; element && element !== note; element = element.parentElement) {
-            if (element.namespaceURI !== WORD_NS) continue;
-            if (element.localName === 'txbxContent') return {};
-            if (element.localName === 'tbl') return this.tableRunLayer(childElement(element, 'tblPr'));
+        const table = this.noteTable(para, note);
+        return table ? this.tableRunLayer(childElement(table, 'tblPr')) : {};
+    }
+
+    /**
+     * The table style paragraph properties (see tableParagraphLayer) for a paragraph of a footnote
+     * or endnote: the whole-table ones of the innermost table holding it in the note (see
+     * noteTable), as a flattened table's text keeps them, {} outside one or in a text box
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element holding it
+     * @returns {Object}
+     */
+    noteTableParagraph(para, note) {
+        const table = this.noteTable(para, note);
+        return table ? this.tableParagraphLayer(childElement(table, 'tblPr')) : {};
+    }
+
+    /**
+     * The paragraph layout of a footnote or endnote paragraph, resolved as a body paragraph's is
+     * (see parseParagraph): the document defaults, a table's whole-table paragraph properties, the
+     * paragraph style chain (e.g. FootnoteText and its w:basedOn chain), then the paragraph's own
+     * w:pPr. Alignment, indents, space before and after, line spacing and tab stops are kept, and a
+     * hanging indent and an indent into the page margin are settled as in the body (see
+     * clampMarginIndents and hangingIndent). A side with HTML auto spacing
+     * keeps no space, and contextual spacing, list numbering, borders and shading are not applied.
+     * @param {Element|null} pPr - The paragraph's w:pPr
+     * @param {Object} style - Its paragraph style (see paragraphStyle)
+     * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
+     * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean, marginIndents: boolean}} layout as
+     *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height,
+     *   lostTabStops for a stop the conversion loses (see hasLostTabStops) and marginIndents for an
+     *   indent brought back from the page margin (see clampMarginIndents), as the body reports them
+     */
+    noteParagraphLayout(pPr, style, table) {
+        const layers = [this.styles.defaults.paragraph, table, style.paragraph, this.readParagraphProperties(pPr)];
+        const merged = Object.assign({}, ...layers);
+        const layout = { alignment: merged.alignment || 'left' };
+        for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips']) {
+            if (merged[key] !== undefined) layout[key] = merged[key];
         }
-        return {};
+        if (merged.spaceBefore !== undefined && merged.autoBefore !== true) layout.spaceBefore = merged.spaceBefore;
+        if (merged.spaceAfter !== undefined && merged.autoAfter !== true) layout.spaceAfter = merged.spaceAfter;
+        layout.lineSpacing = this.lineSpacing(merged);
+        const tabOperations = layers.flatMap(layer => layer.tabs || []);
+        const tabStops = this.resolveTabStops(tabOperations);
+        if (tabStops.length > 0) layout.tabStops = tabStops;
+        const inMargin = this.clampMarginIndents(layout);
+        this.hangingIndent(layout);
+        return {
+            layout,
+            lostLineSpacing: LOST_LINE_RULES.includes(merged.lineRule),
+            lostTabStops: this.hasLostTabStops(tabOperations),
+            marginIndents: inMargin
+        };
     }
 
     /**
@@ -3052,6 +3619,7 @@ class DocxParser {
                 const fields = this.partFields(element.ownerDocument);
                 if (fields.recalculated.has(element)) findings.push(['fieldResults', fields.recalculated.get(element)]);
                 if (fields.prompts.has(element)) findings.push(['placeholderText', fields.prompts.get(element)]);
+                if (fields.merge.has(element)) findings.push(['mergeFields', fields.merge.get(element)]);
                 if (fields.numbering.has(element)) numberingFields++;
             };
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
@@ -3135,11 +3703,11 @@ class DocxParser {
                     if (isInWordElement(child, run, 'ruby')) continue;
                     if (child.localName === 't' && isSymbolFont(formatting.fontFamily)) {
                         // Text typed in a symbol font, as in the body (see parseRun)
-                        const typed = symbolFontText(child.textContent || '', formatting);
+                        const typed = symbolFontText(wordText(child), formatting);
                         add(typed.text);
                         for (const example of typed.examples) findings.push(['symbols', example]);
                     } else if (child.localName === 't') {
-                        add(child.textContent || '');
+                        add(wordText(child));
                     } else if (child.localName === 'sym' && child.parentNode === run) {
                         const symbol = symbolText(child, formatting.fontFamily);
                         add(symbol.text);
@@ -3232,36 +3800,46 @@ class DocxParser {
     }
 
     /**
-     * The paragraphs of a footnote or endnote, each a list of the parsed items (see parseRun) it
-     * shows: formatted text, tabs, line breaks and pictures. Runs are parsed as in the body, through the
+     * The paragraphs of a footnote or endnote, each the list of the parsed items (see parseRun) it
+     * shows: formatted text, tabs, line breaks and pictures, with its paragraph layout (see
+     * noteParagraphLayout). Runs are parsed as in the body, through the
      * document defaults and the paragraph and character styles (e.g. FootnoteText), so hidden
      * text, All Caps, symbols and non-breaking hyphens behave as they do there. Word's note mark
-     * (w:footnoteRef, w:endnoteRef) adds nothing, and the spaces or the one tab Word puts after it
-     * at the start of the first paragraph are dropped. Page breaks and nested note references are
-     * left out. A run whose size nothing sets is NOTE_FONT_SIZE points.
+     * (w:footnoteRef, w:endnoteRef) adds nothing, and leading spaces after it at the start of the
+     * first paragraph are dropped; a tab after it stays so hanging layouts align to their stop.
+     * Page breaks and nested note references are left out. A run whose size nothing sets is
+     * NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
-     * queueTransform). Other findings are left to noteText, which records them for each reference
-     * to the note.
+     * queueTransform), and the layout the conversion loses (lineSpacing, tabStops, marginIndents) into layoutFindings,
+     * once per written paragraph. Other findings are left to noteText, which records them for each
+     * reference to the note.
+     * A paragraph joined to the next one (a hidden mark, or a mark Accept All removes) keeps its own
+     * layout, with the space after of the paragraph it joins, as in the body (see joinParagraphs).
      * @param {Element} note - The w:footnote or w:endnote element
      * @param {Object} [relationships] - The notes part's relationships (see readRelationships)
      * @param {{findings: Array<[string, string]>, transforms: Array<Object>}} [pictures] - Receives the
      *   pictures' [code, example] findings and their crops and turns
-     * @returns {Array<Array<Object>>} One list of items per w:p, in document order
+     * @param {Array<[string, string]>} [layoutFindings] - Receives the [code, example] findings of the
+     *   paragraphs' layout
+     * @returns {Array<{items: Array<Object>, layout: Object}>} One per written paragraph, in document order
      */
-    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }) {
+    parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }, layoutFindings = []) {
         const paragraphs = [];
+        // The written paragraphs holding a positional tab, settled once the note mark's whitespace is dropped
+        const positionalParagraphs = [];
         const { parsingNote, tableRun, partRelationships, notePictures } = this;
         this.parsingNote = true;
         this.partRelationships = relationships;
         this.notePictures = pictures;
-        // The items of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed by the
-        // paragraph they are joined to, in front of its own
+        // The items and layout of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed
+        // by the paragraph they are joined to: the items go in front of its own
         const carried = new Map();
         try {
             for (const para of this.noteParagraphElements(note)) {
                 this.tableRun = this.noteTableRun(para, note);
-                const style = this.paragraphStyle(childElement(para, 'pPr'));
+                const pPr = childElement(para, 'pPr');
+                const style = this.paragraphStyle(pPr);
                 // The fallback size is for a run nothing sizes: a table style's size comes first
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
@@ -3270,14 +3848,33 @@ class DocxParser {
                 // what was joined to it goes on to the paragraph after it
                 const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
                 const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
-                const items = [...(carried.get(para) || []), ...own];
+                const before = carried.get(para);
+                const items = [...(before ? before.items : []), ...own];
+                const resolved = this.noteParagraphLayout(pPr, style, this.noteTableParagraph(para, note));
+                // A note paragraph in a table or text box isn't as wide as the text (see placePositionalTabs)
+                resolved.measurable = !this.noteTable(para, note) && !this.isInTextBox(para, note);
+                // Joined items keep the layout of the paragraph they started in. A removed paragraph
+                // carries only what was joined to it, so its own layout is never shown.
+                const shape = before ? before.shape : resolved;
                 const next = (removed || this.paragraphMarkHidden(para)) && this.nextBlockParagraph(para);
                 if (next) {
-                    if (!showsNothing(items)) carried.set(next, items);
+                    if (!showsNothing(items)) carried.set(next, { items, shape });
                     continue;
                 }
                 if (removed && nothingLeft(items)) continue;
-                paragraphs.push(items);
+                // A joined paragraph has the space after of the paragraph it joins (see joinParagraphs)
+                const layout = { ...shape.layout };
+                if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
+                else layout.spaceAfter = resolved.layout.spaceAfter;
+                const { lostLineSpacing, lostTabStops, marginIndents, measurable } = shape;
+                const example = () => shortExample(paragraphText({ runs: items }));
+                if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
+                // A paragraph holding a positional tab reports its stops once they are settled, below
+                const positional = items.some(item => item.type === 'tab' && item.positional);
+                if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
+                else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
+                if (marginIndents) layoutFindings.push(['marginIndents', example()]);
+                paragraphs.push({ items, layout });
             }
         } finally {
             this.parsingNote = parsingNote;
@@ -3286,21 +3883,25 @@ class DocxParser {
             this.notePictures = notePictures;
         }
 
-        // The whitespace after the note mark: leading spaces, and at most one tab
-        const first = paragraphs[0] || [];
-        let tabDropped = false;
+        // Leading spaces after the note mark; a tab stays so hanging layouts align to their stop
+        const first = paragraphs.length > 0 ? paragraphs[0].items : [];
         while (first.length > 0) {
             const item = first[0];
-            if (item.type === 'tab' && !tabDropped) {
-                tabDropped = true;
-                first.shift();
-            } else if (item.type === 'text' && item.text.startsWith(' ')) {
+            if (item.type === 'text' && item.text.startsWith(' ')) {
                 const rest = item.text.replace(/^ +/, '');
                 if (rest) first[0] = { ...item, text: rest };
                 else first.shift();
             } else {
                 break;
             }
+        }
+
+        // Positional tabs, placed as in the body (see settlePositionalTabs)
+        for (const { items, layout, lostTabStops, measurable } of positionalParagraphs) {
+            const result = this.placePositionalTabs(items, layout, measurable);
+            const example = shortExample(paragraphText({ runs: items }));
+            if (result && result.placed ? result.lostLeader : lostTabStops) layoutFindings.push(['tabStops', example]);
+            if (result && !result.placed) layoutFindings.push(['positionalTabs', example]);
         }
         return paragraphs;
     }
@@ -3374,7 +3975,9 @@ class DocxParser {
      * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel).
      * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
      * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
-     * list without levels and records its numId in this.unresolvedLists, so its paragraphs are reported.
+     * list without levels, so its paragraphs are reported as listMarkers.
+     * A numbering part that can't be read sets this.numberingUnreadable: a list missing from
+     * this.numbering may then exist, so its paragraphs are still written as lists (see parseParagraph).
      */
     async parseNumbering() {
         const numberingFile = this.zip.file(this.relatedPart('numbering', 'word/numbering.xml'));
@@ -3383,6 +3986,12 @@ class DocxParser {
         try {
             const numberingDoc = parseXml(await this.readXmlPart(numberingFile));
             const root = numberingDoc.documentElement;
+            // A malformed part parses to a parsererror document instead of throwing (or, in
+            // Chromium, keeps a partial w:numbering with a parsererror inside)
+            if (!root || numberingDoc.getElementsByTagName('parsererror').length > 0 ||
+                root.namespaceURI !== WORD_NS || root.localName !== 'numbering') {
+                throw new Error('The numbering part is not a well-formed w:numbering part');
+            }
 
             const abstracts = {};
             for (const abstractNum of childElements(root, 'abstractNum')) {
@@ -3391,7 +4000,9 @@ class DocxParser {
                     levels[lvl.getAttribute('w:ilvl') || '0'] = this.parseLevel(lvl);
                 }
                 const numStyleLink = childElement(abstractNum, 'numStyleLink');
-                abstracts[abstractNum.getAttribute('w:abstractNumId')] = {
+                const id = abstractNum.getAttribute('w:abstractNumId');
+                abstracts[id] = {
+                    id,
                     levels,
                     numStyleLink: numStyleLink ? numStyleLink.getAttribute('w:val') : null
                 };
@@ -3411,28 +4022,36 @@ class DocxParser {
             for (const num of nums) {
                 const numId = num.getAttribute('w:numId');
                 let abstract = abstracts[abstractOf[numId]];
-                let resolved = true;
                 if (abstract && Object.keys(abstract.levels).length === 0 && abstract.numStyleLink !== null) {
                     abstract = this.listStyleLevels(abstract, abstracts, abstractOf, listStyles);
-                    resolved = abstract !== null;
                 }
                 const levels = { ...(abstract && abstract.levels) };
-                if (!resolved) this.unresolvedLists.add(numId);
 
                 // A level override replaces the whole abstract level, defaults included. A start
                 // override (Word's Restart at or Set Numbering Value) replaces only its start value.
+                // Either restarts the level's count (see listGroup).
+                const restarts = new Set();
                 for (const override of childElements(num, 'lvlOverride')) {
                     const ilvl = override.getAttribute('w:ilvl') || '0';
                     const lvl = childElement(override, 'lvl');
                     if (lvl) levels[ilvl] = this.parseLevel(lvl);
                     const start = integerValue(childElement(override, 'startOverride'));
                     if (start !== null && levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start };
+                    if (lvl || start !== null) restarts.add(Number(ilvl));
                 }
 
                 this.numbering[numId] = levels;
+                // The lists of one abstract numbering count on together, as Word and LibreOffice
+                // number them; a list whose levels aren't found counts on its own
+                const counter = abstract && Object.keys(abstract.levels).length > 0 ? `abstract:${abstract.id}` : `list:${numId}`;
+                this.listCounters.set(numId, { counter, restarts });
+                // A new ListId is numbered past every list's numId, so it rarely takes one a list may want
+                // (numIds past nine digits are left out, so the next number stays a safe integer)
+                if (/^\d{1,9}$/.test(numId)) this.nextListId = Math.max(this.nextListId, Number(numId) + 1);
             }
         } catch (error) {
             rethrowFatal(error);
+            this.numberingUnreadable = true;
             console.warn('Could not parse numbering:', error);
         }
     }
@@ -3574,6 +4193,21 @@ class DocxParser {
         const compat = settings && childElement(settings, 'compat');
         const option = compat && childElement(compat, 'doNotUseHTMLParagraphAutoSpacing');
         return !(option && this.isOn(option));
+    }
+
+    /**
+     * The document's default tab interval (w:defaultTabStop in word/settings.xml), the distance
+     * between the tab stops Word puts past a paragraph's own: twips, or a universal measure such
+     * as "1.25cm". Turkish Word writes 708 (35.4 pt), English Word 720.
+     * @returns {Promise<number>} Points; Word's default, 36, when the setting is missing,
+     *   unreadable, or under one twip (zero or negative included), the smallest length a w:val in
+     *   twips can give
+     */
+    async readDefaultTabStop() {
+        const settings = await this.settingsRoot();
+        const defaultTabStop = settings && childElement(settings, 'defaultTabStop');
+        const points = defaultTabStop && this.measureToPoints(defaultTabStop.getAttribute('w:val'));
+        return points >= 1 / 20 ? points : DEFAULT_TAB_INTERVAL;
     }
 
     /**
@@ -3720,7 +4354,7 @@ class DocxParser {
                         // cell margins, cell spacing and layout (w:tblLayout), and its cells' own margins
                         // and no-wrap and fit-text options (its w:tcPr)
                         cellMargins: this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')),
-                        cellSpacing: this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')),
+                        cellSpacing: this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')),
                         tableLayout: this.readTableLayout(tblPr),
                         cellOptions: this.readCellOptions(tcPr),
                         // The paragraph properties for the whole table (its direct w:pPr)
@@ -3932,14 +4566,20 @@ class DocxParser {
             // Word 2010–365 filter writes the newer names. When a w:ind carries both, w:left/w:right win.
             for (const [key, names] of [['leftIndent', ['w:left', 'w:start']], ['rightIndent', ['w:right', 'w:end']]]) {
                 const name = names.find(attribute => ind.hasAttribute(attribute));
-                if (name) props[key] = this.twipsToPoints(ind.getAttribute(name));
+                if (name) {
+                    props[key] = this.twipsToPoints(ind.getAttribute(name));
+                    // Exact, for where the first line of a paragraph pulled into the margin starts (see clampMarginIndents)
+                    if (key === 'leftIndent') props.leftIndentTwips = parseInt(ind.getAttribute(name));
+                }
             }
             // A hanging indent is a negative first-line indent (see hangingIndent). It replaces an
             // inherited first-line indent, and wins over w:firstLine on the same w:ind (ECMA-376 17.3.1.12).
             if (ind.hasAttribute('w:hanging')) {
                 props.firstLineIndent = -this.twipsToPoints(ind.getAttribute('w:hanging')) || 0;
+                props.firstLineIndentTwips = -parseInt(ind.getAttribute('w:hanging'));
             } else if (ind.hasAttribute('w:firstLine')) {
                 props.firstLineIndent = this.twipsToPoints(ind.getAttribute('w:firstLine'));
+                props.firstLineIndentTwips = parseInt(ind.getAttribute('w:firstLine'));
             }
         }
 
@@ -4586,7 +5226,121 @@ class DocxParser {
             };
         }
         if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(current.paragraph)));
+        if (current.paragraph) {
+            this.reportMarginIndents(current.paragraph);
+            this.settlePositionalTabs(current.paragraph);
+        }
         return current;
+    }
+
+    /**
+     * Report a written paragraph's marginIndents finding (see clampMarginIndents), at the place
+     * recorded when it was parsed, with the text it is written with (a join's included). Only a paragraph whose layout is written
+     * is reported: not one Word's Accept All removes, nor one joined to the paragraph before it,
+     * whose layout the joined paragraph keeps instead (see joinParagraphs).
+     * @param {Object} paragraph - The parsed paragraph as written
+     */
+    reportMarginIndents(paragraph) {
+        const location = this.marginIndentNotes.get(paragraph);
+        if (!location) return;
+        this.marginIndentNotes.delete(paragraph);
+        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
+    }
+
+    /**
+     * Settle the positional tabs of a written paragraph (see placePositionalTabs), with the text
+     * it is written with (a join's included) and the layout it keeps, and report them at the place
+     * recorded when it was parsed: positionalTabs when they couldn't be placed, and tabStops for a
+     * stop the conversion loses, among the positional tabs' when they were placed, else among the
+     * paragraph's resolved stops (see hasLostTabStops). Only a paragraph written as one reports.
+     * @param {Object} paragraph - The parsed paragraph as written
+     */
+    settlePositionalTabs(paragraph) {
+        const place = this.positionalTabPlaces.get(paragraph);
+        if (!place) return;
+        this.positionalTabPlaces.delete(paragraph);
+        const result = this.placePositionalTabs(paragraph.runs, paragraph, place.measurable);
+        if (!place.report) return;
+        const example = shortExample(paragraphText(paragraph));
+        if (result && result.placed ? result.lostLeader : place.lostTabStops) this.addFinding('tabStops', example, place.location);
+        if (result && !result.placed) this.addFinding('positionalTabs', example, place.location);
+    }
+
+    /**
+     * Place a paragraph's positional tabs (w:ptab, see positionalTab) as its tab stops. Word aligns
+     * the text after a positional tab at a point it computes, ignoring the paragraph's tab stops:
+     * relativeTo="margin" measures between the margins (left 0, center half the text width, right
+     * the text width), relativeTo="indent" between the left indent and the text width less the right
+     * indent, in points from the left margin, as every TabSet position is. The text width is the
+     * written page's (see writtenTextWidth). When every tab of the paragraph is positional and each
+     * line's positions strictly increase past where the line starts (the first line at the first-line
+     * indent, the others at the left indent), and each line reaches the stops in order from the first
+     * (no stop lies between two of its own), the stops become exactly those positions: no inherited,
+     * implied or default stops, which a tab would otherwise reach first. Otherwise, and in a table cell
+     * or text box, whose width isn't the text width, the stops are left as they are. The tab items lose
+     * their positional field either way.
+     * @param {Array<Object>} items - The paragraph's parsed items (see parseRun)
+     * @param {Object} layout - The paragraph or note paragraph layout: its leftIndent, rightIndent and
+     *   firstLineIndent are read, and tabStops and positionalTabStops set when placed
+     * @param {boolean} measurable - Whether the paragraph's lines are as wide as the text
+     * @returns {{placed: boolean, lostLeader: boolean}|null} null when it holds no positional tab;
+     *   lostLeader when a placed stop's leader has no UDF code (see LOST_TAB_LEADERS)
+     */
+    placePositionalTabs(items, layout, measurable) {
+        const tabs = items.filter(item => item.type === 'tab');
+        const specs = tabs.map(item => item.positional);
+        for (const item of tabs) delete item.positional;
+        if (!specs.some(Boolean)) return null;
+        const unplaced = { placed: false, lostLeader: false };
+        if (!measurable || !specs.every(spec => spec && spec.alignment !== null && spec.relativeTo !== null)) return unplaced;
+
+        const width = this.textWidth;
+        const left = Math.max(layout.leftIndent || 0, 0);
+        const right = Math.max(layout.rightIndent || 0, 0);
+        // In tenths of a point, as TabSet positions are written
+        const tenths = value => Math.round(value * 10);
+        const position = ({ alignment, relativeTo }) => {
+            const [from, to] = relativeTo === 'indent' ? [left, width - right] : [0, width];
+            if (to <= from) return null;
+            return tenths(alignment === 1 ? (from + to) / 2 : alignment === 2 ? to : from);
+        };
+
+        // Each line's stops, in order: a line break starts a line at the left indent
+        const lines = [[]];
+        let lineStart = tenths(Math.max(left + (layout.firstLineIndent || 0), 0));
+        const starts = [lineStart];
+        let next = 0;
+        for (const item of items) {
+            if (item.type === 'break' || item.type === 'pageBreak') {
+                lines.push([]);
+                starts.push(tenths(left));
+            } else if (item.type === 'tab') {
+                const spec = specs[next++];
+                const at = position(spec);
+                if (at === null) return unplaced;
+                lines[lines.length - 1].push({ at, alignment: spec.alignment, leader: spec.leader, lostLeader: spec.lostLeader });
+            }
+        }
+
+        // One stop per position, the same on every line
+        const stops = new Map();
+        for (const [index, line] of lines.entries()) {
+            let past = starts[index];
+            for (const stop of line) {
+                if (stop.at <= past) return unplaced;
+                past = stop.at;
+                const known = stops.get(stop.at);
+                if (known && (known.alignment !== stop.alignment || known.leader !== stop.leader)) return unplaced;
+                if (!known) stops.set(stop.at, stop);
+                else if (stop.lostLeader) known.lostLeader = true;
+            }
+        }
+        const sorted = [...stops.values()].sort((a, b) => a.at - b.at);
+        if (!lines.every(line => line.every((stop, i) => stop.at === sorted[i].at))) return unplaced;
+
+        layout.tabStops = sorted.map(({ at, alignment, leader }) => ({ position: at / 10, alignment, leader }));
+        layout.positionalTabStops = true;
+        return { placed: true, lostLeader: sorted.some(stop => stop.lostLeader) };
     }
 
     /**
@@ -4608,6 +5362,10 @@ class DocxParser {
         if (auto.before || auto.after) this.autoSpacing.set(first, auto);
         else this.autoSpacing.delete(first);
         this.contextualSpacing.set(first, { ...this.contextualSpacing.get(first), end: this.contextAfter(second) });
+        // The second's positional tabs are settled with the first's layout (see settlePositionalTabs).
+        // The first's lost stops, if it held no positional tab, were reported when it was parsed.
+        const place = this.positionalTabPlaces.get(second);
+        if (place && !this.positionalTabPlaces.has(first)) this.positionalTabPlaces.set(first, { ...place, lostTabStops: false });
         return first;
     }
 
@@ -5008,13 +5766,16 @@ class DocxParser {
 
         // Numbering: the paragraph style chain, then the paragraph's own w:numPr, each value
         // on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
+        // A numId with no w:num in a readable numbering part, or with no numbering part at all,
+        // names no list: Word and LibreOffice draw no marker, so the paragraph isn't a list item.
         const ownNumPr = this.readNumberingProperties(pPr);
         const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
-        if (numId !== undefined && numId !== '0') {
+        const list = numId !== undefined ? this.numbering[numId] : undefined;
+        if (numId !== undefined && numId !== '0' && (list !== undefined || this.numberingUnreadable)) {
             paragraph.numbering = { level, numId };
             this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
             // The list definition, if numbering.xml has one for this level
-            const definition = (this.numbering[numId] || {})[level];
+            const definition = (list || {})[level];
             if (definition) {
                 // A level without w:numFmt is decimal
                 paragraph.numbering.format = definition.format || 'decimal';
@@ -5025,6 +5786,7 @@ class DocxParser {
             }
         }
 
+        const inMargin = this.clampMarginIndents(paragraph);
         this.hangingIndent(paragraph);
 
         // The paragraph mark's font and size, which set an empty paragraph's height: resolved as a
@@ -5045,7 +5807,13 @@ class DocxParser {
 
         // Content controls still showing their placeholder text, written as Word shows it (see
         // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
-        if (!(paragraphMarkDeleted(para) && nothingLeft(paragraph.runs))) this.meetPlaceholders(para);
+        const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
+        if (!removed) this.meetPlaceholders(para);
+
+        // Where the list paragraph is, for its list group (see assignListGroups)
+        if (paragraph.numbering) {
+            this.listPlaces.set(paragraph.numbering, { location: copyLocation(this.location), discarded: this.inDiscardedCell });
+        }
 
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
         // complex ones are met at their begin (see parseRun)
@@ -5089,16 +5857,30 @@ class DocxParser {
         if (lost.characterBorder) this.addFinding('characterBorders', shortExample(paragraphText(paragraph)));
         if (lost.textEffects) this.addFinding('textEffects', shortExample(paragraphText(paragraph)));
 
+        // Positional tabs are placed once the paragraph is known as written, joins included (see
+        // settlePositionalTabs): only where the text width is the line's, not in a table cell or text box
+        let positional = null;
+        if (paragraph.runs.some(item => item.type === 'tab' && item.positional)) {
+            positional = {
+                location: copyLocation(this.location),
+                measurable: !this.isInTextBox(para, null) && !inTableCell(para),
+                report: false,
+                lostTabStops: false
+            };
+            this.positionalTabPlaces.set(paragraph, positional);
+        }
+
         // Line heights, tab stops, borders and shading the conversion loses, with the paragraph's text as
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
             // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
-            // whose list style can't be resolved, written by the numId guess (see parseNumbering)
+            // item written by the numId guess: its list's abstract numbering, list style link or level
+            // isn't defined, or the numbering part couldn't be read (see parseNumbering). A number its
+            // list group puts out of step is reported with the groups (see assignListGroups).
             const numbering = paragraph.numbering;
-            if (numbering && (listMarkerApproximated(numbering) ||
-                (numbering.format === undefined && this.unresolvedLists.has(numbering.numId)))) {
+            if (numbering && listMarkerReported(numbering)) {
                 this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
             }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
@@ -5111,12 +5893,160 @@ class DocxParser {
             if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
                 this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)));
             }
-            if (this.hasLostTabStops(tabOperations)) {
+            // A paragraph holding a positional tab reports its stops once they are settled (see settlePositionalTabs)
+            if (positional) {
+                positional.report = true;
+                positional.lostTabStops = this.hasLostTabStops(tabOperations);
+            } else if (this.hasLostTabStops(tabOperations)) {
                 this.addFinding('tabStops', shortExample(paragraphText(paragraph)));
+            }
+            // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
+            // or a hidden mark before it join it to a paragraph whose layout is written (see reportMarginIndents)
+            if (inMargin && !this.inDiscardedCell) {
+                this.marginIndentNotes.set(paragraph, copyLocation(this.location));
             }
         }
 
         return paragraph;
+    }
+
+    /**
+     * Give each list paragraph written with its marker its list group (ListId), in the order the
+     * paragraphs are written: the header's, the footer's, then the body's, table cells and text
+     * boxes included. Paragraphs that write no marker count nothing (a restart in them restarts
+     * nothing): a level without a number (numFmt none), a body paragraph written as only its page
+     * breaks, a paragraph in a cell a vertical merge writes empty, and the paragraphs a hidden
+     * paragraph mark joins to the one before, whose numbering is written instead. Word's Accept All
+     * removals are already left out. The header and the footer each count on their own, as
+     * LibreOffice numbers them. A number the group puts out of step (see listGroup) is reported as
+     * listMarkers, unless the paragraph's marker is reported already.
+     * @param {{header: Array<Object>|null, footer: Array<Object>|null}} headersFooters - Their paragraphs
+     * @param {Array<Object>} elements - The body's blocks
+     */
+    assignListGroups(headersFooters, elements) {
+        const visit = (paragraph, inCell, groups) => {
+            const numbering = paragraph.numbering;
+            if (!numbering || numbering.format === 'none') return;
+            const place = this.listPlaces.get(numbering) || { location: { kind: 'document' }, discarded: false };
+            if (place.discarded || !paragraphIsWritten(paragraph, inCell)) return;
+            const { listId, outOfStep } = this.listGroup(numbering, groups);
+            numbering.listId = listId;
+            if (outOfStep && !listMarkerReported(numbering)) {
+                this.addFinding('listMarkers', shortExample(paragraphText(paragraph)), place.location);
+            }
+        };
+        const walk = (blocks, inCell, groups) => {
+            for (const block of blocks) {
+                if (block.type === 'paragraph') visit(block, inCell, groups);
+                if (block.type !== 'table') continue;
+                for (const row of block.rows) {
+                    for (const cell of row.cells) walk(cell.blocks || cell.paragraphs, true, groups);
+                }
+            }
+        };
+        for (const kind of ['header', 'footer']) {
+            if (headersFooters[kind]) walk(headersFooters[kind], false, emptyListGroups());
+        }
+        walk(elements, false, emptyListGroups());
+    }
+
+    /**
+     * The list group (ListId) of a list paragraph written with its marker. Word and LibreOffice keep
+     * one count for all the lists (w:num) of an abstract numbering, so a list that uses the abstract
+     * numbering of an earlier one continues its numbers. Each count is one group. A list that
+     * restarts level 0 (a w:lvlOverride with w:startOverride or w:lvl) starts a new group at its
+     * first paragraph, which the later paragraphs of every list of its count continue. A paragraph
+     * at a level its list doesn't define (the numId guess) counts on its own, with the other such
+     * paragraphs of its list. A group's id is the numId of its first paragraph, unless an earlier
+     * group of the document has it; then it is a new number. So no two groups share an id, and a
+     * list with its own abstract numbering keeps its numId as before.
+     * A ListId is one count starting at 1, so a numbered level is out of step when its count
+     * starts elsewhere: a level that starts at a number other than 1, or a restart only at a deeper
+     * level while the group's count at that level is running (Word restarts it, the UDF group goes
+     * on). Its paragraphs at that level are out of step until a shallower item restarts the level
+     * in Word and in the UDF alike.
+     * @param {{numId: string, level: number, format?: string, start?: number}} numbering - The paragraph's numbering
+     * @param {{current: Map, met: Set}} groups - The groups of the part being written (see emptyListGroups)
+     * @returns {{listId: string, outOfStep: boolean}}
+     */
+    listGroup({ numId, level, format, start }, groups) {
+        const known = format !== undefined ? this.listCounters.get(numId) : undefined;
+        const { counter, restarts } = known || { counter: `list:${numId}`, restarts: new Set() };
+        const met = key => {
+            const first = !groups.met.has(key);
+            groups.met.add(key);
+            return first;
+        };
+        const first = met(`${counter} ${numId}`);
+        const firstAtLevel = met(`${counter} ${numId} ${level}`);
+        let group = groups.current.get(counter);
+        if (!group || (first && restarts.has(0))) {
+            group = { id: this.newListId(numId), running: new Set(), outOfStep: new Set() };
+            groups.current.set(counter, group);
+        }
+
+        // An item restarts the counts of the levels below it, in Word and in the UDF
+        for (const set of [group.running, group.outOfStep]) {
+            for (const deeper of [...set]) if (deeper > level) set.delete(deeper);
+        }
+        const numbered = format !== undefined && format !== 'bullet';
+        if (numbered) {
+            const begins = !group.running.has(level);
+            const restarted = level > 0 && restarts.has(level) && firstAtLevel && !begins;
+            if ((begins && start !== undefined && start !== 1) || restarted) group.outOfStep.add(level);
+        }
+        group.running.add(level);
+        return { listId: group.id, outOfStep: numbered && group.outOfStep.has(level) };
+    }
+
+    /**
+     * A ListId no group of the document has: the list's numId if it is free, else a new number
+     * @param {string} numId - The w:numId of the group's first paragraph
+     * @returns {string}
+     */
+    newListId(numId) {
+        let id = numId;
+        while (this.usedListIds.has(id)) id = String(this.nextListId++);
+        this.usedListIds.add(id);
+        return id;
+    }
+
+    /**
+     * Bring a paragraph Word pulls into the page margin (a negative left or right indent, which
+     * dragging the ruler's indent markers past the margin gives) back to the margin: a negative
+     * side indent becomes 0. The format's indents aren't negative, and how the UYAP editor would
+     * draw a negative paragraph inset is unverified. Where the left indent was negative, the first
+     * line keeps its place from the margin when that is at or right of it, and starts at the margin
+     * otherwise: with L the left indent and F the first-line indent, it is written at max(L + F, 0),
+     * summed in twips before rounding (w:left="-567" w:firstLine="1134" starts 567 twips, 28 pt, in).
+     * Tab stops are measured from the margin, so they stay where they are. Indents are whole points
+     * (see twipsToPoints): a side that rounds to 0 points is written as 0 and gives no note, though
+     * a left one still places the first line from its exact twips.
+     * Run before hangingIndent, which then sees no negative left indent. The exact twips
+     * readParagraphProperties keeps for this (leftIndentTwips, firstLineIndentTwips) are removed.
+     * @param {Object} paragraph - The parsed paragraph or note layout, its indents resolved
+     * @returns {boolean} Whether a side indent was moved by a whole point or more (marginIndents)
+     */
+    clampMarginIndents(paragraph) {
+        const { leftIndentTwips, firstLineIndentTwips } = paragraph;
+        delete paragraph.leftIndentTwips;
+        delete paragraph.firstLineIndentTwips;
+        let moved = false;
+        const left = paragraph.leftIndent || 0;
+        const leftTwips = Number.isFinite(leftIndentTwips) ? leftIndentTwips : left * 20;
+        if (leftTwips < 0) {
+            const twips = leftTwips + (Number.isFinite(firstLineIndentTwips) ? firstLineIndentTwips : (paragraph.firstLineIndent || 0) * 20);
+            paragraph.firstLineIndent = Math.max(this.twipsToPoints(twips), 0);
+            paragraph.leftIndent = 0;
+            // One that rounds to 0 points moved nothing worth a note
+            moved = left < 0;
+        }
+        const right = paragraph.rightIndent || 0;
+        if (right < 0) {
+            paragraph.rightIndent = 0;
+            moved = true;
+        }
+        return moved;
     }
 
     /**
@@ -5147,7 +6077,9 @@ class DocxParser {
         const stops = paragraph.tabStops || [];
         const between = stop => Math.round(stop.position) > firstLineStart && Math.round(stop.position) <= leftIndent;
         if (stops.some(between)) return;
-        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0 }]
+        // implied: the generator's default stops (UdfGenerator.withDefaultTabStops) treat it as Word's stop
+        // at the unrounded left indent
+        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0, implied: true }]
             .sort((a, b) => a.position - b.position);
     }
 
@@ -5232,7 +6164,7 @@ class DocxParser {
                 } else if (!hidden && (LINK_TEXT_ELEMENTS.includes(child.localName) || NOTE_WHITESPACE_ELEMENTS.includes(child.localName)) &&
                     !inFieldInstruction(child)) {
                     // The text parseRun writes: a symbol as its Unicode text, a non-breaking hyphen as a hyphen
-                    const text = child.localName === 't' ? shownRunText(child.textContent || '', formatting)
+                    const text = child.localName === 't' ? shownRunText(wordText(child), formatting)
                         : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
                             : child.localName === 'noBreakHyphen' ? '-' : ' ';
                     for (const link of wrappers) link.text += text;
@@ -5283,7 +6215,7 @@ class DocxParser {
                 const formatting = this.parseRunFormatting(run, paragraphRun);
                 if (shownOnly && formatting.hidden) return '';
                 return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
-                    : child.localName === 't' ? shownRunText(child.textContent || '', formatting)
+                    : child.localName === 't' ? shownRunText(wordText(child), formatting)
                         : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
                             : child.localName === 'noBreakHyphen' ? '-' : '').join('');
             })
@@ -5330,7 +6262,7 @@ class DocxParser {
             return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
                 : child.localName === 'ruby' ? rubyText(child)
                     : formatting.hidden ? ''
-                        : child.localName === 't' ? shownRunText(child.textContent || '', formatting)
+                        : child.localName === 't' ? shownRunText(wordText(child), formatting)
                             : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
                                 : child.localName === 'noBreakHyphen' ? '-'
                                     : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
@@ -5413,17 +6345,18 @@ class DocxParser {
 
     /**
      * Report the body's fields where each was met (see partFields): those Word recalculates
-     * (fieldResults), MACROBUTTON type-over prompts (placeholderText) and field numbering with no
+     * (fieldResults), MACROBUTTON type-over prompts (placeholderText), mail-merge fields (mergeFields) and field numbering with no
      * stored number (fieldNumbering, with the text of the paragraph the field begins in as the
      * example, see meetParagraphFields). It waits for the whole body to be parsed, so whether a
      * field's result shows is decided by its runs as they were parsed, through the table style of
      * the cell holding them.
      */
     reportBodyFields() {
-        const { recalculated, prompts, numbering } = this.partFields(this.document);
+        const { recalculated, prompts, numbering, merge } = this.partFields(this.document);
         for (const { element, location, paragraphText: text = '' } of this.bodyFields) {
             if (recalculated.has(element)) this.addFinding('fieldResults', recalculated.get(element), location);
             if (prompts.has(element)) this.addFinding('placeholderText', prompts.get(element), location);
+            if (merge.has(element)) this.addFinding('mergeFields', merge.get(element), location);
             if (numbering.has(element)) this.addFinding('fieldNumbering', text, location);
         }
         this.bodyFields = [];
@@ -5485,10 +6418,16 @@ class DocxParser {
      * - numbering: the LISTNUM, AUTONUM, AUTONUMLGL and AUTONUMOUT fields (NUMBERING_FIELDS) with no
      *   shown result, whose numbers aren't in the file (fieldNumbering). One that shows a result keeps
      *   writing it, unreported, and one whose code is hidden hides its number too.
+     * - merge: the mail-merge fields (MERGE_FIELDS), and the fields with one nested in their
+     *   instruction, such as an IF choosing by a MERGEFIELD, which a merge's main document holds and
+     *   whose result is a field name in «» or one previewed record's data (mergeFields), each with its
+     *   example (see mergeFieldExample). Not reported, as in recalculated: one whose result has content
+     *   but none shown, and one nested in another reported merge field's result.
      * Fields nested in another field's instruction aren't among any of them, nor are fields that are
      * deleted or moved away or in a branch of mc:AlternateContent that isn't read.
      * @param {Document} doc - A parsed XML part
-     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>}}
+     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>,
+     *   merge: Map<Element, string>}}
      *   By the field's w:fldChar begin or its w:fldSimple
      */
     partFields(doc) {
@@ -5499,7 +6438,8 @@ class DocxParser {
     /**
      * Work out the reported fields of a part (see partFields)
      * @param {Document} doc - A parsed XML part
-     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>}}
+     * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>,
+     *   merge: Map<Element, string>}}
      */
     findPartFields(doc) {
         // Every field, in the order it begins, so a field comes before the fields nested in it
@@ -5513,7 +6453,8 @@ class DocxParser {
         };
         const begin = (open, element, instruction, simple) => {
             // A field begun in another field's instruction isn't shown (see inFieldInstruction)
-            const field = { element, instruction, simple, inResult: simple, parent: open[open.length - 1] || null,
+            const parent = open[open.length - 1] || null;
+            const field = { element, instruction, simple, inResult: simple, parent, inParentInstruction: Boolean(parent) && !parent.inResult,
                 text: '', content: false, shown: false, inInstruction: inFieldInstruction(element) };
             fields.push(field);
             open.push(field);
@@ -5607,11 +6548,12 @@ class DocxParser {
                 }
             } else if (el.localName === 'instrText') {
                 if (where === 'kept' && field && !field.simple && !field.inResult) field.instruction += el.textContent || '';
-            } else if (!inFieldInstruction(el)) {
+            } else if (open.some(outer => outer.inResult) && !inFieldInstruction(el)) {
                 // Result content of every open field whose result it is in, a nested field's result
-                // included; content in a field's instruction is in no result
+                // included; content in a field's instruction is in no result. Content in no field's
+                // result counts for none, so its run's formatting isn't worked out
                 const shown = where === 'kept' && !hidden(run);
-                const text = !shown ? '' : el.localName === 't' ? shownRunText(el.textContent || '', formattingOf(run))
+                const text = !shown ? '' : el.localName === 't' ? shownRunText(wordText(el), formattingOf(run))
                     : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
                         : el.localName === 'noBreakHyphen' ? '-' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : '';
                 for (const outer of open) {
@@ -5626,9 +6568,27 @@ class DocxParser {
         const reported = new Map();
         const prompts = new Map();
         const numbering = new Set();
+        const merge = new Map();
+        // A formula's code is its = sign, as in { = { MERGEFIELD Tutar } * 1,18 }
+        const codeOf = field => {
+            const match = /^\s*(=|[A-Za-z]+)/.exec(field.instruction);
+            return match ? match[1].toUpperCase() : '';
+        };
+        // The fields with a merge field in their instruction, at any depth, such as the IF of
+        // { IF { MERGEFIELD Cinsiyet } = "E" "Sayın Bay" "Sayın Bayan" }, which shows one record's
+        // choice. Only the instruction of a field that ends counts (see inFieldInstruction), so a
+        // field that never ends (a damaged file) isn't reported for what a field in it shows. A text
+        // box is a story of its own, so a merge field in a text box anchored in an instruction
+        // doesn't make that field one; such a text box isn't written (see fieldInstructionContent).
+        const mergeInInstruction = new Set();
         for (const field of fields) {
-            const match = /^\s*([A-Za-z]+)/.exec(field.instruction);
-            const code = match ? match[1].toUpperCase() : '';
+            if (!MERGE_FIELDS.includes(codeOf(field))) continue;
+            for (let inner = field; inner.parent; inner = inner.parent) {
+                if (inner.inParentInstruction && inner.inInstruction) mergeInInstruction.add(inner.parent);
+            }
+        }
+        for (const field of fields) {
+            const code = codeOf(field);
             if (field.inInstruction) continue;
             const result = shortExample(field.text);
             if (this.promptFields.has(field.element) && result) prompts.set(field.element, result);
@@ -5636,13 +6596,18 @@ class DocxParser {
             if (NUMBERING_FIELDS.includes(code) && !result && (field.simple || !hidden(field.element.parentElement))) {
                 numbering.add(field.element);
             }
+            if ((MERGE_FIELDS.includes(code) || mergeInInstruction.has(field)) && !(field.content && !field.shown)) {
+                let nested = false;
+                for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = merge.has(outer.element);
+                if (!nested) merge.set(field.element, mergeFieldExample(code, field.instruction, result));
+            }
             if (!RECALCULATED_FIELDS.includes(code) || (field.content && !field.shown)) continue;
             let nested = false;
             for (let outer = field.parent; outer && !nested; outer = outer.parent) nested = reported.has(outer.element);
             if (nested) continue;
             reported.set(field.element, result ? `${code} → ${result}` : code);
         }
-        return { recalculated: reported, prompts, numbering };
+        return { recalculated: reported, prompts, numbering, merge };
     }
 
     /**
@@ -5782,11 +6747,11 @@ class DocxParser {
 
             if (localName === 't' && symbolFont) {
                 // Reported as a symbol (w:sym) is; a symbol is a fixed glyph, which All Caps doesn't change
-                const typed = symbolFontText(child.textContent || '', resolved);
+                const typed = symbolFontText(wordText(child), resolved);
                 for (const example of typed.examples) this.addFinding('symbols', example);
                 addText(typed.text, true);
             } else if (localName === 't') {
-                addText(child.textContent || '');
+                addText(wordText(child));
             } else if (localName === 'noBreakHyphen') {
                 // A plain hyphen: whether the UYAP editor's fonts show U+2011 is unknown
                 addText('-');
@@ -5795,9 +6760,13 @@ class DocxParser {
                 const symbol = symbolText(child, resolved.fontFamily);
                 this.addFinding('symbols', symbol.example);
                 addText(symbol.text, true);
-            } else if (localName === 'tab' || localName === 'ptab') {
-                // A positional tab (w:ptab) aligns to a margin Word computes; it is written as a plain tab
+            } else if (localName === 'tab') {
                 items.push({ type: 'tab' });
+            } else if (localName === 'ptab') {
+                // A positional tab (w:ptab) aligns the text after it at a point Word computes from the
+                // margins or indents, ignoring the paragraph's tab stops. It is written as a tab, and
+                // its paragraph's stops are settled once the paragraph is (see placePositionalTabs).
+                items.push({ type: 'tab', positional: positionalTab(child) });
             } else if (localName === 'br') {
                 // A column break starts a new page when no section has more than one column (see
                 // columnBreaksPage), marked so parseParagraph can keep it a line break where the
@@ -5833,8 +6802,7 @@ class DocxParser {
                     // The formatted paragraphs go with a note that has text or a picture; an empty one
                     // keeps its placeholder
                     const parsedNote = this.noteParagraphs[kind][id];
-                    const shows = notes[id] || (parsedNote && parsedNote.some(items => items.some(showsContent)));
-                    const paragraphs = shows ? parsedNote : null;
+                    const paragraphs = noteShows(notes[id], parsedNote) ? parsedNote : null;
                     const item = {
                         type: `${kind}Ref`,
                         id: id,
@@ -5969,7 +6937,7 @@ class DocxParser {
             return text;
         }
         if (ns === WORD_NS) {
-            if (name === 't') return element.textContent || '';
+            if (name === 't') return wordText(element);
             if (name === 'sym') return symbolText(element).text;
             if (MATH_SKIPPED_WORD_ELEMENTS.includes(name)) return '';
             return children(element);
@@ -6098,15 +7066,14 @@ class DocxParser {
             return branch ? Array.from(branch.children).flatMap(child => this.parsePictures(child)) : [];
         }
         if (element.namespaceURI === WORD_NS && element.localName === 'drawing') {
-            return [this.parseDrawing(element)];
+            return this.parseDrawing(element);
         }
         if (element.namespaceURI === WORD_NS && (element.localName === 'pict' || element.localName === 'object')) {
-            const image = this.parseVmlPicture(element);
-            return image ? [image] : [];
+            return this.parseVmlPicture(element);
         }
         // Any other element: a drawing somewhere inside it
         const drawing = element.getElementsByTagNameNS(WORD_NS, 'drawing')[0];
-        return drawing ? [this.parseDrawing(drawing)] : [];
+        return drawing ? this.parseDrawing(drawing) : [];
     }
 
     /**
@@ -6183,78 +7150,138 @@ class DocxParser {
     }
 
     /**
-     * Parse a drawing element (embedded image)
+     * Parse a drawing element: the picture it shows, or, for a group or drawing canvas (see
+     * drawingGroup), every picture it holds, in document order, each at its own size (see
+     * groupedPictureSize), as the UDF can't place pictures beside or over each other. Pictures
+     * inside a text box belong to the text box's own paragraphs, which are parsed separately;
+     * one in an mc:AlternateContent branch that isn't read isn't shown (or extracted).
+     * A group or canvas with more than one picture, or with a shape that shows neither a
+     * picture nor a text box (a line, rectangle, arrow or chart), which is left out, is
+     * reported once as groupedDrawings. A floating drawing (wp:anchor) is reported once as
+     * floatingImages, a group's pictures together.
      * @param {Element} drawing - The drawing element
-     * @returns {Object} Parsed image
+     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture
      */
     parseDrawing(drawing) {
-        const image = {
-            type: 'image',
-            width: DEFAULT_IMAGE_SIZE,
-            height: DEFAULT_IMAGE_SIZE,
-            data: null
-        };
-
-        // Get extent (size)
+        const extent = { width: DEFAULT_IMAGE_SIZE, height: DEFAULT_IMAGE_SIZE };
         const extents = drawing.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent');
         if (extents.length > 0) {
             const ext = extents[0];
             // EMUs to points (914400 EMUs = 1 inch = 72 points)
             const cx = parseInt(ext.getAttribute('cx') || '0');
             const cy = parseInt(ext.getAttribute('cy') || '0');
-            image.width = Math.round(cx / 914400 * 72);
-            image.height = Math.round(cy / 914400 * 72);
+            extent.width = Math.round(cx / 914400 * 72);
+            extent.height = Math.round(cy / 914400 * 72);
         }
 
-        // Get embedded image reference. Pictures inside a text box belong to the
-        // text box's own paragraphs, which are parsed separately; one in an
-        // mc:AlternateContent branch that isn't read isn't shown (or extracted).
         const blips = Array.from(drawing.getElementsByTagNameNS(DRAWING_NS, 'blip'))
             .filter(blip => !this.isInTextBox(blip, drawing) && this.isInReadBranch(blip));
-        if (blips.length > 0) {
-            const path = this.embedPicture(image, blips[0].getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
-            // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
-            // written inline where it is anchored, as the UDF can't position it
-            if (path && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
-                this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
+        const group = drawingGroup(drawing);
+        const bareShape = Boolean(group) && this.groupHasBareShape(group);
+        if (blips.length === 0) {
+            if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
+                // A chart, SmartArt diagram or shape with no picture and no text box to keep
+                this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(drawing));
+            } else if (bareShape) {
+                // A text box grouped with a line or shape: the text box's paragraphs are kept
+                this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
             }
-            const crop = path ? pictureCrop(blips[0]) : null;
-            const turn = path ? pictureTurn(blips[0]) : null;
-            if (crop || turn) this.queueTransform(image, path, { crop, turn }, drawing);
-            if (blips.length > 1) image.omittedPictures = true;
-        } else if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
-            // A chart, SmartArt diagram or shape with no picture and no text box to keep
-            this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(drawing));
+            return [{ type: 'image', ...extent, data: null }];
         }
 
-        return image;
+        // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box. A
+        // group's background or a fill overlay effect isn't a picture of its own.
+        const grouped = group ? blips.filter(isPrimaryPicture) : [];
+        const pictures = grouped.length > 0 ? grouped : [blips[0]];
+        let embedded = false;
+        const images = pictures.map(blip => {
+            const image = { type: 'image', ...((grouped.length > 0 && groupedPictureSize(blip, drawing)) || extent), data: null };
+            const path = this.embedPicture(image, blip.getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            if (path) embedded = true;
+            const crop = path ? pictureCrop(blip) : null;
+            const turn = path ? pictureTurn(blip) : null;
+            // Grayscale and Black and White are applied with the crop and turn; other color
+            // changes, transparency and frames are only reported
+            const color = path ? pictureColor(blip) : null;
+            const effects = Boolean(path) && hasPictureEffects(blip);
+            if (crop || turn || color || effects || this.needsConversion(path)) {
+                this.queueTransform(image, path, { crop, turn, color, effects }, drawing);
+            }
+            return image;
+        });
+        // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
+        // written inline where it is anchored, as the UDF can't position it
+        if (embedded && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
+            this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
+        }
+        if (group && (grouped.length > 1 || bareShape)) {
+            this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
+        }
+        return images;
+    }
+
+    /**
+     * Whether a DrawingML group or drawing canvas holds a shape that shows neither a picture nor
+     * a text box (see GROUP_SHAPE_ELEMENTS): a line, rectangle, arrow, chart or the like, which
+     * isn't converted. Shapes inside a text box, or in an mc:AlternateContent branch that isn't
+     * read, don't count.
+     * @param {Element} group - The wpg:wgp or wpc:wpc (see drawingGroup)
+     * @returns {boolean}
+     */
+    groupHasBareShape(group) {
+        const shown = elements => Array.from(elements).some(element => this.isInReadBranch(element));
+        return Array.from(group.getElementsByTagName('*')).some(el => GROUP_SHAPE_ELEMENTS.includes(el.localName) &&
+            !this.isInTextBox(el, group) && this.isInReadBranch(el) &&
+            !shown(el.getElementsByTagNameNS(DRAWING_NS, 'blip')) &&
+            !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
     }
 
     /**
      * Parse a VML picture (w:pict) or OLE object (w:object): the first v:imagedata outside a
-     * text box is embedded, sized by its shape's style. An OLE object is shown by that preview
-     * picture, as in Word; one written with a DrawingML w:drawing instead is parsed as a drawing.
+     * text box is embedded, sized by its shape's style; in a v:group, every one is, in document
+     * order, each sized through the group (see vmlShapeSize). An OLE object is shown by that
+     * preview picture, as in Word; one written with a DrawingML w:drawing instead is parsed as a
+     * drawing. A v:group with more than one picture, or with a shape that shows neither a
+     * picture nor a text box (a v:line, say), which is left out, is reported once as
+     * groupedDrawings; a floating one once as floatingImages, as for a DrawingML group.
      * @param {Element} element - The w:pict or w:object element
-     * @returns {Object|null} Parsed image (see parseDrawing), or null when it shows no picture
+     * @returns {Array<Object>} Parsed images (see parseDrawing); none when it shows no picture
      */
     parseVmlPicture(element) {
         const imageData = Array.from(element.getElementsByTagNameNS(VML_NS, 'imagedata'))
-            .find(el => el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
-        if (imageData) {
-            const image = { type: 'image', ...vmlShapeSize(imageData.parentElement), data: null };
-            const path = this.embedPicture(image, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
-            // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing)
-            if (path && isVmlAbsolute(imageData.parentElement, element)) {
-                this.pictureFinding('floatingImages', this.nearestParagraphText(element));
+            .filter(el => el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
+        const grouped = imageData.some(el => isInVmlGroup(el, element));
+        const bareShape = this.vmlGroupHasBareShape(element);
+        if (imageData.length > 0) {
+            const pictures = grouped ? imageData : [imageData[0]];
+            let floating = false;
+            const images = pictures.map(picture => {
+                const shape = picture.parentElement;
+                const image = { type: 'image', ...vmlShapeSize(shape), data: null };
+                const path = this.embedPicture(image, picture.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+                // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing). In
+                // a v:group, Word positions every shape absolutely within the group, so only the
+                // outermost group's own style says whether the picture floats.
+                if (path && isVmlAbsolute(outermostVmlGroup(picture, element) || shape, element)) floating = true;
+                // A VML crop, rotation, flip, other color change or frame isn't applied: it is only
+                // reported. Grayscale and black and white are applied, as for a DrawingML picture.
+                const transform = {
+                    color: path ? vmlPictureColor(picture) : null,
+                    cropReported: Boolean(path) && isVmlCropped(picture),
+                    turnReported: Boolean(path) && isVmlTurned(shape),
+                    effects: Boolean(path) && hasVmlPictureEffects(picture)
+                };
+                if (transform.color || transform.cropReported || transform.turnReported || transform.effects ||
+                    this.needsConversion(path)) {
+                    this.queueTransform(image, path, transform, element);
+                }
+                return image;
+            });
+            if (floating) this.pictureFinding('floatingImages', this.nearestParagraphText(element));
+            if (grouped && (pictures.length > 1 || bareShape)) {
+                this.pictureFinding('groupedDrawings', this.nearestParagraphText(element));
             }
-            // A VML crop, rotation or flip isn't applied: the picture is embedded as it is
-            // stored and reported
-            const reported = {
-                cropReported: Boolean(path) && isVmlCropped(imageData),
-                turnReported: Boolean(path) && isVmlTurned(imageData.parentElement)
-            };
-            if (reported.cropReported || reported.turnReported) this.queueTransform(image, path, reported, element);
-            return image;
+            return images;
         }
 
         const drawing = Array.from(element.getElementsByTagNameNS(WORD_NS, 'drawing'))
@@ -6264,8 +7291,27 @@ class DocxParser {
         // A shape, line or object with no picture; a text box's paragraphs are kept on their own
         if (element.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
             this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(element));
+        } else if (bareShape) {
+            this.pictureFinding('groupedDrawings', this.nearestParagraphText(element));
         }
-        return null;
+        return [];
+    }
+
+    /**
+     * Whether a w:pict or w:object holds a v:group with a shape that shows neither a picture nor a
+     * text box (see VML_SHAPE_ELEMENTS), such as a v:line, which isn't converted. Shapes inside a
+     * text box, or in an mc:AlternateContent branch that isn't read, and a VML drawing canvas's
+     * background (see isVmlCanvasBackground) don't count.
+     * @param {Element} element - The w:pict or w:object element
+     * @returns {boolean}
+     */
+    vmlGroupHasBareShape(element) {
+        const shown = elements => Array.from(elements).some(child => this.isInReadBranch(child));
+        return Array.from(element.getElementsByTagNameNS(VML_NS, '*')).some(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
+            el.parentElement && el.parentElement.namespaceURI === VML_NS && el.parentElement.localName === 'group' &&
+            !isVmlCanvasBackground(el) && !this.isInTextBox(el, element) && this.isInReadBranch(el) &&
+            !shown(el.getElementsByTagNameNS(VML_NS, 'imagedata')) &&
+            !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
     }
 
     /**
@@ -6284,10 +7330,11 @@ class DocxParser {
     }
 
     /**
-     * Set a parsed image's data from the picture a relationship points at. A picture that
-     * isn't PNG or JPEG is embedded as-is, though UDF documents only those, and reported as
-     * unsupportedImage; one with no relationship or media part is reported as missingImage
-     * and keeps no data, so the generator skips it.
+     * Set a parsed image's data from the picture a relationship points at. A GIF, BMP or WebP
+     * is left to the canvas pass, which writes it as PNG (see needsConversion and
+     * transformPictures); another picture that isn't PNG or JPEG is embedded as-is, though UDF
+     * documents only those, and reported as unsupportedImage. One with no relationship or media
+     * part is reported as missingImage and keeps no data, so the generator skips it.
      * @param {Object} image - The parsed image
      * @param {string} relationshipId - r:embed of an a:blip, or r:id of a v:imagedata
      * @param {Element} element - The picture's element, for the location hint
@@ -6302,7 +7349,9 @@ class DocxParser {
         if (path && this.images[path]) {
             image.data = this.images[path];
             const format = this.imageFormats[path];
-            if (!SUPPORTED_IMAGE_FORMATS.includes(format)) this.pictureFinding('unsupportedImage', format);
+            if (!SUPPORTED_IMAGE_FORMATS.includes(format) && !CONVERTIBLE_IMAGE_FORMATS.includes(format)) {
+                this.pictureFinding('unsupportedImage', format);
+            }
             return path;
         }
         this.pictureFinding('missingImage', this.nearestParagraphText(element));
@@ -6310,7 +7359,18 @@ class DocxParser {
     }
 
     /**
-     * Remember a cropped, turned or flipped picture, and where it is, for applyTransforms. A
+     * Whether an embedded picture is in a format the canvas pass writes as PNG (GIF, BMP, WebP)
+     * @param {string|null} path - Its part name, as embedPicture gives it
+     * @returns {boolean}
+     */
+    needsConversion(path) {
+        return Boolean(path) && CONVERTIBLE_IMAGE_FORMATS.includes(this.imageFormats[path]);
+    }
+
+    /**
+     * Remember a picture to convert to PNG (a GIF, BMP or WebP), or a cropped, turned, flipped,
+     * recolored or framed picture (see pictureColor and
+     * hasPictureEffects), and where it is, for applyTransforms. A
      * picture whose content isn't converted (in a cell written empty) is left out, as its
      * findings are. One in a note goes into notePictures, which parseNotes transforms.
      * @param {Object} image - The parsed image, already holding the whole picture's data
@@ -6320,12 +7380,16 @@ class DocxParser {
      *   See pictureCrop
      * @param {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} [transform.turn] -
      *   See pictureTurn
+     * @param {{color: string, threshold?: number}|null} [transform.color] - Grayscale or Black
+     *   and White, which are applied (see pictureColor and vmlPictureColor)
      * @param {boolean} [transform.cropReported] - A crop that is only reported (a VML picture's)
      * @param {boolean} [transform.turnReported] - A rotation or flip that is only reported (a VML
      *   picture's)
+     * @param {boolean} [transform.effects] - Other color changes, transparency or a frame, which
+     *   are only reported (see hasPictureEffects and hasVmlPictureEffects)
      * @param {Element} element - The picture's element, for the location hint
      */
-    queueTransform(image, path, { crop = null, turn = null, cropReported = false, turnReported = false }, element) {
+    queueTransform(image, path, { crop = null, turn = null, color = null, cropReported = false, turnReported = false, effects = false }, element) {
         if (this.inDiscardedCell) return;
         if (this.parsingNote && !this.notePictures) return;
         (this.parsingNote ? this.notePictures.transforms : this.transformedPictures).push({
@@ -6334,27 +7398,36 @@ class DocxParser {
             // turns with any flips. A rotation by another angle isn't applied at all, flips included.
             crop: crop && isApplicableCrop(crop) ? crop : null,
             turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
+            color,
             cropped: Boolean(crop) || cropReported,
             turned: Boolean(turn) || turnReported,
+            effects,
             example: this.nearestParagraphText(element),
             location: copyLocation(this.location)
         });
     }
 
     /**
-     * Replace each cropped, turned or flipped picture's data with what Word shows, in its own
-     * format: only its visible part, so what the user cut away in Word isn't filed, mirrored
-     * and turned in quarter turns, so a page scanned sideways and turned upright in Word is filed
-     * upright. Each drawing is transformed on its own, since two can show one picture with
-     * different crops and turns, but one transform is applied once. A picture turned sideways
-     * (90 or 270 degrees) is written with its width and height swapped, as wp:extent holds the
-     * unturned shape's size.
+     * Replace each cropped, turned, flipped or grayed picture's data with what Word shows, in its
+     * own format, or as PNG for a GIF, BMP or WebP, which UDF doesn't define (one with nothing
+     * else to apply is only converted): only its visible part, so what the user cut away in Word
+     * isn't filed, mirrored and turned in quarter turns, so a page scanned sideways and turned
+     * upright in Word is filed upright, and in Grayscale or Black and White when Word shows it so.
+     * Each drawing is transformed on its own, since two can show one picture with different crops,
+     * turns and colors, but one transform is applied once. A picture turned sideways (90 or 270
+     * degrees) is written with its width and height swapped, as wp:extent holds the unturned
+     * shape's size.
      * What can't be applied leaves the picture embedded as it is stored, at its extent, and is
      * reported where the picture is: croppedImages for a crop, rotatedImages for a rotation or
-     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG or
-     * JPEG; for a crop that pads outward or leaves nothing (the turn is still applied); for a
-     * rotation other than a quarter turn (the crop is still applied); and for a VML picture's
-     * crop, rotation or flip. A failing cropper never fails the conversion.
+     * flip. That is when the cropper fails or there is none; for a picture that isn't PNG, JPEG,
+     * GIF, BMP or WebP; for a crop that pads outward or leaves nothing (the turn is still
+     * applied); for a rotation other than a quarter turn (the crop is still applied); and for a
+     * VML picture's crop, rotation or flip. Grayscale and Black and White are reported as
+     * pictureEffects when they can't be applied (no cropper, a failing one, a picture that isn't
+     * PNG, JPEG, GIF, BMP or WebP); a picture's other color changes, transparency and frame are
+     * never applied, and are always reported, as pictureEffects, once per picture. A GIF, BMP or
+     * WebP that can't be converted (no cropper, a failing one) is embedded as stored and reported
+     * as unsupportedImage, with its format. A failing cropper never fails the conversion.
      */
     async applyTransforms() {
         const pictures = this.transformedPictures;
@@ -6365,49 +7438,57 @@ class DocxParser {
     /**
      * Transform pictures queued by queueTransform (see applyTransforms)
      * @param {Array<Object>} pictures - The queued pictures
-     * @param {function(string, string, Object): void} report - Records a croppedImages or
-     *   rotatedImages finding: its code, example and the picture's location
+     * @param {function(string, string, Object): void} report - Records a croppedImages,
+     *   rotatedImages, pictureEffects or unsupportedImage finding: its code, example and the
+     *   picture's location
      */
     async transformPictures(pictures, report) {
         const transformed = new Map();
-        for (const { image, path, crop, turn, cropped, turned, example, location } of pictures) {
+        for (const { image, path, crop, turn, color = null, cropped, turned, effects, example, location } of pictures) {
             const format = this.imageFormats[path];
+            const convert = CONVERTIBLE_IMAGE_FORMATS.includes(format);
             let data = null;
-            if ((crop || turn) && this.cropImage && SUPPORTED_IMAGE_FORMATS.includes(format)) {
-                const key = JSON.stringify([path, crop, turn]);
-                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn));
+            if ((crop || turn || color || convert) && this.cropImage && (convert || SUPPORTED_IMAGE_FORMATS.includes(format))) {
+                const key = JSON.stringify([path, crop, turn, color]);
+                if (!transformed.has(key)) transformed.set(key, this.transformPicture(path, format, crop, turn, color));
                 data = await transformed.get(key);
             }
             if (data) {
                 image.data = data;
                 if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
             }
+            if (convert && !data) report('unsupportedImage', format, location);
             if (cropped && !(data && crop)) report('croppedImages', example, location);
             if (turned && !(data && turn)) report('rotatedImages', example, location);
+            if (effects || (color && !data)) report('pictureEffects', example, location);
         }
     }
 
     /**
-     * One picture as Word shows it, base64-encoded
+     * One picture as Word shows it, base64-encoded, in its own format or as PNG for a GIF, BMP
+     * or WebP (see canvasOutputFormat)
      * @param {string} path - The picture's part name
-     * @param {string} format - 'PNG' or 'JPEG'
+     * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
      * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See
      *   pictureCrop; null to keep the whole picture
      * @param {{rotation: number, flipH: boolean, flipV: boolean}|null} turn - A quarter turn and
      *   flips; null for none
-     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the same format
+     * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White
+     *   (see pictureColor); null for none
+     * @returns {Promise<string|null>} null when the cropper fails or doesn't give back the
+     *   expected format
      */
-    async transformPicture(path, format, crop, turn) {
+    async transformPicture(path, format, crop, turn, color = null) {
         try {
             // Already read once, so this doesn't count against the decompression limits again
             const bytes = await this.readPart(this.zip.file(path));
             const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
-                { ...(turn || NO_TURN) });
+                { ...(turn || NO_TURN) }, color ? { ...color } : null);
             const visible = new Uint8Array(result || []);
-            if (visible.length === 0 || imageFormat(visible) !== format) return null;
+            if (visible.length === 0 || imageFormat(visible) !== canvasOutputFormat(format)) return null;
             return arrayBufferToBase64(visible);
         } catch (error) {
-            console.warn('Could not crop or turn a picture; embedding it as stored:', error);
+            console.warn('Could not crop, turn, recolor or convert a picture; embedding it as stored:', error);
             return null;
         }
     }
@@ -6482,6 +7563,10 @@ class DocxParser {
         const headerRows = [];
         // Each kept row's w:trPr, for its cell spacing (see cellLayoutLost)
         const rowProperties = [];
+        // Each kept row's table property exceptions (w:tblPrEx, ECMA-376 17.4.61): the table
+        // properties that row has in place of its table's, as Word writes when two tables with
+        // different borders are joined or rows are pasted from another table
+        const rowExceptions = [];
         // The numbers of the deleted rows before each kept row, and after the last one
         const deletedRows = [[]];
         let rowNumber = 0;
@@ -6498,9 +7583,14 @@ class DocxParser {
             cellElements.push(groups.map(group => group.map(position => tcs[position])));
             cellPositions.push(groups);
             rowNumbers.push(rowNumber);
-            changedRows.push(Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name)));
+            const tblPrEx = childElement(tr, 'tblPrEx');
+            // A tracked change to the row's exceptions (w:tblPrExChange) is reported like one to its
+            // w:trPr; its old values aren't read
+            changedRows.push((Boolean(trPr) && ROW_REVISION_ELEMENTS.some(name => childElement(trPr, name))) ||
+                (Boolean(tblPrEx) && Boolean(childElement(tblPrEx, 'tblPrExChange'))));
             tallRows.push(this.rowHeightLost(trPr));
             rowProperties.push(trPr);
+            rowExceptions.push(tblPrEx);
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
             deletedRows.push([]);
@@ -6530,7 +7620,8 @@ class DocxParser {
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
         }));
 
-        this.resolveCellBorders(table, edges, cellElements, formats);
+        // Each row's edges: the table's, with its own exceptions' w:tblBorders over them
+        this.resolveCellBorders(table, rowExceptions.map(tblPrEx => this.rowBorders(edges, tblPrEx)), cellElements, formats);
         if (!table.rows.some(row => row.cells.some(cell => Object.values(cell.borders).some(Boolean)))) {
             table.border = 'borderNone';
         }
@@ -6597,6 +7688,14 @@ class DocxParser {
                     if (enterCell) enterCell(rowNumbers[i], 1);
                     this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
                 }
+                // The exceptions the row's cells can't be written with, located at its first cell
+                if (!flattened) {
+                    const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
+                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat())) {
+                        if (enterCell) enterCell(rowNumbers[i], 1);
+                        this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
+                    }
+                }
                 // An inserted row, or a row formatting change, located at its first cell
                 if (changedRows[i]) {
                     if (enterCell) enterCell(rowNumbers[i], 1);
@@ -6620,6 +7719,15 @@ class DocxParser {
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
             // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them
             if (!flattened && this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2))) tableNote('cellLayout');
+            // Table-level shading (w:tblPr/w:shd), which Word draws only in the cell spacing gaps
+            // (MS-OE376 2.1.148): reported when a row whose exceptions don't override shading has
+            // nonzero effective cell spacing
+            const tableFill = tableShadingFill(tblPr && childElement(tblPr, 'shd'));
+            if (!flattened && tableFill && table.rows.some((row, i) => {
+                const tblPrEx = rowExceptions[i];
+                return tableShadingFill(tblPrEx && childElement(tblPrEx, 'shd')) === undefined &&
+                    this.rowCellSpacing(tblPr, tblPrEx, rowProperties[i]) > 0;
+            })) tableNote('tableShading');
         } finally {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
@@ -7114,6 +8222,100 @@ class DocxParser {
     }
 
     /**
+     * The line each of a row's six table edges draws: its table's (see tableBorders), with the
+     * edges its table property exceptions' w:tblBorders (w:tr/w:tblPrEx, ECMA-376 17.4.61) set over
+     * them, edge by edge, as a table's own w:tblBorders sets them over its style's
+     * @param {Object} edges - The table's edges (see tableBorders)
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @returns {Object} The row's edges, the table's own object when the row sets none
+     */
+    rowBorders(edges, tblPrEx) {
+        const own = this.readBorders(tblPrEx && childElement(tblPrEx, 'tblBorders'), TABLE_EDGES);
+        return Object.keys(own).length === 0 ? edges : Object.assign({}, edges, own);
+    }
+
+    /**
+     * Effective cell spacing for a table row, in twips: the row's own w:trPr/w:tblCellSpacing,
+     * else its exceptions' w:tblPrEx/w:tblCellSpacing, else the table's w:tblPr/w:tblCellSpacing,
+     * else its table style chain's, else 0.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @param {Element|null} trPr - The row's w:trPr
+     * @returns {number}
+     */
+    rowCellSpacing(tblPr, tblPrEx, trPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+            (style ? style.cellSpacing : undefined) ?? 0;
+        return this.readCellSpacing(trPr && childElement(trPr, 'tblCellSpacing')) ??
+            this.readCellSpacing(tblPrEx && childElement(tblPrEx, 'tblCellSpacing')) ??
+            tableSpacing;
+    }
+
+    /**
+     * The notes for a row's table property exceptions (w:tr/w:tblPrEx) that the UDF can't keep,
+     * in order (its borders are applied, see rowBorders; its w:tblW, w:tblLayout and w:tblLook
+     * aren't reported: the widths come from the grid, and the look only drives conditional
+     * formatting, see tableStyleConditional):
+     * - tablePlacement: its w:jc or w:tblInd moves the row from where its table is. The table's
+     *   alignment and indent resolve as in tableMoved; the row's are those with its own over them.
+     *   Center differs from right or end, and either from left (start, both or none). Indents
+     *   are compared only between left-aligned rows, as dxa widths (nil is 0; pct and auto aren't
+     *   read) more than TABLE_INDENT_TOLERANCE apart.
+     * - cellLayout: its w:tblCellSpacing differs from the table's (its own, else its style
+     *   chain's, else 0), unless the row's w:trPr sets its own; or its w:tblCellMar gives a cell
+     *   of the row a margin on some side more than CELL_MARGIN_TOLERANCE from the one it has
+     *   without the exception (resolved as in cellLayoutLost).
+     * - tableShading: its w:shd has a fill (see tableShadingFill) and the row has nonzero
+     *   effective cell spacing, where Word draws row shading (MS-OI29500 2.1.142).
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @param {Element|null} trPr - The row's w:trPr
+     * @param {Array<Element>} tcs - The row's w:tc elements
+     * @returns {string[]} Finding codes
+     */
+    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs) {
+        if (!tblPrEx) return [];
+        const codes = [];
+        const style = this.resolvedTableStyle(tblPr);
+
+        const own = this.readTablePlacement(tblPrEx);
+        if (own.jc !== undefined || own.ind !== undefined) {
+            const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
+            const rowPlacement = Object.assign({}, tablePlacement, own);
+            const side = ({ jc }) => jc === 'center' ? 'center' : MOVED_TABLE_ALIGNMENTS.includes(jc) ? 'right' : 'left';
+            const indent = ({ ind }) => !ind ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
+            const [tableIndent, rowIndent] = [indent(tablePlacement), indent(rowPlacement)];
+            if (side(rowPlacement) !== side(tablePlacement) || (side(rowPlacement) === 'left' &&
+                tableIndent !== undefined && rowIndent !== undefined && Math.abs(rowIndent - tableIndent) > TABLE_INDENT_TOLERANCE)) {
+                codes.push('tablePlacement');
+            }
+        }
+
+        const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+            (style ? style.cellSpacing : undefined) ?? 0;
+        const trSpacing = this.readCellSpacing(trPr && childElement(trPr, 'tblCellSpacing'));
+        const spacing = this.readCellSpacing(childElement(tblPrEx, 'tblCellSpacing'));
+        const spacingLost = spacing !== undefined && spacing !== tableSpacing && trSpacing === undefined;
+        const margins = this.readCellMargins(childElement(tblPrEx, 'tblCellMar'));
+        const styleCells = style ? style.cellOptions : { margins: {} };
+        const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
+            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')));
+        const marginsLost = Object.keys(margins).length > 0 && tcs.some(tc => {
+            const cellMargins = this.readCellOptions(childElement(tc, 'tcPr')).margins;
+            const without = Object.assign({}, tableMargins, styleCells.margins, cellMargins);
+            const withException = Object.assign({}, tableMargins, margins, styleCells.margins, cellMargins);
+            return Object.keys(DEFAULT_CELL_MARGINS).some(side => Math.abs(withException[side] - without[side]) > CELL_MARGIN_TOLERANCE);
+        });
+        if (spacingLost || marginsLost) codes.push('cellLayout');
+
+        if ((trSpacing ?? spacing ?? tableSpacing) > 0 && tableShadingFill(childElement(tblPrEx, 'shd'))) {
+            codes.push('tableShading');
+        }
+        return codes;
+    }
+
+    /**
      * The margins a w:tcMar or w:tblCellMar sets, in twips, by side (see CELL_MARGIN_SIDES): each
      * side's width as readTableWidth reads it. A side it leaves out, or whose width can't be read, isn't set.
      * @param {Element|null} margins - The w:tcMar or w:tblCellMar
@@ -7129,6 +8331,20 @@ class DocxParser {
             }
         }
         return set;
+    }
+
+    /**
+     * A cell spacing measurement (w:tblCellSpacing, ST_TblWidth), in twips: as readTableWidth,
+     * except explicit w:type="auto" or "pct" resolve to 0 instead of inheriting an outer layer
+     * (MS-OI29500 2.1.153).
+     * @param {Element|null} el - The w:tblCellSpacing element
+     * @returns {number|undefined}
+     */
+    readCellSpacing(el) {
+        if (!el) return undefined;
+        const type = el.getAttribute('w:type') || 'dxa';
+        if (type === 'auto' || type === 'pct') return 0;
+        return this.readTableWidth(el);
     }
 
     /**
@@ -7194,9 +8410,9 @@ class DocxParser {
      */
     cellLayoutLost(tblPr, rowProperties, cells) {
         const style = this.resolvedTableStyle(tblPr);
-        const tableSpacing = this.readTableWidth(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
+        const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
             (style ? style.cellSpacing : undefined) ?? 0;
-        if (rowProperties.some(trPr => (this.readTableWidth(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
+        if (rowProperties.some(trPr => (this.readCellSpacing(trPr && childElement(trPr, 'tblCellSpacing')) ?? tableSpacing) > 0)) {
             return true;
         }
         const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
@@ -7268,14 +8484,17 @@ class DocxParser {
      * when it runs along that cell's whole edge, so it doesn't reach past a narrower cell along
      * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
      * @param {Object} table - Parsed table, its rows' cells without borders yet
-     * @param {Object<string,?Object>} edges - The table's edges (see tableBorders)
+     * @param {Array<Object<string,?Object>>} rowEdges - Each row's table edges: the table's (see
+     *   tableBorders), with the row's exceptions over them (see rowBorders). A row's cells take
+     *   their edges from their own row's, so where a row with borders meets one without, the
+     *   shared edge resolves like any two cells' edges.
      * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each cell, row by
      *   row: one, or several joined by w:hMerge, whose first gives the cell's edges but its right
      *   one, which comes from its last
      * @param {Array<Array<{borders: Object<string,?Object>}>>} [formats] - Each cell's table style
      *   formats (see tableCellFormats): the edges its conditional formats set
      */
-    resolveCellBorders(table, edges, cellElements, formats = []) {
+    resolveCellBorders(table, rowEdges, cellElements, formats = []) {
         const { rows } = table;
         const columns = rows.map(row => {
             let column = row.gridBefore || 0;
@@ -7296,6 +8515,7 @@ class DocxParser {
                 return this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), CELL_EDGES);
             };
             const tcs = cellElements[i][j];
+            const edges = rowEdges[i];
             const format = formats[i] && formats[i][j];
             const conditional = format ? format.borders : {};
             const conditionalLayers = (format && format.borderLayers) || {};

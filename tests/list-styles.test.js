@@ -138,11 +138,14 @@ test('an unresolved link whose level the list overrides is written from the over
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
-test('lists missing from numbering.xml, or with no numbering part, keep the numId guess and give no note', async () => {
+test('lists missing from numbering.xml, or with no numbering part, are written unnumbered and give no note', async () => {
     for (const options of [{}, { numbering: '' }, { numbering: linkAbstract(1, 'LS') + num(7, 1), styles: listStyle('LS', 1) }]) {
         const { doc, content, parsed } = await convertBody(item('bir', 4) + item('iki', 5), options);
-        assert.equal(paragraphOf(doc, content, 'bir').getAttribute('BulletType'), 'BULLET_TYPE_ELLIPSE');
-        assert.equal(paragraphOf(doc, content, 'iki').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
+        for (const text of ['bir', 'iki']) {
+            const paragraph = paragraphOf(doc, content, text);
+            assert.deepEqual(listAttributes(paragraph), {}, `${JSON.stringify(options)} ${text}`);
+            assert.equal(paragraph.hasAttribute('ListId'), false);
+        }
         assert.deepEqual(findingSummaries(parsed.findings), []);
     }
 });

@@ -43,14 +43,14 @@ function indentsOf(doc, content, text) {
 test('a hanging indent is written as a negative FirstLineIndent with the implicit stop at the left indent', async () => {
     const { doc, content, parsed } = await convertBody(p(partyRuns('DAVACI'), ind({ left: 1440, hanging: 1440 })));
 
-    assert.deepEqual(indentsOf(doc, content, 'DAVACI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'DAVACI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' });
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
 test('a smaller hanging indent keeps the first line inside the left indent', async () => {
     const { doc, content } = await convertBody(p(partyRuns('VEKİLİ'), ind({ left: 2160, hanging: 720 })));
 
-    assert.deepEqual(indentsOf(doc, content, 'VEKİLİ'), { left: '108.0', firstLine: '-36.0', tabSet: '108.0:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'VEKİLİ'), { left: '108.0', firstLine: '-36.0', tabSet: '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' });
 });
 
 test('a hanging indent larger than the left indent is clamped so the first line starts at the margin', async () => {
@@ -128,7 +128,7 @@ test('numbered and bulleted paragraphs with a hanging indent are written as befo
         p(run('No definition'), numPr(7) + ind({ left: 720, hanging: 360 })) +
         p(run('Numbered with stop'), numPr(1) + tabs(tab('left', 2880)) + ind({ left: 720, hanging: 360 })), { numbering });
 
-    for (const text of ['Numbered', 'Bulleted', 'No definition']) {
+    for (const text of ['Numbered', 'Bulleted']) {
         const para = paragraphOf(doc, content, text);
         assert.ok(para.getAttribute('ListLevel') !== null, `${text} is a list item`);
         assert.equal(para.getAttribute('LeftIndent'), '36.0', text);
@@ -136,6 +136,9 @@ test('numbered and bulleted paragraphs with a hanging indent are written as befo
         assert.equal(para.getAttribute('TabSet'), null, text);
     }
     assert.equal(indentsOf(doc, content, 'Numbered with stop').tabSet, '144.0:0:0');
+    // A numId numbering.xml has no list for names no list: the paragraph hangs like a body paragraph
+    assert.equal(paragraphOf(doc, content, 'No definition').getAttribute('ListLevel'), null);
+    assert.deepEqual(indentsOf(doc, content, 'No definition'), { left: '36.0', firstLine: '-18.0', tabSet: '36.0:0:0' });
 });
 
 test('a numbering level without a number (w:numFmt none) hangs like a body paragraph', async () => {
@@ -152,7 +155,7 @@ test('paragraphs in table cells get the same hanging indent and implicit stop', 
 
     const para = paragraphOf(doc, content, 'DAVALI');
     assert.ok(para.closest('cell'), 'the paragraph is in a cell');
-    assert.deepEqual(indentsOf(doc, content, 'DAVALI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'DAVALI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' });
 });
 
 test('a paragraph split by a page break hangs only its first fragment', async () => {

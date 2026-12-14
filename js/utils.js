@@ -162,14 +162,19 @@ function childElements(element, localName, namespace = WORD_NS) {
 }
 
 /**
- * First direct child element with the given local name
+ * First direct child element with the given local name. It walks the children until it finds one,
+ * without listing them all first, so asking for a table's w:tblPr or a paragraph's w:pPr once per
+ * row or run doesn't cost the number of rows or runs each time.
  * @param {Element} element - The parent element
  * @param {string} localName - Local name to match
  * @param {string} [namespace] - XML namespace (defaults to Word ML)
  * @returns {Element|null} The child or null
  */
 function childElement(element, localName, namespace = WORD_NS) {
-  return childElements(element, localName, namespace)[0] || null;
+  for (let child = element.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.namespaceURI === namespace && (!localName || child.localName === localName)) return child;
+  }
+  return null;
 }
 
 /**
@@ -384,6 +389,28 @@ function paragraphIsWritten(paragraph, inCell = false) {
   return !paragraph.runs.some(run => run.type === 'pageBreak') || paragraph.runs.some(becomesText);
 }
 
+// A4, the only paper the UDF's <pageFormat> describes (mediaSizeName="1"), in points: width and height
+const A4_POINTS = [595.3, 841.9];
+
+// The <pageFormat> left and right margins written when the document's page setup gives none, in
+// points, as written before page setup was read from the document (see UdfGenerator DEFAULT_PAGE_FORMAT)
+const DEFAULT_SIDE_MARGINS = { left: '42.51968479156494', right: '28.34645652770996' };
+
+/**
+ * The width the text runs across on the written page: A4, in the orientation the <pageFormat>
+ * gives, less its left and right margins as written (see UdfGenerator.generatePageFormat). The
+ * generator measures Word's default tab stops up to it, and the parser places positional tabs by it.
+ * @param {Object} pageSetup - The parsed page setup (see DocxParser.parsePageSetup)
+ * @returns {number} Points
+ */
+function writtenTextWidth(pageSetup) {
+  const setup = pageSetup || {};
+  const margin = (value, fallback) => (Number.isFinite(value) && value >= 0 ? value : Number(fallback));
+  const pageWidth = setup.landscape === true ? A4_POINTS[1] : A4_POINTS[0];
+  return pageWidth - margin(setup.leftMargin, DEFAULT_SIDE_MARGINS.left) -
+    margin(setup.rightMargin, DEFAULT_SIDE_MARGINS.right);
+}
+
 // The bullet characters each documented BulletType draws (Docs.md, "Madde İşareti Türleri":
 // ELLIPSE •, RECTANGLE ■, ARROW ➤, DIAMOND ◆, DIAMOND_2 ◊, TRIANGLE ▲, RECTANGLE_D □), with the
 // Word bullet glyphs closest to each. A bullet character not listed has no documented equivalent.
@@ -417,9 +444,9 @@ function bulletType(bullet) {
  * Whether the UDF list attributes can't keep a list paragraph's marker as Word draws it: a bullet
  * with no documented BulletType (another character, several, none, or a picture bullet), or a
  * numbered level whose format has no NumberType family, whose level text isn't just its own
- * number followed by a suffix its NumberType keeps, or whose numbering doesn't start at 1. A list
- * missing from numbering.xml (format undefined) or a level without a number (none) has no marker
- * to compare, so it isn't approximated.
+ * number followed by a suffix its NumberType keeps, or whose numbering doesn't start at 1. A level
+ * numbering.xml doesn't define (format undefined, written by the numId guess and reported on its
+ * own) or a level without a number (none) has no marker to compare, so it isn't approximated.
  * @param {Object} numbering - Paragraph numbering (level, and from numbering.xml format, lvlText,
  *   bullet, picture and start)
  * @returns {boolean}

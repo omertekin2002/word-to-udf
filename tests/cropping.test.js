@@ -32,11 +32,14 @@ const textBox = inner => '<w:r><w:drawing><wp:inline><wp:extent cx="1828800" cy=
 const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
 const JPEG = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x01]);
 const GIF = Buffer.from('GIF89a\x01', 'latin1');
+const BMP = Buffer.from('BM\x3A\x00\x00\x00', 'latin1');
+const WEBP = Buffer.from('RIFF\x1A\x00\x00\x00WEBPVP8L', 'latin1');
+const TIFF = Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08]);
 const SIGNATURES = { PNG: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], JPEG: [0xFF, 0xD8, 0xFF, 0xE0] };
 
 /**
- * A cropper that records each call and returns a picture of the requested format whose last
- * bytes tell which crop made it
+ * A cropper that records each call and returns a picture of the format the canvas pass writes
+ * (the same for PNG and JPEG, PNG for GIF, BMP and WebP) whose last bytes tell which crop made it
  */
 function fakeCropper() {
     const calls = [];
@@ -46,7 +49,7 @@ function fakeCropper() {
     };
     return { calls, cropImage };
 }
-const cropped = (format, crop) => Buffer.from([...SIGNATURES[format],
+const cropped = (format, crop) => Buffer.from([...SIGNATURES[format === 'JPEG' ? 'JPEG' : 'PNG'],
     ...['left', 'top', 'right', 'bottom'].map(edge => Math.round(crop[edge] * 100))]);
 const base64 = bytes => bytes.toString('base64');
 
@@ -158,19 +161,19 @@ for (const [name, cropImage] of [
     });
 }
 
-test('a crop that pads outward or leaves nothing, or a cropped GIF, is reported and never cut', async () => {
+test('a crop that pads outward or leaves nothing, or a cropped TIFF, is reported and never cut', async () => {
     const { calls, cropImage } = fakeCropper();
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Dolgu') + picture('rId_photo', srcRect({ l: -10000, r: 20000 }))) +
         p(r('Boş') + picture('rId_photo', srcRect({ l: 60000, r: 40000 }))) +
         p(r('Dikey') + picture('rId_photo', srcRect({ t: 70000, b: 50000 }))) +
-        p(r('Hareketli') + picture('rId_anim', RIGHT_HALF)),
-        { media: { 'photo.png': PNG, 'anim.gif': GIF } });
+        p(r('Faks') + picture('rId_fax', RIGHT_HALF)),
+        { media: { 'photo.png': PNG, 'fax.tif': TIFF } });
     assert.deepEqual(calls, []);
-    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG), base64(GIF)]);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG), base64(TIFF)]);
     assert.deepEqual(codes(parsed), ['unsupportedImage', 'croppedImages']);
     assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
-        [['Dolgu', 1], ['Boş', 2], ['Dikey', 3], ['Hareketli', 4]]);
+        [['Dolgu', 1], ['Boş', 2], ['Dikey', 3], ['Faks', 4]]);
 });
 
 test('a VML picture cropped with v:imagedata crop attributes is reported, not cut; one with zero crops is not', async () => {
@@ -222,4 +225,111 @@ test('the cropped picture writes no new element or attribute', async () => {
     const croppedXml = (await convertWith(cropImage, p(picture('rId_photo', RIGHT_HALF)), { media: { 'photo.png': PNG } })).xml;
     const shape = xml => xml.replace(/imageData="[^"]*"/g, 'imageData=""');
     assert.equal(shape(croppedXml), shape(plainXml));
+});
+
+// GIF, BMP and WebP: UDF defines only PNG and JPEG, so the canvas pass writes them as PNG
+
+const WHOLE = { left: 0, top: 0, right: 0, bottom: 0 };
+const footnoteRef = id => `<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
+const footnoteMark = '<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteRef/></w:r>';
+const unsupported = parsed => parsed.findings.filter(finding => finding.code === 'unsupportedImage')
+    .map(({ count, examples }) => ({ count, examples }));
+
+test('a GIF, BMP and WebP picture with nothing else to apply goes through the cropper whole and is written as PNG, with no note', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Baro logosu') + picture('rId_logo')) + p(r('Kaşe') + picture('rId_stamp')) + p(r('İmza') + picture('rId_sign')),
+        { media: { 'logo.gif': GIF, 'stamp.bmp': BMP, 'sign.webp': WEBP } });
+    assert.deepEqual(calls, [
+        { data: base64(GIF), format: 'GIF', crop: WHOLE },
+        { data: base64(BMP), format: 'BMP', crop: WHOLE },
+        { data: base64(WEBP), format: 'WebP', crop: WHOLE }
+    ]);
+    assert.deepEqual(images(doc), Array(3).fill({ data: base64(cropped('PNG', WHOLE)), width: '75', height: '75' }));
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('a cropped GIF is cut and written as PNG in one pass, with no croppedImages or unsupportedImage note', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage, p(r('Logo') + picture('rId_logo', RIGHT_HALF)), { media: { 'logo.gif': GIF } });
+    const crop = { left: 0, top: 0, right: 0.5, bottom: 0 };
+    assert.deepEqual(calls, [{ data: base64(GIF), format: 'GIF', crop }]);
+    assert.deepEqual(images(doc), [{ data: base64(cropped('PNG', crop)), width: '75', height: '75' }]);
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('one GIF part shown twice, in the body and a VML picture, is converted once', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage, p(picture('rId_logo')) + p(r('Tekrar') + picture('rId_logo')) +
+        p(vmlPicture('rId_logo')), { media: { 'logo.gif': GIF } });
+    assert.equal(calls.length, 1);
+    assert.deepEqual(images(doc).map(image => image.data), Array(3).fill(base64(cropped('PNG', WHOLE))));
+    assert.deepEqual(parsed.findings, []);
+});
+
+test('without a cropper, or one that fails or gives back other than PNG, a GIF, BMP or WebP is embedded as stored and reported with its format', async () => {
+    const croppers = {
+        'no cropper': undefined,
+        'a cropper that throws': async () => { throw new Error('decode failed'); },
+        'a cropper that gives back the GIF': async bytes => bytes,
+        'a cropper that gives back a JPEG': async () => cropped('JPEG', WHOLE),
+        'a cropper that gives back nothing': async () => new Uint8Array(0)
+    };
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+        for (const [name, cropImage] of Object.entries(croppers)) {
+            const { doc, parsed } = await convertWith(cropImage,
+                p(r('Logo') + picture('rId_logo')) + p(r('Kaşe') + picture('rId_stamp')) + p(r('İmza') + picture('rId_sign', RIGHT_HALF)),
+                { media: { 'logo.gif': GIF, 'stamp.bmp': BMP, 'sign.webp': WEBP } });
+            assert.deepEqual(images(doc).map(image => image.data), [base64(GIF), base64(BMP), base64(WEBP)], name);
+            assert.deepEqual(unsupported(parsed), [{ count: 3, examples: ['GIF', 'BMP', 'WebP'] }], name);
+            assert.deepEqual(parsed.findings.find(finding => finding.code === 'unsupportedImage').occurrences,
+                [['GIF', 1], ['BMP', 2], ['WebP', 3]].map(([example, paragraph]) => ({ example, location: { kind: 'paragraph', paragraph } })), name);
+            assert.deepEqual(codes(parsed), ['unsupportedImage', 'croppedImages'], name);
+        }
+    } finally {
+        console.warn = warn;
+    }
+});
+
+test('a TIFF, EMF or SVG picture never reaches the cropper and is reported as before', async () => {
+    const { calls, cropImage } = fakeCropper();
+    const EMF = Buffer.concat([Buffer.from([0x01, 0x00, 0x00, 0x00]), Buffer.alloc(36), Buffer.from(' EMF', 'latin1'), Buffer.alloc(8)]);
+    const SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    const { doc, parsed } = await convertWith(cropImage, p(picture('rId_fax')) + p(picture('rId_chart')) + p(picture('rId_icon')),
+        { media: { 'fax.tif': TIFF, 'chart.emf': EMF, 'icon.svg': SVG } });
+    assert.deepEqual(calls, []);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(TIFF), base64(EMF), base64(SVG)]);
+    assert.deepEqual(unsupported(parsed), [{ count: 3, examples: ['TIFF', 'EMF', 'SVG'] }]);
+});
+
+test('a GIF in the header, a table cell and a footnote is written as PNG; without a cropper each is reported where it is', async () => {
+    const options = {
+        media: { 'logo.gif': GIF },
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+            inner: p(r('Büro') + picture('rIdLogo')), rels: { rIdLogo: 'media/logo.gif' } }],
+        footnotes: { 1: p(footnoteMark + r(' Ek') + picture('rIdNoteLogo')) },
+        footnoteRels: { rIdNoteLogo: 'media/logo.gif' }
+    };
+    const body = p(r('Metin') + footnoteRef(1)) + tbl([p(r('Hücre')), p(r('Logo') + picture('rId_logo'))]);
+
+    const { calls, cropImage } = fakeCropper();
+    const { doc, parsed } = await convertWith(cropImage, body, options);
+    assert.ok(calls.length >= 1 && calls.every(call => call.format === 'GIF'));
+    const shown = images(doc).map(image => image.data);
+    assert.equal(shown.length, 3);
+    assert.ok(shown.every(data => data === base64(cropped('PNG', WHOLE))), 'every GIF is written as PNG');
+    assert.deepEqual(unsupported(parsed), []);
+
+    const plain = await convertWith(undefined, body, options);
+    assert.deepEqual(images(plain.doc).map(image => image.data), Array(3).fill(base64(GIF)));
+    const locations = plain.parsed.findings.find(finding => finding.code === 'unsupportedImage').occurrences
+        .map(occurrence => occurrence.location);
+    assert.deepEqual(new Set(locations.map(location => JSON.stringify(location))), new Set([
+        { kind: 'header' },
+        { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } },
+        { kind: 'cell', table: 1, row: 1, cell: 2 }
+    ].map(location => JSON.stringify(location))));
 });

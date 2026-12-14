@@ -179,8 +179,10 @@ test('a start value other than 1 is reported: w:start, or the paragraph\'s list\
     for (const text of ['Dörtten', 'Yeniden bir', 'Üçten', 'Düz', 'Sıfırdan', 'Belirsiz']) {
         assert.equal(paragraphOf(doc, content, text).getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT', text);
     }
-    // A level without w:start isn't reported: Word always writes it, and nothing says it isn't 1
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Dörtten', 'Üçten', 'Sıfırdan']);
+    // A level without w:start isn't reported: Word always writes it, and nothing says it isn't 1.
+    // Düz's list shares Üçten's abstract numbering, so it continues Üçten's count (LibreOffice: 3. 4.)
+    // in one list group, which counts from 1: it is reported too, with the list groups.
+    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Dörtten', 'Üçten', 'Sıfırdan', 'Düz']);
 });
 
 test('a start override on a level the list doesn\'t define makes no definition, and a level override\'s own w:start counts', async () => {
@@ -189,12 +191,12 @@ test('a start override on a level the list doesn\'t define makes no definition, 
             num(1, 0, '<w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride>') +
             num(2, 0, `<w:lvlOverride w:ilvl="0">${lvl(0, 'decimal', '%1.', { start: 7 })}</w:lvlOverride>`)
     });
-    // Level 1 of list 1 has no definition: the numId guess, as before, and no note
+    // Level 1 of list 1 has no definition: the numId guess, as before, reported
     assert.equal(paragraphOf(doc, content, 'Tanımsız').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Geçersiz kılınan']);
+    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Tanımsız', 'Geçersiz kılınan']);
 });
 
-test('a list missing from numbering.xml and a level without a number (numFmt none) give no note', async () => {
+test('a list missing from numbering.xml (written unnumbered) and a level without a number (numFmt none) give no note', async () => {
     for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'none', '')) + num(1, 0) }]) {
         const { parsed } = await convertBody(item('Bir', 1) + item('İki', 2), options);
         assert.equal(finding(parsed, 'listMarkers'), undefined, JSON.stringify(options));

@@ -7,7 +7,8 @@ const vm = require('node:vm');
 const context = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.resolve(__dirname, '..', 'js', 'utils.js'), 'utf8'), context,
     { filename: 'js/utils.js' });
-const { toUdfFilename, verticalMerges } = context;
+const { toUdfFilename, verticalMerges, childElement, childElements } = context;
+const { DOMParser } = new (require('jsdom').JSDOM)('').window;
 
 test('toUdfFilename replaces only a trailing .docx, in any case', () => {
     const cases = {
@@ -76,4 +77,19 @@ test('nextFrame falls back to a timer without requestAnimationFrame, or when fra
     const started = Date.now();
     await paused.nextFrame();
     assert.ok(Date.now() - started >= vm.runInContext('NEXT_FRAME_FALLBACK_MS', paused) - 5);
+});
+
+test('childElement finds the first matching child, as childElements does, without listing every child', () => {
+    const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+    const doc = new DOMParser().parseFromString(`<w:tbl xmlns:w="${W}" xmlns:x="urn:x"><x:tblPr/>` +
+        '<w:tblPr><w:a/></w:tblPr><w:tr/><w:tblPr/><w:tr/></w:tbl>', 'application/xml');
+    const tbl = doc.documentElement;
+    for (const [localName, namespace] of [['tblPr'], ['tr'], ['tblPr', 'urn:x'], ['missing'], [undefined], [undefined, 'urn:x']]) {
+        assert.equal(childElement(tbl, localName, namespace), childElements(tbl, localName, namespace)[0] || null,
+            `${localName} in ${namespace || 'Word ML'}`);
+    }
+    assert.equal(childElement(tbl, 'tblPr').firstElementChild.localName, 'a');
+    // Asked once per run or row, listing all of a long paragraph's or table's children each time made it quadratic
+    Object.defineProperty(tbl, 'children', { get() { throw new Error('childElement listed every child'); } });
+    assert.equal(childElement(tbl, 'tr').localName, 'tr');
 });

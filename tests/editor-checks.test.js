@@ -79,8 +79,10 @@ test('tab stops (TabSet) ask for a check of aligned text, counted by paragraph',
     const tabbed = text => p(r('Ad') + TAB + r(text), '<w:tabs><w:tab w:val="left" w:pos="2268"/></w:tabs>');
     assert.deepEqual(await checksOf(tabbed('Ali')), [['tabStops', null]]);
     assert.deepEqual(await checksOf(tabbed('Ali') + tabbed('Veli') + tabbed('Ayşe')), [['tabStops', 3]]);
-    // A tab with no stops of its own writes no TabSet
-    assert.deepEqual(await checksOf(p(r('Ad') + TAB + r('Ali'))), []);
+    // A tab with no stops of its own still gets Word's default stops
+    assert.deepEqual(await checksOf(p(r('Ad') + TAB + r('Ali'))), [['tabStops', null]]);
+    // No tab, no stops: no TabSet
+    assert.deepEqual(await checksOf(p(r('Ad Ali'))), []);
 });
 
 test('a table asks for a check of its layout, counted by table; a repeated header row is one of its own', async () => {
@@ -229,7 +231,7 @@ test('the synthetic petitions get the checks their constructs call for', async (
     assert.deepEqual(got, {
         // Party blocks: hanging indents and their tab stops. Two footnotes: their marks and their numbers
         'dava dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'superscriptStrike (4)'],
-        'icra/itiraz dilekçesi': ['hangingIndent (3)', 'tabStops (3)'],
+        'icra/itiraz dilekçesi': ['hangingIndent (3)', 'tabStops (4)'],
         // A table with vertical and horizontal merges, and `1-` lists
         'ekli tablo dilekçesi': ['hangingIndent (2)', 'tabStops (2)', 'tableLayout', 'tableMergesBorders (3)', 'dashNumbering (3)'],
         // A borderless signature table

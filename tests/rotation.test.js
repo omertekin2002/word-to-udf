@@ -34,7 +34,7 @@ const vmlPicture = (rId, style = '') => `<w:r><w:pict><v:shape style="width:120p
 
 const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
 const JPEG = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x01]);
-const GIF = Buffer.from('GIF89a\x01', 'latin1');
+const TIFF = Buffer.from([0x49, 0x49, 0x2A, 0x00, 0x08]);
 const EMF = Buffer.concat([Buffer.from([0x01, 0x00, 0x00, 0x00]), Buffer.alloc(36), Buffer.from([0x20, 0x45, 0x4D, 0x46]), Buffer.alloc(8)]);
 const SIGNATURES = { PNG: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A], JPEG: [0xFF, 0xD8, 0xFF, 0xE0] };
 const NO_CROP = { left: 0, top: 0, right: 0, bottom: 0 };
@@ -51,7 +51,7 @@ function fakeTransformer() {
     };
     return { calls, cropImage };
 }
-const transformed = (format, crop, turn) => Buffer.from([...SIGNATURES[format],
+const transformed = (format, crop, turn) => Buffer.from([...SIGNATURES[format === 'JPEG' ? 'JPEG' : 'PNG'],
     ...['left', 'top', 'right', 'bottom'].map(edge => Math.round(crop[edge] * 100)),
     turn.rotation / 90, turn.flipH ? 1 : 0, turn.flipV ? 1 : 0]);
 const turn = (rotation, flipH = false, flipV = false) => ({ rotation, flipH, flipV });
@@ -208,19 +208,29 @@ for (const [name, cropImage] of [
     });
 }
 
-test('a turned GIF or EMF picture is embedded as stored and reported, never transformed', async () => {
+test('a turned TIFF or EMF picture is embedded as stored and reported, never transformed', async () => {
     const { calls, cropImage } = fakeTransformer();
     const { doc, parsed } = await convertWith(cropImage,
-        p(r('Hareketli') + picture('rId_anim', { spPr: xfrm({ rot: 5400000 }) })) +
+        p(r('Faks') + picture('rId_fax', { spPr: xfrm({ rot: 5400000 }) })) +
         p(r('Çizim') + picture('rId_vector', { spPr: xfrm({ flipV: 1 }) })),
-        { media: { 'anim.gif': GIF, 'vector.emf': EMF } });
+        { media: { 'fax.tif': TIFF, 'vector.emf': EMF } });
     assert.deepEqual(calls, []);
     assert.deepEqual(images(doc), [
-        { data: base64(GIF), width: '150', height: '75' },
+        { data: base64(TIFF), width: '150', height: '75' },
         { data: base64(EMF), width: '150', height: '75' }
     ]);
     assert.deepEqual(codes(parsed), ['unsupportedImage', 'rotatedImages']);
-    assert.deepEqual(where(parsed, 'rotatedImages'), [['Hareketli', 1], ['Çizim', 2]]);
+    assert.deepEqual(where(parsed, 'rotatedImages'), [['Faks', 1], ['Çizim', 2]]);
+});
+
+test('a GIF turned a quarter turn and flipped is turned and written as PNG, with no rotatedImages or unsupportedImage note', async () => {
+    const { calls, cropImage } = fakeTransformer();
+    const GIF = Buffer.from('GIF89a\x01', 'latin1');
+    const { doc, parsed } = await convertWith(cropImage,
+        p(r('Kaşe') + picture('rId_stamp', { spPr: xfrm({ rot: 5400000, flipH: 1 }) })), { media: { 'stamp.gif': GIF } });
+    assert.deepEqual(calls, [{ data: base64(GIF), format: 'GIF', crop: NO_CROP, turn: turn(90, true) }]);
+    assert.deepEqual(images(doc), [{ data: base64(transformed('PNG', NO_CROP, turn(90, true))), width: '75', height: '150' }]);
+    assert.deepEqual(parsed.findings, []);
 });
 
 test('a VML picture rotated or flipped in its style is reported, not transformed; one at rotation 0 or 360 is not', async () => {

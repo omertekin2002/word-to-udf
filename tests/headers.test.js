@@ -187,7 +187,8 @@ test('header and footer paragraphs resolve styles, fonts, emphasis and alignment
     assert.equal(shape(footer.firstElementChild), bodyShape);
 
     assert.equal(body.getAttribute('Alignment'), '1');
-    assert.equal(body.getAttribute('TabSet'), '226.8:1:0,453.6:2:0');
+    // Past the right stop, Word's default stops up to the text width (no w:sectPr: the default margins)
+    assert.equal(body.getAttribute('TabSet'), '226.8:1:0,453.6:2:0,468.0:0:0,504.0:0:0');
     const runs = header.querySelectorAll('content');
     assert.equal(textOf(runs[0], content), 'Üstte');
     assert.equal(runs[0].getAttribute('family'), 'Arial');
@@ -395,7 +396,7 @@ for (const [name, run, size, findings] of [['inline', pictureRun(), [72, 36], []
     });
 }
 
-test('grouped pictures in a header keep the first image and report omitted images', async () => {
+test('grouped pictures in a header are all written, and the group is reported in the header', async () => {
     const group = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
     const picture = id => `<pic:pic><pic:blipFill><a:blip r:embed="${id}"/></pic:blipFill></pic:pic>`;
     const drawing = '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="457200"/>' +
@@ -406,11 +407,11 @@ test('grouped pictures in a header keep the first image and report omitted image
         parts: [part('header', p(drawing), 1, { ...LOGO_RELS, rIdSecond: 'media/second.png' })],
         files: { ...LOGO, 'word/media/second.png': OTHER_PNG }
     });
-    assert.equal(doc.querySelectorAll('header image').length, 1);
-    assert.equal(doc.querySelector('header image').getAttribute('imageData'), PNG.toString('base64'));
-    // The anchored group is also a floating picture
+    assert.deepEqual([...doc.querySelectorAll('header image')].map(image => image.getAttribute('imageData')),
+        [PNG.toString('base64'), OTHER_PNG.toString('base64')]);
+    // Nothing in the header is left out: the group is reported, and, anchored, it floats
     assert.deepEqual(findingSummaries(parsed.findings),
-        [{ code: 'headersFooters', count: 1, examples: [] }, { code: 'floatingImages', count: 1, examples: [] }]);
+        [{ code: 'groupedDrawings', count: 1, examples: [] }, { code: 'floatingImages', count: 1, examples: [] }]);
 });
 
 test('a header picture resolves through the header part\'s rels, not a document relationship with the same id', async () => {

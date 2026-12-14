@@ -102,8 +102,8 @@ test('a two-paragraph footnote is written as two paragraphs; only the first star
     assert.ok(content.endsWith('1. Yargıtay 3. HD, E. 2020/1Açıklama: kesinleşmiştir'));
 });
 
-test('a line break in a note is a break and a tab is a <tab>; the space or tab after the mark is dropped', async () => {
-    for (const afterMark of [' ', '  ', '<w:tab/>']) {
+test('a line break in a note is a break and a tab is a <tab>; spaces after the mark are dropped while a tab stays', async () => {
+    for (const [afterMark, separator] of [[' ', ' '], ['  ', ' '], ['<w:tab/>', '\t']]) {
         const mark = '<w:r><w:footnoteRef/></w:r>' + (afterMark.startsWith('<') ? `<w:r>${afterMark}</w:r>` : r(afterMark));
         const result = await convertBody(p(r('A') + footnoteRef(1)), {
             footnotes: { 1: p(mark + r('Karar') + '<w:r><w:br/></w:r>' + r('E. 2020/1') + '<w:r><w:tab/></w:r>' + r('K. 2021/2')) }
@@ -112,7 +112,7 @@ test('a line break in a note is a break and a tab is a <tab>; the space or tab a
         assertContentCovered(result);
 
         const [note] = notesParagraphs(doc, content);
-        assert.equal(note.text, '1. Karar\nE. 2020/1\tK. 2021/2', JSON.stringify(afterMark));
+        assert.equal(note.text, `1.${separator}Karar\nE. 2020/1\tK. 2021/2`, JSON.stringify(afterMark));
         const tab = note.pieces.find(({ text }) => text === '\t');
         assert.equal(tab.piece.localName, 'tab');
         const newline = note.pieces.find(({ text }) => text === '\n');
@@ -120,11 +120,11 @@ test('a line break in a note is a break and a tab is a <tab>; the space or tab a
     }
 });
 
-test('only one tab after the mark is dropped, and spaces later in the note stay', async () => {
+test('tabs after the mark stay, and spaces later in the note stay', async () => {
     const { doc, content } = await convertBody(p(r('A') + footnoteRef(1)), {
         footnotes: { 1: p('<w:r><w:footnoteRef/></w:r><w:r><w:tab/><w:tab/></w:r>' + r('Metin  iki')) }
     });
-    assert.equal(notesParagraphs(doc, content)[0].text, '1. \tMetin  iki');
+    assert.equal(notesParagraphs(doc, content)[0].text, '1.\t\tMetin  iki');
 });
 
 test('formatting set on the footnote text style reaches the note runs, and direct formatting overrides it', async () => {

@@ -29,8 +29,8 @@ const UNDOCUMENTED_EXCEPTIONS = {
  * official UYAP editor (decision #11). Each must still be written somewhere in the corpus.
  */
 const UNDOCUMENTED_VALUE_EXCEPTIONS = {
-    // A `1-` list level (decimal, "%1-") and a list paragraph whose list isn't in numbering.xml and
-    // whose numId is odd (js/udf-generator.js numberType and buildListAttrs). "Numara Türleri"
+    // A `1-` list level (decimal, "%1-") and a list paragraph whose level numbering.xml doesn't
+    // define and whose numId is odd (js/udf-generator.js numberType and buildListAttrs). "Numara Türleri"
     // lists ten NUMBER_TYPE_* values, and this isn't one.
     'paragraph NumberType': ['NUMBER_TYPE_NUMBER_TRE'],
     // A table with no visible edge (js/udf-generator.js tableElement, `const border = ...`).

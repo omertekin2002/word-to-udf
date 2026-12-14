@@ -182,7 +182,31 @@ const FEATURES = [
             '<w:p/>'
     },
     {
-        // numId 3 isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
+        // Positional tabs (#240): margin- and indent-relative ones written as their own TabSet stops,
+        // with a dot leader, and one mixed with a plain tab, which keeps the default stops
+        name: 'positional tabs',
+        body: p(r('Av. Örnek Hukuk Bürosu') + '<w:r><w:ptab w:relativeTo="margin" w:alignment="center" w:leader="none"/></w:r>' +
+            r('Dilekçe') + '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="dot"/></w:r>' + r('Sayfa')) +
+            p(r('Indented') + '<w:r><w:ptab w:relativeTo="indent" w:alignment="right" w:leader="none"/></w:r>' + r('x'),
+                '<w:ind w:left="720" w:right="360"/>') +
+            p(r('Mixed') + '<w:r><w:tab/></w:r>' + r('y') + '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>' + r('z'))
+    },
+    {
+        // Indents into the page margin (#238): direct, through a style, and w:start/w:end, in the body
+        // and in a table cell. They are written at the margin, so the points check sees no negative indent.
+        name: 'negative indents into the page margin',
+        body: p(r('T.C. ANKARA 5. ASLİYE HUKUK MAHKEMESİ'), '<w:jc w:val="center"/><w:ind w:left="-567" w:right="-567"/>') +
+            p(r('Styled'), '<w:pStyle w:val="Pulled"/>') +
+            p(r('Start and end'), '<w:ind w:start="-567" w:end="-200"/>') +
+            p(r('First line'), '<w:ind w:left="-567" w:firstLine="1134"/>') +
+            '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>' +
+            p(r('Cell'), '<w:ind w:left="-108" w:right="-108"/>') + '</w:tc></w:tr></w:tbl>',
+        options: {
+            styles: '<w:style w:type="paragraph" w:styleId="Pulled"><w:name w:val="Pulled"/><w:pPr><w:ind w:left="-284" w:right="-284"/></w:pPr></w:style>'
+        }
+    },
+    {
+        // numId 3's abstract numbering isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
         name: 'bulleted, numbered, undefined and unnumbered lists',
         body: p(r('Bullet'), numPr(1)) + p(r('Number'), numPr(2)) + p(r('Guessed'), numPr(3)) + p(r('None'), numPr(4)),
         options: {
@@ -191,19 +215,21 @@ const FEATURES = [
                 `<w:abstractNum w:abstractNumId="2">${level(0, 'none', '')}</w:abstractNum>` +
                 '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
                 '<w:num w:numId="2"><w:abstractNumId w:val="1"/></w:num>' +
+                '<w:num w:numId="3"><w:abstractNumId w:val="9"/></w:num>' +
                 '<w:num w:numId="4"><w:abstractNumId w:val="2"/></w:num>'
         }
     },
     {
         // Every other documented NumberType and BulletType, one list each (Docs.md's "Numara
         // Türleri" and "Madde İşareti Türleri" tables), a `1-` list, an undocumented bullet, and
-        // a list missing from numbering.xml whose even numId makes it a guessed bullet list
+        // a list whose abstract numbering is missing and whose even numId makes it a guessed bullet list
         name: 'every documented number and bullet type',
         body: LIST_TYPES.map(([, , text], i) => p(r(text), numPr(10 + i))).join('') + p(r('Guessed bullet'), numPr(8)),
         options: {
             numbering: LIST_TYPES.map(([format, lvlText], i) =>
                 `<w:abstractNum w:abstractNumId="${10 + i}">${level(0, format, lvlText)}</w:abstractNum>`).join('') +
-                LIST_TYPES.map((_, i) => `<w:num w:numId="${10 + i}"><w:abstractNumId w:val="${10 + i}"/></w:num>`).join('')
+                LIST_TYPES.map((_, i) => `<w:num w:numId="${10 + i}"><w:abstractNumId w:val="${10 + i}"/></w:num>`).join('') +
+                '<w:num w:numId="8"><w:abstractNumId w:val="99"/></w:num>'
         }
     },
     {
@@ -308,6 +334,21 @@ const FEATURES = [
                     p(r('Second paragraph', '<w:shd w:val="clear" w:fill="FFF2CC"/>')) + p('')
             },
             endnotes: { 1: p('<w:r><w:endnoteRef/></w:r>' + r('Endnote', '<w:b/>')) + p(r('more', '<w:i/>')) }
+        }
+    },
+    {
+        // Note paragraphs with their own alignment, indents, spacing, line spacing and tab stops,
+        // written with the body's paragraph attributes
+        name: 'laid-out footnote and endnote',
+        body: p(r('Cited') + footnoteRef(1) +
+            '<w:r><w:rPr><w:rStyle w:val="EndnoteReference"/></w:rPr><w:endnoteReference w:id="1"/></w:r>'),
+        options: {
+            footnotes: {
+                1: p('<w:r><w:footnoteRef/></w:r>' + r(' ') + r('Justified'), '<w:jc w:val="both"/><w:spacing w:before="120" w:after="240" w:line="360" w:lineRule="auto"/>') +
+                    p(r('Hanging') + '<w:r><w:tab/></w:r>' + r('stop'),
+                        '<w:jc w:val="center"/><w:ind w:left="720" w:right="360" w:hanging="360"/><w:tabs><w:tab w:val="right" w:leader="dot" w:pos="4000"/></w:tabs>')
+            },
+            endnotes: { 1: p('<w:r><w:endnoteRef/></w:r>' + r('Endnote'), '<w:jc w:val="right"/><w:ind w:firstLine="284"/>') }
         }
     },
     {
