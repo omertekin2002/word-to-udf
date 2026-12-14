@@ -66,6 +66,7 @@ const FINDING_KEYS = {
     tableStyleConditional: 'notes.tableStyleConditional',
     rowHeights: 'notes.rowHeights',
     cellLayout: 'notes.cellLayout',
+    tableShading: 'notes.tableShading',
     verticalText: 'notes.verticalText',
     equations: 'notes.equations',
     embeddedContent: 'notes.embeddedContent',
@@ -144,6 +145,8 @@ const FINDING_TIERS = {
     tableStyleConditional: 'layout',
     rowHeights: 'layout',
     cellLayout: 'layout',
+    // Shading Word draws behind a table's or a row's cells, left out
+    tableShading: 'layout',
     verticalText: 'layout',
     sectionLayout: 'layout',
     paperSize: 'layout',
@@ -189,7 +192,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering'];
 
