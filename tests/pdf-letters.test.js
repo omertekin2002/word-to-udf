@@ -1,0 +1,552 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { assertOffsetsInBounds } = require('./helpers');
+const { PdfPage, buildPdf, compositeFont, convertPdf, numbersOf, numberOf, widthOf } = require('./helpers/pdf');
+
+// Which letter, in which font, color and size, each code of a PDF shows: what the page shows is
+// written, and what the PDF doesn't identify is drawn or reported, never guessed
+
+const SENTENCE = 'Davacı vekili olarak sözleşmenin feshini ve bedelin ödenmesini talep ederiz.';
+const REPLY = 'Davalı taraf ise bütün iddiaları reddetmiştir.';
+
+const plain = value => JSON.parse(JSON.stringify(value));
+const textOf = paragraph => paragraph.runs.map(run => (run.type === 'tab' ? '→' : run.type === 'image' ? '[image]' : run.text)).join('');
+const texts = ({ parsed }) => Array.from(parsed.elements, element => (element.type === 'paragraph' ? textOf(element) : `<${element.type}>`)).filter(text => text !== '');
+const runsWith = ({ parsed }, text) => Array.from(parsed.elements).flatMap(element => Array.from(element.runs || [])).filter(run => run.text && run.text.includes(text));
+const runWith = (result, text) => {
+    const [run] = runsWith(result, text);
+    assert.ok(run, `no run holds ${text}: ${texts(result).join(' | ')}`);
+    return run;
+};
+const examples = ({ parsed }, code) => {
+    const found = plain(parsed.findings.find(finding => finding.code === code) || null);
+    return found && (found.occurrences || []).map(({ example }) => example);
+};
+const convert = async (page, options) => {
+    const result = await convertPdf(buildPdf([].concat(page), options));
+    if (texts(result).length > 0) assertOffsetsInBounds(result);
+    return result;
+};
+/** The map of a font that numbers its glyphs, for a text's letters; `without` are left out of it */
+const mapOf = (text, without = '') => Object.fromEntries(Array.from(new Set(text)).filter(char => !without.includes(char)).map(char => [numberOf(char), char]));
+const narrowSpace = { [numberOf(' ')]: 250 };
+
+test('a line with letters its font doesn\'t identify is drawn, and the lines beside it stay text', async () => {
+    const { font, objects } = compositeFont(mapOf(`${SENTENCE}${REPLY}Bedel`, 'ş'), { widths: narrowSpace });
+    const page = new PdfPage().codes(72, 100, numbersOf(REPLY.replace('reddetmiştir', 'reddeder')))
+        .codes(72, 160, numbersOf(SENTENCE)).codes(72, 220, numbersOf('Bedel ödenmelidir.'));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['Davalı taraf ise bütün iddiaları reddeder.', '[image]', 'Bedel ödenmelidir.']);
+    assert.ok(result.codes.includes('pdfUnreadableLines'));
+    const [{ box: region }] = result.drawn;
+    assert.ok(region.x0 <= 72 && region.x1 >= 72 + 70 * 6 && region.y0 < 152 && region.y1 > 162, JSON.stringify(region));
+});
+
+test('a font without a map isn\'t read by its glyph numbers', async () => {
+    const body = compositeFont(mapOf(SENTENCE), { widths: narrowSpace });
+    const heading = compositeFont(null, { name: 'OrnekKalin', widths: narrowSpace });
+    const page = new PdfPage().codes(200, 80, numbersOf('DAVA DİLEKÇESİ'), { font: 'N' }).codes(72, 130, numbersOf(SENTENCE)).codes(72, 190, numbersOf(SENTENCE));
+    const result = await convert(page, { fonts: { C: body.font, N: heading.font }, objects: body.objects });
+    assert.deepEqual(texts(result), ['[image]', SENTENCE, SENTENCE]);
+    assert.ok(result.codes.includes('pdfUnreadableLines'));
+});
+
+test('a page mostly in letters nothing identifies is drawn whole', async () => {
+    const { font } = compositeFont(null, { widths: narrowSpace });
+    const page = new PdfPage();
+    for (let i = 0; i < 6; i++) page.codes(72, 100 + i * 40, numbersOf(SENTENCE));
+    const result = await convert(page, { fonts: { C: font } });
+    assert.deepEqual(texts(result), ['[image]']);
+    assert.ok(result.codes.includes('pdfUnreadableText'));
+});
+
+test('a font without a map whose codes are Unicode is read', async () => {
+    const codes = Array.from(SENTENCE, char => char.codePointAt(0));
+    const { font } = compositeFont(null, { widths: { 32: 250 } });
+    const result = await convert(new PdfPage().codes(72, 100, codes), { fonts: { C: font } });
+    assert.deepEqual(texts(result), [SENTENCE]);
+    assert.deepEqual(result.codes, ['pdfLayout']);
+});
+
+test('spaces the font maps to nothing, or to a control character, are spaces', async () => {
+    const text = 'Bu iş bu gün en geç on iki ay ile üç yıl';
+    for (const space of [null, '\u0003', '\0']) {
+        const map = mapOf(text, ' ');
+        if (space !== null) map[numberOf(' ')] = space;
+        const { font, objects } = compositeFont(map, { widths: narrowSpace });
+        const result = await convert(new PdfPage().codes(72, 100, numbersOf(text)), { fonts: { C: font }, objects });
+        assert.deepEqual(texts(result), [text]);
+        assert.deepEqual(result.codes, ['pdfLayout']);
+    }
+});
+
+test('a hyphen named U+00AD is a hyphen where the page shows it', async () => {
+    const text = 'Esas No: 2024/123-456 ve e-imza, 10-15 gün';
+    const { font, objects } = compositeFont({ ...mapOf(text), [numberOf('-')]: '\u00AD' }, { widths: narrowSpace });
+    const result = await convert(new PdfPage().codes(72, 100, numbersOf(text)), { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), [text]);
+});
+
+test('a soft hyphen splits a word at the end of a line where its font has a hyphen of its own too', async () => {
+    const first = 'belirtmek ve tedir sözleri ile e-imza burada geçer ve kurul bunu belirtmek\u00AD';
+    const second = 'tedir ve bu satır da sayfanın sonuna kadar gider ve orada biter, sonra';
+    const read = async soft => {
+        const { font, objects } = compositeFont({ ...mapOf(first + second), ...(soft ? {} : { [numberOf('-')]: '\u00AD' }) }, { widths: narrowSpace });
+        const page = new PdfPage().codes(72, 100, numbersOf(first)).codes(72, 114, numbersOf(second));
+        return texts(await convert(page, { fonts: { C: font }, objects })).join(' ');
+    };
+    assert.match(await read(true), /e-imza .* belirtmektedir ve/);
+    // Its only hyphen is no sign of a split word
+    assert.match(await read(false), /e-imza .* belirtmek-tedir ve/);
+});
+
+test('a space that a leader\'s first dot nearly covers stays', async () => {
+    const page = new PdfPage().text(72, 100, 'GÖREVLER ');
+    const result = await convert(page.text(72 + widthOf('GÖREVLER', 12) + 0.2, 100, '....................'));
+    assert.deepEqual(texts(result), ['GÖREVLER ....................']);
+});
+
+test('a character XML can\'t hold is left out and reported', async () => {
+    const { font, objects } = compositeFont({ ...mapOf(SENTENCE), 9: '\uFFFE' }, { widths: narrowSpace });
+    const page = new PdfPage().codes(72, 100, [9]).codes(90, 100, numbersOf(SENTENCE));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.doesNotMatch(result.xml, /[\uFFFE\uFFFF]/);
+    assert.ok(texts(result)[0].endsWith(SENTENCE));
+    assert.ok(result.codes.includes('pdfSymbols'));
+});
+
+test('ZapfDingbats codes are the marks they draw, in the line\'s format', async () => {
+    const zapf = { fonts: { Z: '<< /Type /Font /Subtype /Type1 /BaseFont /ZapfDingbats >>' } };
+    const marked = hasBoxes => {
+        const page = new PdfPage();
+        [['4', 'Kabul'], ['8', 'Ret'], ['l', 'Madde'], ['n', 'Kare']].forEach(([code, text], i) => {
+            const y = 100 + i * 30;
+            if (hasBoxes) page.line(71, y - 11, 81, y - 11).line(71, y + 1, 81, y + 1).line(71, y - 11, 71, y + 1).line(81, y - 11, 81, y + 1);
+            // A little above the line, as form fields are
+            page.codes(72, y - 2, [code.charCodeAt(0)], { font: 'Z', size: 9, bytes: 1 }).text(90, y, text);
+        });
+        return page;
+    };
+    const isPlain = (result, marks) => {
+        for (const mark of marks) {
+            const run = runWith(result, mark);
+            assert.ok(!run.superscript && !run.underline, `${mark} ${JSON.stringify(run)}`);
+        }
+    };
+    const alone = await convert(marked(false), zapf);
+    assert.match(alone.content, /✔\s*Kabul[^]*✘\s*Ret[^]*●\s*Madde[^]*■\s*Kare/);
+    isPlain(alone, '✔✘●■');
+    // In a drawn box, the mark and its box are one character
+    const boxed = await convert(marked(true), zapf);
+    assert.match(boxed.content, /☑\s*Kabul[^]*☒\s*Ret[^]*☒\s*Madde[^]*☒\s*Kare/);
+    isPlain(boxed, '☑☒');
+});
+
+test('an icon font\'s private codes aren\'t read as Wingdings', async () => {
+    const icons = compositeFont({ 5: '\uF095', 6: '\uF0E0' }, { name: 'FontAwesome', widths: { 5: 1000, 6: 1000 } });
+    const page = new PdfPage().codes(72, 100, [5], { font: 'N' }).text(90, 100, '0212 000 00 00').codes(72, 120, [6], { font: 'N' }).text(90, 120, 'bilgi@ornek.example');
+    const result = await convert(page, { fonts: { N: icons.font }, objects: icons.objects });
+    assert.deepEqual(texts(result), ['0212 000 00 00', 'bilgi@ornek.example']);
+    assert.ok(result.codes.includes('pdfSymbols'));
+});
+
+test('double letters of condensed text are both written, and copies drawn for bold are one', async () => {
+    const page = new PdfPage().draw('BT /H 12 Tf 45 Tz 1 0 0 1 72 740 Tm (Dar ille illet milli elli belli) Tj ET BT 100 Tz ET');
+    page.text(72, 160, 'Kalin yazi').text(72.3, 160, 'Kalin yazi');
+    const narrow = '/Widths [' + Array.from({ length: 224 }, (_, i) => ('il'.includes(String.fromCharCode(32 + i)) ? 222 : i ? 500 : 278)).join(' ') + ']';
+    const result = await convert(page, { fonts: { H: `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 255 ${narrow} /Encoding /WinAnsiEncoding >>` } });
+    assert.deepEqual(texts(result), ['Dar ille illet milli elli belli', 'Kalin yazi']);
+    assert.ok(!runWith(result, 'ille').bold);
+    assert.equal(runWith(result, 'Kalin yazi').bold, true);
+});
+
+const GRADIENT = '/Pattern << /Gr << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 600 0] /Extend [true true] ' +
+    '/Function << /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >> >> /Ti @tile >> /ExtGState << /Mask << /SMask << /S /Alpha /G @mask >> >> /Off << /SMask /None >> /Pale << /ca 0.2 >> >>';
+const FONT_H = '/Resources << /Font << /H << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >>';
+const painted = {
+    resources: GRADIENT,
+    objects: {
+        tile: { dictionary: `/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 400 40] /XStep 400 /YStep 40 ${FONT_H}`, data: 'BT /H 14 Tf 10 14 Td (DESEN BASLIK) Tj ET' },
+        mask: { dictionary: `/Type /XObject /Subtype /Form /BBox [0 0 600 850] /Group << /S /Transparency /CS /DeviceGray >> ${FONT_H}`, data: 'BT /H 24 Tf 72 700 Td (MASKE BASLIK) Tj ET' }
+    }
+};
+
+test('a heading seen through a clip, a mask or a pattern is written', async () => {
+    const after = page => page.text(72, 300, 'Alttaki paragraf');
+    const cases = {
+        'KIRPMA BASLIK': 'q BT /H 24 Tf 7 Tr 72 700 Td (KIRPMA BASLIK) Tj ET 1 0 0 rg 60 690 400 40 re f Q',
+        'GECIS BASLIK': 'q BT /H 24 Tf 7 Tr 72 700 Td (GECIS BASLIK) Tj ET /Sh sh Q',
+        'MASKE BASLIK': 'q /Mask gs 1 0 0 rg 60 690 400 40 re f Q',
+        'DESEN BASLIK': 'q /Pattern cs /Ti scn 0 680 400 40 re f Q'
+    };
+    for (const [text, operators] of Object.entries(cases)) {
+        const result = await convert(after(new PdfPage().draw(operators)), painted);
+        assert.deepEqual(texts(result), [text, 'Alttaki paragraf']);
+        assert.deepEqual(result.codes, ['pdfLayout']);
+    }
+    const clipped = await convert(new PdfPage().draw(cases['KIRPMA BASLIK']), painted);
+    assert.equal(runWith(clipped, 'KIRPMA').color.toUpperCase(), '#FF0000');
+});
+
+test('a heading, a pattern\'s text and vertical text covered later are written nowhere', async () => {
+    const cover = 'q 0 0 0 rg 0 660 595 80 re f Q';
+    const repeating = painted.objects.tile.dictionary.replace('/XStep 400', '/XStep 150');
+    const cases = [
+        ['q BT /H 24 Tf 7 Tr 72 700 Td (GIZLI) Tj ET 1 0 0 rg 60 690 400 40 re f Q', painted],
+        ['q /Mask gs 1 0 0 rg 60 690 400 40 re f Q', painted],
+        ['q /Pattern cs /Ti scn 0 680 400 40 re f Q', painted],
+        ['q /Pattern cs /Ti scn 0 680 595 40 re f Q', { ...painted, objects: { ...painted.objects, tile: { ...painted.objects.tile, dictionary: repeating } } }]
+    ];
+    for (const [operators, options] of cases) {
+        const result = await convert(new PdfPage().draw(operators).draw(cover).text(72, 300, 'Alttaki paragraf'), options);
+        assert.doesNotMatch(JSON.stringify([result.content, result.parsed.findings]), /GIZLI|BASLIK/, operators);
+        assert.ok(result.codes.includes('pdfCoveredText'), operators);
+    }
+    const vertical = compositeFont(mapOf('GİZLİ'), { encoding: '/Identity-V', more: '/DW2 [880 -1000]' });
+    const page = new PdfPage().codes(300, 100, numbersOf('GİZLİ')).text(72, 300, 'Alttaki paragraf');
+    const options = { fonts: { C: vertical.font }, objects: vertical.objects };
+    assert.ok((await convert(page, options)).codes.includes('pdfRotatedText'));
+    const covered = await convert(page.fill(285, 90, 315, 180, '0 0 0'), options);
+    assert.doesNotMatch(JSON.stringify([covered.content, covered.parsed.findings]), /GİZLİ/);
+    assert.ok(covered.codes.includes('pdfCoveredText'));
+});
+
+test('a page read level has its lines drawn level too, and a bar on it still hides what is under it', async () => {
+    const { font, objects } = compositeFont(mapOf(SENTENCE, 'ş'), { widths: narrowSpace });
+    const page = new PdfPage().draw('q 0.9986 -0.0523 0.0523 0.9986 0 0 cm');
+    for (let i = 0; i < 4; i++) page.text(72, 120 + i * 24, 'Taraflar bu konuda birbirine yazili bildirimde bulunur.');
+    page.text(72, 260, 'Muvekkil Gizli Kisi adina sunulur').fill(120, 248, 176, 264, '0 0 0').codes(72, 300, numbersOf(SENTENCE)).draw('Q');
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.doesNotMatch(JSON.stringify([result.content, result.parsed.findings]), /Gizli/);
+    assert.match(result.content, /█/);
+    const line = result.drawn.find(({ whole }) => whole);
+    assert.ok(Math.abs(line.skew - 3) < 0.2, `turned by ${line.skew}`);
+});
+
+test('text clipped to and never painted over stays unseen', async () => {
+    const page = new PdfPage().draw('q BT /H 24 Tf 7 Tr 72 700 Td (GORUNMEZ) Tj ET Q 1 0 0 rg 60 690 400 40 re f').text(72, 300, 'Alttaki paragraf');
+    assert.doesNotMatch((await convert(page)).content, /GORUNMEZ/);
+});
+
+test('a shadow painted through a mask is no highlight', async () => {
+    const page = new PdfPage().draw('q /Mask gs 0.55 g 72 738 66 14 re f Q').text(72, 100, 'Golgeli metin');
+    const { objects } = painted;
+    const result = await convert(page, { resources: GRADIENT, objects: { ...objects, mask: { ...objects.mask, data: '0.5 g 72 738 66 14 re f' } } });
+    assert.ok(!runWith(result, 'Golgeli').background);
+});
+
+test('text a font can\'t be opened for is reported', async () => {
+    const fonts = {
+        'a composite font without its descendant': '<< /Type /Font /Subtype /Type0 /BaseFont /Bozuk /Encoding /Identity-H >>',
+        'a code table that isn\'t there': compositeFont(null, { name: 'Ornek', encoding: '/UniJIS-UTF16-H' }).font
+    };
+    for (const [name, font] of Object.entries(fonts)) {
+        const page = new PdfPage().text(72, 100, 'Okunan satir').codes(72, 140, [0x41, 0x42, 0x43]);
+        const result = await convert(page, { fonts: { C: font } });
+        assert.ok(result.codes.includes('pdfMissingText'), name);
+        assert.match(result.content, /Okunan satir/);
+    }
+});
+
+test('text too small to be seen is left out and quoted in a note', async () => {
+    const result = await convert(new PdfPage().text(72, 100, 'Okunan satır').text(72, 120, 'küçük işaret', { size: 0.8 }));
+    assert.deepEqual(texts(result), ['Okunan satır']);
+    assert.deepEqual(examples(result, 'pdfTinyText'), ['küçük işaret']);
+});
+
+test('a space drawn without a width, or covered by the next letter, doesn\'t split a word', async () => {
+    const page = new PdfPage();
+    // 4 is a space of no width, 5 one the next letter is drawn over
+    const word = numbersOf('sözleşme');
+    const { font, objects } = compositeFont({ ...mapOf(SENTENCE), 4: ' ', 5: ' ' }, { widths: { ...narrowSpace, 4: 0, 5: 250 } });
+    page.codes(72, 100, [...word.slice(0, 4), 4, ...word.slice(4), numberOf(' '), ...numbersOf('feshi')]);
+    page.codes(72, 140, [...numbersOf('beda'), 5]).codes(96, 140, numbersOf('va'));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['sözleşme feshi', 'bedava']);
+});
+
+test('brackets around Hebrew and Arabic open and close as the page shows them', async () => {
+    // Written by position: a browser names the brackets by how they look
+    for (const [drawn, name] of [['(', 'by shape'], [')', 'by meaning']]) {
+        const page = new PdfPage();
+        const other = drawn === '(' ? ')' : '(';
+        const visual = `.גבא ${drawn}125 דג${other} בא`;
+        page.right(520, 100, visual);
+        const result = await convert(page);
+        assert.deepEqual(texts(result), ['אב (גד 125) אבג.'], name);
+    }
+});
+
+test('a Turkish sentence with a foreign name keeps its order on a page in Hebrew', async () => {
+    const page = new PdfPage();
+    for (let i = 0; i < 4; i++) page.right(520, 100 + i * 18, '.גבא דג בא גבאד בא גבא');
+    page.text(72, 220, 'Müvekkil בא adlı kişi, 12/05/2024 tarihinde geldi.');
+    const result = await convert(page);
+    assert.ok(texts(result).includes('Müvekkil אב adlı kişi, 12/05/2024 tarihinde geldi.'), texts(result).join(' | '));
+});
+
+/** A Type 3 font whose letters are drawn by the test, at the scale of its matrix */
+const typeThree = (letters, { scale, box, draw, width }) => {
+    const codes = Array.from(letters, char => char.charCodeAt(0));
+    const [first, last] = [Math.min(...codes), Math.max(...codes)];
+    const widths = Array.from({ length: last - first + 1 }, () => width);
+    return {
+        font: `<< /Type /Font /Subtype /Type3 /FontBBox [${box.join(' ')}] /FontMatrix [${scale} 0 0 ${scale} 0 0] /FirstChar ${first} /LastChar ${last} /Widths [${widths.join(' ')}] ` +
+            `/Encoding << /Type /Encoding /Differences [${codes.map((code, i) => `${code} /${/\d/.test(letters[i]) ? ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'][letters[i]] : letters[i]}`).join(' ')}] >> ` +
+            `/CharProcs << ${codes.map((code, i) => `/${/\d/.test(letters[i]) ? ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine'][letters[i]] : letters[i]} @glyph${i}`).join(' ')} >> /Resources << >> >>`,
+        objects: Object.fromEntries(codes.map((code, i) => [`glyph${i}`, { dictionary: '', data: draw(i) }]))
+    };
+};
+
+test('letters a font draws itself have the size they are set in, whatever its box says', async () => {
+    for (const box of [[0, 0, 0, 0], [-500, -900, 3000, 2600]]) {
+        const { font, objects } = typeThree('abdeklmnt', { scale: 0.001, box, width: 500, draw: () => '500 0 d0 50 0 400 600 re f' });
+        const page = new PdfPage().codes(72, 100, Array.from('metnetken', char => char.charCodeAt(0)).filter(code => code !== 0), { font: 'Y', bytes: 1 });
+        const result = await convert(page, { fonts: { Y: font }, objects });
+        assert.equal(runWith(result, 'metnetken').fontSize, 12);
+    }
+});
+
+test('a barcode set in a font is a picture, and its number is in the note', async () => {
+    const draw = i => `600 0 d0 0 0 ${40 + i * 10} 1000 re 200 0 60 1000 re 420 0 40 1000 re f`;
+    const { font, objects } = typeThree('0123456789', { scale: 0.001, box: [0, 0, 600, 1000], width: 600, draw });
+    const page = new PdfPage().text(72, 100, 'Üst satır').codes(100, 200, Array.from('2026001234', char => char.charCodeAt(0)), { font: 'Y', size: 30, bytes: 1 }).text(72, 300, 'Alt satır');
+    const result = await convert(page, { fonts: { Y: font }, objects });
+    assert.deepEqual(texts(result), ['Üst satır', '[image]', 'Alt satır']);
+    assert.deepEqual(examples(result, 'pdfBarcodes'), ['2026001234']);
+});
+
+test('embossed text has the color of its letters, not of their highlight', async () => {
+    const page = new PdfPage().text(72.6, 100.6, 'Kabartma', { color: '0.5 0.5 0.5' }).text(71.4, 99.4, 'Kabartma', { color: '1 1 1' }).text(72, 100, 'Kabartma', { color: '1 0 0' });
+    page.text(72, 140, 'Oyma', { color: '0.5 0.5 0.5' }).text(72.6, 140.6, 'Oyma', { color: '1 1 1' });
+    const result = await convert(page);
+    assert.deepEqual(texts(result), ['Kabartma', 'Oyma']);
+    assert.deepEqual([runWith(result, 'Kabartma').color, runWith(result, 'Oyma').color].map(color => color.toUpperCase()), ['#FF0000', '#808080']);
+});
+
+test('half transparent text is as pale as the page shows it', async () => {
+    const result = await convert(new PdfPage().draw('q /Pale gs').text(72, 100, 'Yarı saydam').draw('Q').text(72, 140, 'Düz metin'), painted);
+    assert.equal(runWith(result, 'Yarı').color.toUpperCase(), '#CCCCCC');
+    assert.ok(!runWith(result, 'Düz').color);
+});
+
+test('dark grey and navy are colors; the blacks of a printer aren\'t', async () => {
+    const page = new PdfPage().text(72, 100, 'gri', { color: '0.2 0.2 0.2' }).text(72, 130, 'lacivert', { color: '0 0 0.251' })
+        .text(72, 160, 'siyah', { color: '0.137 0.122 0.125' }).draw('q 0 0 0 1 k BT /T 12 Tf 72 650 Td (baski) Tj ET Q');
+    const result = await convert(page);
+    assert.deepEqual(['gri', 'lacivert'].map(text => runWith(result, text).color.toUpperCase()), ['#333333', '#000040']);
+    for (const text of ['siyah', 'baski']) assert.ok(!runWith(result, text).color, text);
+});
+
+test('accents drawn on their own are put on their letter', async () => {
+    const map = mapOf('Başvuru dağ gibi İzmir', 'şğİ');
+    Object.assign(map, { [numberOf('s')]: 's', [numberOf('g')]: 'g', [numberOf('I')]: 'I', 200: '\u00B8', 201: '\u02D8', 202: '\u0327', 203: '\u0306', 204: '\u0307' });
+    const { font, objects } = compositeFont(map, { widths: { ...narrowSpace, 200: 300, 201: 300, 202: 0, 203: 0, 204: 0 } });
+    // As TeX does: the accent, back by its width and the difference, then the letter over it
+    const hex = codes => `<${codes.map(code => code.toString(16).padStart(4, '0')).join('')}>`;
+    const tex = `BT /C 12 Tf 72 740 Td [${hex(numbersOf('Ba'))} -100 ${hex([200])} 400 ${hex(numbersOf('svuru da'))} -100 ${hex([201])} 400 ${hex(numbersOf('g gibi'))}] TJ ET`;
+    // A combining mark of no width after its letter, drawn back over it
+    const combining = `BT /C 12 Tf 72 700 Td [${hex(numbersOf('I'))} 250 ${hex([204])} -250 ${hex(numbersOf('zmir das'))} 250 ${hex([202])} -250 ${hex(numbersOf('dag'))} 250 ${hex([203])}] TJ ET`;
+    const result = await convert(new PdfPage().draw(tex).draw(combining), { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['Başvuru dağ gibi', 'İzmir daşdağ']);
+});
+
+test('Turkish letters read by another code page are put right and reported', async () => {
+    const bytes = { 'ğ': 0xDB, 'İ': 0xDC, 'ı': 0xDD, 'Ş': 0xDE, 'ş': 0xDF, 'ü': 0x9F, 'ö': 0x9A, 'ç': 0x8D };
+    const codes = text => Array.from(text, char => bytes[char] || char.charCodeAt(0));
+    const font = '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /MacRomanEncoding >>';
+    const page = new PdfPage().codes(72, 100, codes('Şirketin yükümlülüğü yerine getirilmemiş'), { bytes: 1 }).codes(72, 140, codes('İhtarname davacı tarafından çekilmiş'), { bytes: 1 });
+    const result = await convert(page, { fonts: { C: font } });
+    assert.deepEqual(texts(result), ['Şirketin yükümlülüğü yerine getirilmemiş', 'İhtarname davacı tarafından çekilmiş']);
+    assert.ok(result.codes.includes('pdfTurkishLetters'));
+});
+
+test('a font with some right Turkish letters has its wrong ones put right in Turkish words', async () => {
+    const encoding = '/Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [222 /Scedilla 254 /scedilla] >>';
+    const font = `<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman ${encoding} >>`;
+    const codes = text => Array.from(text, char => ({ 'ş': 254, 'Ş': 222, 'ı': 253, 'ğ': 240, 'İ': 221 })[char] || char.charCodeAt(0));
+    const text = 'Davacı, sözleşmenin feshedildiğini ve şirketin yükümlülüğünü bildirmiştir.';
+    const result = await convert(new PdfPage().codes(72, 100, codes(text), { bytes: 1 }), { fonts: { C: font } });
+    assert.deepEqual(texts(result), [text]);
+    assert.ok(result.codes.includes('pdfTurkishLetters'));
+});
+
+test('vertical text is quoted from its top to its bottom', async () => {
+    const text = '東京都千代田区';
+    const { font, objects } = compositeFont(Object.fromEntries(Array.from(text, (char, i) => [i + 40, char])), { encoding: '/Identity-V', more: '/DW2 [880 -1000]' });
+    const page = new PdfPage().text(72, 100, 'Normal satır').codes(400, 200, Array.from(text, (_, i) => i + 40));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(examples(result, 'pdfRotatedText'), [text]);
+});
+
+test('font names are the fonts\' own, and made-up ones are reported', async () => {
+    const names = { D: 'DejaVuSerif', P: 'PTSans-Regular', X: 'CMBX12', A: 'TTE1A2B3C0t00' };
+    const fonts = Object.fromEntries(Object.entries(names).map(([key, name]) => [key, `<< /Type /Font /Subtype /Type1 /BaseFont /${name} /Encoding /WinAnsiEncoding >>`]));
+    const page = new PdfPage();
+    Object.keys(names).forEach((font, i) => page.codes(72, 100 + i * 30, Array.from(`yazi${font}`, char => char.charCodeAt(0)), { font, bytes: 1 }));
+    const result = await convert(page, { fonts });
+    assert.deepEqual(['yaziD', 'yaziP'].map(text => runWith(result, text).fontFamily), ['DejaVu Serif', 'PT Sans']);
+    assert.deepEqual([runWith(result, 'yaziX').fontFamily, runWith(result, 'yaziX').bold], ['Times New Roman', true]);
+    assert.equal(examples(result, 'pdfFonts').length, 2);
+});
+
+test('subscript is written on the line in its size, and reported', async () => {
+    const page = new PdfPage().text(72, 100, 'Su H').text(72 + widthOf('Su H', 12), 103, '2', { size: 7 }).text(72 + widthOf('Su H', 12) + 3.5, 100, 'O ve gaz');
+    // A word of its own, after a line's
+    page.text(72, 140, 'Metin').text(72 + widthOf('Metin ', 12), 143, 'alt', { size: 7 }).text(72 + widthOf('Metin ', 12) + widthOf('alt ', 7), 140, 'devam');
+    const result = await convert(page);
+    assert.deepEqual(texts(result), ['Su H2O ve gaz', 'Metin alt devam']);
+    assert.equal(runWith(result, '2').fontSize, 12);
+    assert.deepEqual(examples(result, 'pdfSubscript'), ['H2O', 'alt']);
+    assert.ok(runsWith(result, 'alt').every(run => run.fontSize === 12));
+});
+
+/** A line of letters of a composite font, each at its own place: [text, width, forward] in thousandths */
+const placedLine = (letters, y) => {
+    const map = Object.fromEntries(letters.map(([text], i) => [i + 1, text]));
+    const { font, objects } = compositeFont(map, { widths: Object.fromEntries(letters.map(([, width], i) => [i + 1, width])) });
+    const page = new PdfPage();
+    let x = 72;
+    letters.forEach(([, , forward], i) => {
+        page.codes(x, y, [i + 1]);
+        x += forward * 12 / 1000;
+    });
+    return [page, { fonts: { C: font }, objects }];
+};
+
+test('vowel signs with a width of their own don\'t break their word', async () => {
+    const result = await convert(...placedLine([['क', 749, 749], ['ा', 226, 226], ['ल', 656, 656], ['ा', 226, 226], ['य', 556, 556]], 100));
+    assert.deepEqual(texts(result), ['कालाय']);
+});
+
+test('several marks on one letter are written in the order they are drawn', async () => {
+    const result = await convert(...placedLine([['ซ', 680, 680], ['ื', 0, -44], ['้', 0, 44], ['อ', 600, 600]], 100));
+    assert.deepEqual(texts(result), ['ซื้อ']);
+    assert.ok(!result.codes.includes('pdfLetterOrder'));
+});
+
+test('scripts whose letters are drawn in another order than written are reported', async () => {
+    const result = await convert(...placedLine([['ि', 260, 260], ['द', 500, 500], ['न', 560, 560]], 100));
+    assert.deepEqual(examples(result, 'pdfLetterOrder'), ['िदन']);
+    const turkish = await convert(new PdfPage().text(72, 100, SENTENCE));
+    assert.ok(!turkish.codes.includes('pdfLetterOrder'));
+});
+
+test('where a PDF gives other text for its letters, the ones the page shows are written, and unidentified marks reported', async () => {
+    const page = new PdfPage().draw('BT /T 12 Tf 72 740 Td (Toplam ) Tj /Span << /ActualText <FEFF20BA00310035> >> BDC (TL15) Tj EMC ( odenir) Tj ET');
+    // An Arabic vowel mark its font doesn't identify, under a letter it does
+    const { font, objects } = compositeFont({ 2: 'م' }, { widths: { 1: 0, 2: 500 } });
+    page.draw('/Span << /ActualText <FEFF06450650> >> BDC BT /C 12 Tf 75 700 Td <0001> Tj -3 0 Td <0002> Tj ET EMC');
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['Toplam TL15 odenir', 'م']);
+    assert.ok(result.codes.includes('pdfSymbols'));
+});
+
+test('a letter or digit alone that its font doesn\'t identify isn\'t taken for a bullet', async () => {
+    const { font, objects } = compositeFont(mapOf(`${SENTENCE}0123456789 gün içinde Adet Bölüm`, '7'), { widths: { ...narrowSpace, 300: 350 } });
+    const page = new PdfPage().codes(72, 100, numbersOf('Karar tarihinden 7 gün içinde')).codes(72, 140, numbersOf('7 gün içinde'))
+        .codes(72, 180, numbersOf('10 gün')).codes(72, 220, [300]).codes(90, 220, numbersOf('Bölüm'));
+    page.table([72, 250, 450], [300, 330, 360], [[], []]).codes(77, 318, numbersOf('Adet')).codes(255, 318, numbersOf('7')).codes(77, 348, numbersOf('Adet')).codes(255, 348, numbersOf('6'));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['[image]', '[image]', '10 gün', 'Bölüm', '<table>']);
+    assert.equal(result.drawn.length, 3);
+    assert.ok(result.codes.includes('pdfSymbols'));
+});
+
+test('a letter whose glyph number is a sign isn\'t written as the sign', async () => {
+    const { font, objects } = compositeFont(mapOf(`${SENTENCE}Ankara`, 'A'), { widths: narrowSpace });
+    const page = new PdfPage().codes(72, 100, numbersOf(SENTENCE)).codes(72, 140, numbersOf('Ankara')).codes(72, 180, numbersOf('A'));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), [SENTENCE, '[image]', '[image]']);
+});
+
+test('a font of single bytes with numbers of its own is drawn, and lists of codes in a usual one stay text', async () => {
+    const letters = [...new Set(SENTENCE)];
+    const own = Array.from(SENTENCE, char => 0x21 + letters.indexOf(char));
+    const font = '<< /Type /Font /Subtype /Type1 /BaseFont /TTE1A2B3C0t00 >>';
+    const drawn = await convert(new PdfPage().codes(72, 100, own, { font: 'G', bytes: 1 }).text(72, 200, SENTENCE), { fonts: { G: font } });
+    assert.deepEqual(texts(drawn), ['[image]', SENTENCE]);
+    const list = Array.from({ length: 12 }, (_, i) => `TR${100 + i}-XK${String.fromCharCode(65 + i)}`);
+    const page = new PdfPage();
+    list.forEach((code, i) => page.text(72, 100 + i * 30, code));
+    assert.deepEqual(texts(await convert(page)), list);
+});
+
+test('an abbreviation in a font whose codes are Unicode is read', async () => {
+    const { font } = compositeFont(null);
+    const result = await convert(new PdfPage().codes(72, 100, Array.from('T.C.', char => char.charCodeAt(0))), { fonts: { C: font } });
+    assert.deepEqual(texts(result), ['T.C.']);
+});
+
+test('codes beyond Unicode don\'t stop the conversion', async () => {
+    const { font, objects } = compositeFont({ 1: 'a' });
+    const data = '/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def 1 begincodespacerange <00000000> <ffffffff> endcodespacerange ' +
+        '1 begincidrange <40000041> <40000060> 0 endcidrange endcmap end end';
+    const options = { fonts: { C: font.replace('/Identity-H', '@codes') }, objects: { ...objects, codes: { dictionary: '/Type /CMap /CMapName /Kod', data } } };
+    const result = await convert(new PdfPage().text(72, 100, 'Okunan satir').codes(72, 140, [0x40000041], { bytes: 4 }), options);
+    assert.equal(texts(result)[0], 'Okunan satir');
+});
+
+test('text fonts whose names end like an icon font\'s are read', async () => {
+    for (const name of ['Lexicon-Regular', 'Rubicon']) {
+        const page = new PdfPage().codes(72, 100, Array.from('Dava dilekcesi', char => char.charCodeAt(0)), { font: 'L', bytes: 1 });
+        const result = await convert(page, { fonts: { L: `<< /Type /Font /Subtype /Type1 /BaseFont /${name} /Encoding /WinAnsiEncoding >>` } });
+        assert.deepEqual(texts(result), ['Dava dilekcesi'], name);
+    }
+    const icon = compositeFont({ 5: '\uF095' }, { name: 'MaterialIcons-Regular' });
+    const result = await convert(new PdfPage().codes(72, 100, [5]).text(90, 100, '0212'), { fonts: { C: icon.font }, objects: icon.objects });
+    assert.deepEqual(texts(result), ['0212']);
+});
+
+test('spaces hold where a font\'s widths are wrong', async () => {
+    const text = 'Davaci vekili olarak bedelin iadesi';
+    const font = width => ({ fonts: { H: `<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 255 /Widths [${`${width} `.repeat(224)}] /Encoding /WinAnsiEncoding >>` } });
+    // Each letter at its own place, half as far apart as the widths say
+    const letters = new PdfPage();
+    let x = 72;
+    for (const char of text) {
+        letters.draw(`BT /H 12 Tf 1 0 0 1 ${x} 700 Tm (${char}) Tj ET`);
+        x += char === ' ' ? 3 : 6;
+    }
+    assert.deepEqual(texts(await convert(letters, font(1000))), [text]);
+    // Each word at its own place, with the space after it
+    const words = new PdfPage();
+    x = 72;
+    for (const word of text.split(' ')) {
+        words.draw(`BT /H 12 Tf 1 0 0 1 ${x} 700 Tm (${word} ) Tj ET`);
+        x += word.length * 5.1 + 3;
+    }
+    assert.deepEqual(texts(await convert(words, font(500))), [text]);
+});
+
+test('text a pattern repeats all over a page stays out of its lines, and is quoted in a note', async () => {
+    const page = new PdfPage().draw('q /Pattern cs /Ti scn 0 0 595 842 re f Q');
+    const lines = Array.from({ length: 30 }, (_, i) => `Satir ${i + 1} bu belgenin kendi metnidir`);
+    lines.forEach((line, i) => page.text(72, 60 + i * 24, line));
+    const result = await convert(page, { ...painted, objects: { ...painted.objects, tile: { ...painted.objects.tile, dictionary: painted.objects.tile.dictionary.replace('/XStep 400', '/XStep 150') } } });
+    assert.deepEqual(texts(result), lines);
+    assert.deepEqual(examples(result, 'pdfRotatedText'), ['DESEN BASLIK']);
+});
+
+test('a shadow drawn well aside of its text isn\'t written', async () => {
+    const page = new PdfPage().text(74.5, 102.5, 'Golgeli Baslik', { color: '0.7 0.7 0.7' }).text(72, 100, 'Golgeli Baslik');
+    // The same words again beside and below them are no shadow
+    page.text(72, 140, 'aynen').text(105, 140, 'aynen').text(72, 154, 'aynen');
+    const result = await convert(page);
+    assert.deepEqual(texts(result), ['Golgeli Baslik', 'aynen aynen', 'aynen']);
+    assert.ok(!runWith(result, 'Golgeli').color);
+});
+
+test('small text a little under its line, as a form is filled in, keeps its size', async () => {
+    const result = await convert(new PdfPage().text(72, 100, 'Kimlik No:').text(135, 101.2, '11111111110', { size: 9 }));
+    assert.equal(runWith(result, '11111111110').fontSize, 9);
+    assert.ok(!result.codes.includes('pdfSubscript'));
+});
+
+test('a letter drawn twice in two colors isn\'t bold on a page with a line drawn as a picture', async () => {
+    const { font, objects } = compositeFont(mapOf(SENTENCE, 'ş'), { widths: narrowSpace });
+    const page = new PdfPage().text(71.6, 99.6, 'Kabartma', { color: '0.7 0.7 0.7' }).text(72, 100, 'Kabartma', { color: '1 0 0' }).codes(72, 140, numbersOf(SENTENCE));
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['Kabartma', '[image]']);
+    assert.ok(!runWith(result, 'Kabartma').bold);
+});

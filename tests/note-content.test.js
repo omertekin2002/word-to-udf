@@ -328,14 +328,16 @@ test('a text box in a note anchored in deleted content is left out, its picture 
     assert.equal(parsed.findings.some(finding => ['textBoxes', 'noteTables'].includes(finding.code)), false);
 });
 
-test('a text box anchored in a hidden run of a note is still written and reported, as in the body', async () => {
+test('a text box anchored in a hidden run of a note is left out and reported as hidden text, as in the body', async () => {
     const hiddenAnchor = textBoxRun(p(r('Kutu') + pictureRun())).replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>');
     const { doc, content, parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
         footnotes: { 1: p(footnoteMark + r('Çapa') + hiddenAnchor) },
         ...NOTE_PICTURE
     });
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Çapa', 'Kutu￼']);
-    assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), [{ example: 'Kutu', location: inFootnote }]);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Çapa']);
+    assert.equal(doc.querySelectorAll('image').length, 0);
+    assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), []);
+    assert.deepEqual(occurrencesOf(parsed, 'hiddenText'), [{ example: 'Kutu', location: inFootnote }]);
 });
 
 test('a note text box whose only picture is hidden, deleted or missing shows nothing, and isn\'t reported', async () => {

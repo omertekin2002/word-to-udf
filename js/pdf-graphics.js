@@ -129,7 +129,7 @@ function coverFinder(covers) {
     const coverAt = (char, [x, y]) => {
         const candidates = near(y);
         let [seen, top] = [1, null];
-        for (let i = candidates.length - 1; i >= 0 && candidates[i].order > char.order; i--) {
+        for (let i = candidates.length - 1; i >= 0 && candidates[i].order > char.painted; i--) {
             if (!coversPoint(candidates[i], x, y)) continue;
             top = top || candidates[i];
             seen *= 1 - candidates[i].opacity;
@@ -155,10 +155,10 @@ function coverFinder(covers) {
     };
     // Black letters typed on a black area: as unreadable as under it
     const underIt = char => {
-        if (!char.color || brightness(char.color) > DARK_BAR) return null;
-        const under = ([x, y]) => near(y).findLast(cover => cover.order < char.order && coversPoint(cover, x, y));
+        if (!char.solid || brightness(char.solid) > DARK_BAR) return null;
+        const under = ([x, y]) => near(y).findLast(cover => cover.order < char.painted && coversPoint(cover, x, y));
         const cover = under(char.body[1]);
-        if (!cover || !cover.color || cover.isThin || cover.opacity < OPAQUE || !isSameColor(cover.color, char.color)) return null;
+        if (!cover || !cover.color || cover.isThin || cover.opacity < OPAQUE || !isSameColor(cover.color, char.solid)) return null;
         return [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 3)].every(point => under(point) === cover) ? cover : null;
     };
     return char => overIt(char) || underIt(char);
@@ -174,10 +174,16 @@ function coverFinder(covers) {
  *   those that show all the same, as they are painted again on top
  */
 function takeHiddenLetters(interpreter) {
-    const { chars, covers } = interpreter;
-    if (covers.length === 0 || chars.length === 0) return [];
+    const { chars, covers, repeated } = interpreter;
+    if (covers.length === 0 || chars.length + repeated.length === 0) return [];
     const hidden = [];
     const coverOf = coverFinder(covers);
+    // Text of a pattern is only quoted in a note, so what covers it leaves no bar in a line
+    interpreter.repeated = repeated.map(own => own.filter(char => {
+        const cover = coverOf(char);
+        if (cover && char.text !== ' ') hidden.push({ char, cover: { ...cover, color: null, image: null } });
+        return !cover;
+    }));
     interpreter.chars = chars.filter(char => {
         const cover = coverOf(char);
         if (cover && char.text !== ' ') hidden.push({ char, cover });
@@ -263,7 +269,7 @@ function ownDetail(page, images, box) {
 /** Whether a picture lies behind text that runs over it: painted first, with nothing dark in it */
 function isBehindText(page, box) {
     const first = Math.min(...box.parts.map(part => part.order));
-    const letters = lettersInBox(page, box).filter(char => char.order > first);
+    const letters = lettersInBox(page, box).filter(char => char.painted > first);
     if (letters.length <= MAX_LABEL_LETTERS || rowsOf(letters) < 3) return false;
     // Lines of text that run through it, not labels written on it
     const across = textPieces(letters).filter(piece => piece.x1 - piece.x0 > boxWidth(box) * 0.5);
@@ -383,6 +389,19 @@ function markIn(square, shapes) {
 }
 
 /**
+ * A letter standing for something drawn: a check box, a bar over a name, a small picture in a line
+ * @param {Object} page - Numbers it after its own letters, never next to one: see `order`
+ * @param {Object} letter - text, x0, x1, y, size, font, and what differs from an ordinary letter
+ */
+function markLetter(page, letter) {
+    page.marks = (page.marks || 0) + 1;
+    return {
+        unread: false, angle: 0, exactAngle: 0, show: -page.marks, spaced: 0, tracking: 0, order: 1e9 + page.marks * 2, painted: Infinity,
+        isMark: true, bold: false, italic: false, faint: false, color: null, solid: null, ...letter
+    };
+}
+
+/**
  * Take the check boxes and round choice buttons drawn as shapes off a page, and put characters for
  * them among its letters: ☐, ☑ or ☒, ○ or ◉. Squares side by side are boxes for digits, and
  * a square with another letter in it isn't one.
@@ -428,11 +447,10 @@ function takeCheckBoxes(page) {
             .sort((a, b) => Math.abs(a.x0 - square.x1) - Math.abs(b.x0 - square.x1))[0];
         const size = beside ? beside.size : boxHeight(square) * 1.1;
         page.chars = page.chars.filter(char => !inside.includes(char));
-        page.chars.push({
-            text, unread: false, x0: square.x0, x1: square.x1, y: beside ? beside.y : square.y1 - size * 0.1, size, angle: 0, show: -1, spaced: 0,
-            order: Infinity, isMark: true, bold: false, italic: false, color: null,
+        page.chars.push(markLetter(page, {
+            text, x0: square.x0, x1: square.x1, y: beside ? beside.y : square.y1 - size * 0.1, size,
             font: { id: 'mark', family: beside ? beside.font.family : 'Times New Roman', known: true }
-        });
+        }));
         const isUsed = box => isInBox(around, ...boxCenter(box)) && isPart(box);
         page.rules = page.rules.filter(rule => {
             const box = ruleBox(rule);
@@ -529,7 +547,7 @@ function kindOfDrawing(page, box, letters) {
     const lines = strokes.filter(part => isDark(part) && !edgeOutline(part).isAlong);
     if (lines.length > 0 && lines.length >= fills.length && (crossesLettersAny(lines, letters) || lines.length === box.parts.length)) return 'ink';
     // Painted over the text, and yet it shows
-    const last = Math.max(...letters.map(char => (char.isMark ? 0 : char.order)));
+    const last = Math.max(...letters.map(char => (char.isMark ? 0 : char.painted)));
     if (fills.some(part => part.order > last && isDark(part) && !edgeOutline(part).isAlong)) return 'ink';
     return 'behind';
 }

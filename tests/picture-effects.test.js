@@ -351,13 +351,13 @@ test('Grayscale with an effect that isn\'t applied is applied, and the picture s
     }]);
 });
 
-test('a VML picture\'s grayscale is applied, while its crop and turn are still only reported', async () => {
+test('a VML picture\'s grayscale, crop and turn are applied in one pass', async () => {
     const { calls, cropImage, output } = recordingCropper();
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Tarama') + vmlPicture('rId_photo', { imageData: 'grayscale="t" cropbottom="16384f"', style: 'rotation:90' })));
-    assert.deepEqual(calls, [{ format: 'PNG', crop: WHOLE, turn: UNTURNED, color: { color: 'grayscale' } }]);
+    assert.deepEqual(calls, [{ format: 'PNG', crop: { ...WHOLE, bottom: 0.25 }, turn: { ...UNTURNED, rotation: 90 }, color: { color: 'grayscale' } }]);
     assert.deepEqual(imageData(doc), [output(1)]);
-    assert.deepEqual(codes(parsed), ['croppedImages', 'rotatedImages']);
+    assert.deepEqual(codes(parsed), []);
 });
 
 test('an effect that isn\'t applied alone is never passed to the cropper', async () => {

@@ -4,8 +4,9 @@ const { convertBody, findingSummaries, loadConverter } = require('./helpers');
 const { petitions } = require('./fixtures/petitions');
 
 // Row heights (w:trPr/w:trHeight, Word's Table Properties → Row → Specify height). The UDF's <row> is
-// written without a height, so a row with an exact height, or a minimum height of more than 1 cm, is
-// reported as a rowHeights conversion note, located at its first cell; the UDF itself is unchanged.
+// written without a height; the space the row's text leaves is written around the text of one cell
+// (see table-cells.test.js), and a row with an exact height, or a minimum height of more than 1 cm, is
+// reported as a rowHeights conversion note, located at its first cell.
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -31,7 +32,7 @@ const occurrences = (parsed, code) => (finding(parsed, code) || { occurrences: [
 const examples = (parsed, code) => occurrences(parsed, code).map(o => o.example);
 const count = (parsed, code) => (finding(parsed, code) || { count: 0 }).count;
 
-test('the issue\'s reproduction: an exact and an at-least 2 cm row each give one note, and the UDF is unchanged', async () => {
+test('the issue\'s reproduction: an exact and an at-least 2 cm row each give one note, and the UDF keeps the space', async () => {
     const plainTable = await convertBody(p(r('Önce')) + oneCell('') + p(r('Sonra')));
     assert.deepEqual(findingSummaries(plainTable.parsed.findings), []);
     assert.match(plainTable.xml, /<row rowName="row1" rowType="dataRow">/);
@@ -41,7 +42,9 @@ test('the issue\'s reproduction: an exact and an at-least 2 cm row each give one
         assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'rowHeights', count: 1, examples: ['İmza'] }], trPr);
         assert.deepEqual(occurrences(parsed, 'rowHeights'),
             [{ example: 'İmza', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }], trPr);
-        assert.equal(xml, plainTable.xml, trPr);
+        // Only the space under the text differs
+        assert.match(xml, / SpaceBelow="42\.3"/, trPr);
+        assert.equal(xml.replace(/ SpaceBelow="42\.3"/, ''), plainTable.xml, trPr);
         assert.doesNotMatch(xml, /height=/, trPr);
     }
 });
@@ -125,7 +128,7 @@ test('a row of a nested table written as a table is reported at the cell that ho
     assert.deepEqual(examples(flattened.parsed, 'nestedTables'), ['Düzleşen']);
 });
 
-test('the UDF is byte-identical with and without row heights', async () => {
+test('rows as tall as their text are written the same with and without row heights', async () => {
     const body = (exact, atLeast) => p(r('Önce')) + table({
         rows: [
             { trPr: exact, cells: [p(r('İmza')), p(r('Kaşe'))] },
@@ -133,8 +136,8 @@ test('the UDF is byte-identical with and without row heights', async () => {
         ]
     }) + p(r('Sonra'));
     const without = await convertBody(body('', ''));
-    const withHeights = await convertBody(body(height(1134, 'exact'), height(2000)));
-    assert.equal(count(withHeights.parsed, 'rowHeights'), 2);
+    const withHeights = await convertBody(body(height(300, 'exact'), height(300)));
+    assert.equal(count(withHeights.parsed, 'rowHeights'), 1);
     assert.equal(withHeights.xml, without.xml);
 });
 

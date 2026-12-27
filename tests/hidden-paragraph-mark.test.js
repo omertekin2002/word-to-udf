@@ -83,7 +83,7 @@ test('a numbered run-in heading keeps its number and bold run, and the body run 
         { Numbered: 'true', NumberType: 'NUMBER_TYPE_NUMBER_DOT', ListLevel: '0' });
     assert.ok(joined.getAttribute('ListId'), 'the joined paragraph keeps its ListId');
     assert.equal(attrs(result, 'OLAYLAR').bold, 'true');
-    assert.deepEqual(attrs(result, BODY), { family: 'Times New Roman', size: '12', italic: 'true' });
+    assert.deepEqual(attrs(result, BODY), { family: 'Times New Roman', size: '10', italic: 'true' });
     assert.equal(paragraphOf(result, 'Sonra').getAttribute('Numbered'), null);
     assert.deepEqual(codes(result.parsed), ['joinedParagraphs']);
     // The heading names the places after it, with its joined text

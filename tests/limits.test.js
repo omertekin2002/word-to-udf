@@ -331,3 +331,21 @@ test('a picture shown twice is decompressed once', async t => {
     assert.deepEqual([...reads.keys()].filter(name => name.startsWith('word/media/')), ['word/media/image1.png']);
     assert.equal(parsed.elements.flatMap(element => element.runs).filter(run => run.type === 'image' && run.data).length, 2);
 });
+
+test('a document whose content.xml would pass the generator\'s limit is refused as tooLarge', async () => {
+    const { DocxParser, UdfGenerator } = loadConverter();
+    const inline = '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic><pic:blipFill><a:blip r:embed="rId_logo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    // One picture part shown over and over, written in full each time
+    const pictures = await new DocxParser().parse(await buildDocx(`<w:p>${inline}</w:p>`.repeat(20), { media: { 'logo.png': Buffer.concat([PNG, Buffer.alloc(300)]) } }));
+    const generator = new UdfGenerator();
+    assert.equal(generator.maxXmlLength, 0x1FFFFFE8);
+    generator.maxXmlLength = 5000;
+    await assert.rejects(generator.generate(pictures), error => error.code === 'tooLarge');
+    generator.maxXmlLength = 100000;
+    assert.ok((await generator.generate(pictures)).size > 0, 'the generator counts afresh');
+
+    const text = await new DocxParser().parse(await buildDocx(`<w:p><w:r><w:t>${'Uzun metin. '.repeat(300)}</w:t></w:r></w:p>`));
+    generator.maxXmlLength = 3000;
+    await assert.rejects(generator.generate(text), error => error.code === 'tooLarge');
+});
