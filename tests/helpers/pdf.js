@@ -13,7 +13,7 @@ const A4 = [595.28, 841.89];
 // Every letter is half the font size wide and a space a quarter, so tests can work out positions
 const LETTER = 0.5;
 const SPACE = 0.25;
-const widthOf = (text, size) => Array.from(text).reduce((width, char) => width + (char === ' ' ? SPACE : LETTER) * size, 0);
+const widthOf = (text, size) => Array.from(text).reduce((width, char) => width + (char === ' ' || char === '\u00A0' ? SPACE : LETTER) * size, 0);
 
 // The Turkish letters WinAnsiEncoding lacks, at codes it leaves to others, by their glyph names
 const TURKISH = { 'Ğ': [0xD0, 'Gbreve'], 'İ': [0xDD, 'Idotaccent'], 'Ş': [0xDE, 'Scedilla'], 'ğ': [0xF0, 'gbreve'], 'ı': [0xFD, 'dotlessi'], 'ş': [0xFE, 'scedilla'] };
@@ -221,7 +221,7 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts:
     const fontIds = {};
     add(''); // The catalog and the page tree, written once their references are known
     add('');
-    const widths = Array.from({ length: 224 }, (_, i) => (i === 0 ? SPACE : LETTER) * 1000).join(' ');
+    const widths = Array.from({ length: 224 }, (_, i) => (i === 0 || i === 0xA0 - 32 ? SPACE : LETTER) * 1000).join(' ');
     const differences = [...Object.values(RIGHT_TO_LEFT), ...Object.values(HYPHEN), ...Object.values(TURKISH)].map(([code, name]) => `${code} /${name}`).join(' ');
     for (const [name, base] of Object.entries(FONTS)) {
         const encoding = misread ? '/WinAnsiEncoding' : `<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [${differences}] >>`;

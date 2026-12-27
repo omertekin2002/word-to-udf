@@ -1066,7 +1066,7 @@ class PdfPageInterpreter {
                 text: string === null ? '\uFFFD' : string, unread: string === null, code, soft: string === '-' && /\u00AD$/.test(glyph.unicode),
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, font,
                 // Its place among the page's letters, and in the painting order everything on the page has
-                order: this.drawn++, painted: this.order, body,
+                order: this.drawn++, painted: this.order, body, isTied: string === ' ' && /[\u00A0\u202F]/.test(glyph.unicode),
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
