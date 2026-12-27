@@ -1481,6 +1481,8 @@ class PdfParser {
         });
         const last = letters[letters.length - 1];
         if (spaces.some(space => space.x0 >= (last.x0 + last.x1) / 2)) last.spaceAfter = true;
+        // Inside the row too: taken apart into columns, a letter here ends a line
+        between.forEach(({ count }, i) => { if (count > 0) letters[i].spaceAfter = true; });
         for (const word of words) word.text = word.chars.map(char => char.text).join('');
         return this.lineOf(words, y, size);
     }
@@ -1752,8 +1754,8 @@ class PdfParser {
     /**
      * What the document says of its own spelling, for the words split at the ends of lines: its
      * whole words, its words with a hyphen, whether it splits words at all, whether it writes the
-     * space a line ends with, and the fonts whose soft hyphens only split words
-     * @returns {Object} { words, starts, hyphenated, splits, endsSpaces, softFonts }
+     * space a line ends with, whether it does so only where a line wraps, and the fonts whose soft hyphens only split words
+     * @returns {Object} { words, starts, hyphenated, splits, endsSpaces, marksWraps, softFonts }
      */
     vocabularyOf(pages) {
         const words = new Set();
@@ -1764,6 +1766,8 @@ class PdfParser {
         // stand only at the ends of lines, they are what split the words there.
         const [softFonts, hardFonts, softInside] = [new Set(), new Set(), new Set()];
         let [full, spaced] = [0, 0];
+        // Lines that surely wrap, and those that surely end a paragraph; and how many of them say so
+        const [wrapped, ended] = [{ count: 0, shown: 0 }, { count: 0, shown: 0 }];
         for (const { lines, width } of pages) {
             for (const { words: own } of lines) {
                 own.forEach(({ chars }, i) => chars.forEach((char, k) => {
@@ -1773,6 +1777,17 @@ class PdfParser {
                 }));
             }
             lines.forEach((line, at) => {
+                const { chars } = line.words[line.words.length - 1];
+                const isSpaced = Boolean(chars[chars.length - 1].spaceAfter);
+                const isFinished = SENTENCE_END.test(line.text);
+                const below = lines[at + 1];
+                if (below && !isFinished && /^\p{Ll}/u.test(below.text) && !LINE_HYPHEN.test(line.text) && line.x1 >= width * 0.7) {
+                    wrapped.count++;
+                    if (isSpaced) wrapped.shown++;
+                } else if (isFinished && line.x1 < width * 0.7) {
+                    ended.count++;
+                    if (!isSpaced) ended.shown++;
+                }
                 line.words.forEach((word, i) => {
                     const text = bare(word.text);
                     const isLast = i === line.words.length - 1;
@@ -1807,6 +1822,8 @@ class PdfParser {
         }
         return {
             words, starts, hyphenated, splits: broken >= 3 && broken > halves.length * 0.5, endsSpaces: full >= 3 && spaced >= full * 0.8,
+            // Word ends every line with a space, a paragraph's last one too, and browsers none
+            marksWraps: wrapped.count >= 3 && wrapped.shown >= wrapped.count * 0.95 && ended.count >= 2 && ended.shown >= ended.count * 0.9,
             softFonts: new Set([...softFonts].filter(font => hardFonts.has(font) && !softInside.has(font)))
         };
     }
@@ -3205,7 +3222,22 @@ class PdfParser {
             paragraph.firstLineIndent = usual;
             paragraph.leftIndent = 0;
         });
+        // Next to a right-aligned paragraph, lines that all end at the edge and start in places of their
+        // own are right-aligned too, though the first starts further in, as an indented one would
+        const isRight = other => other && other.alignment === 'right';
+        paragraphs.forEach((paragraph, i) => {
+            if (paragraph.alignment === 'left' && (isRight(paragraphs[i - 1]) || isRight(paragraphs[i + 1])) && this.endsAtRight(paragraph.lines, area)) {
+                Object.assign(paragraph, { alignment: 'right', leftIndent: 0, firstLineIndent: 0 });
+            }
+        });
         return paragraphs;
+    }
+
+    /** Whether several lines, none of them stretched, end at the right edge and start in different places away from the left one */
+    endsAtRight(lines, area) {
+        return lines.length > 1 && lines.every((line, i) => !line.isInset && !line.inColumn && !line.words.some(word => word.tab) &&
+            Math.abs(line.x1 - area.right) <= SAME_POSITION && line.x0 > area.left + SAME_POSITION && !this.isStretched(line) &&
+            (i === 0 || Math.abs(line.x0 - lines[i - 1].x0) > SAME_POSITION));
     }
 
     /**
@@ -3284,6 +3316,7 @@ class PdfParser {
         if (!goesOn && last.words[last.words.length - 1].chars.some(char => char.isBlank)) return false;
         // A word split by a hyphen goes on, however short the line is
         const isSplit = this.isSplitWord(last.words[last.words.length - 1].text, line.words[0].text);
+        if (!goesOn && !isSplit && this.endsWithoutSpace(last)) return false;
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
         const isFull = last.x1 + needed >= right - 1.5 ||
@@ -3419,6 +3452,15 @@ class PdfParser {
         if (group.length === 1 && area.justified && !this.isHeading(last, line)) return true;
         const [above, below] = [last, line].map(own => this.weightOf(own));
         return above !== below && above !== 'mixed' && below !== 'mixed';
+    }
+
+    /**
+     * Whether a finished sentence ends its paragraph though the line is full: the document draws the
+     * space wherever a line wraps, and here there is none
+     */
+    endsWithoutSpace(line) {
+        const { chars } = line.words[line.words.length - 1];
+        return Boolean(this.vocabulary && this.vocabulary.marksWraps) && SENTENCE_END.test(line.text) && !chars[chars.length - 1].spaceAfter;
     }
 
     /** Whether all of a line's text is bold, none of it ('regular'), or some ('mixed') */

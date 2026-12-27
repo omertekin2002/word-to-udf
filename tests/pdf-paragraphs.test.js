@@ -238,6 +238,54 @@ test('centered and right-aligned paragraphs of several lines are whole; titles o
     assert.deepEqual([title.alignment, signed.alignment], ['center', 'right']);
 });
 
+// Lines as a program writes them that draws the space each wrapped line ends with
+const RIGHT_ALIGNED = ['Bu yazı sayfanın sağ kenarına yaslanmış olup iki satır tutan uzunca bir', 'açıklamadan ibarettir ve son satırı da sayfanın bir ucundan ötekine uzanır.',
+    'Ardından gelen metin yine sağa yaslanmış başka bir paragraftır ve burada hemen', 'biter.'];
+const drawnLines = isEnd => {
+    const page = new PdfPage();
+    let y = 80;
+    for (const paragraph of [['Birinci metin sayfanın solundan başlar ve satır sonunda bölünerek sürer', 've alt satırda kısaca biter.'],
+        ['İkinci metin de sayfanın solundan başlar ve satır sonunda bölünerek yine', 'sürer ve alt satırda biter.']]) {
+        paragraph.forEach((text, i) => page.text(72, y + i * 13.8, text + (isEnd(text) ? '' : ' ')));
+        y += paragraph.length * 13.8;
+    }
+    RIGHT_ALIGNED.forEach((text, i) => page.text(523 - widthOf(text, 12), y + i * 13.8, text + (isEnd(text) ? '' : ' ')));
+    return page;
+};
+
+test('a full last line ends its paragraph where the document draws a space only where lines wrap', async () => {
+    const parsed = await convert(drawnLines(text => text.endsWith('.')));
+    assert.deepEqual(texts(parsed).slice(2), [RIGHT_ALIGNED.slice(0, 2).join(' '), RIGHT_ALIGNED.slice(2).join(' ')]);
+    assert.deepEqual(written(parsed).slice(2).map(layoutOf), [['right', 0, 0, 0], ['right', 0, 0, 0]]);
+});
+
+test('a missing space at the end of one full line says nothing where paragraphs end with a space too, or no line does', async () => {
+    const full = RIGHT_ALIGNED[1];
+    for (const isEnd of [text => text === full, () => true, () => false]) {
+        assert.deepEqual(texts(await convert(drawnLines(isEnd))).slice(2), [RIGHT_ALIGNED.join(' ')]);
+    }
+});
+
+test('a wrapped line of a column that ends a sentence goes on, though the space after it stands between two columns', async () => {
+    const page = new PdfPage();
+    const column = (left, start) => {
+        let y = 80;
+        for (const n of [1, 2, 3]) {
+            // The third line is full and ends a sentence
+            const rows = [`${start} ${n} metni burada dar bir sütunda`, 'başlar ve satır sonlarında bölünerek', 'aşağıya doğru uzar gider. Bu cümle.', 'Sonraki cümle aynı paragrafta durur', 've burada biter.'];
+            rows.forEach((text, i) => {
+                if (i === rows.length - 1) page.text(left, y, text);
+                else page.text(left, y, `${text} `, { wordSpacing: (213 - widthOf(text, 12)) / (text.split(' ').length - 1) });
+                y += 13.8;
+            });
+        }
+    };
+    column(72, 'Sol');
+    column(310, 'Sağ');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).map(text => text.slice(0, 5)), ['Sol 1', 'Sol 2', 'Sol 3', 'Sağ 1', 'Sağ 2', 'Sağ 3']);
+});
+
 test('an indented line is not centered because it ends as far from the margin as it starts', async () => {
     const page = new PdfPage();
     const even = 'Eşit boşluklu satır burada yer alır ve ortada durur gibi olsa da soldan başlar';
