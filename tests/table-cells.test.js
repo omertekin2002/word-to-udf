@@ -129,6 +129,11 @@ test('a row hidden with its paragraph marks is left out and its text reported', 
     const kept = async cell => cellsOf((await convertBody(table([[hidden('x'), cell], [p('c'), p('d')]]))).doc).length;
     assert.equal(await kept(p('y', '', '<w:vanish/>')), 4);
     assert.equal(await kept(p('y', '<w:rPr><w:vanish/></w:rPr>')), 4);
+
+    // A table style that hides text doesn't reach the table nested in its cell
+    const nested = await convertBody(table([[table([[p('görünür'), p('b')]]) + p(''), p('')]], useStyle('Gizli')),
+        { styles: tableStyle('Gizli', '<w:rPr><w:vanish/></w:rPr>') });
+    assert.ok(nested.content.includes('görünür'));
 });
 
 test('a diagonal line is reported for its cell, in a table without borders too', async () => {

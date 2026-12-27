@@ -7895,16 +7895,21 @@ class DocxParser {
      * What a table row hides, when Word doesn't show the row at all: every paragraph of every
      * cell, nested tables included, has a hidden mark (see paragraphMarkHidden) and shows nothing.
      * A list item counts as showing something, as do an equation, a text box and anything the
-     * converter doesn't recognise, so such a row is kept.
+     * converter doesn't recognise, so such a row is kept. So is a row whose table style, or that of
+     * a table nested in it, hides or shows text: which cells it reaches isn't settled yet here.
      * @param {Array<Element>} tcs - The row's w:tc elements
-     * @param {Element|null} tblPr - The table's w:tblPr, whose style the runs take
+     * @param {Element|null} tblPr - The table's w:tblPr
      * @returns {Array<{cell: number, text: string}>|null} The hidden paragraphs that hold something,
      *   each with its cell's 1-based w:tc position and its text; null when the row is shown
      */
     hiddenRowContent(tcs, tblPr) {
-        if (tcs.length === 0) return null;
+        const styleSetsHidden = properties => {
+            const style = this.resolvedTableStyle(properties);
+            return Boolean(style) && [style, ...Object.values(style.conditional)].some(({ run }) => 'hidden' in run);
+        };
+        if (tcs.length === 0 || styleSetsHidden(tblPr)) return null;
         const outerRun = this.tableRun;
-        this.tableRun = this.tableRunLayer(tblPr);
+        this.tableRun = {};
         const found = [];
         const paragraphHidden = (para, cell) => {
             const pPr = childElement(para, 'pPr');
@@ -7930,7 +7935,7 @@ class DocxParser {
         const blocksHidden = (container, cell) => this.contentChildren(container).every(child => {
             if (child.localName === 'p') return paragraphHidden(child, cell);
             if (child.localName !== 'tbl') return child.localName === 'tcPr' || JOIN_TRANSPARENT_ELEMENTS.includes(child.localName);
-            return this.contentChildren(child).filter(tr => tr.localName === 'tr').every(tr =>
+            return !styleSetsHidden(childElement(child, 'tblPr')) && this.contentChildren(child).filter(tr => tr.localName === 'tr').every(tr =>
                 this.contentChildren(tr).filter(tc => tc.localName === 'tc').every(tc => blocksHidden(tc, cell)));
         });
         try {
