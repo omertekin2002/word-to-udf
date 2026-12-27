@@ -684,7 +684,8 @@ function charAttrs(doc, content, text) {
         .map(name => [name, el.getAttribute(name)]));
 }
 
-const PLAIN = { family: 'Times New Roman', size: '12', bold: null, italic: null, underline: null, strikethrough: null, foreground: null };
+// Text nothing formats in a document with styles: Word's own default is 10 pt
+const PLAIN = { family: 'Times New Roman', size: '10', bold: null, italic: null, underline: null, strikethrough: null, foreground: null };
 
 test('w:docDefaults font and size apply to unformatted runs', async () => {
     const { doc, content } = await convertBody(p(run('Plain')) + p(run('Direct', '<w:rFonts w:ascii="Courier New"/>')), {
@@ -1081,8 +1082,10 @@ test('without styles.xml, or with a malformed one, runs keep the built-in defaul
 
     for (const options of [{}, { styles: '' }, { styles: '<w:style w:type="paragraph" w:styleId="Heading"><w:rPr><w:b/>' }]) {
         const { doc, content } = await convertBody(body, options);
-        assert.deepEqual(charAttrs(doc, content, 'Text'), PLAIN);
-        assert.deepEqual(charAttrs(doc, content, 'Bold'), { ...PLAIN, bold: 'true' });
+        // An empty styles part is still one: its text is Word's 10 pt
+        const size = options.styles === '' ? '10' : '12';
+        assert.deepEqual(charAttrs(doc, content, 'Text'), { ...PLAIN, size });
+        assert.deepEqual(charAttrs(doc, content, 'Bold'), { ...PLAIN, size, bold: 'true' });
         assert.equal(contentWithText(doc, content, 'Text').closest('paragraph').getAttribute('Alignment'), '0');
         assert.equal(contentWithText(doc, content, 'Bold').closest('paragraph').getAttribute('Alignment'), '1');
     }

@@ -17,7 +17,14 @@ const SUPPORTED_CHOICE_NAMESPACES = [
     'http://schemas.microsoft.com/office/word/2010/wordprocessingDrawing'
 ];
 
-// Run formatting when neither styles.xml nor the run itself sets a property
+// Namespace of Word's extended symbols (w16se:symEx), the mc:Choice of an emoji typed in a run
+const EXTENDED_SYMBOL_NS = 'http://schemas.microsoft.com/office/word/2015/wordml/symex';
+
+// Namespace of the character properties Word 2010 added (w14:textFill, w14:glow...)
+const WORDML_2010_NS = 'http://schemas.microsoft.com/office/word/2010/wordml';
+
+// Run formatting when neither styles.xml nor the run itself sets a property. The size is for a
+// document without styles; with them it is STYLED_FONT_SIZE (see builtInFontSize)
 const DEFAULT_RUN_FORMATTING = {
     bold: false,
     italic: false,
@@ -29,6 +36,16 @@ const DEFAULT_RUN_FORMATTING = {
     fontFamily: 'Times New Roman',
     fontSize: 12
 };
+
+// The size of text, in points, when a document has a styles part and nothing in it sets one: Word's own default
+const STYLED_FONT_SIZE = 10;
+
+// The run properties Word uses for complex-script text (Arabic, Hebrew) in place of those of the same
+// run for other text: w:bCs, w:iCs, w:szCs and the w:cs font of w:rFonts (see parseRunFormatting)
+const COMPLEX_SCRIPT_PROPERTIES = { boldCs: 'bold', italicCs: 'italic', fontSizeCs: 'fontSize', fontFamilyCs: 'fontFamily' };
+
+// Letters of the complex scripts Word formats that way: Hebrew, Arabic and their presentation forms
+const COMPLEX_SCRIPT_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/;
 
 // The theme font slots a w:rFonts w:asciiTheme may name for Latin text, and the theme font
 // (a:majorFont or a:minorFont, ECMA-376 Part 1, 20.1.4.1.24 / 20.1.4.1.25) each resolves to
@@ -46,17 +63,21 @@ const HIGHLIGHT_COLORS = {
 // as plain text and reported (textEffects).
 const TEXT_EFFECT_PROPERTIES = ['emboss', 'imprint', 'outline', 'shadow'];
 
+// The text effects Word 2010 added (w14: elements of a w:rPr), by the property each sets: true when it
+// draws something (see readWord2010Effects). Unlike the older ones, a later layer simply overrides them.
+const WORD_2010_EFFECTS = { textOutline: 'w14Outline', shadow: 'w14Shadow', glow: 'w14Glow', reflection: 'w14Reflection', props3d: 'w14Bevel' };
+
 // On/off properties that toggle, rather than override, between the paragraph and
 // character style levels (ECMA-376 Part 1, 17.7.3). Double strikethrough (w:dstrike) isn't
 // one: unlike w:strike, the standard doesn't call it a toggle property (17.3.2.9), so a later
 // layer simply overrides it. The text effects (TEXT_EFFECT_PROPERTIES) are toggle properties too.
-const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
+const TOGGLE_PROPERTIES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
 
 // The run properties that decide only whether a run is reported, never how its text is written:
 // character spacing, position, scale and fit text (characterSpacing), a character border (characterBorders),
 // and the text effects and emphasis mark (textEffects)
 const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
-    ...TEXT_EFFECT_PROPERTIES];
+    ...TEXT_EFFECT_PROPERTIES, ...Object.values(WORD_2010_EFFECTS), 'w14Fill'];
 
 // Run children that hold a picture, text box, chart or shape: DrawingML w:drawing, and the
 // VML w:pict and w:object (an OLE object, shown by its preview picture)
@@ -108,9 +129,9 @@ const NOTE_FONT_SIZE = 10;
 // A code a table doesn't list has no equivalent and is left out (see symbolText).
 const SYMBOL_FONTS = {
     // Symbol: every code in Unicode's MAPPINGS/VENDORS/ADOBE/symbol.txt (Adobe Symbol Encoding
-    // to Unicode, table version 1.0, 2011-07-12), except the 29 it maps into the Corporate Use
-    // Subarea (bracket, brace and integral pieces, arrow extenders and the serif and sans-serif
-    // registered, copyright and trade mark signs). Where the file gives a code two values, the
+    // to Unicode, table version 1.0, 2011-07-12), except the bracket, brace and integral pieces and
+    // the arrow extenders it maps into the Corporate Use Subarea. The serif and sans-serif registered,
+    // copyright and trade mark signs, mapped there too, are the characters themselves. Where the file gives a code two values, the
     // first one listed is used, except 0x6D, written as GREEK SMALL LETTER MU rather than MICRO SIGN.
     // The angle brackets (0xE1, 0xF1) are escaped: normalizing the file would turn them into U+3008 and U+3009.
     'symbol': {
@@ -131,31 +152,205 @@ const SYMBOL_FONTS = {
         0xB2: '″', 0xB3: '≥', 0xB4: '×', 0xB5: '∝', 0xB6: '∂', 0xB7: '•', 0xB8: '÷', 0xB9: '≠',
         0xBA: '≡', 0xBB: '≈', 0xBC: '…', 0xBF: '↵', 0xC0: 'ℵ', 0xC1: 'ℑ', 0xC2: 'ℜ', 0xC3: '℘',
         0xC4: '⊗', 0xC5: '⊕', 0xC6: '∅', 0xC7: '∩', 0xC8: '∪', 0xC9: '⊃', 0xCA: '⊇', 0xCB: '⊄',
-        0xCC: '⊂', 0xCD: '⊆', 0xCE: '∈', 0xCF: '∉', 0xD0: '∠', 0xD1: '∇', 0xD5: '∏', 0xD6: '√',
+        0xCC: '⊂', 0xCD: '⊆', 0xCE: '∈', 0xCF: '∉', 0xD0: '∠', 0xD1: '∇', 0xD2: '®', 0xD3: '©', 0xD4: '™', 0xD5: '∏', 0xD6: '√',
         0xD7: '⋅', 0xD8: '¬', 0xD9: '∧', 0xDA: '∨', 0xDB: '⇔', 0xDC: '⇐', 0xDD: '⇑', 0xDE: '⇒',
-        0xDF: '⇓', 0xE0: '◊', 0xE1: '\u2329', 0xE5: '∑', 0xF1: '\u232A', 0xF2: '∫', 0xF3: '⌠', 0xF5: '⌡'
+        0xDF: '⇓', 0xE0: '◊', 0xE1: '\u2329', 0xE2: '®', 0xE3: '©', 0xE4: '™', 0xE5: '∑', 0xF1: '\u232A', 0xF2: '∫', 0xF3: '⌠', 0xF5: '⌡'
     },
     // Wingdings and Wingdings 2: Unicode document L2/11-052R, "Wingdings and Webdings Symbols"
     // (Michel Suignard, 2011-02-15; linked from the README), whose glyph IDs w-1nnn (Wingdings) and w-2nnn (Wingdings 2) end in the decimal character code.
     // A glyph it unifies with an encoded character (its UCS column) maps to that character; a
-    // variant maps to the character its "→" cross-reference names (marked "ref"). Only the
-    // boxes, check and cross marks, bullets and arrows petitions use are listed. The glyphs the
-    // document gives neither for, such as Wingdings 2's empty box (A3, w-2163 BOX 1), are unmapped.
+    // variant maps to the character its "→" cross-reference names (marked "ref"). One the document
+    // describes as another size or weight of such a glyph (w-2163 BOX 1 is a smaller w-1168 BOX 2)
+    // maps to the same character, and one it only names maps to the character Unicode has since encoded
+    // under that name or, for the plain arrows, to the ordinary arrow that way, which text fonts have.
+    // Leaf and quilt ornaments, crosses and asterisks drawn in several weights, and the Windows logo are unmapped.
     'wingdings': {
+        0x21: '✎', // w-1033 U+270E LOWER RIGHT PENCIL
+        0x22: '✂', // w-1034 U+2702 BLACK SCISSORS
+        0x23: '✁', // w-1035 U+2701 UPPER BLADE SCISSORS
+        0x24: '👓', // w-1036 U+1F453 EYEGLASSES
+        0x25: '🔔', // w-1037 U+1F514 BELL
+        0x26: '📖', // w-1038 U+1F4D6 OPEN BOOK
+        0x27: '🕯', // w-1039 U+1F56F CANDLE
+        0x28: '☎', // w-1040 U+260E BLACK TELEPHONE
+        0x29: '✆', // w-1041 U+2706 TELEPHONE LOCATION SIGN
+        0x2A: '✉', // w-1042 U+2709 ENVELOPE
+        0x2B: '✉', // w-1043 U+2709 ENVELOPE
+        0x2C: '📪', // w-1044 U+1F4EA CLOSED MAILBOX WITH LOWERED FLAG
+        0x2D: '📫', // w-1045 U+1F4EB CLOSED MAILBOX WITH RAISED FLAG
+        0x2E: '📬', // w-1046 U+1F4EC OPEN MAILBOX WITH RAISED FLAG
+        0x2F: '📭', // w-1047 U+1F4ED OPEN MAILBOX WITH LOWERED FLAG
+        0x30: '📁', // w-1048 U+1F4C1 FILE FOLDER
+        0x31: '📂', // w-1049 U+1F4C2 OPEN FILE FOLDER
+        0x32: '📄', // w-1050 U+1F4C4 PAGE FACING UP
+        0x33: '📃', // w-1051 U+1F4C3 PAGE WITH CURL
+        0x34: '🗐', // w-1052 U+1F5D0 PAGES
+        0x35: '🗄', // w-1053 U+1F5C4 FILE CABINET
+        0x36: '⌛', // w-1054 U+231B HOURGLASS
+        0x37: '⌨', // w-1055 U+2328 KEYBOARD
+        0x38: '🖰', // w-1056 U+1F5B0 TWO BUTTON MOUSE
+        0x39: '🖲', // w-1057 U+1F5B2 TRACKBALL
+        0x3A: '💻', // w-1058 U+1F4BB PERSONAL COMPUTER
+        0x3B: '🖴', // w-1059 U+1F5B4 HARD DISK
+        0x3C: '💾', // w-1060 U+1F4BE FLOPPY DISK
+        0x3D: '💾', // w-1061 U+1F4BE FLOPPY DISK
+        0x3E: '✇', // w-1062 U+2707 TAPE DRIVE
+        0x3F: '✍', // w-1063 U+270D WRITING HAND
+        0x40: '🖎', // w-1064 U+1F58E LEFT WRITING HAND
+        0x41: '✌', // w-1065 U+270C VICTORY HAND
+        0x42: '👌', // w-1066 U+1F44C OK HAND SIGN
+        0x43: '👍', // w-1067 U+1F44D THUMBS UP SIGN
+        0x44: '👎', // w-1068 U+1F44E THUMBS DOWN SIGN
+        0x45: '☜', // w-1069 U+261C WHITE LEFT POINTING INDEX
+        0x46: '☞', // w-1070 U+261E WHITE RIGHT POINTING INDEX
+        0x47: '☝', // w-1071 U+261D WHITE UP POINTING INDEX
+        0x48: '☟', // w-1072 U+261F WHITE DOWN POINTING INDEX
+        0x49: '✋', // w-1073 U+270B RAISED HAND
+        0x4A: '☺', // w-1074 U+263A WHITE SMILING FACE
+        0x4B: '😐', // w-1075 U+1F610 NEUTRAL FACE
+        0x4C: '☹', // w-1076 U+2639 WHITE FROWNING FACE
+        0x4D: '💣', // w-1077 U+1F4A3 BOMB
+        0x4E: '☠', // w-1078 U+2620 SKULL AND CROSSBONES
+        0x4F: '⚐', // w-1079 U+2690 WHITE FLAG
+        0x50: '🚩', // w-1080 U+1F6A9 TRIANGULAR FLAG ON POST
+        0x51: '✈', // w-1081 U+2708 AIRPLANE
+        0x52: '☼', // w-1082 U+263C WHITE SUN WITH RAYS
+        0x53: '💧', // w-1083 U+1F4A7 DROPLET
+        0x54: '❄', // w-1084 U+2744 SNOWFLAKE
+        0x55: '✞', // w-1085 U+271E SHADOWED WHITE LATIN CROSS
+        0x56: '✞', // w-1086 U+271E SHADOWED WHITE LATIN CROSS
+        0x57: '🕈', // w-1087 U+1F548 CELTIC CROSS
+        0x58: '✠', // w-1088 U+2720 MALTESE CROSS
+        0x59: '✡', // w-1089 U+2721 STAR OF DAVID
+        0x5A: '☪', // w-1090 U+262A STAR AND CRESCENT
+        0x5B: '☯', // w-1091 U+262F YIN YANG
+        0x5C: 'ॐ', // w-1092 U+0950 DEVANAGARI OM
+        0x5D: '☸', // w-1093 U+2638 WHEEL OF DHARMA
+        0x5E: '♈', // w-1094 U+2648 ARIES
+        0x5F: '♉', // w-1095 U+2649 TAURUS
+        0x60: '♊', // w-1096 U+264A GEMINI
+        0x61: '♋', // w-1097 U+264B CANCER
+        0x62: '♌', // w-1098 U+264C LEO
+        0x63: '♍', // w-1099 U+264D VIRGO
+        0x64: '♎', // w-1100 U+264E LIBRA
+        0x65: '♏', // w-1101 U+264F SCORPIUS
+        0x66: '♐', // w-1102 U+2650 SAGITTARIUS
+        0x67: '♑', // w-1103 U+2651 CAPRICORN
+        0x68: '♒', // w-1104 U+2652 AQUARIUS
+        0x69: '♓', // w-1105 U+2653 PISCES
+        0x6A: '&', // w-1106 U+0026 AMPERSAND
+        0x6B: '&', // w-1107 U+0026 AMPERSAND
         0x6C: '●', // w-1108 BLACK CIRCLE 6, ref U+25CF
+        0x6D: '❍', // w-1109 U+274D SHADOWED WHITE CIRCLE
         0x6E: '■', // w-1110 BLACK SQUARE 6, ref U+25A0
         0x6F: '□', // w-1111 BOX 3, ref U+25A1
+        0x70: '□', // w-1112 U+25A1 WHITE SQUARE
         0x71: '❑', // w-1113 U+2751 LOWER RIGHT SHADOWED WHITE SQUARE
         0x72: '❒', // w-1114 U+2752 UPPER RIGHT SHADOWED WHITE SQUARE
+        0x73: '⬧', // w-1115 U+2B27 BLACK MEDIUM LOZENGE
+        0x74: '⧫', // w-1116 U+29EB BLACK LOZENGE
         0x75: '◆', // w-1117 BLACK DIAMOND 6, ref U+25C6
         0x76: '❖', // w-1118 U+2756 BLACK DIAMOND MINUS WHITE X
         0x77: '⬩', // w-1119 BLACK DIAMOND 4, ref U+2B29
         0x78: '☒', // w-1120 U+2612 BALLOT BOX WITH X
+        0x79: '⍓', // w-1121 U+2353 APL FUNCTIONAL SYMBOL QUAD UP CARET
+        0x7A: '⌘', // w-1122 U+2318 PLACE OF INTEREST SIGN
+        0x7B: '❀', // w-1123 U+2740 WHITE FLORETTE
+        0x7C: '❁', // w-1124 U+2741 EIGHT PETALLED OUTLINED BLACK FLORETTE
+        0x7D: '❝', // w-1125 U+275D HEAVY DOUBLE TURNED COMMA QUOTATION MARK ORNAMENT
+        0x7E: '❞', // w-1126 U+275E HEAVY DOUBLE COMMA QUOTATION MARK ORNAMENT
+        0x80: '⓪', // w-1128 U+24EA CIRCLED DIGIT ZERO
+        0x81: '①', // w-1129 U+2460 CIRCLED DIGIT ONE
+        0x82: '②', // w-1130 U+2461 CIRCLED DIGIT TWO
+        0x83: '③', // w-1131 U+2462 CIRCLED DIGIT THREE
+        0x84: '④', // w-1132 U+2463 CIRCLED DIGIT FOUR
+        0x85: '⑤', // w-1133 U+2464 CIRCLED DIGIT FIVE
+        0x86: '⑥', // w-1134 U+2465 CIRCLED DIGIT SIX
+        0x87: '⑦', // w-1135 U+2466 CIRCLED DIGIT SEVEN
+        0x88: '⑧', // w-1136 U+2467 CIRCLED DIGIT EIGHT
+        0x89: '⑨', // w-1137 U+2468 CIRCLED DIGIT NINE
+        0x8A: '⑩', // w-1138 U+2469 CIRCLED NUMBER TEN
+        0x8B: '⓿', // w-1139 U+24FF NEGATIVE CIRCLED DIGIT ZERO
+        0x8C: '❶', // w-1140 U+2776 DINGBAT NEGATIVE CIRCLED DIGIT ONE
+        0x8D: '❷', // w-1141 U+2777 DINGBAT NEGATIVE CIRCLED DIGIT TWO
+        0x8E: '❸', // w-1142 U+2778 DINGBAT NEGATIVE CIRCLED DIGIT THREE
+        0x8F: '❹', // w-1143 U+2779 DINGBAT NEGATIVE CIRCLED DIGIT FOUR
+        0x90: '❺', // w-1144 U+277A DINGBAT NEGATIVE CIRCLED DIGIT FIVE
+        0x91: '❻', // w-1145 U+277B DINGBAT NEGATIVE CIRCLED DIGIT SIX
+        0x92: '❼', // w-1146 U+277C DINGBAT NEGATIVE CIRCLED DIGIT SEVEN
+        0x93: '❽', // w-1147 U+277D DINGBAT NEGATIVE CIRCLED DIGIT EIGHT
+        0x94: '❾', // w-1148 U+277E DINGBAT NEGATIVE CIRCLED DIGIT NINE
+        0x95: '❿', // w-1149 U+277F DINGBAT NEGATIVE CIRCLED NUMBER TEN
         0x9E: '⋅', // w-1158 BLACK CIRCLE 2, ref U+22C5
+        0x9F: '•', // w-1159 U+2022 BULLET
+        0xA0: '⬝', // w-1160 U+2B1D BLACK VERY SMALL SQUARE
+        0xA1: '○', // w-1161 U+25CB WHITE CIRCLE
+        0xA2: '○', // w-1162 U+25CB WHITE CIRCLE
+        0xA3: '○', // w-1163 U+25CB WHITE CIRCLE
+        0xA4: '◉', // w-1164 U+25C9 FISHEYE
+        0xA5: '◎', // w-1165 U+25CE BULLSEYE
+        0xA6: '❍', // w-1166 U+274D SHADOWED WHITE CIRCLE
         0xA7: '▪', // w-1167 BLACK SQUARE 4, ref U+25AA
         0xA8: '□', // w-1168 BOX 2, ref U+25A1
+        0xAA: '✦', // w-1170 U+2726 BLACK FOUR POINTED STAR
+        0xAB: '★', // w-1171 U+2605 BLACK STAR
+        0xAC: '✶', // w-1172 U+2736 SIX POINTED BLACK STAR
+        0xAD: '✸', // w-1173 U+2738 HEAVY EIGHT POINTED RECTILINEAR BLACK STAR
+        0xAE: '✹', // w-1174 U+2739 TWELVE POINTED BLACK STAR
+        0xAF: '✵', // w-1175 U+2735 EIGHT POINTED PINWHEEL STAR
+        0xB0: '⌖', // w-1176 U+2316 POSITION INDICATOR
+        0xB1: '⌖', // w-1177 U+2316 POSITION INDICATOR
+        0xB2: '✧', // w-1178 U+2727 WHITE FOUR POINTED STAR
+        0xB3: '⌑', // w-1179 U+2311 SQUARE LOZENGE
+        0xB4: '⍰', // w-1180 U+2370 APL FUNCTIONAL SYMBOL QUAD QUESTION
+        0xB5: '✪', // w-1181 U+272A CIRCLED WHITE STAR
+        0xB6: '✰', // w-1182 U+2730 SHADOWED WHITE STAR
+        0xB7: '🕐', // w-1183 U+1F550 CLOCK FACE ONE OCLOCK
+        0xB8: '🕑', // w-1184 U+1F551 CLOCK FACE TWO OCLOCK
+        0xB9: '🕒', // w-1185 U+1F552 CLOCK FACE THREE OCLOCK
+        0xBA: '🕓', // w-1186 U+1F553 CLOCK FACE FOUR OCLOCK
+        0xBB: '🕔', // w-1187 U+1F554 CLOCK FACE FIVE OCLOCK
+        0xBC: '🕕', // w-1188 U+1F555 CLOCK FACE SIX OCLOCK
+        0xBD: '🕖', // w-1189 U+1F556 CLOCK FACE SEVEN OCLOCK
+        0xBE: '🕗', // w-1190 U+1F557 CLOCK FACE EIGHT OCLOCK
+        0xBF: '🕘', // w-1191 U+1F558 CLOCK FACE NINE OCLOCK
+        0xC0: '🕙', // w-1192 U+1F559 CLOCK FACE TEN OCLOCK
+        0xC1: '🕚', // w-1193 U+1F55A CLOCK FACE ELEVEN OCLOCK
+        0xC2: '🕛', // w-1194 U+1F55B CLOCK FACE TWELVE OCLOCK
+        0xC3: '⮨', // w-1195 U+2BA8 BLACK CURVED DOWNWARDS AND LEFTWARDS ARROW
+        0xC4: '⮩', // w-1196 U+2BA9 BLACK CURVED DOWNWARDS AND RIGHTWARDS ARROW
+        0xC5: '⮪', // w-1197 U+2BAA BLACK CURVED UPWARDS AND LEFTWARDS ARROW
+        0xC6: '⮫', // w-1198 U+2BAB BLACK CURVED UPWARDS AND RIGHTWARDS ARROW
+        0xC7: '⮬', // w-1199 U+2BAC BLACK CURVED LEFTWARDS AND UPWARDS ARROW
+        0xC8: '⮭', // w-1200 U+2BAD BLACK CURVED RIGHTWARDS AND UPWARDS ARROW
+        0xC9: '⮮', // w-1201 U+2BAE BLACK CURVED LEFTWARDS AND DOWNWARDS ARROW
+        0xCA: '⮯', // w-1202 U+2BAF BLACK CURVED RIGHTWARDS AND DOWNWARDS ARROW
+        0xD5: '⌫', // w-1213 U+232B ERASE TO THE LEFT
+        0xD6: '⌦', // w-1214 U+2326 ERASE TO THE RIGHT
+        0xD7: '◄', // w-1215 U+25C4 BLACK LEFT-POINTING POINTER
         0xD8: '➢', // w-1216 THREE-D TOP-LIGHTED RIGHTWARDS ARROWHEAD, ref U+27A2
+        0xD9: '▲', // w-1217 U+25B2 BLACK UP-POINTING TRIANGLE
+        0xDA: '▼', // w-1218 U+25BC BLACK DOWN-POINTING TRIANGLE
+        0xDB: '←', // w-1219 U+2190 LEFTWARDS ARROW
+        0xDC: '➲', // w-1220 U+27B2 CIRCLED HEAVY WHITE RIGHTWARDS ARROW
+        0xDD: '↑', // w-1221 U+2191 UPWARDS ARROW
+        0xDE: '↓', // w-1222 U+2193 DOWNWARDS ARROW
+        0xDF: '←', // w-1223 U+2190 LEFTWARDS ARROW
+        0xE0: '→', // w-1224 U+2192 RIGHTWARDS ARROW
+        0xE1: '↑', // w-1225 U+2191 UPWARDS ARROW
+        0xE2: '↓', // w-1226 U+2193 DOWNWARDS ARROW
+        0xE3: '↖', // w-1227 U+2196 NORTH WEST ARROW
+        0xE4: '↗', // w-1228 U+2197 NORTH EAST ARROW
+        0xE5: '↙', // w-1229 U+2199 SOUTH WEST ARROW
+        0xE6: '↘', // w-1230 U+2198 SOUTH EAST ARROW
+        0xE7: '←', // w-1231 U+2190 LEFTWARDS ARROW
         0xE8: '➔', // w-1232 WIDE-HEADED RIGHTWARDS ARROW 4, ref U+2794
+        0xE9: '↑', // w-1233 U+2191 UPWARDS ARROW
+        0xEA: '↓', // w-1234 U+2193 DOWNWARDS ARROW
+        0xEB: '↖', // w-1235 U+2196 NORTH WEST ARROW
+        0xEC: '↗', // w-1236 U+2197 NORTH EAST ARROW
+        0xED: '↙', // w-1237 U+2199 SOUTH WEST ARROW
+        0xEE: '↘', // w-1238 U+2198 SOUTH EAST ARROW
         0xEF: '⇦', // w-1239 U+21E6 LEFTWARDS WHITE ARROW
         0xF0: '⇨', // w-1240 U+21E8 RIGHTWARDS WHITE ARROW
         0xF1: '⇧', // w-1241 U+21E7 UPWARDS WHITE ARROW
@@ -166,21 +361,176 @@ const SYMBOL_FONTS = {
         0xF6: '⬀', // w-1246 U+2B00 NORTH EAST WHITE ARROW
         0xF7: '⬃', // w-1247 U+2B03 SOUTH WEST WHITE ARROW
         0xF8: '⬂', // w-1248 U+2B02 SOUTH EAST WHITE ARROW
+        0xF9: '▭', // w-1249 U+25AD WHITE RECTANGLE
+        0xFA: '◽', // w-1250 U+25FD WHITE MEDIUM SMALL SQUARE
         0xFB: '✗', // w-1251 BALLOT X, ref U+2717
         0xFC: '✓', // w-1252 U+2713 CHECK MARK
         0xFD: '☒', // w-1253 BALLOT BOX WITH X, ref U+2612
         0xFE: '☑' // w-1254 U+2611 BALLOT BOX WITH CHECK
     },
     'wingdings 2': {
+        0x21: '✎', // w-2033 U+270E LOWER RIGHT PENCIL
+        0x22: '✑', // w-2034 U+2711 WHITE NIB
+        0x23: '🖌', // w-2035 U+1F58C LOWER LEFT PAINTBRUSH
+        0x24: '🖍', // w-2036 U+1F58D LOWER LEFT CRAYON
+        0x25: '✄', // w-2037 U+2704 WHITE SCISSORS
+        0x26: '✂', // w-2038 U+2702 BLACK SCISSORS
+        0x27: '☏', // w-2039 U+260F WHITE TELEPHONE
+        0x28: '🕽', // w-2040 U+1F57D RIGHT HAND TELEPHONE RECEIVER
+        0x29: '🗅', // w-2041 U+1F5C5 EMPTY NOTE
+        0x2A: '🗆', // w-2042 U+1F5C6 EMPTY NOTE PAGE
+        0x2B: '🗇', // w-2043 U+1F5C7 EMPTY NOTE PAD
+        0x2C: '🗈', // w-2044 U+1F5C8 NOTE
+        0x2D: '🗉', // w-2045 U+1F5C9 NOTE PAGE
+        0x2E: '🗊', // w-2046 U+1F5CA NOTE PAD
+        0x2F: '🗋', // w-2047 U+1F5CB EMPTY DOCUMENT
+        0x30: '🗌', // w-2048 U+1F5CC EMPTY PAGE
+        0x31: '🗍', // w-2049 U+1F5CD EMPTY PAGES
+        0x32: '📋', // w-2050 U+1F4CB CLIPBOARD
+        0x33: '🗑', // w-2051 U+1F5D1 WASTEBASKET
+        0x34: '🗔', // w-2052 U+1F5D4 DESKTOP WINDOW
+        0x35: '🖵', // w-2053 U+1F5B5 SCREEN
+        0x36: '🖨', // w-2054 U+1F5A8 PRINTER
+        0x37: '📠', // w-2055 U+1F4E0 FAX MACHINE
+        0x38: '💿', // w-2056 U+1F4BF OPTICAL DISC
+        0x39: '🖭', // w-2057 U+1F5AD TAPE CARTRIDGE
+        0x3A: '🖯', // w-2058 U+1F5AF ONE BUTTON MOUSE
+        0x3B: '🖱', // w-2059 U+1F5B1 THREE BUTTON MOUSE
+        0x3C: '🖒', // w-2060 U+1F592 REVERSED THUMBS UP SIGN
+        0x3D: '🖓', // w-2061 U+1F593 REVERSED THUMBS DOWN SIGN
+        0x3E: '☜', // w-2062 U+261C WHITE LEFT POINTING INDEX
+        0x3F: '☞', // w-2063 U+261E WHITE RIGHT POINTING INDEX
+        0x40: '🖜', // w-2064 U+1F59C BLACK LEFT POINTING BACKHAND INDEX
+        0x41: '🖝', // w-2065 U+1F59D BLACK RIGHT POINTING BACKHAND INDEX
+        0x42: '👈', // w-2066 U+1F448 WHITE LEFT POINTING BACKHAND INDEX
+        0x43: '👉', // w-2067 U+1F449 WHITE RIGHT POINTING BACKHAND INDEX
+        0x44: '👈', // w-2068 U+1F448 WHITE LEFT POINTING BACKHAND INDEX
+        0x45: '👉', // w-2069 U+1F449 WHITE RIGHT POINTING BACKHAND INDEX
+        0x46: '☝', // w-2070 U+261D WHITE UP POINTING INDEX
+        0x47: '☟', // w-2071 U+261F WHITE DOWN POINTING INDEX
+        0x48: '🖠', // w-2072 U+1F5A0 SIDEWAYS BLACK UP POINTING INDEX
+        0x49: '🖡', // w-2073 U+1F5A1 SIDEWAYS BLACK DOWN POINTING INDEX
+        0x4A: '👆', // w-2074 U+1F446 WHITE UP POINTING BACKHAND INDEX
+        0x4B: '👇', // w-2075 U+1F447 WHITE DOWN POINTING BACKHAND INDEX
+        0x4C: '👆', // w-2076 U+1F446 WHITE UP POINTING BACKHAND INDEX
+        0x4D: '👇', // w-2077 U+1F447 WHITE DOWN POINTING BACKHAND INDEX
+        0x4E: '✋', // w-2078 U+270B RAISED HAND
         0x4F: '✗', // w-2079 BALLOT X, see w-1251: ref U+2717
         0x50: '✓', // w-2080 U+2713 CHECK MARK
         0x51: '☒', // w-2081 BALLOT BOX WITH X, see w-1253: ref U+2612
         0x52: '☑', // w-2082 U+2611 BALLOT BOX WITH CHECK
         0x53: '☒', // w-2083 BALLOT BOX WITH LIGHT X, ref U+2612
         0x54: '☒', // w-2084 U+2612 BALLOT BOX WITH X
-        0x55: '⊗' // w-2085 CIRCLED X, ref U+2297
+        0x55: '⊗', // w-2085 CIRCLED X, ref U+2297
+        0x56: '⊗', // w-2086 U+2297 CIRCLED TIMES
+        0x57: '⦸', // w-2087 U+29B8 CIRCLED REVERSE SOLIDUS
+        0x58: '⦸', // w-2088 U+29B8 CIRCLED REVERSE SOLIDUS
+        0x59: '&', // w-2089 U+0026 AMPERSAND
+        0x5A: '&', // w-2090 U+0026 AMPERSAND
+        0x5B: '&', // w-2091 U+0026 AMPERSAND
+        0x5C: '&', // w-2092 U+0026 AMPERSAND
+        0x5D: '‽', // w-2093 U+203D INTERROBANG
+        0x5E: '‽', // w-2094 U+203D INTERROBANG
+        0x5F: '‽', // w-2095 U+203D INTERROBANG
+        0x60: '‽', // w-2096 U+203D INTERROBANG
+        0x69: '⓪', // w-2105 U+24EA CIRCLED DIGIT ZERO
+        0x6A: '①', // w-2106 U+2460 CIRCLED DIGIT ONE
+        0x6B: '②', // w-2107 U+2461 CIRCLED DIGIT TWO
+        0x6C: '③', // w-2108 U+2462 CIRCLED DIGIT THREE
+        0x6D: '④', // w-2109 U+2463 CIRCLED DIGIT FOUR
+        0x6E: '⑤', // w-2110 U+2464 CIRCLED DIGIT FIVE
+        0x6F: '⑥', // w-2111 U+2465 CIRCLED DIGIT SIX
+        0x70: '⑦', // w-2112 U+2466 CIRCLED DIGIT SEVEN
+        0x71: '⑧', // w-2113 U+2467 CIRCLED DIGIT EIGHT
+        0x72: '⑨', // w-2114 U+2468 CIRCLED DIGIT NINE
+        0x73: '⑩', // w-2115 U+2469 CIRCLED NUMBER TEN
+        0x74: '⓿', // w-2116 U+24FF NEGATIVE CIRCLED DIGIT ZERO
+        0x75: '❶', // w-2117 U+2776 DINGBAT NEGATIVE CIRCLED DIGIT ONE
+        0x76: '❷', // w-2118 U+2777 DINGBAT NEGATIVE CIRCLED DIGIT TWO
+        0x77: '❸', // w-2119 U+2778 DINGBAT NEGATIVE CIRCLED DIGIT THREE
+        0x78: '❹', // w-2120 U+2779 DINGBAT NEGATIVE CIRCLED DIGIT FOUR
+        0x79: '❺', // w-2121 U+277A DINGBAT NEGATIVE CIRCLED DIGIT FIVE
+        0x7A: '❻', // w-2122 U+277B DINGBAT NEGATIVE CIRCLED DIGIT SIX
+        0x7B: '❼', // w-2123 U+277C DINGBAT NEGATIVE CIRCLED DIGIT SEVEN
+        0x7C: '❽', // w-2124 U+277D DINGBAT NEGATIVE CIRCLED DIGIT EIGHT
+        0x7D: '❾', // w-2125 U+277E DINGBAT NEGATIVE CIRCLED DIGIT NINE
+        0x7E: '❿', // w-2126 U+277F DINGBAT NEGATIVE CIRCLED NUMBER TEN
+        0x80: '☉', // w-2128 U+2609 SUN
+        0x81: '🌕', // w-2129 U+1F315 FULL MOON SYMBOL
+        0x82: '☽', // w-2130 U+263D FIRST QUARTER MOON
+        0x83: '☾', // w-2131 U+263E LAST QUARTER MOON
+        0x84: '¶', // w-2132 U+00B6 PILCROW SIGN
+        0x85: '✝', // w-2133 U+271D LATIN CROSS
+        0x86: '✝', // w-2134 U+271D LATIN CROSS
+        0x87: '🕜', // w-2135 U+1F55C CLOCK FACE ONE-THIRTY
+        0x88: '🕝', // w-2136 U+1F55D CLOCK FACE TWO-THIRTY
+        0x89: '🕞', // w-2137 U+1F55E CLOCK FACE THREE-THIRTY
+        0x8A: '🕟', // w-2138 U+1F55F CLOCK FACE FOUR-THIRTY
+        0x8B: '🕠', // w-2139 U+1F560 CLOCK FACE FIVE-THIRTY
+        0x8C: '🕡', // w-2140 U+1F561 CLOCK FACE SIX-THIRTY
+        0x8D: '🕢', // w-2141 U+1F562 CLOCK FACE SEVEN-THIRTY
+        0x8E: '🕣', // w-2142 U+1F563 CLOCK FACE EIGHT-THIRTY
+        0x8F: '🕤', // w-2143 U+1F564 CLOCK FACE NINE-THIRTY
+        0x90: '🕥', // w-2144 U+1F565 CLOCK FACE TEN-THIRTY
+        0x91: '🕦', // w-2145 U+1F566 CLOCK FACE ELEVEN-THIRTY
+        0x92: '🕧', // w-2146 U+1F567 CLOCK FACE TWELVE-THIRTY
+        0x95: '⋅', // w-2149 U+22C5 DOT OPERATOR
+        0x96: '•', // w-2150 U+2022 BULLET
+        0x97: '●', // w-2151 U+25CF BLACK CIRCLE
+        0x98: '●', // w-2152 U+25CF BLACK CIRCLE
+        0x99: '○', // w-2153 U+25CB WHITE CIRCLE
+        0x9A: '○', // w-2154 U+25CB WHITE CIRCLE
+        0x9B: '○', // w-2155 U+25CB WHITE CIRCLE
+        0x9C: '○', // w-2156 U+25CB WHITE CIRCLE
+        0x9D: '⊙', // w-2157 U+2299 CIRCLED DOT OPERATOR
+        0x9E: '◉', // w-2158 U+25C9 FISHEYE
+        0x9F: '▪', // w-2159 U+25AA BLACK SMALL SQUARE
+        0xA0: '▪', // w-2160 U+25AA BLACK SMALL SQUARE
+        0xA1: '■', // w-2161 U+25A0 BLACK SQUARE
+        0xA2: '■', // w-2162 U+25A0 BLACK SQUARE
+        0xA3: '□', // w-2163 U+25A1 WHITE SQUARE
+        0xA4: '□', // w-2164 U+25A1 WHITE SQUARE
+        0xA5: '□', // w-2165 U+25A1 WHITE SQUARE
+        0xA6: '□', // w-2166 U+25A1 WHITE SQUARE
+        0xAB: '⬩', // w-2171 U+2B29 BLACK SMALL DIAMOND
+        0xAC: '⬩', // w-2172 U+2B29 BLACK SMALL DIAMOND
+        0xAD: '⬩', // w-2173 U+2B29 BLACK SMALL DIAMOND
+        0xAE: '◆', // w-2174 U+25C6 BLACK DIAMOND
+        0xAF: '◇', // w-2175 U+25C7 WHITE DIAMOND
+        0xB4: '⬧', // w-2180 U+2B27 BLACK MEDIUM LOZENGE
+        0xB5: '⬧', // w-2181 U+2B27 BLACK MEDIUM LOZENGE
+        0xB6: '⬧', // w-2182 U+2B27 BLACK MEDIUM LOZENGE
+        0xB7: '⧫', // w-2183 U+29EB BLACK LOZENGE
+        0xB8: '◊', // w-2184 U+25CA LOZENGE
+        0xBA: '◖', // w-2186 U+25D6 LEFT HALF BLACK CIRCLE
+        0xBB: '◗', // w-2187 U+25D7 RIGHT HALF BLACK CIRCLE
+        0xBE: '■', // w-2190 U+25A0 BLACK SQUARE
+        0xBF: '◆', // w-2191 U+25C6 BLACK DIAMOND
+        0xC0: '⬟', // w-2192 U+2B1F BLACK PENTAGON
+        0xC2: '⬣', // w-2194 U+2B23 HORIZONTAL BLACK HEXAGON
+        0xC3: '⬢', // w-2195 U+2B22 BLACK HEXAGON
+        0xE7: '✦', // w-2231 U+2726 BLACK FOUR POINTED STAR
+        0xE8: '✦', // w-2232 U+2726 BLACK FOUR POINTED STAR
+        0xE9: '★', // w-2233 U+2605 BLACK STAR
+        0xEA: '★', // w-2234 U+2605 BLACK STAR
+        0xEB: '✶', // w-2235 U+2736 SIX POINTED BLACK STAR
+        0xEC: '✶', // w-2236 U+2736 SIX POINTED BLACK STAR
+        0xED: '✸', // w-2237 U+2738 HEAVY EIGHT POINTED RECTILINEAR BLACK STAR
+        0xEE: '✸', // w-2238 U+2738 HEAVY EIGHT POINTED RECTILINEAR BLACK STAR
+        0xEF: '✹', // w-2239 U+2739 TWELVE POINTED BLACK STAR
+        0xF0: '✹', // w-2240 U+2739 TWELVE POINTED BLACK STAR
+        0xF3: '✯', // w-2243 U+272F PINWHEEL STAR
+        0xF6: '✦', // w-2246 U+2726 BLACK FOUR POINTED STAR
+        0xF8: '※', // w-2248 U+203B REFERENCE MARK
+        0xF9: '⁂' // w-2249 U+2042 ASTERISM
     }
 };
+
+// Fonts without a table above whose characters in 0020-00FF are pictures or parts of symbols, not the
+// letters of those codes: a w:sym in one of them has no equivalent (see plainSymbolCharacter)
+const PICTORIAL_FONTS = ['webdings', 'wingdings 3', 'mt extra', 'mt symbol', 'zapfdingbats', 'zapf dingbats', 'itc zapf dingbats',
+    'monotype sorts', 'marlett', 'bookshelf symbol 7', 'ms outlook', 'ms reference specialty', 'euclid symbol', 'euclid extra',
+    'opensymbol', 'starsymbol'];
 
 // Note number formats (w:footnotePr/w:numFmt, w:endnotePr/w:numFmt) the generator can write.
 // Word numbers footnotes in Arabic numerals and endnotes in lower-case Roman numerals unless
@@ -377,7 +727,7 @@ const LINK_SCHEME = /^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:)/i;
 
 // Run content that adds to a link's shown text (see unshownLinkAddresses), besides the whitespace
 // elements: text, symbols and non-breaking hyphens
-const LINK_TEXT_ELEMENTS = ['t', 'sym', 'noBreakHyphen'];
+const LINK_TEXT_ELEMENTS = ['t', 'sym', 'symEx', 'noBreakHyphen'];
 
 // Switches of a HYPERLINK field instruction that take an argument (ECMA-376 Part 1, 17.16.5.25): the
 // bookmark (\l), the tooltip (\o) and the target frame (\t). The others (\m, \n) take none.
@@ -1155,16 +1505,28 @@ function linkShowsAddress(text, address) {
  * font and code, then an arrow and the text it became. A symbol left out has no arrow.
  * @param {Element} sym - The w:sym element
  * @param {string} [runFont] - The run's font, used when w:sym names none
- * @returns {{text: string, example: string}} text is '' for a symbol with no equivalent: an
- *   unknown font, or a code its font's table doesn't list
+ * @returns {{text: string, example: string, font: string}} text is '' for a symbol with no equivalent
+ *   (see symbolFontCharacter and plainSymbolCharacter); font is the font to write it in when that is
+ *   the symbol's own, a text font, else ''
  */
 function symbolText(sym, runFont = '') {
     const font = (sym.getAttribute('w:font') || runFont || '').trim();
     const char = (sym.getAttribute('w:char') || '').trim().toUpperCase();
     const code = /^[0-9A-F]{1,4}$/.test(char) ? parseInt(char, 16) : -1;
-    const text = symbolFontCharacter(font, code);
+    const text = symbolFontCharacter(font, code) || plainSymbolCharacter(font, code);
     const label = `${font || '?'} ${char || '?'}`;
-    return { text, example: shortExample(text ? `${label} → ${text}` : label) };
+    return { text, example: shortExample(text ? `${label} → ${text}` : label), font: isPictorialFont(font) ? '' : font };
+}
+
+/**
+ * The character of an extended symbol (w16se:symEx): its w16se:char is a Unicode code in hex
+ * @param {Element} symEx
+ * @returns {string} '' for an unreadable code
+ */
+function extendedSymbolText(symEx) {
+    const char = (symEx.getAttributeNS(EXTENDED_SYMBOL_NS, 'char') || '').trim();
+    const code = /^[0-9A-Fa-f]{1,6}$/.test(char) ? parseInt(char, 16) : 0;
+    return code >= 0x20 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF) ? String.fromCodePoint(code) : '';
 }
 
 /**
@@ -1178,6 +1540,31 @@ function symbolFontCharacter(font, code) {
     const highByte = code >> 8;
     return table && code >= 0 && (highByte === 0xF0 || highByte === 0) &&
         Object.prototype.hasOwnProperty.call(table, code & 0xFF) ? table[code & 0xFF] : '';
+}
+
+/**
+ * The character of a w:sym whose code is already Unicode: any code from 0100 up outside the private
+ * use area, and in a text font, such as Times New Roman, one in 0020-00FF too. In a symbol font
+ * (see PICTORIAL_FONTS) the low codes stand for other glyphs: Webdings 0061 isn't an "a".
+ * @param {string} font - The font name
+ * @param {number} code - The character code
+ * @returns {string} '' for a code that isn't a character of its own
+ */
+function plainSymbolCharacter(font, code) {
+    const low = code >= 0x20 && code <= 0xFF && !(code >= 0x7F && code <= 0x9F);
+    const isText = low ? font !== '' && !isPictorialFont(font)
+        : code >= 0x100 && !(code >= 0xD800 && code <= 0xF8FF) && code < 0xFFFE;
+    return isText ? String.fromCharCode(code) : '';
+}
+
+/**
+ * Whether a font draws pictures or symbols where a text font has letters: one of SYMBOL_FONTS or
+ * PICTORIAL_FONTS, ignoring case and surrounding spaces
+ * @param {string} font
+ * @returns {boolean}
+ */
+function isPictorialFont(font) {
+    return isSymbolFont(font) || PICTORIAL_FONTS.includes(font.trim().toLowerCase());
 }
 
 /**
@@ -1235,6 +1622,30 @@ function symbolFontText(text, formatting) {
  */
 function wordText(t) {
     return (t.textContent || '').replace(/\n/g, ' ');
+}
+
+/**
+ * The pieces a text in Small Caps is written in: its small letters as capitals, marked small, and
+ * its capitals, digits, marks and spaces as they are
+ * @param {string} text
+ * @param {function(string): string} upperCase - Upper-cases a text by the run's language
+ * @returns {Array<{text: string, small: boolean}>}
+ */
+function smallCapsPieces(text, upperCase) {
+    const pieces = [];
+    for (const part of text.split(/(\p{Ll}+)/u)) {
+        if (part !== '') pieces.push(/^\p{Ll}/u.test(part) ? { text: upperCase(part), small: true } : { text: part, small: false });
+    }
+    return pieces;
+}
+
+/**
+ * The size of Small Caps' small letters: four fifths of the text's, in half points, as Word draws them
+ * @param {number} fontSize
+ * @returns {number}
+ */
+function smallCapsSize(fontSize) {
+    return Math.max(1, Math.round(fontSize * 0.8 * 2) / 2);
 }
 
 /**
@@ -1303,6 +1714,26 @@ function patternShade(shd) {
     }
     shade = shade.toUpperCase();
     return shade === 'FFFFFF' && color === 'auto' && fill === 'auto' ? null : '#' + shade;
+}
+
+/**
+ * A color made lighter or darker in its luminance, as Office does for theme colors: the
+ * luminance (HSL, 0 to 1) times scale, plus offset
+ * @param {string} hex - 6 hex digits
+ * @param {number} scale
+ * @param {number} [offset]
+ * @returns {string} 6 hex digits
+ */
+function withLuminance(hex, scale, offset = 0) {
+    const channels = [0, 2, 4].map(at => parseInt(hex.slice(at, at + 2), 16) / 255);
+    const [high, low] = [Math.max(...channels), Math.min(...channels)];
+    const from = (high + low) / 2;
+    const to = Math.min(1, Math.max(0, from * scale + offset));
+    // Hue and saturation stay: each channel keeps its place in the range of colors at the new luminance
+    const reach = luminance => 1 - Math.abs(2 * luminance - 1);
+    const spread = reach(from) > 0 ? reach(to) / reach(from) : 0;
+    return channels.map(channel => Math.round(Math.min(1, Math.max(0, to + (channel - from) * spread)) * 255)
+        .toString(16).padStart(2, '0')).join('').toUpperCase();
 }
 
 /**
@@ -1384,13 +1815,50 @@ function hasCharacterSpacing(formatting) {
 }
 
 /**
+ * An attribute of a Word 2010 effect as a number, 0 when it is missing or unreadable
+ * @param {Element} element
+ * @param {string} name - Its local name
+ * @returns {number}
+ */
+function effectNumber(element, name) {
+    return Number(element.getAttributeNS(WORDML_2010_NS, name)) || 0;
+}
+
+/**
+ * The Word 2010 effects a w:rPr sets (its w14: elements, [MS-DOCX] 2.6.1). Word also writes ones that
+ * draw nothing, such as an outline with no fill or a bevel with no height, which turn an inherited one off.
+ * @param {Element} rPr
+ * @returns {Object} Per WORD_2010_EFFECTS property it sets, whether it draws something
+ */
+function readWord2010Effects(rPr) {
+    const child = (element, name) => childElement(element, name, WORDML_2010_NS);
+    const draws = {
+        textOutline: el => el.children.length > 0 && !child(el, 'noFill'),
+        // A fully transparent shadow or one scaled to nothing isn't seen
+        shadow: el => effectNumber(el, 'sx') !== 0 && effectNumber(el, 'sy') !== 0 &&
+            !Array.from(el.getElementsByTagNameNS(WORDML_2010_NS, 'alpha')).some(alpha => effectNumber(alpha, 'val') >= 100000),
+        glow: el => effectNumber(el, 'rad') > 0,
+        reflection: el => effectNumber(el, 'stA') > 0 && effectNumber(el, 'sx') !== 0 && effectNumber(el, 'sy') !== 0,
+        props3d: el => effectNumber(el, 'extrusionH') > 0 || effectNumber(el, 'contourW') > 0 ||
+            ['bevelT', 'bevelB'].some(name => child(el, name) && effectNumber(child(el, name), 'w') > 0)
+    };
+    const props = {};
+    for (const [name, key] of Object.entries(WORD_2010_EFFECTS)) {
+        const element = child(rPr, name);
+        if (element) props[key] = draws[name](element);
+    }
+    return props;
+}
+
+/**
  * Whether resolved run formatting (see parseRunFormatting) has a text effect or an emphasis mark the
  * UDF can't write (textEffects, see TEXT_EFFECT_PROPERTIES)
  * @param {Object} formatting
  * @returns {boolean}
  */
 function hasTextEffects(formatting) {
-    return TEXT_EFFECT_PROPERTIES.some(key => formatting[key] === true) || Boolean(formatting.emphasisMark);
+    return [...TEXT_EFFECT_PROPERTIES, ...Object.values(WORD_2010_EFFECTS), 'w14Fill'].some(key => formatting[key] === true) ||
+        Boolean(formatting.emphasisMark);
 }
 
 /**
@@ -1474,7 +1942,7 @@ function pageTextMoved(sectPr) {
  */
 function hiddenRunContent(run) {
     // Content in a field's instruction wouldn't show either (see inFieldInstruction)
-    const children = Array.from(run.children).filter(child => !inFieldInstruction(child));
+    const children = readChildren(run).filter(child => !inFieldInstruction(child));
     const named = name => children.filter(child => child.namespaceURI === WORD_NS && child.localName === name);
     // A legacy form field begun in the run would show its value (see formField): a check box
     // its glyph, a drop-down its entry, a text field the text of its own result runs
@@ -1482,7 +1950,7 @@ function hiddenRunContent(run) {
     const text = named('t').map(wordText).join('') +
         fields.map(field => field.value || '').join('');
     const shows = text !== '' || fields.length > 0 || children.some(child =>
-        HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
+        HIDDEN_CONTENT_ELEMENTS.includes(child.localName) || isExtendedSymbol(child) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
     return { shows, text };
 }
@@ -1599,6 +2067,59 @@ function alternateContentBranch(alternateContent) {
 }
 
 /**
+ * An element's children, each mc:AlternateContent among them replaced by those of the branch that is
+ * read (see alternateContentBranch), however deep. Word wraps an emoji or symbol of a run this way
+ * (w16se:symEx, with the character as w:t in the mc:Fallback), and its w:rFonts in the run's w:rPr.
+ * @param {Element} element - A run (w:r) or run properties (w:rPr)
+ * @returns {Array<Element>} In document order
+ */
+function readChildren(element) {
+    const children = Array.from(element.children);
+    const wrapped = child => child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent';
+    if (!children.some(wrapped)) return children;
+    return children.flatMap(child => {
+        if (!wrapped(child)) return [child];
+        const branch = alternateContentBranch(child);
+        return branch ? readChildren(branch) : [];
+    });
+}
+
+/**
+ * The run (w:r) an element is content of, directly or through mc:AlternateContent (see readChildren)
+ * @param {Element} element
+ * @returns {Element|null}
+ */
+function runHolding(element) {
+    let parent = element.parentElement;
+    while (parent && parent.namespaceURI === MARKUP_COMPATIBILITY_NS) parent = parent.parentElement;
+    return parent && parent.namespaceURI === WORD_NS && parent.localName === 'r' ? parent : null;
+}
+
+/**
+ * Whether an element is an extended symbol (w16se:symEx), which holds one Unicode character by its code
+ * @param {Element} element
+ * @returns {boolean}
+ */
+function isExtendedSymbol(element) {
+    return element.namespaceURI === EXTENDED_SYMBOL_NS && element.localName === 'symEx';
+}
+
+/**
+ * The text a run's child element shows: a w:t's (see shownRunText), a symbol's (w:sym, see
+ * symbolText, or w16se:symEx) and a non-breaking hyphen's; '' for any other
+ * @param {Element} child - See readChildren
+ * @param {{fontFamily: string, hAnsiFontFamily?: string}} formatting - The run's (see parseRunFormatting)
+ * @returns {string}
+ */
+function runChildText(child, formatting) {
+    if (isExtendedSymbol(child)) return extendedSymbolText(child);
+    if (child.namespaceURI !== WORD_NS) return '';
+    if (child.localName === 't') return shownRunText(wordText(child), formatting);
+    if (child.localName === 'sym') return symbolText(child, formatting.fontFamily).text;
+    return child.localName === 'noBreakHyphen' ? '-' : '';
+}
+
+/**
  * Whether a field character counts for the fields of its part, as in findPartFields: not
  * in deleted or moved-away content (w:del, w:moveFrom), a phonetic guide's guide text (w:rt), or a
  * branch of mc:AlternateContent that isn't read, which would count the field twice
@@ -1678,8 +2199,7 @@ function fieldInstructionContent(doc) {
             stories.push(newStory(el, anchor ? [anchor, ...story.anchors] : story.anchors));
             continue;
         }
-        const parent = el.parentElement;
-        const inRun = Boolean(parent) && parent.namespaceURI === WORD_NS && parent.localName === 'r';
+        const inRun = Boolean(runHolding(el));
         if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
         const instruction = instructionField(story);
         if (instruction || story.anchors.length > 0) met.push([el, instruction, story.anchors]);
@@ -1802,9 +2322,7 @@ function addDisplayFieldResults(doc) {
             if (el.getElementsByTagNameNS(WORD_NS, 'r').length === 0) simple.push(el);
             continue;
         }
-        const run = el.parentElement;
-        if ((name !== 'fldChar' && name !== 'instrText') || !run || run.namespaceURI !== WORD_NS || run.localName !== 'r' ||
-            !fieldCharCounts(el)) {
+        if ((name !== 'fldChar' && name !== 'instrText') || !runHolding(el) || !fieldCharCounts(el)) {
             continue;
         }
         const open = story(el);
@@ -2542,8 +3060,10 @@ class DocxParser {
         this.nextListId = 1;
         // Whether the numbering part exists but couldn't be read, so a list missing from this.numbering may exist
         this.numberingUnreadable = false;
-        // The theme's Latin typefaces, which w:asciiTheme names (see parseThemeFonts)
-        this.themeFonts = { major: null, minor: null };
+        // The theme's Latin typefaces, which w:asciiTheme names (see parseTheme)
+        this.themeFonts = { major: null, minor: null, majorCs: null, minorCs: null };
+        // The theme's colors by the names text, fills and drawings give them (see readThemeColors)
+        this.themeColors = {};
         this.styles = this.emptyStyles();
         this.findings = {};
         // The elements reported as unrecognizedContent, so what is inside one isn't reported again
@@ -2636,7 +3156,8 @@ class DocxParser {
             this.usedListIds = new Set();
             this.nextListId = 1;
             this.numberingUnreadable = false;
-            this.themeFonts = { major: null, minor: null };
+            this.themeFonts = { major: null, minor: null, majorCs: null, minorCs: null };
+            this.themeColors = {};
             this.styles = this.emptyStyles();
             this.findings = {};
             this.unrecognizedElements = new WeakSet();
@@ -2682,8 +3203,8 @@ class DocxParser {
             // Parse list definitions
             await this.parseNumbering();
 
-            // Read the theme's fonts, which styles and runs name through w:asciiTheme
-            await this.parseThemeFonts();
+            // Read the theme's fonts and colors, which styles and runs name (w:asciiTheme, w:themeColor)
+            await this.parseTheme();
 
             // Parse style definitions
             await this.parseStyles();
@@ -2696,7 +3217,7 @@ class DocxParser {
             // parsererror inside), and would convert to a blank UDF
             const documentFile = this.zip.file(this.documentPath);
             if (!documentFile) throw parseFailure('corrupt');
-            this.document = parseXml(await this.readXmlPart(documentFile));
+            this.document = await this.parseWordPart(documentFile);
             const root = this.document.documentElement;
             if (!root || this.document.getElementsByTagName('parsererror').length > 0) {
                 throw parseFailure('corrupt');
@@ -3139,7 +3660,7 @@ class DocxParser {
         if (!file) return { paragraphs: null, dropped: false };
         let root;
         try {
-            root = parseXml(await this.readXmlPart(file)).documentElement;
+            root = (await this.parseWordPart(file)).documentElement;
         } catch (error) {
             rethrowFatal(error);
             console.warn(`Could not read ${path}:`, error);
@@ -3181,7 +3702,7 @@ class DocxParser {
         let depth = 0;
         for (const para of paragraphs) {
             for (const run of this.paragraphRuns(para)) {
-                for (const child of Array.from(run.children)) {
+                for (const child of readChildren(run)) {
                     const isFldChar = child.namespaceURI === WORD_NS && child.localName === 'fldChar';
                     if (isFldChar) {
                         const type = child.getAttribute('w:fldCharType');
@@ -3202,7 +3723,8 @@ class DocxParser {
 
         const hasText = paragraphs.some(para => this.paragraphRuns(para)
             .some(run => run.namespaceURI === MATH_NS ? this.mathText(run).trim() !== ''
-                : childElements(run, 'sym').length > 0 || childElements(run, 't').some(t => (t.textContent || '').trim() !== '')));
+                : readChildren(run).some(child => isExtendedSymbol(child) || (child.namespaceURI === WORD_NS &&
+                    (child.localName === 'sym' || (child.localName === 't' && (child.textContent || '').trim() !== ''))))));
         // The runs the paragraphs show: not deleted or moved away (see paragraphRuns), nor hidden
         const shownRuns = paragraphs.flatMap(para => {
             const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
@@ -3350,7 +3872,7 @@ class DocxParser {
         if (!notesFile) return notes;
 
         try {
-            const notesDoc = parseXml(await this.readXmlPart(notesFile));
+            const notesDoc = await this.parseWordPart(notesFile);
             this.addDisplayFieldResults(notesDoc);
             // The notes' links and pictures resolve through the notes part's own relationships. Notes
             // whose relationships can't be read are still converted; their links go unreported and
@@ -3653,7 +4175,8 @@ class DocxParser {
                 const formatting = this.parseRunFormatting(run, style.run);
                 // Fields Word recalculates, type-over prompts, field numbering and phonetic guides,
                 // as in the body (see parseRun and reportBodyFields)
-                for (const child of run.children) {
+                const children = readChildren(run);
+                for (const child of children) {
                     if (child.namespaceURI !== WORD_NS || inFieldInstruction(child)) continue;
                     if (child.localName === 'fldChar') meetField(child);
                     const example = child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
@@ -3669,8 +4192,8 @@ class DocxParser {
                         hidden.text += hiddenText;
                     }
                     // A phonetic guide's base text runs show or hide by their own formatting
-                    for (const ruby of childElements(run, 'ruby')) {
-                        if (!inFieldInstruction(ruby)) readRubyBase(ruby);
+                    for (const child of children) {
+                        if (child.localName === 'ruby' && !inFieldInstruction(child)) readRubyBase(child);
                     }
                     return;
                 }
@@ -3687,34 +4210,28 @@ class DocxParser {
                     text += added;
                     own += added;
                 };
-                for (const child of run.getElementsByTagNameNS(WORD_NS, '*')) {
-                    // Content in a field's instruction isn't shown, as in the body (see parseRun): the
-                    // run's own content, or a text box's run content, in an instruction
-                    let top = child;
-                    while (top.parentNode !== run) top = top.parentNode;
-                    if (inFieldInstruction(top) || inFieldInstruction(child)) continue;
-                    // A text box's text is read with its own paragraphs (see noteParagraphElements)
-                    if (this.isInTextBox(child, run)) continue;
-                    if (child.localName === 'ruby' && child.parentNode === run) {
+                for (const child of children) {
+                    // Content in a field's instruction isn't shown, as in the body (see parseRun)
+                    if (inFieldInstruction(child)) continue;
+                    if (isExtendedSymbol(child)) add(extendedSymbolText(child));
+                    if (child.namespaceURI !== WORD_NS) continue;
+                    if (child.localName === 'ruby') {
+                        // A phonetic guide's text is read from its base text's own runs
                         readRubyBase(child);
-                        continue;
-                    }
-                    // A phonetic guide's text is read from its base text's own runs
-                    if (isInWordElement(child, run, 'ruby')) continue;
-                    if (child.localName === 't' && isSymbolFont(formatting.fontFamily)) {
+                    } else if (child.localName === 't' && isSymbolFont(formatting.fontFamily)) {
                         // Text typed in a symbol font, as in the body (see parseRun)
                         const typed = symbolFontText(wordText(child), formatting);
                         add(typed.text);
                         for (const example of typed.examples) findings.push(['symbols', example]);
                     } else if (child.localName === 't') {
                         add(wordText(child));
-                    } else if (child.localName === 'sym' && child.parentNode === run) {
+                    } else if (child.localName === 'sym') {
                         const symbol = symbolText(child, formatting.fontFamily);
                         add(symbol.text);
                         findings.push(['symbols', symbol.example]);
-                    } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName) && child.parentNode === run) {
+                    } else if (NOTE_WHITESPACE_ELEMENTS.includes(child.localName)) {
                         add(' ');
-                    } else if (child.localName === 'fldChar' && child.parentNode === run) {
+                    } else if (child.localName === 'fldChar') {
                         // A legacy form field: its value, as in the body (see parseRun)
                         const field = formField(child);
                         if (field) {
@@ -4280,10 +4797,11 @@ class DocxParser {
     /**
      * Read the theme part's (word/theme/theme1.xml) major and minor Latin typefaces
      * (a:fontScheme a:majorFont / a:minorFont a:latin@typeface), which a w:rFonts
-     * w:asciiTheme names. Without a theme part, or with a malformed one, both stay null,
-     * and a w:asciiTheme that names them is ignored (see readRunProperties).
+     * w:asciiTheme names, their complex-script ones (a:cs, else the a:font for Arabic or Hebrew), which
+     * w:cstheme names, and its colors (see readThemeColors). Without a theme part, or with a malformed
+     * one, all stay unset, and an attribute that names them is ignored (see readRunProperties).
      */
-    async parseThemeFonts() {
+    async parseTheme() {
         const themeFile = this.zip.file(this.relatedPart('theme', 'word/theme/theme1.xml'));
         if (!themeFile) return;
 
@@ -4299,12 +4817,89 @@ class DocxParser {
                 const latin = font && childElement(font, 'latin', DRAWING_NS);
                 const typeface = latin && (latin.getAttribute('typeface') || '').trim();
                 this.themeFonts[slot] = typeface || null;
+                const complex = font && [childElement(font, 'cs', DRAWING_NS),
+                    ...Array.from(font.children).filter(el => ['Arab', 'Hebr'].includes(el.getAttribute('script')))]
+                    .map(el => el && (el.getAttribute('typeface') || '').trim()).find(Boolean);
+                this.themeFonts[`${slot}Cs`] = complex || null;
             }
+            this.themeColors = await this.readThemeColors(themeElements && childElement(themeElements, 'clrScheme', DRAWING_NS));
         } catch (error) {
             rethrowFatal(error);
-            this.themeFonts = { major: null, minor: null };
+            this.themeFonts = { major: null, minor: null, majorCs: null, minorCs: null };
+            this.themeColors = {};
             console.warn('Could not parse the theme:', error);
         }
+    }
+
+    /**
+     * The theme's colors by the names a w:themeColor or w:themeFill and an a:schemeClr give them.
+     * text1, background1 and the like (tx1, bg1 in DrawingML) name the color the settings part maps
+     * them to (w:clrSchemeMapping), by default the dark one for text and the light one for backgrounds.
+     * @param {Element|null} clrScheme - The theme's a:clrScheme
+     * @returns {Promise<Object<string, string>>} 6 hex digits by name
+     */
+    async readThemeColors(clrScheme) {
+        const colors = {};
+        for (const el of clrScheme ? clrScheme.children : []) {
+            const own = childElement(el, 'srgbClr', DRAWING_NS);
+            const system = childElement(el, 'sysClr', DRAWING_NS);
+            const hex = own ? own.getAttribute('val') : system ? system.getAttribute('lastClr') : '';
+            if (/^[0-9A-Fa-f]{6}$/.test(hex || '')) colors[el.localName] = hex.toUpperCase();
+        }
+        if (Object.keys(colors).length === 0) return colors;
+
+        const names = { dark1: 'dk1', light1: 'lt1', dark2: 'dk2', light2: 'lt2', hyperlink: 'hlink', followedHyperlink: 'folHlink' };
+        const mapped = { t1: 'dark1', bg1: 'light1', t2: 'dark2', bg2: 'light2' };
+        const settings = await this.settingsRoot().catch(rethrowFatal);
+        const mapping = settings && childElement(settings, 'clrSchemeMapping');
+        const nameOf = key => (mapping && mapping.getAttribute(`w:${key}`)) || mapped[key];
+        const colorOf = name => colors[names[name] || name];
+        const byName = { ...colors };
+        for (const name of Object.keys(names)) byName[name] = colorOf(name);
+        for (const [key, ...aliases] of [['t1', 'text1', 'tx1'], ['bg1', 'background1'], ['t2', 'text2', 'tx2'], ['bg2', 'background2']]) {
+            for (const alias of [key, ...aliases]) byName[alias] = colorOf(nameOf(key));
+        }
+        return byName;
+    }
+
+    /**
+     * Parse one of the package's WordprocessingML parts, with its theme colors settled: a color or fill
+     * with no value of its own, or "auto", but a theme color (w:themeColor, w:themeFill) gets that
+     * color, with its tint or shade. Word writes the color itself beside the theme color, and then
+     * that one is used. Text in the theme's text color stays automatic, so it stays readable on a dark fill.
+     * @param {Object} file - The JSZip entry
+     * @returns {Promise<Document>}
+     */
+    async parseWordPart(file) {
+        const xml = await this.readXmlPart(file);
+        const doc = parseXml(xml);
+        if (!/:theme(?:Color|Fill)\s*=/.test(xml) || Object.keys(this.themeColors).length === 0) return doc;
+        const settle = (element, attribute, prefix) => {
+            const name = element.getAttribute(`w:${prefix}`);
+            const own = (element.getAttribute(attribute) || '').trim();
+            if (!name || (own !== '' && own !== 'auto')) return;
+            const [tint, shade] = ['Tint', 'Shade'].map(kind =>
+                parseInt(element.getAttribute(`w:theme${prefix === 'themeFill' ? 'Fill' : ''}${kind}`) || '', 16));
+            const plain = !Number.isFinite(tint) && !Number.isFinite(shade);
+            const color = this.themeColors[name];
+            if (!color || (element.localName === 'color' && plain && ['text1', 'dark1'].includes(name))) return;
+            const tinted = Number.isFinite(tint) ? withLuminance(color, tint / 255, 1 - tint / 255) : color;
+            element.setAttributeNS(WORD_NS, attribute, Number.isFinite(shade) ? withLuminance(tinted, shade / 255) : tinted);
+        };
+        for (const element of doc.getElementsByTagNameNS(WORD_NS, '*')) {
+            if (element.hasAttribute('w:themeColor')) settle(element, element.localName === 'color' ? 'w:val' : 'w:color', 'themeColor');
+            if (element.hasAttribute('w:themeFill')) settle(element, 'w:fill', 'themeFill');
+        }
+        return doc;
+    }
+
+    /**
+     * The size of text nothing gives a size, in points: Word's own default in a document with a styles
+     * part; without one, that of DEFAULT_RUN_FORMATTING
+     * @returns {number}
+     */
+    builtInFontSize() {
+        return this.styles.loaded ? STYLED_FONT_SIZE : DEFAULT_RUN_FORMATTING.fontSize;
     }
 
     /**
@@ -4319,7 +4914,7 @@ class DocxParser {
         if (!stylesFile) return;
 
         try {
-            const root = parseXml(await this.readXmlPart(stylesFile)).documentElement;
+            const root = (await this.parseWordPart(stylesFile)).documentElement;
             // A malformed part parses to a parsererror document instead of throwing
             if (root.namespaceURI !== WORD_NS || root.localName !== 'styles') {
                 throw new Error('The styles part is not a well-formed w:styles part');
@@ -4335,6 +4930,9 @@ class DocxParser {
                 };
             }
 
+            // The last style marked as its type's default is the default (ECMA-376 Part 1, 17.7.4.17). With
+            // no paragraph style marked, it is the one named Normal, which other programs may leave unmarked.
+            let normalStyle = null;
             for (const style of childElements(root, 'style')) {
                 const type = style.getAttribute('w:type') || 'paragraph'; // An omitted w:type means paragraph (17.7.4.17)
                 const definitions = this.styles.definitions[type];
@@ -4368,9 +4966,7 @@ class DocxParser {
                         conditional: this.readConditionalFormats(style),
                         bandSizes: this.readBandSizes(tblPr)
                     });
-                    if (this.styles.defaultTable === null && this.isOn(style, 'w:default', false)) {
-                        this.styles.defaultTable = id;
-                    }
+                    if (this.isOn(style, 'w:default', false)) this.styles.defaultTable = id;
                     continue;
                 }
 
@@ -4381,10 +4977,12 @@ class DocxParser {
                     numPr: type === 'paragraph' ? this.readNumberingProperties(childElement(style, 'pPr')) : {}
                 });
 
-                if (type === 'paragraph' && this.styles.defaultParagraph === null && this.isOn(style, 'w:default', false)) {
-                    this.styles.defaultParagraph = id;
-                }
+                if (type !== 'paragraph') continue;
+                const name = childElement(style, 'name');
+                if (name && (name.getAttribute('w:val') || '').trim().toLowerCase() === 'normal') normalStyle = id;
+                if (this.isOn(style, 'w:default', false)) this.styles.defaultParagraph = id;
             }
+            if (this.styles.defaultParagraph === null) this.styles.defaultParagraph = normalStyle;
             this.styles.loaded = true;
         } catch (error) {
             rethrowFatal(error);
@@ -4452,28 +5050,36 @@ class DocxParser {
         const props = {};
         if (!rPr) return props;
 
-        const onOff = [['b', 'bold'], ['i', 'italic'], ['strike', 'strike'], ['dstrike', 'doubleStrike'],
+        // The first property of each name, those in the read branch of an mc:AlternateContent included
+        const elements = new Map();
+        for (const el of readChildren(rPr)) {
+            if (el.namespaceURI === WORD_NS && !elements.has(el.localName)) elements.set(el.localName, el);
+        }
+        const property = name => elements.get(name) || null;
+
+        const onOff = [['b', 'bold'], ['i', 'italic'], ['bCs', 'boldCs'], ['iCs', 'italicCs'], ['rtl', 'rightToLeft'], ['cs', 'complexScript'],
+            ['strike', 'strike'], ['dstrike', 'doubleStrike'],
             ['vanish', 'hidden'], ['caps', 'caps'], ['smallCaps', 'smallCaps'],
             ...TEXT_EFFECT_PROPERTIES.map(name => [name, name])];
         for (const [name, key] of onOff) {
-            const el = childElement(rPr, name);
+            const el = property(name);
             if (el) props[key] = this.isOn(el);
         }
 
         // The language of the run's text (w:lang w:val, e.g. "tr-TR"), which decides how All Caps upper-cases it
-        const lang = childElement(rPr, 'lang');
+        const lang = property('lang');
         if (lang && lang.getAttribute('w:val')) props.lang = lang.getAttribute('w:val');
 
         // The underline, and its style (w:u w:val), which resolve together: a later layer's single or
         // none replaces an inherited style (see STYLED_UNDERLINES)
-        const u = childElement(rPr, 'u');
+        const u = property('u');
         if (u && u.hasAttribute('w:val')) {
             props.underlineStyle = u.getAttribute('w:val');
             props.underline = props.underlineStyle !== 'none';
         }
 
         // Superscript or subscript (w:vertAlign); an explicit baseline cancels an inherited one
-        const vertAlign = childElement(rPr, 'vertAlign');
+        const vertAlign = property('vertAlign');
         const vertAlignVal = vertAlign && vertAlign.getAttribute('w:val');
         if (VERTICAL_ALIGNMENTS.includes(vertAlignVal)) props.vertAlign = vertAlignVal;
 
@@ -4481,7 +5087,7 @@ class DocxParser {
         // (ECMA-376 Part 1, 17.3.2.26). One the theme doesn't give falls back to w:ascii, else
         // leaves the font to the layer underneath. The high-ANSI font (w:hAnsiTheme, w:hAnsi)
         // resolves the same way; it only decides which characters a symbol font draws (see symbolFontText).
-        const rFonts = childElement(rPr, 'rFonts');
+        const rFonts = property('rFonts');
         if (rFonts) {
             const font = (theme, name) => {
                 const slot = THEME_FONT_SLOTS[rFonts.getAttribute(theme)];
@@ -4489,46 +5095,63 @@ class DocxParser {
             };
             if (font('w:asciiTheme', 'w:ascii')) props.fontFamily = font('w:asciiTheme', 'w:ascii');
             if (font('w:hAnsiTheme', 'w:hAnsi')) props.hAnsiFontFamily = font('w:hAnsiTheme', 'w:hAnsi');
+            // The complex-script font (w:cstheme, w:cs), see COMPLEX_SCRIPT_PROPERTIES
+            const complexSlot = { majorBidi: 'majorCs', minorBidi: 'minorCs' }[rFonts.getAttribute('w:cstheme')];
+            const complexFont = (complexSlot && this.themeFonts[complexSlot]) || rFonts.getAttribute('w:cs');
+            if (complexFont) props.fontFamilyCs = complexFont;
         }
 
         // Font size is in half-points
-        const sz = childElement(rPr, 'sz');
-        const halfPoints = sz ? parseInt(sz.getAttribute('w:val')) : NaN;
-        if (halfPoints > 0) props.fontSize = halfPoints / 2;
+        for (const [name, key] of [['sz', 'fontSize'], ['szCs', 'fontSizeCs']]) {
+            const sz = property(name);
+            const halfPoints = sz ? parseInt(sz.getAttribute('w:val')) : NaN;
+            if (halfPoints > 0) props[key] = halfPoints / 2;
+        }
 
-        const color = childElement(rPr, 'color');
+        const color = property('color');
         const colorVal = color && color.getAttribute('w:val');
         if (colorVal) props.color = colorVal === 'auto' ? null : '#' + colorVal;
 
+        // Word 2010's text fill (w14:textFill), drawn over w:color: a plain color becomes the text's;
+        // a gradient, or no fill at all, is reported as an effect. A theme color that can't be read leaves w:color.
+        const textFill = childElement(rPr, 'textFill', WORDML_2010_NS);
+        if (textFill) {
+            const solid = childElement(textFill, 'solidFill', WORDML_2010_NS);
+            const fillColor = solid && this.drawingColor(solid, WORDML_2010_NS);
+            props.textFill = fillColor ? `#${fillColor}` : null;
+            props.w14Fill = !solid;
+        }
+        Object.assign(props, readWord2010Effects(rPr));
+
         // Highlighting (w:highlight): "none" is null, so it overrides an inherited highlight;
         // a value outside Word's palette is ignored
-        const highlight = childElement(rPr, 'highlight');
+        const highlight = property('highlight');
         const highlightVal = highlight && highlight.getAttribute('w:val');
         if (highlightVal === 'none') props.highlight = null;
         else if (Object.hasOwn(HIGHLIGHT_COLORS, highlightVal)) props.highlight = '#' + HIGHLIGHT_COLORS[highlightVal];
 
         // Run shading (w:shd), see shadingColor
-        const shading = shadingColor(childElement(rPr, 'shd'));
+        const shading = shadingColor(property('shd'));
         if (shading !== undefined) props.shading = shading;
 
         // Character spacing (w:spacing, in twips), baseline position (w:position, in half-points)
         // and scale (w:w, a percentage), which the UDF can't write: they are only reported (see
         // hasCharacterSpacing). Each is kept in points or as a percentage, so a later layer's 0 or
         // 100 turns an inherited value off. An unreadable value is ignored.
-        const spacing = childElement(rPr, 'spacing');
+        const spacing = property('spacing');
         const letterSpacing = spacing ? this.measureToPoints(spacing.getAttribute('w:val')) : null;
         if (letterSpacing !== null) props.letterSpacing = letterSpacing;
-        const position = childElement(rPr, 'position');
+        const position = property('position');
         const positionVal = position ? position.getAttribute('w:val') || '' : '';
         const baselineShift = /^\s*-?\d+\s*$/.test(positionVal) ? Number(positionVal) / 2 : this.measureToPoints(positionVal);
         if (baselineShift !== null) props.baselineShift = baselineShift;
-        const scale = childElement(rPr, 'w');
+        const scale = property('w');
         const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
         if (Number.isFinite(textScale)) props.textScale = textScale;
         // Fit text (w:fitText, Home › Paragraph › Asian Layout › Fit Text): Word squeezes or spreads
         // the run's letters to fill the width its w:val gives, in twips. It is on with a width above
         // 0; a 0 or unreadable width is off, which turns an inherited one off.
-        const fitText = childElement(rPr, 'fitText');
+        const fitText = property('fitText');
         if (fitText) {
             const width = this.measureToPoints(fitText.getAttribute('w:val'));
             props.fitText = width !== null && width > 0;
@@ -4537,15 +5160,42 @@ class DocxParser {
         // A character border (w:bdr) and an emphasis mark (w:em), which the UDF can't write either: they
         // are only reported (characterBorders, textEffects). A border whose w:val is nil or none, and
         // the emphasis mark none, are kept as false and null, so they turn an inherited one off.
-        const bdr = childElement(rPr, 'bdr');
+        const bdr = property('bdr');
         if (bdr) props.characterBorder = !INVISIBLE_BORDER_STYLES.includes(bdr.getAttribute('w:val') || 'nil');
-        const em = childElement(rPr, 'em');
+        const em = property('em');
         if (em) {
             const mark = em.getAttribute('w:val');
             props.emphasisMark = mark && mark !== 'none' ? mark : null;
         }
 
         return props;
+    }
+
+    /**
+     * The color of a DrawingML fill (a:solidFill), or of the same in Word 2010's text fill: its
+     * a:srgbClr, a:sysClr or, through the theme, a:schemeClr, with its luminance changes (a:lumMod,
+     * a:lumOff, a:shade, a:tint)
+     * @param {Element} fill - The element holding the color
+     * @param {string} [namespace]
+     * @returns {string|null} 6 hex digits, or null for a color that can't be read
+     */
+    drawingColor(fill, namespace = DRAWING_NS) {
+        const color = Array.from(fill.children).find(el => el.namespaceURI === namespace &&
+            ['srgbClr', 'sysClr', 'schemeClr'].includes(el.localName));
+        if (!color) return null;
+        const attribute = (el, name) => el.getAttribute(name) || el.getAttributeNS(namespace, name) || '';
+        const value = attribute(color, 'val');
+        let hex = color.localName === 'srgbClr' ? value
+            : color.localName === 'sysClr' ? attribute(color, 'lastClr') : this.themeColors[value] || '';
+        if (!/^[0-9A-Fa-f]{6}$/.test(hex)) return null;
+        for (const change of Array.from(color.children).filter(el => el.namespaceURI === namespace)) {
+            const share = Number(attribute(change, 'val')) / 100000;
+            if (!Number.isFinite(share)) continue;
+            if (change.localName === 'lumMod' || change.localName === 'shade') hex = withLuminance(hex, share);
+            else if (change.localName === 'lumOff') hex = withLuminance(hex, 1, share);
+            else if (change.localName === 'tint') hex = withLuminance(hex, share, 1 - share);
+        }
+        return hex.toUpperCase();
     }
 
     /**
@@ -5561,7 +6211,7 @@ class DocxParser {
                 this.paragraphRuns(child, runs);
             } else if (child.localName === 'r') {
                 runs.push(child);
-                for (const ruby of childElements(child, 'ruby')) {
+                for (const ruby of readChildren(child).filter(el => el.namespaceURI === WORD_NS && el.localName === 'ruby')) {
                     const base = childElement(ruby, 'rubyBase');
                     if (base) this.paragraphRuns(base, runs);
                 }
@@ -5590,14 +6240,6 @@ class DocxParser {
      */
     unrecognizedInline(para, paragraphRun = {}) {
         const found = [];
-        // A run's w: children, looking through the branch of mc:AlternateContent that is read
-        const runContent = container => Array.from(container.children).flatMap(el => {
-            if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && el.localName === 'AlternateContent') {
-                const branch = this.alternateContentBranch(el);
-                return branch ? runContent(branch) : [];
-            }
-            return el.namespaceURI === WORD_NS ? [el] : [];
-        });
         const walk = container => {
             for (const child of container.children) {
                 if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
@@ -5608,7 +6250,7 @@ class DocxParser {
                 } else if (!PARAGRAPH_CONTENT_ELEMENTS.includes(child.localName)) {
                     found.push(child);
                 } else if (child.localName === 'r') {
-                    const content = runContent(child);
+                    const content = readChildren(child).filter(el => el.namespaceURI === WORD_NS);
                     const unknown = content.filter(el => !RUN_CONTENT_ELEMENTS.includes(el.localName));
                     // Whether the run is hidden is resolved only for a run that has something to report
                     if (unknown.length > 0 && !this.parseRunFormatting(child, paragraphRun).hidden) {
@@ -6164,9 +6806,7 @@ class DocxParser {
                 } else if (!hidden && (LINK_TEXT_ELEMENTS.includes(child.localName) || NOTE_WHITESPACE_ELEMENTS.includes(child.localName)) &&
                     !inFieldInstruction(child)) {
                     // The text parseRun writes: a symbol as its Unicode text, a non-breaking hyphen as a hyphen
-                    const text = child.localName === 't' ? shownRunText(wordText(child), formatting)
-                        : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
-                            : child.localName === 'noBreakHyphen' ? '-' : ' ';
+                    const text = NOTE_WHITESPACE_ELEMENTS.includes(child.localName) ? ' ' : runChildText(child, formatting);
                     for (const link of wrappers) link.text += text;
                     // A field's result shows the results of the fields nested in it
                     for (const open of fields) {
@@ -6192,7 +6832,7 @@ class DocxParser {
      */
     runContent(run, inRuby = false) {
         if (run.namespaceURI !== WORD_NS || (!inRuby && isInWordElement(run, null, 'rubyBase'))) return [];
-        return childElements(run).flatMap(child => {
+        return readChildren(run).filter(child => child.namespaceURI === WORD_NS || isExtendedSymbol(child)).flatMap(child => {
             if (child.localName !== 'ruby') return [{ run, child }];
             const base = childElement(child, 'rubyBase');
             return (base ? this.paragraphRuns(base) : []).flatMap(baseRun => this.runContent(baseRun, true));
@@ -6214,10 +6854,7 @@ class DocxParser {
             .map(run => {
                 const formatting = this.parseRunFormatting(run, paragraphRun);
                 if (shownOnly && formatting.hidden) return '';
-                return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
-                    : child.localName === 't' ? shownRunText(wordText(child), formatting)
-                        : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
-                            : child.localName === 'noBreakHyphen' ? '-' : '').join('');
+                return readChildren(run).map(child => runChildText(child, formatting)).join('');
             })
             .join('');
         const base = text(childElement(ruby, 'rubyBase'), true).trim();
@@ -6259,13 +6896,9 @@ class DocxParser {
         const runText = run => {
             if (run.namespaceURI === MATH_NS) return this.equationText(run, styleRun);
             const formatting = this.parseRunFormatting(run, styleRun);
-            return Array.from(run.children).map(child => child.namespaceURI !== WORD_NS ? ''
-                : child.localName === 'ruby' ? rubyText(child)
-                    : formatting.hidden ? ''
-                        : child.localName === 't' ? shownRunText(wordText(child), formatting)
-                            : child.localName === 'sym' ? symbolText(child, formatting.fontFamily).text
-                                : child.localName === 'noBreakHyphen' ? '-'
-                                    : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : '').join('');
+            return readChildren(run).map(child => child.localName === 'ruby' ? rubyText(child)
+                : formatting.hidden ? ''
+                    : child.localName === 'tab' || child.localName === 'ptab' ? ' ' : runChildText(child, formatting)).join('');
         };
         const rubyText = ruby => {
             const base = childElement(ruby, 'rubyBase');
@@ -6480,10 +7113,10 @@ class DocxParser {
         // Whether a result run is hidden: as parseRun found it, else resolved through its paragraph's style
         // and the whole-table run properties of the innermost table holding it, as a note's runs are (see noteTableRun)
         const runFormatting = new Map();
-        const formattingOf = run => {
-            if (!runFormatting.has(run)) {
-                let para = run.parentElement;
-                while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+        // Those two layers of each paragraph, looked up once however many runs it has
+        const paragraphLayers = new Map();
+        const layersOf = para => {
+            if (!paragraphLayers.has(para)) {
                 let table = {};
                 for (let el = para && para.parentElement; el; el = el.parentElement) {
                     if (el.namespaceURI !== WORD_NS) continue;
@@ -6493,10 +7126,18 @@ class DocxParser {
                         break;
                     }
                 }
+                paragraphLayers.set(para, { table, styleRun: para ? this.paragraphStyle(childElement(para, 'pPr')).run : {} });
+            }
+            return paragraphLayers.get(para);
+        };
+        const formattingOf = run => {
+            if (!runFormatting.has(run)) {
+                let para = run.parentElement;
+                while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+                const { table, styleRun } = layersOf(para);
                 const tableRun = this.tableRun;
                 this.tableRun = table;
                 try {
-                    const styleRun = para ? this.paragraphStyle(childElement(para, 'pPr')).run : {};
                     runFormatting.set(run, this.parseRunFormatting(run, styleRun));
                 } finally {
                     this.tableRun = tableRun;
@@ -6508,8 +7149,8 @@ class DocxParser {
 
         for (const el of doc.getElementsByTagNameNS(WORD_NS, '*')) {
             // Simple fields, paragraphs, and a run's field characters, instructions and other content
-            const run = el.parentElement;
-            const inRun = Boolean(run) && run.namespaceURI === WORD_NS && run.localName === 'r';
+            const run = runHolding(el);
+            const inRun = Boolean(run);
             const name = el.localName;
             if (!(name === 'fldSimple' || name === 'p' ||
                 (inRun && (name === 'fldChar' || name === 'instrText' || !NON_RESULT_ELEMENTS.includes(name))))) {
@@ -6553,9 +7194,7 @@ class DocxParser {
                 // included; content in a field's instruction is in no result. Content in no field's
                 // result counts for none, so its run's formatting isn't worked out
                 const shown = where === 'kept' && !hidden(run);
-                const text = !shown ? '' : el.localName === 't' ? shownRunText(wordText(el), formattingOf(run))
-                    : el.localName === 'sym' ? symbolText(el, formattingOf(run).fontFamily).text
-                        : el.localName === 'noBreakHyphen' ? '-' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : '';
+                const text = !shown ? '' : NOTE_WHITESPACE_ELEMENTS.includes(el.localName) ? ' ' : runChildText(el, formattingOf(run));
                 for (const outer of open) {
                     if (!outer.inResult) continue;
                     outer.content = true;
@@ -6689,7 +7328,8 @@ class DocxParser {
         // A field Word recalculates is written as its last result and reported where it begins, once the
         // body is parsed (see reportBodyFields), and a phonetic guide where it stands, whether or not this
         // run is hidden: what they show is in other runs
-        for (const child of run.children) {
+        const children = readChildren(run);
+        for (const child of children) {
             if (child.namespaceURI !== WORD_NS || inFieldInstruction(child)) continue;
             if (child.localName === 'fldChar' && child.getAttribute('w:fldCharType') === 'begin') this.meetBodyField(child);
             if (child.localName !== 'ruby') continue;
@@ -6704,29 +7344,40 @@ class DocxParser {
                 hidden.text += text;
             }
             // A phonetic guide's base text runs show or hide by their own formatting
-            return childElements(run, 'ruby').filter(ruby => !inFieldInstruction(ruby)).flatMap(rubyItems);
+            return children.filter(child => child.localName === 'ruby' && !inFieldInstruction(child)).flatMap(rubyItems);
         }
 
-        // All Caps and Small Caps show the text in capitals (the UDF has no small capitals). Word
-        // upper-cases by the run's language, so Turkish text, or text with no language set, keeps
-        // its dotted capital İ.
+        // All Caps shows the text in capitals, and so does Small Caps, those of its small letters
+        // smaller (see smallCapsPieces). Word upper-cases by the run's language, so Turkish text, or
+        // text with no language set, keeps its dotted capital İ.
         const turkish = !lang || lang.toLowerCase().startsWith('tr');
-        const shown = text => !(caps || smallCaps) ? text
-            : turkish ? text.toLocaleUpperCase('tr-TR') : text.toUpperCase();
+        const upperCase = text => turkish ? text.toLocaleUpperCase('tr-TR') : text.toUpperCase();
+        const piecesOf = text => caps ? [{ text: upperCase(text), small: false }]
+            : smallCaps ? smallCapsPieces(text, upperCase) : [{ text, small: false }];
         // asIs keeps the text as it is: a symbol is a fixed glyph, which All Caps doesn't change. Text
-        // joins the run's own text item before it, not a phonetic guide's base text item.
+        // joins the run's own text item before it of the same font and size, not a phonetic guide's base
+        // text item. A tab character typed in the text is a tab, as Word shows it.
         let ownText = null;
         let showsText = false;
-        const addText = (text, asIs = false) => {
-            if (!text) return;
-            const written = asIs ? text : shown(text);
-            if (written.trim() !== '') showsText = true;
-            if (ownText && items[items.length - 1] === ownText) {
-                ownText.text += written;
+        const addTab = (properties = {}) => items.push({ ...formatting, type: 'tab', ...properties });
+        const addPiece = (text, small, ownFont) => {
+            if (text === '') return;
+            const fontSize = small ? smallCapsSize(formatting.fontSize) : formatting.fontSize;
+            const fontFamily = ownFont || formatting.fontFamily;
+            if (ownText && items[items.length - 1] === ownText && ownText.fontSize === fontSize && ownText.fontFamily === fontFamily) {
+                ownText.text += text;
             } else {
-                ownText = { ...formatting, text: written };
+                ownText = { ...formatting, fontFamily, fontSize, text };
                 items.push(ownText);
             }
+        };
+        const addText = (text, asIs = false, ownFont = '') => {
+            if (!text) return;
+            if (text.trim() !== '') showsText = true;
+            text.split('\t').forEach((part, index) => {
+                if (index > 0) addTab();
+                for (const piece of asIs ? [{ text: part, small: false }] : piecesOf(part)) addPiece(piece.text, piece.small, ownFont);
+            });
         };
 
         // A run in a symbol font shows its text and symbols as Unicode characters (see
@@ -6739,7 +7390,7 @@ class DocxParser {
         // where it is written as a line break (in a table cell, or a column break outside the body)
         const font = { fontFamily: formatting.fontFamily, fontSize: formatting.fontSize };
 
-        for (const child of run.children) {
+        for (const child of children) {
             const localName = child.localName;
             // Content in a field's instruction, such as the fields nested in an IF field's
             // instruction, isn't shown: Word shows only the outer field's result
@@ -6759,14 +7410,16 @@ class DocxParser {
                 // Reported even when it maps: the UYAP editor's fonts may draw it differently
                 const symbol = symbolText(child, resolved.fontFamily);
                 this.addFinding('symbols', symbol.example);
-                addText(symbol.text, true);
+                addText(symbol.text, true, symbol.font);
+            } else if (isExtendedSymbol(child)) {
+                addText(extendedSymbolText(child), true);
             } else if (localName === 'tab') {
-                items.push({ type: 'tab' });
+                addTab();
             } else if (localName === 'ptab') {
                 // A positional tab (w:ptab) aligns the text after it at a point Word computes from the
                 // margins or indents, ignoring the paragraph's tab stops. It is written as a tab, and
                 // its paragraph's stops are settled once the paragraph is (see placePositionalTabs).
-                items.push({ type: 'tab', positional: positionalTab(child) });
+                addTab({ positional: positionalTab(child) });
             } else if (localName === 'br') {
                 // A column break starts a new page when no section has more than one column (see
                 // columnBreaksPage), marked so parseParagraph can keep it a line break where the
@@ -7101,6 +7754,8 @@ class DocxParser {
         const formatting = {
             type: 'text',
             ...DEFAULT_RUN_FORMATTING,
+            fontSize: this.builtInFontSize(),
+            fontSizeCs: this.builtInFontSize(),
             ...defaults,
             ...tableRun,
             ...paragraphRun,
@@ -7120,6 +7775,21 @@ class DocxParser {
                 formatting[key] = styleLevels.filter(level => level[key] === true).length % 2 === 1;
             }
         }
+        // A run Word lays out as complex script (w:rtl or w:cs on) shows its Arabic or Hebrew text by the
+        // complex-script properties. Text with Latin letters keeps the ordinary ones, which is what
+        // Turkish text is formatted by, whatever its w:szCs and w:bCs say.
+        if (formatting.rightToLeft || formatting.complexScript) {
+            const text = childElements(run, 't').map(t => t.textContent || '').join('');
+            if (COMPLEX_SCRIPT_LETTER.test(text) || !/\p{L}/u.test(text)) {
+                for (const [key, plain] of Object.entries(COMPLEX_SCRIPT_PROPERTIES)) {
+                    if (formatting[key] !== undefined) formatting[plain] = formatting[key];
+                }
+                if (formatting.fontFamilyCs) formatting.hAnsiFontFamily = formatting.fontFamilyCs;
+            }
+        }
+        for (const key of [...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete formatting[key];
+        if (formatting.textFill) formatting.color = formatting.textFill;
+        delete formatting.textFill;
         if (!formatting.color) delete formatting.color;
         // Word draws highlighting over shading, so the highlight wins; each resolves on its own first
         const background = formatting.highlight || formatting.shading;

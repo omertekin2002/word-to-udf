@@ -55,7 +55,7 @@ function fills(result, texts) {
     return texts.map(text => contentOf(result, text).closest('cell').getAttribute('fillColor'));
 }
 
-const BODY = ['Times New Roman', '12', null, null, null, null];
+const BODY = ['Times New Roman', '10', null, null, null, null];
 const STYLED = ['Arial', '10', 'true', null, null, argb('1F3864')];
 
 test('a table style\'s font, size, bold and color apply to its cells, and its shading to every cell; body text is unchanged', async () => {
@@ -173,7 +173,7 @@ test('a nested table\'s cells take its own style; the outer cell\'s later paragr
 
     assert.deepEqual(runs(result, ['Dış önce', 'İç', 'Dış sonra', 'Yan', 'Gövde']), [
         STYLED,
-        ['Courier New', '12', null, 'true', null, null],
+        ['Courier New', '10', null, 'true', null, null],
         STYLED,
         STYLED,
         BODY
@@ -201,8 +201,8 @@ test('a firstRow format (w:tblStylePr) layers over the whole-table run propertie
         { styles });
 
     assert.deepEqual(runs(result, ['Başlık', 'Satır']), [
-        ['Arial', '12', 'true', null, null, argb('FFFFFF')],
-        ['Arial', '12', null, null, null, null]
+        ['Arial', '10', 'true', null, null, argb('FFFFFF')],
+        ['Arial', '10', null, null, null, null]
     ]);
     assert.deepEqual(fills(result, ['Başlık', 'Satır']), [argb('4472C4'), null]);
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
@@ -234,7 +234,7 @@ test('a footnote\'s table takes its table style\'s run properties; the note\'s o
         // The table style's size wins over the fallback
         ['Times New Roman', '16', null, null],
         ['Times New Roman', '10', null, null],
-        ['Times New Roman', '12', null, null]
+        ['Times New Roman', '10', null, null]
     ]);
 
     // A paragraph style's size still wins over the table style's
@@ -246,6 +246,7 @@ test('a footnote\'s table takes its table style\'s run properties; the note\'s o
 
 test('without a styles part, cells keep no table run layer or shading', async () => {
     const result = await convertBody(tbl([[p(r('Hücre')), p(r('Hücre2'))]]));
-    assert.deepEqual(runs(result, ['Hücre']), [BODY]);
+    // Text nothing sizes is 12 pt there, not the 10 pt of a document with styles
+    assert.deepEqual(runs(result, ['Hücre']), [['Times New Roman', '12', null, null, null, null]]);
     assert.deepEqual(fills(result, ['Hücre']), [null]);
 });
