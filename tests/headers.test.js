@@ -619,7 +619,7 @@ test('a picture in a header field\'s result (INCLUDEPICTURE) is written', async 
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
-test('a watermark in the header is left out and noted, and its picture is not decoded', async () => {
+test('a watermark that can\'t be faded, as outside a browser, is left out of the header and noted', async () => {
     const { doc, content, parsed } = await convertBody(p(r('Gövde')), {
         sectPr: reference('header'),
         parts: [part('header', p(watermarkRun()) + p(r(HEADER_TEXT)), 1, LOGO_RELS)],
@@ -627,8 +627,8 @@ test('a watermark in the header is left out and noted, and its picture is not de
     });
     assert.equal(doc.querySelectorAll('image').length, 0);
     assert.ok(content.startsWith(HEADER_TEXT) || content.startsWith('​' + HEADER_TEXT));
-    assert.deepEqual(plain(parsed.images), {});
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.equal(doc.querySelectorAll('bgImage').length, 0);
+    assert.deepEqual(findingSummaries(parsed.findings).map(({ code }) => code), ['headersFooters', 'pictureEffects']);
 });
 
 test('a first-page header holding only a picture opens the body\'s text', async () => {

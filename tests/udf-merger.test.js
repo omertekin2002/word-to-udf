@@ -232,6 +232,15 @@ test('signatures, other parts, backgrounds and characters outside the BMP are re
     assert.match(content, /Dört 😀 beş/);
 });
 
+test('the first file\'s background is kept, and a file with the same picture elsewhere on the page is reported', async () => {
+    const page = (left, format = '1.0') => udfXml({ body: ['Bir'], properties: '<pageFormat mediaSizeName="1" leftMargin="70.9" rightMargin="70.9" ' +
+        `topMargin="70.9" bottomMargin="70.9" paperOrientation="1" /><bgImage bgImageData="iVBO" bgImageLeftMargin="${left}" bgImageUpMargin="42${format.slice(1)}" />` });
+    const { findings, doc } = await merge([await udfFile('a.udf', page('0.0')), await udfFile('ayni.udf', page('0', '1')), await udfFile('sagda.udf', page('200.0'))]);
+    assert.equal(doc.querySelectorAll('bgImage').length, 1);
+    assert.equal(doc.querySelector('bgImage').getAttribute('bgImageLeftMargin'), '0.0');
+    assert.deepEqual(findings, [{ code: 'mergeBackground', files: ['sagda.udf'] }]);
+});
+
 test('a .udf saved as bare XML is read too', async () => {
     const bare = Object.assign(Buffer.from(`\uFEFF${udfXml({ body: ['Düz XML'] })}`, 'utf8'), { name: 'b.udf' });
     assert.deepEqual(runs(await merge([await udfFile('a.udf', udfXml({ body: ['Bir'] })), bare])), ['Bir', 'Düz XML']);

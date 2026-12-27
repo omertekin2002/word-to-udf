@@ -77,6 +77,15 @@ const pictureRun = (relId, width, height) => '<w:r><w:drawing><wp:inline>' +
     `<pic:pic><pic:blipFill><a:blip r:embed="${relId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
     '</wp:inline></w:drawing></w:r>';
 
+/** A run holding a picture behind the text, at a place on the page (points from its top left corner) */
+const pictureBehindText = (relId, { left, top, width, height }) => '<w:r><w:drawing><wp:anchor behindDoc="1">' +
+    `<wp:positionH relativeFrom="page"><wp:posOffset>${left * 12700}</wp:posOffset></wp:positionH>` +
+    `<wp:positionV relativeFrom="page"><wp:posOffset>${top * 12700}</wp:posOffset></wp:positionV>` +
+    `<wp:extent cx="${width * 12700}" cy="${height * 12700}"/><wp:wrapNone/>` +
+    '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    `<pic:pic><pic:blipFill><a:blip r:embed="${relId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
+    '</wp:anchor></w:drawing></w:r>';
+
 /** CRC-32 of a buffer, as PNG chunks use it */
 function crc32(bytes) {
     let crc = 0xFFFFFFFF;
@@ -223,7 +232,7 @@ const SAMPLES = [
         },
         body: () => table({
             tblPr: tableBorders('single'),
-            grid: [twips(120), twips(360)],
+            grid: [twips(110), twips(330)],
             rows: [
                 { cells: [['Sol sütun: payı 1/4 (%25)'], ['Sağ sütun: payı 3/4 (%75)']] },
                 { cells: [['Left column: 1/4 share'], ['Right column: 3/4 share']] }
@@ -407,6 +416,33 @@ const SAMPLES = [
                 files: { 'word/media/square.png': picture }
             };
         }
+    },
+    {
+        id: 'page-background',
+        title: {
+            tr: 'Üst bilgideki, metnin arkasında duran büyük resim her sayfanın arka planı olarak gösteriliyor mu?',
+            en: 'Is a large picture behind the text, in the header, shown as the background of every page?'
+        },
+        lookFor: {
+            tr: 'Belge iki sayfadır. Mavi çerçeveli bir kare hem 1. hem 2. sayfada, metnin arkasında görünmeli: sol ve sağ kenardan ' +
+                'yaklaşık 3,5 cm, üstten yaklaşık 10,6 cm içeride, yaklaşık 14 cm eninde ve boyunda. Öyleyse doğru okunuyor. Kare başka ' +
+                'yerde ya da başka boyuttaysa, bozuksa (kare değilse), yineleniyorsa, yalnızca 1. sayfadaysa, metni örtüyorsa ya da hiç ' +
+                'görünmüyorsa ne gördüğünüzü yazın; başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The document has two pages. A square with a blue frame should show behind the text on both page 1 and page 2: about ' +
+                '3.5 cm in from the left and right edges, about 10.6 cm down from the top, and about 14 cm wide and high. Then it is read ' +
+                'right. Elsewhere or at another size, distorted (not a square), repeated, only on page 1, over the text or not shown at ' +
+                'all: note what you see. Anything else: inconclusive.'
+        },
+        body: () => p(r('1. sayfa / page 1. Sonraki sayfaya geçmek için sayfa sonu / page break follows.')) +
+            p(PAGE_BREAK) +
+            p(r('2. sayfa / page 2. Kare burada da görünmeli / the square should show here too.')),
+        options: () => ({
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+            parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+                inner: p(pictureBehindText('rIdPicture', { left: 100, top: 300, width: 395, height: 395 })),
+                rels: { rIdPicture: 'media/square.png' } }],
+            files: { 'word/media/square.png': framedSquarePng(64) }
+        })
     },
     {
         id: 'list-numbering',

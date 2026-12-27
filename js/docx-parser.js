@@ -637,9 +637,15 @@ const HEADER_FOOTER_RUN_TYPES = ['text', 'tab', 'break', 'image'];
 // table is written as lines (see sharedLines): about Word's own cell margin
 const CELL_TEXT_GAP = 5;
 
+// How large a header's or footer's picture behind the text is to be the page's background (see
+// pageBackdrop), as shares of the page: both its sides, or its height alone, as in the header's text it
+// would leave the body no room
+const BACKDROP_SIDES = 0.5;
+const BACKDROP_HEIGHT = 1 / 3;
+
 // Start of the VML shape id Word gives a watermark it inserts in a header (Design › Watermark):
-// a picture watermark, and a text one (a WordArt shape). The UDF's page background (<bgImage>)
-// isn't written, and a watermark isn't a picture in the header's text.
+// a picture watermark, and a text one (a WordArt shape). Neither is a picture or text of the header's
+// own: the first is the page's background (see pageBackdrop), and the UDF has nothing for the second.
 const WATERMARK_SHAPE_IDS = /^(?:WordPictureWatermark|PowerPlusWaterMarkObject)/;
 
 // Table edges a w:tblBorders sets, each under the names Word writes for it (start and end are
@@ -918,6 +924,15 @@ const PAGE_BORDER_EDGES = ['top', 'left', 'bottom', 'right'];
 // ECMA-376 Part 1, 17.18.101) other than top, the default: the UDF has none, so the text of such a
 // section starts at the top of the page and is reported (pageLayout)
 const MOVED_PAGE_ALIGNMENTS = ['center', 'bottom', 'both'];
+
+// A section's w:textDirection values that turn its text, by their older and newer names
+const TURNED_TEXT_DIRECTIONS = ['tbRl', 'btLr', 'tbRlV', 'tbLrV', 'rl', 'lr', 'rlV', 'lrV'];
+
+// The w:docGrid types that set lines on a grid, a single line's height as a share of its font size, and how
+// much further apart than that the grid's lines are when the text looks clearly looser (see onLineGrid)
+const LINE_GRIDS = ['lines', 'linesAndChars', 'snapToChars'];
+const SINGLE_LINE_HEIGHT = 1.15;
+const WIDE_GRID = 1.25;
 
 // Cell text directions (w:tcPr/w:textDirection w:val, ST_TextDirection, ECMA-376 Part 1, 17.18.93) that
 // run the text vertically, by their transitional names and their later (strict) ones: top to bottom
@@ -1508,13 +1523,14 @@ function pictureColor(blip) {
  * than a rectangle (Crop to Shape) or a 3-D scene. An a:lum with neither brightness nor contrast
  * and an a:alphaModFix at full opacity change nothing.
  * @param {Element} blip - The picture's a:blip
+ * @param {Array<string>} [applied] - The a:blip children the canvas pass applies
  * @returns {boolean}
  */
-function hasPictureEffects(blip) {
+function hasPictureEffects(blip, applied = APPLICABLE_BLIP_EFFECTS) {
     const drawingChildren = element => Array.from(element ? element.children : [])
         .filter(el => el.namespaceURI === DRAWING_NS);
     const blipEffect = drawingChildren(blip).some(effect => {
-        if (effect.localName === 'extLst' || APPLICABLE_BLIP_EFFECTS.includes(effect.localName)) return false;
+        if (effect.localName === 'extLst' || applied.includes(effect.localName)) return false;
         if (effect.localName === 'lum') {
             return ['bright', 'contrast'].some(name => (drawingPercentage(effect.getAttribute(name)) || 0) !== 0);
         }
@@ -1546,6 +1562,128 @@ function hasPictureEffects(blip) {
             return PICTURE_FRAME_3D.includes(property.localName);
         }
     });
+}
+
+/**
+ * How a picture behind the text is faded: Word's Washout, Brightness and Contrast (a:lum) and
+ * Transparency (a:alphaModFix, over the white page), as one change of every color value
+ * @param {Element} blip - The picture's a:blip
+ * @returns {{color: 'linear', gain: number, offset: number}|null} See recolorPixels; null for none
+ */
+function pictureFade(blip) {
+    let [gain, offset] = [1, 0];
+    for (const effect of Array.from(blip.children).filter(el => el.namespaceURI === DRAWING_NS)) {
+        const share = name => (drawingPercentage(effect.getAttribute(name)) || 0) / 100000;
+        if (effect.localName === 'lum') {
+            // Word writes the same settings in VML as a gain and a black level of half the brightness
+            const contrast = share('contrast');
+            const own = contrast <= 0 ? 1 + contrast : 1 / Math.max(1 - contrast, 0.01);
+            [gain, offset] = [gain * own, (offset - 0.5) * own + 0.5 + share('bright') / 2];
+        } else if (effect.localName === 'alphaModFix' && effect.hasAttribute('amt')) {
+            const amount = Math.min(Math.max(share('amt'), 0), 1);
+            [gain, offset] = [gain * amount, offset * amount + 1 - amount];
+        }
+    }
+    return linearColor(gain, offset);
+}
+
+/**
+ * The same for a VML picture: the gain and black level of its v:imagedata
+ * @param {Element} imageData
+ * @returns {{color: 'linear', gain: number, offset: number}|null}
+ */
+function vmlPictureFade(imageData) {
+    const read = (name, identity) => {
+        const value = vmlFixed(imageData.getAttribute(name));
+        return value === null ? identity : value;
+    };
+    const gain = read('gain', 1);
+    return linearColor(gain, 0.5 - gain / 2 + read('blacklevel', 0));
+}
+
+/** A change of color values from 0 to 1 to value * gain + offset; null when it changes nothing to speak of */
+function linearColor(gain, offset) {
+    return Math.abs(gain - 1) < 0.005 && Math.abs(offset) < 0.005 ? null : { color: 'linear', gain, offset };
+}
+
+/** Whether a wp:anchor's drawing lies behind the text (behindDoc) */
+function liesBehindText(anchor) {
+    return ['1', 'true', 'on'].includes((anchor.getAttribute('behindDoc') || '').trim().toLowerCase());
+}
+
+/** Whether text wraps around a floating VML shape (w10:wrap with a type) */
+function isVmlWrapped(shape) {
+    return Array.from(shape.children).some(el => el.localName === 'wrap' && !['', 'none'].includes((el.getAttribute('type') || '').trim().toLowerCase()));
+}
+
+/**
+ * Where a floating DrawingML picture stands on its page (wp:positionH and wp:positionV)
+ * @param {Element} anchor - The wp:anchor
+ * @param {{width: number, height: number}} size - The picture's, in points
+ * @param {Object} page - See DocxParser.page
+ * @returns {{left: number, top: number}} Points
+ */
+function drawingPagePosition(anchor, size, page) {
+    const place = (name, side) => {
+        const position = childElement(anchor, name, WORDML_DRAWING_NS);
+        // A position in percent has the same one in EMUs beside it, in an mc:Fallback
+        const read = child => {
+            const el = position && position.getElementsByTagNameNS(WORDML_DRAWING_NS, child)[0];
+            return el ? el.textContent.trim() : '';
+        };
+        const offset = Number(read('posOffset') || 0) / EMUS_PER_POINT;
+        return placeOnPage(page, side, size, (position && position.getAttribute('relativeFrom')) || '', read('align'), offset || 0);
+    };
+    return { left: place('positionH', 'width'), top: place('positionV', 'height') };
+}
+
+/**
+ * The same for a VML shape, from its style
+ * @param {Element} shape
+ * @param {{width: number, height: number}} size
+ * @param {Object} page
+ * @returns {{left: number, top: number}}
+ */
+function vmlPagePosition(shape, size, page) {
+    const place = (axis, side, edge) => {
+        const style = name => (vmlStyleValue(shape, name) || '').toLowerCase();
+        const lengths = [edge, `margin-${edge}`].map(name => {
+            const length = vmlStyleLength(shape, name);
+            return (length && vmlLengthToPoints(shape, side, length)) || 0;
+        });
+        return placeOnPage(page, side, size, style(`mso-position-${axis}-relative`), style(`mso-position-${axis}`), lengths[0] + lengths[1]);
+    };
+    return { left: place('horizontal', 'width', 'left'), top: place('vertical', 'height', 'top') };
+}
+
+/**
+ * Where something stands along one side of the page, in points from its left or top edge
+ * @param {Object} page - See DocxParser.page
+ * @param {'width'|'height'} side - Which way
+ * @param {{width: number, height: number}} size - The thing's own
+ * @param {string} relativeTo - What it is placed by: Word's names in DrawingML or VML
+ * @param {string} align - Where in that it stands, '' for an offset
+ * @param {number} offset - From the start of that
+ * @returns {number}
+ */
+function placeOnPage(page, side, size, relativeTo, align, offset) {
+    const across = side === 'width';
+    const [before, after] = across ? [page.left, page.right] : [page.top, page.bottom];
+    const areas = {
+        page: [0, page[side]],
+        leftMargin: [0, before], insideMargin: [0, before], topMargin: [0, before], 'left-margin-area': [0, before], 'top-margin-area': [0, before],
+        rightMargin: [page[side] - after, page[side]], outsideMargin: [page[side] - after, page[side]], bottomMargin: [page[side] - after, page[side]],
+        'right-margin-area': [page[side] - after, page[side]], 'bottom-margin-area': [page[side] - after, page[side]],
+        margin: [before, page[side] - after]
+    };
+    // By a column or character, a page's text starts at its margin; by a line, a header's at its own offset
+    const [start, end] = Object.prototype.hasOwnProperty.call(areas, relativeTo) ? areas[relativeTo]
+        : [across ? before : page.header, page[side] - after];
+    const free = end - start - size[side];
+    if (['center', 'centre'].includes(align)) return start + free / 2;
+    if (['right', 'bottom', 'outside'].includes(align)) return start + free;
+    if (['left', 'top', 'inside'].includes(align)) return start;
+    return start + offset;
 }
 
 /**
@@ -1590,10 +1728,12 @@ function vmlPictureColor(imageData) {
  * or a shadow. Grayscale and black and white are left out, as the canvas pass applies them (see
  * vmlPictureColor).
  * @param {Element} imageData - The v:imagedata
+ * @param {Array<string>} [applied] - The attributes the canvas pass applies (see vmlPictureFade)
  * @returns {boolean}
  */
-function hasVmlPictureEffects(imageData) {
+function hasVmlPictureEffects(imageData, applied = []) {
     for (const [name, identity] of [['gain', 1], ['blacklevel', 0], ['gamma', 1]]) {
+        if (applied.includes(name)) continue;
         const value = vmlFixed(imageData.getAttribute(name));
         if (value !== null && value !== identity) return true;
     }
@@ -1823,8 +1963,8 @@ function turnedBox(width, height, rotation) {
  * @param {{rotation: number, flipH: boolean, flipV: boolean, box?: {width: number, height: number}}} [turn] -
  *   rotation in degrees clockwise; box, for other than a quarter turn, is the size the unturned
  *   picture is shown at. No turn by default
- * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White (see
- *   pictureColor); none by default
+ * @param {{color: string, threshold?: number, gain?: number, offset?: number}|null} [color] - Grayscale or
+ *   Black and White (see pictureColor), or a fade (see pictureFade); none by default
  * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format, or
  *   as PNG for a GIF, BMP or WebP
  * @throws When the picture can't be decoded or encoded, the crop leaves none of its pixels, a turn
@@ -1836,7 +1976,7 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null
     const outputType = CROP_MIME_TYPES[canvasOutputFormat(format)];
     const quarterCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
     if (!quarterCosSin && !turn.box) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
-    if (color && !['grayscale', 'biLevel'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
+    if (color && !['grayscale', 'biLevel', 'linear'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
     const bitmap = await createImageBitmap(new Blob([withoutOrientation(bytes, format)], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
@@ -1915,11 +2055,17 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null
  * Recolor RGBA pixels in place, keeping their alpha: Grayscale sets each to its luma; Black and
  * White sets each to black when its luma, as a fraction of full, is below the threshold, and to
  * white otherwise (ECMA-376 Part 1, 20.1.8.11). The luma uses the ITU-R BT.601 weights (0.299,
- * 0.587, 0.114): Word doesn't document its own, so its gray may differ slightly, never in hue.
+ * 0.587, 0.114): Word doesn't document its own, so its gray may differ slightly, never in hue. A fade
+ * (linear) sets every value to itself times gain plus offset, as shares of full.
  * @param {Uint8ClampedArray} data - Pixels as from getImageData: R, G, B, A for each
- * @param {{color: string, threshold?: number}} color - See pictureColor
+ * @param {{color: string, threshold?: number, gain?: number, offset?: number}} color - See pictureColor
  */
 function recolorPixels(data, color) {
+    if (color.color === 'linear') {
+        const faded = Uint8ClampedArray.from({ length: 256 }, (_, value) => value * color.gain + color.offset * 255);
+        for (let i = 0; i < data.length; i++) if (i % 4 !== 3) data[i] = faded[data[i]];
+        return;
+    }
     const biLevel = color.color === 'biLevel';
     const threshold = biLevel ? color.threshold * 255 : 0;
     for (let i = 0; i < data.length; i += 4) {
@@ -2633,6 +2779,29 @@ function hasPageDecorations(sectPr) {
 function pageTextMoved(sectPr) {
     const vAlign = childElement(sectPr, 'vAlign');
     return Boolean(vAlign) && MOVED_PAGE_ALIGNMENTS.includes(vAlign.getAttribute('w:val'));
+}
+
+/**
+ * Whether a section's text runs down or up the page instead of across it (w:textDirection)
+ * @param {Element} sectPr - The section's w:sectPr
+ * @returns {boolean}
+ */
+function pageTextTurned(sectPr) {
+    const direction = childElement(sectPr, 'textDirection');
+    return Boolean(direction) && TURNED_TEXT_DIRECTIONS.includes((direction.getAttribute('w:val') || '').trim());
+}
+
+/**
+ * Whether a document's page has a color other than white, or a picture, behind its text (Design › Page Color)
+ * @param {Element} root - The w:document
+ * @returns {boolean}
+ */
+function hasPageColor(root) {
+    const background = childElement(root, 'background');
+    if (!background) return false;
+    const color = (background.getAttribute('w:color') || 'auto').trim().toLowerCase();
+    return !['auto', 'ffffff'].includes(color) ||
+        Array.from(background.getElementsByTagName('*')).some(el => el.hasAttributeNS(RELATIONSHIPS_NS, 'id') || el.hasAttributeNS(RELATIONSHIPS_NS, 'embed'));
 }
 
 /**
@@ -4842,6 +5011,11 @@ class DocxParser {
         this.sections = [];
         this.mainSection = 0;
         this.letterheads = new Map();
+        // The pictures of the header or footer being parsed that are the page's background (see pageBackdrop)
+        this.backdrops = null;
+        // The main section's page in points: its size, margins and the header's distance from the edge
+        this.page = null;
+        this.pageColorShown = false; // See showsPageColor
         // Whether a column break (w:br w:type="column") starts a new page: in a section with one
         // column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -4917,6 +5091,8 @@ class DocxParser {
             this.sections = [];
             this.mainSection = 0;
             this.letterheads = new Map();
+            this.backdrops = null;
+            this.page = null;
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -4964,6 +5140,7 @@ class DocxParser {
             const { sectPr } = this.sections[this.mainSection] || {};
             const pageSetup = await this.parsePageSetup(sectPr);
             this.textWidth = writtenTextWidth(pageSetup);
+            this.page = this.pageGeometry(sectPr, pageSetup);
             const pgMar = sectPr && childElement(sectPr, 'pgMar');
             const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
             this.tableSpace = { width: this.textWidth, known };
@@ -4991,6 +5168,7 @@ class DocxParser {
 
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
+            this.pageColorShown = await this.showsPageColor();
             const elements = await this.extractElements();
             // The list groups, from the paragraphs as they are written (see assignListGroups)
             this.assignListGroups([headersFooters.header, headersFooters.footer, ...this.letterheads.values()], elements);
@@ -5002,6 +5180,7 @@ class DocxParser {
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
             await this.applyTransforms();
+            const pageBackground = this.finishBackground(headersFooters.background);
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
@@ -5015,6 +5194,7 @@ class DocxParser {
                 elements: elements,
                 header: headersFooters.header,
                 footer: headersFooters.footer,
+                pageBackground,
                 images: this.images,
                 footnotes: this.footnotes,
                 endnotes: this.endnotes,
@@ -5605,10 +5785,10 @@ class DocxParser {
      * first page's own header is written at the start of that page's text instead (see letterheadOf), and its
      * footer as the footer when there is no other. What is left out is noted once for the document
      * (headersFooters): another first-page, even-page or section's header or footer that says something
-     * else, page numbers, watermarks and the layout of tables. So is a header or footer written on pages where Word
+     * else, page numbers, text watermarks and the layout of tables. So is a header or footer written on pages where Word
      * shows none (headerFooterOnEveryPage).
-     * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null}>} Parsed
-     *   paragraphs, or null when there is no text or picture to write
+     * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null, background: Object|null}>} Parsed
+     *   paragraphs, or null when there is no text or picture to write, and the page's background (see chooseBackground)
      */
     async parseHeadersFooters() {
         const shown = await this.shownHeadersFooters();
@@ -5629,16 +5809,19 @@ class DocxParser {
         }
         const contentOf = part => (part.path && contents.get(part.path).content) || '';
 
-        const result = { header: null, footer: null };
+        const result = { header: null, footer: null, background: null };
+        const backdrops = [];
+        const firstBackdrops = [];
         const lostText = [];
         let lost = false;
         let everywhere = false;
         const parsed = new Map();
         const parse = async ({ kind, path }) => {
             if (!parsed.has(path)) parsed.set(path, await this.parseLocatedPart(path, kind));
-            const { paragraphs, dropped } = parsed.get(path);
+            const { paragraphs, dropped, backdrops: own } = parsed.get(path);
             lost = lost || dropped;
-            return paragraphs;
+            append(backdrops, own);
+            return { paragraphs, shows: Boolean(paragraphs) || own.length > 0 };
         };
 
         const { sectPr: firstSection } = this.sections[0] || {};
@@ -5653,8 +5836,9 @@ class DocxParser {
                 (says(part) || part.section === this.mainSection)).sort(byWeight);
             let written = null;
             for (const part of defaults) {
-                result[kind] = await parse(part);
-                if (result[kind]) {
+                const { paragraphs, shows } = await parse(part);
+                if (shows) {
+                    result[kind] = paragraphs;
                     written = contentOf(part);
                     break;
                 }
@@ -5665,7 +5849,9 @@ class DocxParser {
             for (const part of parts.filter(({ type }) => type === 'first')) {
                 if (contentOf(part) === written || !this.sections[part.section].startsPage) continue;
                 if (kind === 'header') {
-                    const paragraphs = await this.letterheadOf(part, value => { lost = lost || value; });
+                    const { paragraphs, dropped, backdrops: own } = await this.letterheadOf(part);
+                    lost = lost || dropped;
+                    append(firstBackdrops, own);
                     placed.add(part);
                     if (paragraphs) {
                         this.letterheads.set(part.section, paragraphs);
@@ -5673,8 +5859,9 @@ class DocxParser {
                         if (written !== null) everywhere = true;
                     }
                 } else if (written === null && firstSection && part.section === 0) {
-                    result.footer = await parse(part);
-                    if (result.footer) {
+                    const { paragraphs, shows } = await parse(part);
+                    if (shows) {
+                        result.footer = paragraphs;
                         written = contentOf(part);
                         everywhere = true;
                     }
@@ -5690,6 +5877,12 @@ class DocxParser {
             if (written !== null && shown.some(part => part.kind === kind && contentOf(part) === '' && this.sections[part.section].reachesPage)) everywhere = true;
         }
 
+        // The UDF has one background, on every page: the largest, a first page's own only without another
+        const choice = this.chooseBackground(backdrops, firstBackdrops);
+        result.background = choice.background;
+        lost = lost || choice.lost;
+        everywhere = everywhere || choice.everywhere;
+
         if (lost) this.addFinding('headersFooters', shortExample(lostText[0] || ''), { kind: 'document' });
         if (everywhere) this.addFinding('headerFooterOnEveryPage', '', { kind: 'document' });
         return result;
@@ -5699,7 +5892,7 @@ class DocxParser {
      * Parse a header or footer part with what it reports located in it
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is
-     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean}>} See parseHeaderFooterPart
+     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>}>} See parseHeaderFooterPart
      */
     async parseLocatedPart(path, kind) {
         this.location = { kind };
@@ -5714,16 +5907,128 @@ class DocxParser {
      * The header of a section's first page, such as a letterhead, as the paragraphs that open the section's text
      * (see parseBodyBlocks): the UDF's <header> would show it on every page
      * @param {{path: string}} part - See shownHeadersFooters
-     * @param {function(boolean): void} drop - Told whether any of it was left out
-     * @returns {Promise<Array<Object>|null>} null when it shows nothing
+     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>}>} See parseHeaderFooterPart
      */
-    async letterheadOf({ path }, drop) {
-        const { paragraphs, dropped } = await this.parseLocatedPart(path, 'header');
-        drop(dropped);
-        if (!paragraphs) return null;
-        const last = paragraphs[paragraphs.length - 1];
-        last.spaceAfter = Math.max(last.spaceAfter || 0, LETTERHEAD_GAP);
-        return paragraphs;
+    async letterheadOf({ path }) {
+        const letterhead = await this.parseLocatedPart(path, 'header');
+        if (letterhead.paragraphs) {
+            const last = letterhead.paragraphs[letterhead.paragraphs.length - 1];
+            last.spaceAfter = Math.max(last.spaceAfter || 0, LETTERHEAD_GAP);
+        }
+        return letterhead;
+    }
+
+    /**
+     * The main section's page, for placing pictures on it
+     * @param {Element|null} sectPr - The main section's w:sectPr
+     * @param {Object} setup - Its page setup (see parsePageSetup)
+     * @returns {{width: number, height: number, left: number, right: number, top: number, bottom: number, header: number}}
+     *   Points; A4 for a size that isn't set or can't be read
+     */
+    pageGeometry(sectPr, setup) {
+        const pgSz = sectPr && childElement(sectPr, 'pgSz');
+        const read = PAGE_SIZE_ATTRIBUTES.map(name => pgSz && this.measureToPoints(pgSz.getAttribute(name)));
+        const standard = A4_TWIPS.map(twips => twips / 20);
+        const [width, height] = read.every(value => value > 0) ? read : setup.landscape ? standard.reverse() : standard;
+        return { width, height, left: setup.leftMargin, right: setup.rightMargin, top: setup.topMargin, bottom: setup.bottomMargin, header: setup.headerOffset };
+    }
+
+    /**
+     * Where a header's or footer's picture stands on the page, if it is a background of the page rather than
+     * part of the header's text: Word's picture watermark, or a floating picture no text wraps around that
+     * is as large as most of the page or too tall for a header (see BACKDROP_SIDES). Word draws a header's
+     * pictures behind the body's text and gives them no room; a smaller one, such as a logo, stays in the header's text.
+     * @param {Object} image - The parsed image, with its size
+     * @param {{rotation: number}|null} turn - See pictureTurn
+     * @param {boolean} behind - Whether it floats with no text around it
+     * @param {boolean} watermark - Whether it is a picture watermark of Word's
+     * @param {function({width: number, height: number}, Object): {left: number, top: number}} placeOf - Its place on the page
+     * @returns {{left: number, top: number, width: number, height: number}|null} Points from the page's top left corner
+     */
+    pageBackdrop(image, turn, behind, watermark, placeOf) {
+        if (!this.backdrops || !(behind || watermark) || !(image.width > 0 && image.height > 0)) return null;
+        const { width, height } = turnedBox(image.width, image.height, turn ? turn.rotation : 0);
+        const { page } = this;
+        const covers = width >= page.width * BACKDROP_SIDES && height >= page.height * BACKDROP_SIDES;
+        if (!watermark && !covers && height < page.height * BACKDROP_HEIGHT) return null;
+        // Word places the box of the unturned picture and turns it about its centre
+        const { left, top } = placeOf(image, page);
+        return { left: left + (image.width - width) / 2, top: top + (image.height - height) / 2, width, height };
+    }
+
+    /**
+     * What a background shows on the page when it reaches past its edges, as a crop of the picture; null when it
+     * hardly does, or is turned or can't be cropped here
+     * @param {{left: number, top: number, width: number, height: number}} place - See pageBackdrop
+     * @param {Object|null} crop - The picture's own crop, which this one is within
+     * @param {Object|null} turn - See pictureTurn
+     * @returns {{left: number, top: number, right: number, bottom: number}|null}
+     */
+    pageCrop({ left, top, width, height }, crop, turn) {
+        if (turn || !this.cropImage) return null;
+        const over = {
+            left: Math.max(-left, 0) / width, right: Math.max(left + width - this.page.width, 0) / width,
+            top: Math.max(-top, 0) / height, bottom: Math.max(top + height - this.page.height, 0) / height
+        };
+        if (Math.max(...Object.values(over)) < 0.01 || over.left + over.right >= 1 || over.top + over.bottom >= 1) return null;
+        const own = crop || { left: 0, top: 0, right: 0, bottom: 0 };
+        const [across, down] = [1 - own.left - own.right, 1 - own.top - own.bottom];
+        return { left: own.left + over.left * across, right: own.right + over.right * across,
+            top: own.top + over.top * down, bottom: own.bottom + over.bottom * down };
+    }
+
+    /**
+     * Keep a header's or footer's picture as a background of the page (see chooseBackground) instead of in its text
+     * @param {Object} image - The parsed image
+     * @param {string} path - Its part name
+     * @param {{left: number, top: number, width: number, height: number}} place - See pageBackdrop
+     * @param {boolean} faded - Whether Word shows it faded, without which the text over it is hard to read
+     */
+    keepBackdrop(image, path, place, faded) {
+        if (this.inDiscardedCell) return;
+        this.backdrops.push({ image, path, place, faded, stored: image.data });
+    }
+
+    /**
+     * The picture that becomes the page's background (<bgImage>): the largest a PNG or JPEG can be written of,
+     * faded as Word shows it. The UDF shows it on every page.
+     * @param {Array<Object>} backdrops - Those of the header and footer that are written (see keepBackdrop)
+     * @param {Array<Object>} firstBackdrops - Those of first pages' own headers
+     * @returns {{background: Object|null, lost: boolean, everywhere: boolean}} lost says whether another is
+     *   left out, and everywhere whether it is only a first page's
+     */
+    chooseBackground(backdrops, firstBackdrops) {
+        const usable = ({ path, faded }) => this.cropImage ? canvasOutputFormat(this.imageFormats[path]) in CROP_MIME_TYPES
+            : !faded && SUPPORTED_IMAGE_FORMATS.includes(this.imageFormats[path]);
+        const largest = list => list.filter(usable).reduce((best, other) =>
+            best && best.place.width * best.place.height >= other.place.width * other.place.height ? best : other, null);
+        const own = largest(backdrops);
+        const background = own || largest(firstBackdrops);
+        const same = other => background && other.path === background.path && other.faded === background.faded &&
+            Object.keys(other.place).every(key => Math.abs(other.place[key] - background.place[key]) < 1);
+        return { background, lost: [...backdrops, ...firstBackdrops].some(other => !same(other)), everywhere: Boolean(background) && !own };
+    }
+
+    /**
+     * The page's background as it is written, once its picture is cropped, turned and faded (see
+     * applyTransforms). One that couldn't be faded or converted is left out, and noted.
+     * @param {Object|null} background - See chooseBackground
+     * @returns {{data: string, left: number, top: number, right: number, bottom: number}|null} The picture in
+     *   base64 and the points left free at each side of the page, as shares of the document's own page
+     */
+    finishBackground(background) {
+        if (!background) return null;
+        const { image, path, place, faded, stored } = background;
+        if ((faded || !SUPPORTED_IMAGE_FORMATS.includes(this.imageFormats[path])) && image.data === stored) {
+            if (!this.findings.headersFooters) this.addFinding('headersFooters', '', { kind: 'document' });
+            return null;
+        }
+        const free = (value, side) => Math.min(Math.max(value / this.page[side], 0), 1);
+        return {
+            data: image.data,
+            left: free(place.left, 'width'), right: free(this.page.width - place.left - place.width, 'width'),
+            top: free(place.top, 'height'), bottom: free(this.page.height - place.top - place.height, 'height')
+        };
     }
 
     /**
@@ -5732,18 +6037,19 @@ class DocxParser {
      * The UDF's <header> and <footer> hold paragraphs, so a table is written as lines with tab
      * stops at its columns (see tableLines) and a text box's paragraphs follow the one it is anchored
      * in. Fields that show a page count or number would be wrong on every page but one, so they are left out, with
-     * the words that only introduce them (see dropPageLabels), and so are watermarks.
+     * the words that only introduce them (see dropPageLabels), and so are text watermarks. A picture that is
+     * the page's background (see pageBackdrop) isn't in the paragraphs.
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is: its root is w:hdr or w:ftr
-     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean}>} paragraphs is null
-     *   when the part is missing, unreadable or shows no text or picture; dropped says whether any
-     *   content or a table's layout was left out
+     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>}>} paragraphs is
+     *   null when the part is missing, unreadable or shows no text or picture; dropped says whether any
+     *   content or a table's layout was left out; backdrops are its backgrounds of the page (see keepBackdrop)
      */
     async parseHeaderFooterPart(path, kind) {
         const file = this.partFile(path);
         if (!file) this.reportDamagedPart(path);
         const root = await this.readPartRoot(file, kind === 'header' ? 'hdr' : 'ftr', { partial: 'start' });
-        if (!root) return { paragraphs: null, dropped: false };
+        if (!root) return { paragraphs: null, dropped: false, backdrops: [] };
         const relationships = await this.readRelationships(file.name);
         await this.prepareDrawings(root, relationships);
         this.addDisplayFieldResults(root.ownerDocument);
@@ -5754,7 +6060,8 @@ class DocxParser {
         let dropped = dropPageFields(root.ownerDocument) || root.getElementsByTagNameNS(WORD_NS, 'altChunk').length > 0;
 
         const isWatermark = element => Array.from(element.getElementsByTagNameNS(VML_NS, '*'))
-            .some(shape => WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || ''));
+            .some(shape => WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || '')) &&
+            element.getElementsByTagNameNS(VML_NS, 'imagedata').length === 0;
         for (const name of PICTURE_ELEMENTS) {
             for (const element of Array.from(root.getElementsByTagNameNS(WORD_NS, name)).filter(isWatermark)) {
                 dropped = true;
@@ -5777,15 +6084,17 @@ class DocxParser {
 
         this.partRelationships = relationships;
         this.inHeaderFooter = true;
+        const backdrops = this.backdrops = [];
         try {
             await this.extractImages(shownRuns, relationships, true);
             const blocks = this.parseBlocks(root, true);
             if (blocks.some(block => block.type === 'table' && !blocksShowNothing(this.flattenToParagraphs([block])))) dropped = true;
             const paragraphs = this.headerFooterParagraphs(blocks);
             // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
-            return { paragraphs: paragraphs.some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped };
+            return { paragraphs: paragraphs.some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped, backdrops };
         } finally {
             this.inHeaderFooter = false;
+            this.backdrops = null;
             this.partRelationships = null;
         }
     }
@@ -6819,17 +7128,45 @@ class DocxParser {
      * the settings part turns on mirror margins (w:mirrorMargins), which swap the left and right
      * margins on even pages, and the written page setup's left margin (with its gutter, see
      * parsePageSetup) differs from its right one, to the twip. Mirror margins with equal margins
-     * change nothing.
+     * change nothing. So does a section whose text is turned (see pageTextTurned) or set on a grid of
+     * lines much further apart than its own (see onLineGrid).
      * @param {Object} pageSetup - The written page setup (see parsePageSetup)
      * @returns {Promise<boolean>}
      */
     async pageLayoutLost(pageSetup) {
-        if (this.bodySections().some(sectPr => sectPr && pageTextMoved(sectPr))) return true;
+        if (this.bodySections().some(sectPr => sectPr && (pageTextMoved(sectPr) || pageTextTurned(sectPr) || this.onLineGrid(sectPr)))) return true;
         const { leftMargin, rightMargin } = pageSetup;
         if (Math.round(leftMargin * 20) === Math.round(rightMargin * 20)) return false;
         const settings = await this.settingsRoot();
         const mirrorMargins = settings && childElement(settings, 'mirrorMargins');
         return Boolean(mirrorMargins) && this.isOn(mirrorMargins);
+    }
+
+    /**
+     * Whether a section's lines stand on a grid (w:docGrid with a type) whose lines are clearly further apart than
+     * those of the document's normal text, which Word then spaces by the grid. The line pitch Word writes
+     * without a type does nothing.
+     * @param {Element} sectPr - The section's w:sectPr
+     * @returns {boolean}
+     */
+    onLineGrid(sectPr) {
+        const grid = childElement(sectPr, 'docGrid');
+        if (!grid || !LINE_GRIDS.includes(grid.getAttribute('w:type'))) return false;
+        const pitch = Number(grid.getAttribute('w:linePitch')) / 20;
+        const { fontSize } = { ...DEFAULT_RUN_FORMATTING, ...this.styles.defaults.run, ...this.paragraphStyle(null).run };
+        return pitch > fontSize * SINGLE_LINE_HEIGHT * WIDE_GRID;
+    }
+
+    /**
+     * Whether the document shows a page color or a picture behind every page on screen (see hasPageColor): only with the
+     * setting Word turns on for it (w:displayBackgroundShape)
+     * @returns {Promise<boolean>}
+     */
+    async showsPageColor() {
+        if (!hasPageColor(this.document.documentElement)) return false;
+        const settings = await this.settingsRoot();
+        const shown = settings && childElement(settings, 'displayBackgroundShape');
+        return Boolean(shown) && this.isOn(shown);
     }
 
     /**
@@ -7753,8 +8090,9 @@ class DocxParser {
         // The main section's paper size: the <pageFormat> is always written as A4
         const paperSize = this.paperSizeLost(main);
         if (paperSize) this.addFinding('paperSize', paperSize, { kind: 'document' });
-        // Page borders and line numbers, in any section: the UDF has neither
-        if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
+        // Page borders and line numbers, in any section, and a page color: the UDF has none of them. A picture
+        // Word shows behind the pages on screen but by default doesn't print isn't written as the UDF's background.
+        if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr)) || this.pageColorShown) this.addFinding('pageDecorations', '', { kind: 'document' });
 
         // The body's first paragraph starts the document
         this.applyAutoSpacing(sequence, { start: true });
@@ -10621,6 +10959,9 @@ class DocxParser {
         const primary = blips.filter(isPrimaryPicture);
         const grouped = group || primary.length > 1 ? primary : [];
         const pictures = grouped.length > 0 ? grouped : [blips[0]];
+        const anchor = childElement(drawing, 'anchor', WORDML_DRAWING_NS);
+        // Text neither wraps around it nor makes room for it
+        const behind = Boolean(anchor) && (liesBehindText(anchor) || Boolean(childElement(anchor, 'wrapNone', WORDML_DRAWING_NS)));
         let embedded = false;
         const images = pictures.map(blip => {
             const image = { type: 'image', width: 0, height: 0, data: null };
@@ -10630,9 +10971,19 @@ class DocxParser {
                 return own ? { ...own, guessed: false }
                     : pictureSize(extent, extentPoints(xfrm && childElement(xfrm, 'ext', DRAWING_NS)), pixels);
             });
-            if (path) embedded = true;
             const crop = path ? this.visibleCrop(pictureCrop(blip), path) : null;
             const turn = path ? pictureTurn(blip, drawing) : null;
+            const place = path && pictures.length === 1 && !group && !leftOut &&
+                this.pageBackdrop(image, turn, behind, false, (size, page) => drawingPagePosition(anchor, size, page));
+            if (place) {
+                const fade = pictureFade(blip);
+                this.keepBackdrop(image, path, place, Boolean(fade));
+                this.queueTransform(image, path, { crop: this.pageCrop(place, crop, turn) || crop, turn, color: fade || pictureColor(blip),
+                    effects: hasPictureEffects(blip, [...(fade ? [] : APPLICABLE_BLIP_EFFECTS), 'lum', 'alphaModFix']) }, drawing);
+                return null;
+            }
+            if (path) embedded = true;
+            if (path && anchor && !this.inHeaderFooter && liesBehindText(anchor)) this.fitPage(image);
             // Grayscale and Black and White are applied with the crop and turn; other color
             // changes, transparency and frames are only reported
             const color = path ? pictureColor(blip) : null;
@@ -10641,16 +10992,29 @@ class DocxParser {
                 this.queueTransform(image, path, { crop, turn, color, effects }, drawing);
             }
             return image;
-        });
+        }).filter(Boolean);
         // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
         // written inline where it is anchored, as the UDF can't position it
-        if (embedded && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
+        if (embedded && anchor) {
             this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
         }
         if (grouped.length > 1 || (group && leftOut)) {
             this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
         }
         return images;
+    }
+
+    /**
+     * Shrink a picture that lies behind the text, which it takes no room from in Word, to what the page's text area holds:
+     * written in the text, one as large as the page would leave a page of its own that can't hold it
+     * @param {Object} image - The parsed image
+     */
+    fitPage(image) {
+        const { width, height, top, bottom } = this.page || {};
+        const scale = Math.min(this.textWidth / image.width, (height - top - bottom) / image.height);
+        if (!(width > 0 && scale > 0 && scale < 1)) return;
+        image.width = Math.max(1, Math.floor(image.width * scale));
+        image.height = Math.max(1, Math.floor(image.height * scale));
     }
 
     /**
@@ -10751,6 +11115,19 @@ class DocxParser {
                 const shape = picture.parentElement;
                 const image = { type: 'image', width: 0, height: 0, data: null };
                 const path = this.embedPicture(image, picture, element, pixels => vmlShapeSize(shape, pixels));
+                const turn = path ? vmlTurn(shape, element).turn : null;
+                const place = path && pictures.length === 1 && leftOut.length === 0 && !isInVmlGroup(picture, element) &&
+                    this.pageBackdrop(image, turn, isVmlAbsolute(shape, element) && !isVmlWrapped(shape),
+                        WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || ''), (size, page) => vmlPagePosition(shape, size, page));
+                if (place) {
+                    const fade = vmlPictureFade(picture);
+                    const { crop, readable } = vmlCrop(picture);
+                    const own = this.visibleCrop(crop, path);
+                    this.keepBackdrop(image, path, place, Boolean(fade));
+                    this.queueTransform(image, path, { crop: this.pageCrop(place, own, turn) || own, turn, color: fade || vmlPictureColor(picture),
+                        cropReported: !readable, effects: hasVmlPictureEffects(picture, ['gain', 'blacklevel']) }, element);
+                    return null;
+                }
                 // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing). In
                 // a v:group, Word positions every shape absolutely within the group, so only the
                 // outermost group's own style says whether the picture floats.
@@ -10771,7 +11148,7 @@ class DocxParser {
                     this.queueTransform(image, path, transform, element);
                 }
                 return image;
-            });
+            }).filter(Boolean);
             if (floating) this.pictureFinding('floatingImages', this.nearestParagraphText(element));
             if (grouped && (pictures.length > 1 || leftOut.some(shape => isInVmlGroup(shape, element)))) {
                 this.pictureFinding('groupedDrawings', this.nearestParagraphText(element));

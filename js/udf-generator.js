@@ -348,6 +348,7 @@ class UdfGenerator {
         this.endnoteFormat = 'lowerRoman';
         this.endnoteStart = 1;
         this.pendingPageBreak = false; // A section break or page break before waiting for what follows it
+        this.background = ''; // The page's background picture (<bgImage>), '' without one
         this.bodyStart = 0; // How many elements come before the body's (the header)
         this.xml = null; // The content.xml the last generate() zipped, for the editor checks (js/editor-checks.js)
     }
@@ -362,6 +363,7 @@ class UdfGenerator {
         // Reset state
         this.content = '';
         this.imageLength = 0;
+        this.background = '';
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = [];
@@ -374,6 +376,8 @@ class UdfGenerator {
         this.endnoteStart = noteStart(document.endnoteStart);
         this.pageSetup = document.pageSetup || {};
         this.defaultTabStop = document.defaultTabStop >= 1 / 20 ? document.defaultTabStop : FALLBACK_TAB_INTERVAL;
+        this.background = this.generateBackground(document.pageBackground);
+        this.imageLength += this.background.length;
 
         // Header text and pictures come first in the content, before the body (UDF: <header> is the first element)
         if (document.header) {
@@ -1250,17 +1254,33 @@ class UdfGenerator {
     }
 
     /**
+     * The page's background picture, which the editor draws behind the text of every page
+     * @param {{data: string, left: number, top: number, right: number, bottom: number}|null} background -
+     *   See DocxParser.finishBackground
+     * @returns {string} The <bgImage>, or '' without one
+     */
+    generateBackground(background) {
+        if (!background || !background.data) return '';
+        const { width, height } = this.pageSetup.landscape ? { width: A4_POINTS[1], height: A4_POINTS[0] } : { width: A4_POINTS[0], height: A4_POINTS[1] };
+        const points = value => (Math.round(value * 100) / 100).toFixed(1 + (Math.round(value * 100) % 10 !== 0));
+        // "Rigt" is the format's own spelling
+        return `<bgImage bgImageSource="" bgImageData="${background.data}" bgImageBottomMargin="${points(background.bottom * height)}" ` +
+            `bgImageUpMargin="${points(background.top * height)}" bgImageRigtMargin="${points(background.right * width)}" ` +
+            `bgImageLeftMargin="${points(background.left * width)}" />`;
+    }
+
+    /**
      * Generate final UDF XML
      * @returns {string} Complete XML content
      */
     generateXml() {
-        const length = this.elements.reduce((sum, element) => sum + element.length + 1, this.content.length);
+        const length = this.elements.reduce((sum, element) => sum + element.length + 1, this.content.length + this.background.length);
         // The rest of the document takes under a thousandth of this
         if (length > this.maxXmlLength - Math.min(10000, this.maxXmlLength / 1000)) throw outputTooLarge();
         const template = `<?xml version="1.0" encoding="UTF-8" ?>
 <template format_id="1.8">
 <content>${cdata(this.content)}</content>
-<properties>${this.generatePageFormat()}</properties>
+<properties>${this.generatePageFormat()}${this.background}</properties>
 <elements resolver="hvl-default">
 ${this.elements.join('\n')}
 </elements>

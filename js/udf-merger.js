@@ -21,6 +21,9 @@ const MERGE_FAILURES = {
 // The notes a merge can have, in the order they are listed
 const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeParts', 'mergePageSetup', 'mergeBackground'];
 
+// Where a <bgImage> leaves the page free; "Rigt" is the format's own spelling
+const BACKGROUND_MARGINS = ['bgImageLeftMargin', 'bgImageRigtMargin', 'bgImageUpMargin', 'bgImageBottomMargin'];
+
 // The <pageFormat> attributes that lay out the page
 const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'paperOrientation',
     'headerFOffset', 'footerFOffset'];
@@ -363,7 +366,9 @@ ${elements.join('\n')}
         const isSame = (a, b) => a === b || Math.abs(Number(a) - Number(b)) <= PAGE_FORMAT_TOLERANCE;
         const backgroundOf = document => {
             const element = document.properties && childrenNamed(document.properties, 'bgImage')[0];
-            return (element && element.getAttribute('bgImageData')) || '';
+            const data = (element && element.getAttribute('bgImageData')) || '';
+            // The same picture elsewhere on the page is another background
+            return data && [data, ...BACKGROUND_MARGINS.map(name => Math.round(Number(element.getAttribute(name)) || 0))].join('|');
         };
         const edgeOf = (document, edge) => {
             const element = this.partsOf(document)[edge];

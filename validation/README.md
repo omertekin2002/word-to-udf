@@ -221,6 +221,24 @@ Each observation is one record: the sample id, the converter revision (the value
 - `no-picture` — the text shows, the pictures don't: `headerFooterElement` stops writing pictures in the header and footer, and the `headersFooters` note reports them; the text stays. The `headerFooter` check stays for the text, with pictures taken out of its message; update `tests/headers.test.js`, `tests/vocabulary.test.js` (the `<image>` inside `<header>` test) and the kit test.
 - `inconclusive` — anything else: change nothing, record it.
 
+### `page-background`
+
+**Soru:** `<properties>` içindeki `<bgImage>` resmi, her sayfada metnin arkasında, kenar boşluklarının bıraktığı yerde mi çiziliyor? Docs.md yalnızca öznitelikleri verir, resmin nasıl yerleştirildiğini söylemez. **Kontrol:** `pageBackground`. **İstisna:** yok.
+
+- `placed` — mavi çerçeveli kare iki sayfada da metnin arkasında, beklenen yerde ve boyutta: `pageBackground` kontrolünü kaldırın; README'nin "Limitations" bölümündeki arka plan satırını kaydın bağlantısıyla değiştirin.
+- `other-place` — her sayfada, metnin arkasında ama başka yerde, başka boyutta ya da bozuk: resmin kenar boşluklarına değil sayfaya ya da kendi boyutuna göre çizildiğini nota yazın. `js/udf-generator.js` içindeki `generateBackground` kenar boşluklarını buna göre yazar, gerekirse `js/docx-parser.js` içindeki `finishBackground` resmi önce sayfa boyutunda bir tuvale çizer; `tests/page-background.test.js` güncellenir; kontrol kalır.
+- `first-page-only` — yalnızca 1. sayfada: üreteç değişmez; kontrolün iletisi iki dilde bunu söyler ve README'nin "Limitations" bölümüne bir satır eklenir.
+- `over-text` ya da `not-shown` — metni örtüyor ya da hiç görünmüyor: `generateBackground` `<bgImage>` yazmasın, `chooseBackground` her arka planı `headersFooters` notuyla bildirsin; `pageBackground` kontrolünü kaldırın; `tests/page-background.test.js`, `tests/vocabulary.test.js` ve kit testini güncelleyin.
+- `inconclusive` — başka bir şey görünüyor: hiçbir şeyi değiştirmeyin, yalnızca kaydedin.
+
+**Question:** Is the `<bgImage>` picture in `<properties>` drawn behind the text on every page, in the room its margins leave? Docs.md gives only the attributes, not how the picture is placed. **Check:** `pageBackground`. **Exception:** none.
+
+- `placed` — the blue-framed square behind the text on both pages, at the expected place and size: retire the `pageBackground` check, and replace the background line of the README's "Limitations" with the record's link.
+- `other-place` — on every page, behind the text, but elsewhere, at another size or distorted: write in the note whether the picture is drawn by the page or by its own size rather than its margins. `generateBackground` in `js/udf-generator.js` writes the margins to match and, if needed, `finishBackground` in `js/docx-parser.js` first draws the picture on a page-sized canvas; update `tests/page-background.test.js`; the check stays.
+- `first-page-only` — only on page 1: the generator doesn't change; the check's message says so in both languages, and a line is added to the README's "Limitations".
+- `over-text` or `not-shown` — over the text, or not at all: `generateBackground` stops writing `<bgImage>`, and `chooseBackground` reports every background in the `headersFooters` note. Retire the `pageBackground` check; update `tests/page-background.test.js`, `tests/vocabulary.test.js` and the kit test.
+- `inconclusive` — anything else: change nothing, record it.
+
 ### `list-numbering`
 
 **Soru:** Editör bir listenin (`ListId`) numaralarını nasıl sayıyor: numarasız bir paragraftan sonra, yeni bir üst maddenin altındaki alt düzeyde ve ayrı bir `ListId`'de? #226'dan beri aynı soyut numaralandırmayı (`w:abstractNum`) paylaşan listeler, aralarında numarasız paragraflar olsa da tek bir `ListId` ile yazılır; bu, editörün `ListId` başına ve araya giren paragraflardan sonra da saymayı sürdürdüğü varsayımına dayanır. Son üç etiket birlikte görülebilir: görülen her farkın etiketini virgülle ayırarak yazın. **Kontrol:** yok. **İstisna:** yok.

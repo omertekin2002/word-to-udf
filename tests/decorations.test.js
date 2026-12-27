@@ -168,6 +168,25 @@ test('a section break with a page border or line numbers gives the note too, onc
     }
 });
 
+test('a page color or picture the document shows behind its pages gives the pageDecorations note', async () => {
+    const shown = '<w:displayBackgroundShape/>';
+    const picture = '<w:background w:color="FFFFFF"><v:background><v:fill r:id="rIdPage" type="frame"/></v:background></w:background>';
+    for (const [background, settings, expected] of [
+        ['<w:background w:color="FFFF00"/>', shown, ['pageDecorations']],
+        [picture, shown, ['pageDecorations']],
+        // Not shown, or nothing to see
+        ['<w:background w:color="FFFF00"/>', undefined, []],
+        ['<w:background w:color="FFFF00"/>', '<w:displayBackgroundShape w:val="0"/>', []],
+        ['<w:background w:color="FFFFFF"/>', shown, []],
+        ['<w:background w:color="auto"/>', shown, []],
+        ['', shown, []]
+    ]) {
+        const { parsed, xml } = await convertBody(p(r('Metin')), { background, settings });
+        assert.deepEqual(codes(parsed), expected, background);
+        assert.ok(!xml.includes('bgImage'));
+    }
+});
+
 test('line numbering without a count and page borders that draw nothing are not reported', async () => {
     const hidden = '<w:pgBorders>' + ['top', 'left', 'bottom', 'right'].map((name, i) =>
         `<w:${name} w:val="${i % 2 ? 'nil' : 'none'}"/>`).join('') + '</w:pgBorders>';

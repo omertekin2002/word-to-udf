@@ -65,6 +65,27 @@ test('top, a missing or unknown w:val, and no w:vAlign give no note', async () =
     }
 });
 
+test('a section whose text runs down or up the page gives the note; horizontal text doesn\'t, under any name', async () => {
+    for (const val of ['tbRl', 'btLr', 'rl']) {
+        const { parsed } = await convertBody(BODY, { sectPr: PAGE_MARGINS(1417, 1417) + `<w:textDirection w:val="${val}"/>` });
+        assert.deepEqual(plain(findingSummaries(parsed.findings)), [{ code: 'pageLayout', count: 1, examples: [] }], val);
+    }
+    for (const val of ['lrTb', 'tb', 'lrTbV', '']) {
+        const { parsed } = await convertBody(BODY, { sectPr: PAGE_MARGINS(1417, 1417) + `<w:textDirection w:val="${val}"/>` });
+        assert.deepEqual(plain(parsed.findings), [], val);
+    }
+});
+
+test('a line grid much wider than the text\'s lines gives the note; Word\'s default pitch, and a grid near them, don\'t', async () => {
+    const styles = '<w:docDefaults><w:rPrDefault><w:rPr><w:sz w:val="24"/></w:rPr></w:rPrDefault></w:docDefaults>';
+    const codes = async grid => plain(findingSummaries((await convertBody(BODY, { styles, sectPr: PAGE_MARGINS(1417, 1417) + grid })).parsed.findings))
+        .map(({ code }) => code);
+    assert.deepEqual(await codes('<w:docGrid w:type="lines" w:linePitch="600"/>'), ['pageLayout']);
+    assert.deepEqual(await codes('<w:docGrid w:type="linesAndChars" w:linePitch="400"/>'), ['pageLayout']);
+    for (const grid of ['<w:docGrid w:linePitch="600"/>', '<w:docGrid w:linePitch="360"/>', '<w:docGrid w:type="lines" w:linePitch="312"/>',
+        '<w:docGrid w:type="default" w:linePitch="600"/>', '<w:docGrid w:type="lines"/>']) assert.deepEqual(await codes(grid), [], grid);
+});
+
 test('mirror margins with different left and right margins give one pageLayout note, and the UDF is unchanged', async () => {
     const sectPr = PAGE_MARGINS(1701, 1134);
     const before = await convertBody(BODY, { sectPr, settings: '' });
