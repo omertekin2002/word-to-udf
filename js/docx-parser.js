@@ -893,6 +893,10 @@ const PARAGRAPH_BORDER_EDGES = ['top', 'left', 'bottom', 'right', 'between', 'ba
 // writeParagraphBoxes): the editor may not break a row across pages, and this is under half a page
 const MAX_BOX_TEXT = 1500;
 
+// The largest height, in points, such a paragraph may have by its line breaks, letter size and pictures
+// (see paragraphHeight): about half a page too
+const MAX_BOX_HEIGHT = 400;
+
 // The narrowest indent, in points, that is left out of a paragraph's box as a table column of its own;
 // a smaller one stays inside the box
 const MIN_BOX_INDENT = 18;
@@ -3845,6 +3849,36 @@ function fixedLineHeight({ line, lineRule }, items, mark, numbered = false) {
     const taller = points > smallest * (1 + LINE_HEIGHT_TOLERANCE);
     const changed = lineRule === 'exact' ? picture || taller || points < largest * (1 - LINE_HEIGHT_TOLERANCE) : taller;
     return { spacing: picture ? 1 : spacing, changed, emptySize: null };
+}
+
+/**
+ * About how high a paragraph's text is, taking a letter as half as wide as its size
+ * @param {Object} paragraph - A parsed paragraph, its line spacing settled
+ * @param {number} width - Its lines' width in points
+ * @returns {number} Points
+ */
+function paragraphHeight(paragraph, width) {
+    // The height of one line after another, each line's letters and largest text
+    let height = 0;
+    let letters = 0;
+    let line = 0;
+    const endLine = () => {
+        height += Math.max(1, Math.ceil(letters / width)) * line * (paragraph.lineSpacing || 1);
+        letters = 0;
+        line = 0;
+    };
+    for (const item of paragraph.runs) {
+        if (item.type === 'image') {
+            height += item.height || 0;
+            continue;
+        }
+        const size = item.fontSize || 12;
+        line = Math.max(line, size * singleLineShare(item.fontFamily));
+        if (item.type === 'break') endLine();
+        else if (item.type === 'text') letters += item.text.length * size / 2;
+    }
+    endLine();
+    return height;
 }
 
 /**
@@ -8506,7 +8540,8 @@ class DocxParser {
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
             const edges = this.paragraphBorderEdges(style.paragraph, own, table);
-            if (Object.values(edges).some(Boolean) || shading) {
+            // Not a paragraph Word's Accept All removes, which isn't written
+            if (!removed && (Object.values(edges).some(Boolean) || shading)) {
                 const box = { edges, shading: shading || null, example: shortExample(paragraphText(paragraph)), location: copyLocation(this.location), written: false };
                 // Only a paragraph of the body itself can have a table around it
                 if (pageOfItsOwn && !inTableCell(para) && !paragraph.numbering && !this.parsingNote) {
@@ -9743,6 +9778,9 @@ class DocxParser {
         if (this.bodyBoxes.length === 0) return elements;
         const written = [];
         const boxed = element => element && element.type === 'paragraph' && this.boxFits(element);
+        // A page break at the document's end isn't written
+        let end = elements.length;
+        while (end > 0 && elements[end - 1].type === 'pageBreak') end--;
         for (let i = 0; i < elements.length; i++) {
             const run = [];
             while (boxed(elements[i + run.length])) run.push(elements[i + run.length]);
@@ -9760,7 +9798,7 @@ class DocxParser {
             this.spaceAroundBox(previous, run, next);
             written.push(this.boxTable(run));
             // A document can't end in a table: Word always has a paragraph after one
-            if (!next) written.push({ type: 'paragraph', alignment: 'left', runs: [], markRun: { ...run[run.length - 1].markRun } });
+            if (i + 1 >= end) written.push({ type: 'paragraph', alignment: 'left', runs: [], markRun: { ...run[run.length - 1].markRun } });
         }
         for (const box of this.bodyBoxes) {
             if (box.written) this.addFinding('paragraphBoxes', box.example, box.location);
@@ -9772,7 +9810,7 @@ class DocxParser {
     /**
      * Whether a paragraph has borders or shading that a table cell around it can draw, and the cell can
      * hold it as the body does: no page break in it, no tab stop, picture or bar beyond the cell's
-     * text, and not so long that a row that doesn't break across pages would leave much of one empty.
+     * text, and not so long or high that a row that doesn't break across pages would leave much of one empty.
      * White shading alone shows nothing on the page.
      * @param {Object} paragraph - A parsed body paragraph
      * @returns {boolean}
@@ -9787,7 +9825,7 @@ class DocxParser {
         const stopFits = stop => stop.position <= room && stop.alignment !== TAB_ALIGNMENTS.decimal;
         return line >= MIN_TEXT_COLUMN && (paragraph.tabStops || []).every(stopFits) &&
             paragraph.runs.every(item => item.type !== 'pageBreak' && !(item.type === 'image' && item.width > line)) &&
-            paragraphText(paragraph).length <= MAX_BOX_TEXT;
+            paragraphText(paragraph).length <= MAX_BOX_TEXT && paragraphHeight(paragraph, line) <= MAX_BOX_HEIGHT;
     }
 
     /**

@@ -97,6 +97,19 @@ test('a document that ends in a box gets an empty paragraph after it, and an emp
     assert.equal(table[0][0][0].borderSpec, '4');
     // The zero-width space an empty paragraph is written with
     assert.equal(last, '\u200B');
+
+    // A section break in the last paragraph gives a page break with nothing after it
+    const section = await convertBody(p(r('Metin')) + p(r('Kutu'), BOX + '<w:sectPr/>'));
+    assert.equal(blocks(section).length, 3);
+    assert.equal(blocks(section)[2], '\u200B');
+});
+
+test('a boxed paragraph that Accept All removes gives no note', async () => {
+    const removed = p('<w:del w:id="1" w:author="a"><w:r><w:delText>silinen</w:delText></w:r></w:del>',
+        `${BOX}${GREY}<w:rPr><w:del w:id="2" w:author="a"/></w:rPr>`);
+    const result = await convertBody(removed + p(r('Son')));
+    assert.deepEqual(blocks(result), ['Son']);
+    assert.deepEqual(summaries(result).map(([code]) => code), ['trackedChanges']);
 });
 
 test('what a cell can\'t hold as the body does is written as before, with its note', async () => {
@@ -112,6 +125,9 @@ test('what a cell can\'t hold as the body does is written as before, with its no
     assert.deepEqual(await plain(p(r('A') + '<w:r><w:tab/></w:r>' + r('B'), BOX + '<w:tabs><w:tab w:val="right" w:pos="10400"/></w:tabs>') + p(r('Son'))), ['paragraphBorders']);
     assert.deepEqual(await plain(p(r('A'), pBdr(edge('bar'))) + p(r('Son'))), ['paragraphBorders']);
     assert.deepEqual(await plain(p(r('uzun metin '.repeat(200)), BOX) + p(r('Son'))), ['paragraphBorders']);
+    // Few letters, but as high as a page: by its line breaks, or by their size
+    assert.deepEqual(await plain(p(`${r('satır')}<w:r><w:br/></w:r>`.repeat(40), BOX) + p(r('Son'))), ['paragraphBorders']);
+    assert.deepEqual(await plain(p(r('büyük yazı '.repeat(30), '<w:sz w:val="96"/>'), BOX) + p(r('Son'))), ['paragraphBorders']);
     // White on a white page shows nothing
     assert.deepEqual(await plain(p(r('A'), shd('FFFFFF')) + p(r('Son'))), ['paragraphShading']);
     // A list item keeps its list
