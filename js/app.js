@@ -78,8 +78,10 @@ const FINDING_KEYS = {
     symbols: 'notes.symbols',
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
+    tableWidth: 'notes.tableWidth',
     tableStyleConditional: 'notes.tableStyleConditional',
     rowHeights: 'notes.rowHeights',
+    rowPageBreaks: 'notes.rowPageBreaks',
     cellLayout: 'notes.cellLayout',
     tableShading: 'notes.tableShading',
     verticalText: 'notes.verticalText',
@@ -130,6 +132,7 @@ const FINDING_KEYS = {
     pdfFootnotes: 'notes.pdfFootnotes',
     pdfColumns: 'notes.pdfColumns',
     pdfPageSetup: 'notes.pdfPageSetup',
+    pdfTables: 'notes.pdfTables',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
     pdfFonts: 'notes.pdfFonts'
 };
@@ -177,8 +180,10 @@ const FINDING_TIERS = {
     // The paragraph's lines may wrap differently once it no longer reaches into the margin
     marginIndents: 'layout',
     tablePlacement: 'layout',
+    tableWidth: 'layout',
     tableStyleConditional: 'layout',
     rowHeights: 'layout',
+    rowPageBreaks: 'layout',
     cellLayout: 'layout',
     // Shading Word draws behind a table's or a row's cells, left out
     tableShading: 'layout',
@@ -221,6 +226,7 @@ const FINDING_TIERS = {
     pdfFootnotes: 'layout',
     pdfColumns: 'layout',
     pdfPageSetup: 'layout',
+    pdfTables: 'layout',
     pdfPicturePlacement: 'layout',
     pdfFonts: 'formatting'
 };
@@ -247,10 +253,10 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

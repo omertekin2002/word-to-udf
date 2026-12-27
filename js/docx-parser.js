@@ -241,6 +241,16 @@ const TABLE_EDGES = {
 // and none are the default; the UDF's <table> has no alignment (see tablePlacement)
 const MOVED_TABLE_ALIGNMENTS = ['center', 'right', 'end'];
 
+// A table's columns narrower than the left and right margins of a cell (see DEFAULT_CELL_MARGINS),
+// in points, have no room for a letter: a grid of such columns is a placeholder, as docx.js writes
+// (100 twips each), and a single one is the sliver a table drawn or resized by hand leaves. A sliver
+// that holds text of its own is widened to MIN_TEXT_COLUMN.
+const NO_ROOM_COLUMN = 10.8;
+const MIN_TEXT_COLUMN = 14.4;
+
+// The share of the width it could take below which a table counts as narrow (see tableWidth)
+const NARROW_TABLE_SHARE = 0.9;
+
 // How far a table's indent (w:tblInd, in twips) may be from 0 before it is reported (see
 // tablePlacement): ⅛ in. Word 2007–2010 indent a table by -108 or -115 twips by default, only so
 // that the cell text lines up with the margin.
@@ -276,12 +286,15 @@ const TABLE_LOOK_BITS = {
 const WORD_DEFAULT_TABLE_LOOK = 0x04A0;
 
 // The parts of a w:tblStylePr the converter doesn't apply: one with any of them non-empty counts
-// for tableStyleConditional (its w:rPr, w:pPr, w:tcPr/w:shd and w:tcPr/w:tcBorders are applied;
-// any other w:tcPr child isn't)
+// for tableStyleConditional (its w:rPr, w:pPr, and w:shd, w:tcBorders and w:vAlign in its w:tcPr are
+// applied; any other w:tcPr child isn't)
 const UNAPPLIED_CONDITIONAL_PARTS = ['tblPr'];
 
 // The w:tcPr children of a w:tblStylePr the converter applies (see readConditionalFormats)
-const APPLIED_CONDITIONAL_CELL_PARTS = ['shd', 'tcBorders'];
+const APPLIED_CONDITIONAL_CELL_PARTS = ['shd', 'tcBorders', 'vAlign'];
+
+// The diagonal lines of a cell (w:tcBorders), which the UDF can't draw (see hasDiagonalLine)
+const DIAGONAL_EDGES = { tl2br: ['tl2br'], tr2bl: ['tr2bl'] };
 
 // The conditional formats whose region is a group of rows, and those whose region is a group of
 // columns (see conditionalCellBorders); a corner cell's region is the cell itself
@@ -362,7 +375,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+    'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
@@ -551,8 +564,9 @@ const MAX_FINDING_OCCURRENCES = 5;
 // flattened into its cell's paragraphs and reported (nestedTables). 1 flattens every nested table.
 const MAX_TABLE_DEPTH = 3;
 
-// The most columns a Word table has. A row's skipped grid columns (w:gridBefore, w:gridAfter) are
-// clamped to it when the table has no w:tblGrid, so a huge value can't make a huge row.
+// The most columns a Word table has. A cell's w:gridSpan is clamped to it, and a row's skipped grid
+// columns (w:gridBefore, w:gridAfter) when the table has no w:tblGrid, so a huge value can't make a
+// huge row.
 const MAX_TABLE_COLUMNS = 63;
 
 // Outline levels (w:outlineLvl w:val) that make a paragraph a heading: 0 to 8 are Word's
@@ -2182,6 +2196,17 @@ function blocksShowNothing(blocks) {
 }
 
 /**
+ * Whether a cell's text sits in Word where the UDF can't put it: in the middle or at the bottom of
+ * cells merged over several rows, which are written as one cell a row, the first holding the text
+ * @param {Object} cell - Parsed cell, with its content
+ * @param {{joinsAbove: boolean, joinsBelow: boolean}} merge - The cell's vertical merge (see verticalMerges)
+ * @returns {boolean}
+ */
+function mergedAlignmentLost(cell, merge) {
+    return merge.joinsBelow && !merge.joinsAbove && ['center', 'bottom'].includes(cell.vAlign) && !blocksShowNothing(cell.blocks);
+}
+
+/**
  * The text a text box shows of its own, as a textBoxes example (see parseParagraphBlocks): the
  * text of its first paragraph that has some, looking into its tables' cells, or '' when it has none.
  * Blocks in skip (those of a text box nested in it, reported on their own) aren't looked at.
@@ -2556,6 +2581,9 @@ class DocxParser {
         this.tableParagraph = {};
         // Its whole-table run properties (see tableRunLayer): {} outside any table
         this.tableRun = {};
+        // The width a table can take where the content being parsed is, in points: the text width, or
+        // in a cell the cell's. known: whether the document gives it (see parse)
+        this.tableSpace = { width: writtenTextWidth({}), known: false };
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out note references
@@ -2644,6 +2672,7 @@ class DocxParser {
             this.tableDepth = 0;
             this.tableParagraph = {};
             this.tableRun = {};
+            this.tableSpace = { width: writtenTextWidth({}), known: false };
             this.parsingNote = false;
             this.notePictures = null;
             this.location = { kind: 'document' };
@@ -2717,6 +2746,7 @@ class DocxParser {
             // positional tabs wherever they are (see placePositionalTabs)
             const pageSetup = await this.parsePageSetup();
             this.textWidth = writtenTextWidth(pageSetup);
+            this.tableSpace = { width: this.textWidth, known: 'leftMargin' in pageSetup && 'rightMargin' in pageSetup };
 
             // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves
             // through and the text width their positional tabs are placed by
@@ -4363,6 +4393,9 @@ class DocxParser {
                         // and w:tcPr/w:shd); undefined shading: the style sets none
                         run: this.readRunProperties(childElement(style, 'rPr')),
                         cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
+                        // Its cells' vertical alignment and diagonal lines
+                        vAlign: this.readCellVerticalAlign(tcPr),
+                        diagonals: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), DIAGONAL_EDGES),
                         // The conditional formats (header row, banded rows, first column...) and
                         // how many rows and columns a band spans
                         conditional: this.readConditionalFormats(style),
@@ -4875,6 +4908,8 @@ class DocxParser {
                 const parsed = this.parseTable(child, (row, cell) => {
                     this.location = { kind: 'cell', table, row, cell, ...heading };
                 }, true);
+                // As before a paragraph with Page break before, when the table's first one has it
+                if (parsed && parsed.startsPage) elements.push({ type: 'pageBreak' });
                 if (parsed) elements.push(parsed);
             } else if (child.localName === 'altChunk') {
                 sequence.push(null);
@@ -4906,14 +4941,16 @@ class DocxParser {
     }
 
     /**
-     * Whether a body paragraph starts on a new page (w:pageBreakBefore): its own w:pPr, else its
-     * paragraph style chain, else the document defaults. An explicit off turns an inherited one off.
+     * Whether a body paragraph, or one in a cell of a body table, starts on a new page
+     * (w:pageBreakBefore): its own w:pPr, else its paragraph style chain, else its cell's table
+     * style, else the document defaults. An explicit off turns an inherited one off.
      * @param {Element} para - The w:p element
+     * @param {Object} [table] - The table style paragraph layer of its cell (see tableCellFormats)
      * @returns {boolean}
      */
-    bodyPageBreakBefore(para) {
+    bodyPageBreakBefore(para, table = {}) {
         const pPr = childElement(para, 'pPr');
-        const layers = [this.readParagraphProperties(pPr), this.paragraphStyle(pPr).paragraph, this.styles.defaults.paragraph];
+        const layers = [this.readParagraphProperties(pPr), this.paragraphStyle(pPr).paragraph, table, this.styles.defaults.paragraph];
         const layer = layers.find(props => props.pageBreakBefore !== undefined);
         return layer ? layer.pageBreakBefore : false;
     }
@@ -5747,7 +5784,7 @@ class DocxParser {
         delete paragraph.contextualSpacing;
 
         // The outline level only locates findings (see headingKind); it isn’t written. Page break
-        // before is written as a page break ahead of a body paragraph (see bodyPageBreakBefore).
+        // before is written as a page break ahead of a body paragraph or table (see bodyPageBreakBefore).
         // Borders and shading can't be written; they are reported below.
         delete paragraph.outlineLevel;
         delete paragraph.pageBreakBefore;
@@ -7519,7 +7556,10 @@ class DocxParser {
      *   nested in a cell or in a text box), the only kind whose header rows Word repeats
      * @returns {Object} Parsed table; each cell has its content as blocks (paragraphs and
      *   written nested tables, in document order) and as paragraphs (see flattenToParagraphs).
-     *   A row Word repeats at the top of each page has header: true (see repeatedHeaderRows).
+     *   A row Word repeats at the top of each page has header: true (see repeatedHeaderRows), and
+     *   one with a height (w:trHeight) has it in points as height. Its columnWidths are in points, one
+     *   per column (see settleColumns). A body table whose first paragraph has Page break before
+     *   has startsPage: true. null for a table with nothing to write: no rows, or only rows left out.
      */
     parseTable(tbl, enterCell = null, bodyLevel = false) {
         const depth = this.tableDepth + 1;
@@ -7531,16 +7571,7 @@ class DocxParser {
             border: 'borderCell'
         };
 
-        // Get table grid (column widths)
         const tblGrid = childElement(tbl, 'tblGrid');
-        if (tblGrid) {
-            const gridCols = childElements(tblGrid, 'gridCol');
-            for (const col of gridCols) {
-                const w = col.getAttribute('w:w');
-                table.columnWidths.push(this.twipsToPoints(w || '0'));
-            }
-        }
-
         const tblPr = childElement(tbl, 'tblPr');
         const edges = this.tableBorders(tblPr);
         // Where the table's first cell is: a nested table's findings are located at its outer cell
@@ -7567,18 +7598,27 @@ class DocxParser {
         // properties that row has in place of its table's, as Word writes when two tables with
         // different borders are joined or rows are pasted from another table
         const rowExceptions = [];
-        // The numbers of the deleted rows before each kept row, and after the last one
-        const deletedRows = [[]];
+        // The rows left out before each kept row, and after the last one: each one's number, and for a
+        // hidden row (see hiddenRowContent) where it hides what, for a deleted one null
+        const omittedRows = [[]];
         let rowNumber = 0;
         for (const tr of this.contentChildren(tbl)) {
             if (tr.localName !== 'tr') continue;
             rowNumber++;
             const trPr = childElement(tr, 'trPr');
             if (tableRowDeleted(trPr)) {
-                deletedRows[deletedRows.length - 1].push(rowNumber);
+                omittedRows[omittedRows.length - 1].push({ number: rowNumber, hidden: null });
                 continue;
             }
             const tcs = this.contentChildren(tr).filter(tc => tc.localName === 'tc');
+            // A row without cells is nothing in Word, unless it skips grid columns
+            if (tcs.length === 0 && !(trPr && (childElement(trPr, 'gridBefore') || childElement(trPr, 'gridAfter')))) continue;
+            // Word doesn't show a row whose paragraphs are all hidden, marks included
+            const hidden = this.hiddenRowContent(tcs, tblPr);
+            if (hidden) {
+                omittedRows[omittedRows.length - 1].push({ number: rowNumber, hidden });
+                continue;
+            }
             const groups = horizontalMerges(tcs);
             cellElements.push(groups.map(group => group.map(position => tcs[position])));
             cellPositions.push(groups);
@@ -7593,20 +7633,32 @@ class DocxParser {
             rowExceptions.push(tblPrEx);
             const tblHeader = trPr && childElement(trPr, 'tblHeader');
             headerRows.push(Boolean(tblHeader) && this.isOn(tblHeader));
-            deletedRows.push([]);
-            const cells = cellElements[cellElements.length - 1].map(group => this.parseTableCell(group));
-            table.rows.push({ type: 'row', cells, ...this.rowGridSkips(trPr, cells, table.columnWidths.length) });
+            omittedRows.push([]);
+            const row = { type: 'row', cells: cellElements[cellElements.length - 1].map(group => this.parseTableCell(group)) };
+            const height = this.rowHeight(trPr);
+            if (height) row.height = height;
+            table.rows.push(row);
         }
-        // A deleted row is reported at its first cell, in document order with the kept rows' findings
-        const reportDeleted = rows => rows.forEach(number => {
-            if (enterCell) enterCell(number, 1);
-            this.addFinding('trackedChanges');
+        // A row left out is reported in document order with the kept rows' findings: a deleted one at
+        // its first cell, a hidden one's content where it is
+        const reportOmitted = rows => rows.forEach(({ number, hidden }) => {
+            if (!hidden) {
+                if (enterCell) enterCell(number, 1);
+                this.addFinding('trackedChanges');
+                return;
+            }
+            for (const { cell, text } of hidden) {
+                if (enterCell) enterCell(number, cell);
+                this.addFinding('hiddenText', shortExample(text));
+            }
         });
-        // Every row deleted: Word's Accept All removes the table
-        if (rowNumber > 0 && table.rows.length === 0) {
-            reportDeleted(deletedRows[0]);
+        // No row left: Word's Accept All removes a table whose rows are all deleted, and a table
+        // whose rows are all hidden isn't shown
+        if (table.rows.length === 0) {
+            reportOmitted(omittedRows[0]);
             return null;
         }
+        const narrow = this.settleColumns(table, tblGrid, tblPr, rowProperties, cellElements);
 
         // Each cell's table style formatting, conditional formats included: its shading where the
         // cell sets none of its own, and the run properties its paragraphs take
@@ -7618,7 +7670,12 @@ class DocxParser {
         table.rows.forEach((row, i) => row.cells.forEach((cell, j) => {
             const tcPr = childElement(cellElements[i][j][0], 'tcPr');
             if (cellFill(tcPr && childElement(tcPr, 'shd')) === undefined) cell.bgColor = formats[i][j].fill;
+            cell.vAlign = this.readCellVerticalAlign(tcPr) || formats[i][j].vAlign || 'top';
         }));
+        // Whether each row's cells start with a paragraph that has Page break before. Only a break
+        // before the table can be written; one in a later row is reported.
+        const breaksPage = (i, j) => bodyLevel && this.startsWithPageBreak(cellElements[i][j][0], formats[i][j].paragraph);
+        if (table.rows[0].cells.length > 0 && breaksPage(0, 0)) table.startsPage = true;
 
         // Each row's edges: the table's, with its own exceptions' w:tblBorders over them
         this.resolveCellBorders(table, rowExceptions.map(tblPrEx => this.rowBorders(edges, tblPrEx)), cellElements, formats);
@@ -7637,10 +7694,21 @@ class DocxParser {
         this.tableParagraph = wholeTableParagraph;
         const wholeTableRun = this.tableRunLayer(tblPr);
         this.tableRun = wholeTableRun;
+        // A nested table's room is the cell it is in, less the cell's margins
+        const outerSpace = this.tableSpace;
+        const cellSpaces = table.rows.map(row => {
+            let column = row.gridBefore;
+            return row.cells.map(cell => {
+                const width = table.columnWidths.slice(column, column += cell.colspan).reduce((sum, w) => sum + w, 0);
+                return { width: Math.max(width - NO_ROOM_COLUMN, MIN_TEXT_COLUMN), known: outerSpace.known };
+            });
+        });
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
+        // The alignment the rows give the table together (see rowsAlignment)
+        const rowsPlacement = this.rowsAlignment(rowProperties);
         try {
             table.rows.forEach((row, i) => {
-                reportDeleted(deletedRows[i]);
+                reportOmitted(omittedRows[i]);
                 row.cells.forEach((cell, j) => {
                     const discarded = !flattened && merges[i][j].joinsAbove;
                     // A cell of a nested table may be in a cell written empty: that stays so
@@ -7650,6 +7718,7 @@ class DocxParser {
                     // only the whole-table layer, as a table in a note does (see noteTableRun)
                     this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
                     this.tableParagraph = flattened ? wholeTableParagraph : formats[i][j].paragraph;
+                    this.tableSpace = cellSpaces[i][j];
                     try {
                         // Each w:tc's content, located at its own position. A cell joined by
                         // w:hMerge keeps a continuation's content after the first's, as Word's
@@ -7680,7 +7749,10 @@ class DocxParser {
                         this.inDiscardedCell = wasDiscarded;
                     }
                     // A flattened table's borders aren't written
-                    if (!flattened && table.border !== 'borderNone') this.checkCellBorders(cell, merges[i][j], discarded);
+                    if (!flattened) {
+                        this.checkCellBorders(cell, merges[i][j], discarded, table.border !== 'borderNone',
+                            this.hasDiagonalLine(cellElements[i][j][0], formats[i][j]));
+                    }
                 });
                 // A row with an exact or tall minimum height, written at the height of its contents,
                 // located at its first cell
@@ -7688,10 +7760,15 @@ class DocxParser {
                     if (enterCell) enterCell(rowNumbers[i], 1);
                     this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
                 }
+                // A row Word starts on a new page, located at its first cell
+                if (!flattened && i > 0 && row.cells.some((cell, j) => !merges[i][j].joinsAbove && breaksPage(i, j))) {
+                    if (enterCell) enterCell(rowNumbers[i], 1);
+                    this.addFinding('rowPageBreaks', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
+                }
                 // The exceptions the row's cells can't be written with, located at its first cell
                 if (!flattened) {
                     const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
-                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat())) {
+                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), rowsPlacement)) {
                         if (enterCell) enterCell(rowNumbers[i], 1);
                         this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
                     }
@@ -7702,7 +7779,7 @@ class DocxParser {
                     this.addFinding('trackedChanges', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
                 }
             });
-            reportDeleted(deletedRows[table.rows.length]);
+            reportOmitted(omittedRows[table.rows.length]);
             // Table-level notes are located at the table's first cell, with the first text of the
             // cells the generator writes
             const shown = table.rows.flatMap((row, i) => row.cells.filter((cell, j) => !merges[i][j].joinsAbove));
@@ -7712,13 +7789,20 @@ class DocxParser {
             };
             // A table written as a table that Word doesn't draw at the left margin, inline: the
             // <table> has no alignment, indent or position
-            if (!flattened && this.tableMoved(tblPr)) tableNote('tablePlacement');
+            if (!flattened && this.tableMoved(tblPr, rowsPlacement)) tableNote('tablePlacement');
+            // A table clearly narrower than the room it has: its widths are written, but whether the
+            // editor keeps the table's own width isn't known
+            if (!flattened && narrow) tableNote('tableWidth');
             // Its table style's header-row, first- or last-column or banded-row formatting that the
-            // cells aren't written with: table properties and cell properties other than shading
-            // and borders
+            // cells aren't written with: table properties and cell properties other than shading,
+            // borders and vertical alignment
             if (!flattened && this.tableStyleConditional(tblPr, formats)) tableNote('tableStyleConditional');
-            // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them
-            if (!flattened && this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2))) tableNote('cellLayout');
+            // Cell margins, cell spacing, no-wrap or fit-text cells: the UDF's cells have none of them.
+            // Nor can text sit in the middle or at the bottom of cells merged over several rows.
+            if (!flattened && (this.cellLayoutLost(tblPr, rowProperties, cellElements.flat(2)) ||
+                table.rows.some((row, i) => row.cells.some((cell, j) => mergedAlignmentLost(cell, merges[i][j]))))) {
+                tableNote('cellLayout');
+            }
             // Table-level shading (w:tblPr/w:shd), which Word draws only in the cell spacing gaps
             // (MS-OE376 2.1.148): reported when a row whose exceptions don't override shading has
             // nonzero effective cell spacing
@@ -7732,6 +7816,7 @@ class DocxParser {
             this.tableDepth = depth - 1;
             this.tableParagraph = outerParagraph;
             this.tableRun = outerRun;
+            this.tableSpace = outerSpace;
         }
 
         return table;
@@ -7756,17 +7841,103 @@ class DocxParser {
 
     /**
      * Record a tableBorders finding for a cell whose border attributes can't describe its lines:
-     * a line style with no documented equivalent was approximated as solid, or its edges draw
-     * different lines and the heaviest was written for the whole cell (see cellBorderChoice)
+     * a line style with no documented equivalent was approximated as solid, its edges draw
+     * different lines and the heaviest was written for the whole cell (see cellBorderChoice), or a
+     * diagonal line crosses it
      * @param {Object} cell - Parsed cell, with its borders and paragraphs
      * @param {{joinsAbove: boolean, joinsBelow: boolean}} merge - The cell's vertical merge
      * @param {boolean} discarded - Whether the generator writes the cell empty (it continues a merge)
+     * @param {boolean} bordered - Whether its table is written with borders
+     * @param {boolean} diagonal - Whether Word draws a diagonal line in it (see hasDiagonalLine)
      */
-    checkCellBorders(cell, merge, discarded) {
-        const { approximated, mixed } = cellBorderChoice(cell, merge);
-        if (!approximated && !mixed) return;
+    checkCellBorders(cell, merge, discarded, bordered, diagonal) {
+        const { approximated, mixed } = bordered ? cellBorderChoice(cell, merge) : {};
+        if (!approximated && !mixed && !(diagonal && !discarded)) return;
         const text = discarded ? '' : cell.paragraphs.map(paragraphText).find(t => t.trim() !== '');
         this.addFinding('tableBorders', shortExample(text || ''));
+    }
+
+    /**
+     * Whether Word draws a diagonal line in a cell (w:tl2br or w:tr2bl, which cross out an empty
+     * cell or split a corner header): its own w:tcBorders, else its table style's formatting
+     * @param {Element} tc - The w:tc element
+     * @param {{diagonals: Object<string,?Object>}} format - Its table style formatting (see tableCellFormats)
+     * @returns {boolean}
+     */
+    hasDiagonalLine(tc, format) {
+        const tcPr = childElement(tc, 'tcPr');
+        const own = this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), DIAGONAL_EDGES);
+        return Object.values(Object.assign({}, format.diagonals, own)).some(Boolean);
+    }
+
+    /**
+     * Whether the first thing in a cell of a body table is a paragraph that starts on a new page
+     * @param {Element} tc - The w:tc element
+     * @param {Object} table - The cell's table style paragraph layer (see tableCellFormats)
+     * @returns {boolean}
+     */
+    startsWithPageBreak(tc, table) {
+        const first = this.contentChildren(tc).find(child => child.localName !== 'tcPr' && !JOIN_TRANSPARENT_ELEMENTS.includes(child.localName));
+        return Boolean(first) && first.localName === 'p' && this.bodyPageBreakBefore(first, table);
+    }
+
+    /**
+     * A cell's vertical alignment as a w:tcPr sets it (w:vAlign w:val)
+     * @param {Element|null} tcPr - The w:tcPr of a cell, table style or conditional format
+     * @returns {string|undefined} Nothing when it sets none
+     */
+    readCellVerticalAlign(tcPr) {
+        const vAlign = tcPr && childElement(tcPr, 'vAlign');
+        return (vAlign && vAlign.getAttribute('w:val')) || undefined;
+    }
+
+    /**
+     * What a table row hides, when Word doesn't show the row at all: every paragraph of every
+     * cell, nested tables included, has a hidden mark (see paragraphMarkHidden) and shows nothing.
+     * A list item counts as showing something, as do an equation, a text box and anything the
+     * converter doesn't recognise, so such a row is kept.
+     * @param {Array<Element>} tcs - The row's w:tc elements
+     * @param {Element|null} tblPr - The table's w:tblPr, whose style the runs take
+     * @returns {Array<{cell: number, text: string}>|null} The hidden paragraphs that hold something,
+     *   each with its cell's 1-based w:tc position and its text; null when the row is shown
+     */
+    hiddenRowContent(tcs, tblPr) {
+        if (tcs.length === 0) return null;
+        const outerRun = this.tableRun;
+        this.tableRun = this.tableRunLayer(tblPr);
+        const found = [];
+        const paragraphHidden = (para, cell) => {
+            const pPr = childElement(para, 'pPr');
+            const style = this.paragraphStyle(pPr);
+            const { numId } = { ...style.numPr, ...this.readNumberingProperties(pPr) };
+            if (!this.paragraphMarkHidden(para) || (numId !== undefined && numId !== '0')) return false;
+            if (para.getElementsByTagNameNS(MATH_NS, '*').length > 0 || this.findTextBoxes(para).length > 0 ||
+                this.unrecognizedInline(para, style.run).length > 0) {
+                return false;
+            }
+            let text = '';
+            let shows = false;
+            for (const run of this.paragraphRuns(para)) {
+                const content = hiddenRunContent(run);
+                if (!content.shows) continue;
+                if (!this.parseRunFormatting(run, style.run).hidden) return false;
+                shows = true;
+                text += content.text;
+            }
+            if (shows) found.push({ cell, text });
+            return true;
+        };
+        const blocksHidden = (container, cell) => this.contentChildren(container).every(child => {
+            if (child.localName === 'p') return paragraphHidden(child, cell);
+            if (child.localName !== 'tbl') return child.localName === 'tcPr' || JOIN_TRANSPARENT_ELEMENTS.includes(child.localName);
+            return this.contentChildren(child).filter(tr => tr.localName === 'tr').every(tr =>
+                this.contentChildren(tr).filter(tc => tc.localName === 'tc').every(tc => blocksHidden(tc, cell)));
+        });
+        try {
+            return tcs.every((tc, k) => blocksHidden(tc, k + 1)) ? found : null;
+        } finally {
+            this.tableRun = outerRun;
+        }
     }
 
     /**
@@ -7814,7 +7985,7 @@ class DocxParser {
     /**
      * A table's style (w:tblStyle, else the default table style) with its w:basedOn chain applied
      * underneath it: the nearest style that sets each border edge, cell border edge, alignment,
-     * indent, cell margin side, cell spacing, table layout, cell option (see readCellOptions), paragraph property, run property and the cell shading wins (tab stops and paragraph
+     * indent, cell margin side, cell spacing, table layout, cell option (see readCellOptions), paragraph property, run property, the cell shading, the cells' vertical alignment and each diagonal line wins (tab stops and paragraph
      * border edges merge as in resolveStyle). Each conditional format (w:tblStylePr) resolves the
      * same way per type: the nearest style that sets each of its run properties, paragraph
      * properties, border edges, and its shading, wins; it has unapplied parts when any style in
@@ -7826,7 +7997,8 @@ class DocxParser {
      *   placement: {jc?: string, ind?: {w: number, type: string}}, cellMargins: Object<string,number>,
      *   cellSpacing: number|undefined, tableLayout: string|undefined,
      *   cellOptions: {margins: Object<string,number>, noWrap?: boolean, fitText?: boolean}, paragraph: Object, run: Object,
-     *   cellFill: string|null|undefined, conditional: Object<string,Object>,
+     *   cellFill: string|null|undefined, vAlign: string|undefined, diagonals: Object<string,?Object>,
+     *   conditional: Object<string,Object>,
      *   bandSizes: {row?: number, col?: number}}|null} Only what the chain sets (see readBorders,
      *   readTablePlacement, readCellMargins, readTableWidth, readTableLayout, readCellOptions, readParagraphProperties, readRunProperties, cellFill,
      *   readConditionalFormats and readBandSizes); null without a styles part
@@ -7858,6 +8030,8 @@ class DocxParser {
                 paragraph: mergeParagraphLayers(chain.map(style => style.paragraph)),
                 run: Object.assign({}, ...chain.map(style => style.run)),
                 cellFill: chain.reduce((fill, style) => style.cellFill === undefined ? fill : style.cellFill, undefined),
+                vAlign: chain.reduce((align, style) => style.vAlign ?? align, undefined),
+                diagonals: Object.assign({}, ...chain.map(style => style.diagonals)),
                 conditional: Object.fromEntries([...new Set(chain.flatMap(style => Object.keys(style.conditional)))]
                     .map(type => {
                         const formats = chain.map(style => style.conditional[type]).filter(Boolean);
@@ -7866,6 +8040,8 @@ class DocxParser {
                             paragraph: mergeParagraphLayers(formats.map(format => format.paragraph)),
                             cellFill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, undefined),
                             borders: Object.assign({}, ...formats.map(format => format.borders)),
+                            vAlign: formats.reduce((align, format) => format.vAlign ?? align, undefined),
+                            diagonals: Object.assign({}, ...formats.map(format => format.diagonals)),
                             unapplied: formats.some(format => format.unapplied)
                         }];
                     })),
@@ -7929,17 +8105,19 @@ class DocxParser {
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Object} table - The parsed table
      * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
-     * @returns {Array<Array<{run: Object, paragraph: Object, fill: string|null,
+     * @returns {Array<Array<{run: Object, paragraph: Object, fill: string|null, vAlign: string|undefined,
+     *   diagonals: Object<string,?Object>,
      *   borders: Object<string,?Object>, types: string[]}>>} Per row, per cell: run, the table
      *   style run layer of its paragraphs (see parseRunFormatting); paragraph, the table style
      *   paragraph layer of its paragraphs (see parseParagraph); fill, its shading where it sets
-     *   none of its own ('#' and the fill, null for none); borders, the cell edges its conditional
+     *   none of its own ('#' and the fill, null for none); vAlign and diagonals, its vertical
+     *   alignment and diagonal lines where it sets none of its own; borders, the cell edges its conditional
      *   formats set (see conditionalCellBorders); types, the conditional formats the style defines
      *   that apply to it
      */
     tableCellFormats(tblPr, table, headerRows = []) {
         const style = this.resolvedTableStyle(tblPr);
-        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, borders: {}, borderLayers: {}, types: [] })));
+        if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, vAlign: undefined, diagonals: {}, borders: {}, borderLayers: {}, types: [] })));
         const look = this.tableLook(tblPr);
         const sizes = Object.assign({ row: 1, col: 1 }, style.bandSizes, this.readBandSizes(tblPr));
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
@@ -7986,6 +8164,8 @@ class DocxParser {
                     run: Object.assign({}, style.run, ...formats.map(format => format.run)),
                     paragraph: mergeParagraphLayers([style.paragraph, ...formats.map(format => format.paragraph)]),
                     fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
+                    vAlign: formats.reduce((align, format) => format.vAlign ?? align, style.vAlign),
+                    diagonals: Object.assign({}, style.diagonals, ...formats.map(format => format.diagonals)),
                     types,
                     regions,
                     span: [start, column]
@@ -8065,9 +8245,10 @@ class DocxParser {
     }
 
     /**
-     * Read the alignment (w:jc) and indent (w:tblInd) a table's or table style's w:tblPr sets
+     * Read the alignment (w:jc), indent (w:tblInd) and right-to-left column order (w:bidiVisual) a
+     * table's or table style's w:tblPr sets
      * @param {Element|null} tblPr - The w:tblPr
-     * @returns {{jc?: string, ind?: {w: number, type: string}}} Only what it sets: jc is the
+     * @returns {{jc?: string, ind?: {w: number, type: string}, rightToLeft?: boolean}} Only what it sets: jc is the
      *   w:jc w:val; ind is the w:tblInd width in twips (0 when missing or not a whole number) and
      *   its w:type (dxa when missing)
      */
@@ -8080,24 +8261,41 @@ class DocxParser {
             const w = (ind.getAttribute('w:w') || '').trim();
             placement.ind = { w: /^-?\d+$/.test(w) ? Number(w) : 0, type: ind.getAttribute('w:type') || 'dxa' };
         }
+        const bidiVisual = tblPr && childElement(tblPr, 'bidiVisual');
+        if (bidiVisual) placement.rightToLeft = this.isOn(bidiVisual);
         return placement;
     }
 
     /**
      * Whether Word draws a table somewhere other than at the left margin, inline with the text
      * (see tablePlacement): its alignment, resolved through its table style chain to its own
-     * w:tblPr (see resolvedTableStyle), is center, right or end; its indent, resolved the same
-     * way, is a dxa width more than TABLE_INDENT_TOLERANCE from 0 (nil is 0; pct and auto aren't
-     * read); or it floats (w:tblpPr)
+     * w:tblPr (see resolvedTableStyle), or the one all its rows set (see rowsAlignment), is center,
+     * right or end; its indent, resolved the same way, is a dxa width more than
+     * TABLE_INDENT_TOLERANCE from 0 (nil is 0; pct and auto aren't read); it floats (w:tblpPr); or
+     * its first column is the rightmost one (w:bidiVisual)
      * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {{jc?: string}} rowsPlacement - The alignment its rows set together
      * @returns {boolean}
      */
-    tableMoved(tblPr) {
+    tableMoved(tblPr, rowsPlacement) {
         if (tblPr && childElement(tblPr, 'tblpPr')) return true;
         const style = this.resolvedTableStyle(tblPr);
-        const { jc, ind } = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
-        if (MOVED_TABLE_ALIGNMENTS.includes(jc)) return true;
+        const { jc, ind, rightToLeft } = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
+        if (rightToLeft || MOVED_TABLE_ALIGNMENTS.includes(jc)) return true;
         return Boolean(ind) && ind.type === 'dxa' && Math.abs(ind.w) > TABLE_INDENT_TOLERANCE;
+    }
+
+    /**
+     * The alignment a table's rows give it together (w:trPr/w:jc), which Word lays each row out by:
+     * the one every row sets, else none, and a row that differs is reported on its own (see
+     * rowExceptionsLost)
+     * @param {Array<Element|null>} rowProperties - Its kept rows' w:trPr
+     * @returns {{jc?: string}}
+     */
+    rowsAlignment(rowProperties) {
+        const alignments = new Set(rowProperties.map(trPr => this.readTablePlacement(trPr).jc));
+        const [jc] = alignments;
+        return alignments.size === 1 && jc !== undefined ? { jc } : {};
     }
 
     /**
@@ -8105,8 +8303,8 @@ class DocxParser {
      * type): the run properties of its w:rPr, the paragraph properties of its w:pPr, the shading
      * of its w:tcPr/w:shd, the borders of its w:tcPr/w:tcBorders (all six edges: insideH and
      * insideV are the edges between the cells of the region it covers, see conditionalCellBorders),
-     * and whether it sets anything the converter doesn't apply (a non-empty w:tblPr, or a w:tcPr
-     * child other than w:shd and w:tcBorders, such as w:vAlign or w:tcMar). One that sets nothing
+     * its w:tcPr/w:vAlign, and whether it sets anything the converter doesn't apply (a non-empty
+     * w:tblPr, or a w:tcPr child other than those, such as w:tcMar). One that sets nothing
      * is left out.
      * @param {Element} style - The w:style
      * @returns {Object<string,{run: Object, paragraph: Object, cellFill: string|null|undefined,
@@ -8126,13 +8324,16 @@ class DocxParser {
                 paragraph: this.readParagraphProperties(pPr),
                 cellFill: cellFill(tcPr && childElement(tcPr, 'shd')),
                 borders: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), TABLE_EDGES, true),
+                vAlign: this.readCellVerticalAlign(tcPr),
+                diagonals: this.readBorders(tcPr && childElement(tcPr, 'tcBorders'), DIAGONAL_EDGES),
                 unapplied: UNAPPLIED_CONDITIONAL_PARTS.some(name => {
                     const part = childElement(tblStylePr, name);
                     return Boolean(part) && part.firstElementChild !== null;
                 }) || (Boolean(tcPr) && childElements(tcPr).some(child => !APPLIED_CONDITIONAL_CELL_PARTS.includes(child.localName)))
             };
             if ((rPr && rPr.firstElementChild) || (pPr && pPr.firstElementChild) || format.cellFill !== undefined ||
-                Object.keys(format.borders).length > 0 || format.unapplied) formats[type] = format;
+                Object.keys(format.borders).length > 0 || format.vAlign !== undefined ||
+                Object.keys(format.diagonals).length > 0 || format.unapplied) formats[type] = format;
         }
         return formats;
     }
@@ -8178,8 +8379,8 @@ class DocxParser {
     /**
      * Whether a conditional format (w:tblStylePr) of a table's style that applies to one of its
      * cells (see tableCellFormats) sets something the cells aren't written with: table
-     * properties, or cell properties other than shading and borders, such as w:vAlign or w:tcMar
-     * (see readConditionalFormats). Its run and paragraph properties, shading and borders are
+     * properties, or cell properties other than shading, borders and vertical alignment, such as
+     * w:tcMar (see readConditionalFormats). Its run and paragraph properties and those three are
      * applied.
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Array<Array<{types: string[]}>>} formats - Its cells' formats (see tableCellFormats)
@@ -8253,11 +8454,12 @@ class DocxParser {
     }
 
     /**
-     * The notes for a row's table property exceptions (w:tr/w:tblPrEx) that the UDF can't keep,
-     * in order (its borders are applied, see rowBorders; its w:tblW, w:tblLayout and w:tblLook
-     * aren't reported: the widths come from the grid, and the look only drives conditional
-     * formatting, see tableStyleConditional):
-     * - tablePlacement: its w:jc or w:tblInd moves the row from where its table is. The table's
+     * The notes for a row's table property exceptions (w:tr/w:tblPrEx) and its own alignment
+     * (w:trPr/w:jc) that the UDF can't keep, in order (its borders are applied, see rowBorders; its
+     * w:tblW, w:tblLayout and w:tblLook aren't reported: the widths are the table's, see
+     * settleColumns, and the look only drives conditional formatting, see tableStyleConditional):
+     * - tablePlacement: its w:jc (its w:trPr's over its exceptions') or w:tblInd moves the row from
+     *   where its table is. The table's
      *   alignment and indent resolve as in tableMoved; the row's are those with its own over them.
      *   Center differs from right or end, and either from left (start, both or none). Indents
      *   are compared only between left-aligned rows, as dxa widths (nil is 0; pct and auto aren't
@@ -8272,16 +8474,18 @@ class DocxParser {
      * @param {Element|null} tblPrEx - The row's w:tblPrEx
      * @param {Element|null} trPr - The row's w:trPr
      * @param {Array<Element>} tcs - The row's w:tc elements
+     * @param {{jc?: string}} rowsPlacement - The alignment the table's rows set together (see rowsAlignment)
      * @returns {string[]} Finding codes
      */
-    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs) {
-        if (!tblPrEx) return [];
+    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, rowsPlacement) {
         const codes = [];
         const style = this.resolvedTableStyle(tblPr);
 
         const own = this.readTablePlacement(tblPrEx);
+        const { jc } = this.readTablePlacement(trPr);
+        if (jc !== undefined) own.jc = jc;
         if (own.jc !== undefined || own.ind !== undefined) {
-            const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
+            const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
             const rowPlacement = Object.assign({}, tablePlacement, own);
             const side = ({ jc }) => jc === 'center' ? 'center' : MOVED_TABLE_ALIGNMENTS.includes(jc) ? 'right' : 'left';
             const indent = ({ ind }) => !ind ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
@@ -8291,6 +8495,7 @@ class DocxParser {
                 codes.push('tablePlacement');
             }
         }
+        if (!tblPrEx) return codes;
 
         const tableSpacing = this.readCellSpacing(tblPr && childElement(tblPr, 'tblCellSpacing')) ??
             (style ? style.cellSpacing : undefined) ?? 0;
@@ -8431,21 +8636,251 @@ class DocxParser {
     }
 
     /**
-     * Whether a table row has a height the converted row doesn't keep (see rowHeights): its
-     * w:trPr/w:trHeight has w:hRule exact and a w:val more than 0, or w:hRule atLeast (the default
-     * when there is none) and a w:val more than ROW_MIN_HEIGHT_TOLERANCE twips. auto, and a
-     * missing, 0 or malformed w:val, are not. The UDF's <row> is written without a height.
+     * A table row's height (w:trPr/w:trHeight w:val, exact or at least), which the generator keeps as
+     * space around the text of a row its text doesn't fill (see UdfGenerator.rowSpace)
+     * @param {Element|null} trPr - The row's w:trPr
+     * @returns {number|null} Points; null when none is set: no w:trHeight, a w:hRule of auto, or a
+     *   missing, 0 or malformed w:val
+     */
+    rowHeight(trPr) {
+        const trHeight = trPr && childElement(trPr, 'trHeight');
+        if (!trHeight || !['exact', 'atLeast'].includes(trHeight.getAttribute('w:hRule') || 'atLeast')) return null;
+        const points = this.measureToPoints(trHeight.getAttribute('w:val'));
+        return points > 0 ? points : null;
+    }
+
+    /**
+     * Whether a table row has a height worth checking in the converted row, which keeps it only
+     * roughly (see rowHeights): an exact one, or a minimum of more than ROW_MIN_HEIGHT_TOLERANCE twips
      * @param {Element|null} trPr - The row's w:trPr
      * @returns {boolean}
      */
     rowHeightLost(trPr) {
-        const trHeight = trPr && childElement(trPr, 'trHeight');
-        if (!trHeight) return false;
-        const points = this.measureToPoints(trHeight.getAttribute('w:val'));
-        if (points === null || !(points > 0)) return false;
-        const rule = trHeight.getAttribute('w:hRule') || 'atLeast';
-        if (rule === 'exact') return true;
-        return rule === 'atLeast' && points * 20 > ROW_MIN_HEIGHT_TOLERANCE;
+        const height = this.rowHeight(trPr);
+        if (height === null) return false;
+        return childElement(trPr, 'trHeight').getAttribute('w:hRule') === 'exact' || height * 20 > ROW_MIN_HEIGHT_TOLERANCE;
+    }
+
+    /**
+     * A preferred width (ST_TblWidth: w:tblW, w:tcW)
+     * @param {Element|null} el - The element, with w:w and w:type
+     * @returns {{points?: number, share?: number}|null} points for a dxa width (the default type), share
+     *   (1 for all of it) for a pct one, in fiftieths of a percent or with a % sign. A bare pct of
+     *   100 or less would be 2% or less, narrower than a cell's margins, so it is read as a percentage
+     *   whose sign was left out. null for auto, nil, and a width that isn't above 0.
+     */
+    preferredWidth(el) {
+        if (!el) return null;
+        const value = (el.getAttribute('w:w') || '').trim();
+        const percent = /^(\d+(?:\.\d+)?)%$/.exec(value);
+        const type = el.getAttribute('w:type') || 'dxa';
+        if (type === 'pct' || (percent && type === 'dxa')) {
+            const number = percent ? Number(percent[1]) : /^\d+(?:\.\d+)?$/.test(value) ? Number(value) : 0;
+            const share = percent || number <= 100 ? number / 100 : number / 5000;
+            return share > 0 ? { share } : null;
+        }
+        const points = type === 'dxa' ? this.measureToPoints(value) : null;
+        return points > 0 ? { points } : null;
+    }
+
+    /**
+     * The width in points of each grid column of a table as its cells' preferred widths (w:tcW) give it
+     * @param {Object} table - The parsed table, its rows' gridBefore and cells' colspan settled
+     * @param {Array<Array<number|null>>} cellWidths - Each cell's preferred width in points
+     * @param {Array<number|null>} known - The widths already known, by column, which stay
+     * @returns {{widths: Array<number|null>, complete: boolean, agree: boolean}} widths: a known one,
+     *   else the widest a cell in only that column asks for, else its share of what a wider cell
+     *   leaves for the columns nothing else gives; null where nothing tells. complete: every column
+     *   has a cell of its own with a width; agree: the cells of each column ask for the same one.
+     */
+    columnWidthsFromCells(table, cellWidths, known) {
+        const single = known.map(() => ({ least: Infinity, most: 0 }));
+        const wide = [];
+        table.rows.forEach((row, i) => {
+            let column = row.gridBefore;
+            row.cells.forEach((cell, j) => {
+                const start = column;
+                column += cell.colspan;
+                const width = cellWidths[i][j];
+                // A row that ends early may leave out its last cell's w:gridSpan, or w:gridAfter
+                if (width === null || (j === row.cells.length - 1 && column + row.gridAfter < known.length)) return;
+                if (cell.colspan > 1) wide.push({ start, end: column, width });
+                else single[start] = { least: Math.min(single[start].least, width), most: Math.max(single[start].most, width) };
+            });
+        });
+        const widths = known.map((width, c) => width ?? (single[c].most || null));
+        wide.sort((a, b) => (a.end - a.start) - (b.end - b.start));
+        for (const { start, end, width } of wide) {
+            const range = widths.slice(start, end);
+            const missing = range.filter(w => w === null).length;
+            const rest = width - range.reduce((sum, w) => sum + (w || 0), 0);
+            if (missing === 0 || rest <= 0) continue;
+            for (let c = start; c < end; c++) widths[c] = widths[c] ?? rest / missing;
+        }
+        return {
+            widths,
+            complete: single.every(({ most }) => most > 0),
+            agree: single.every(({ least, most }) => most - least <= Math.max(1, most * 0.05))
+        };
+    }
+
+    /**
+     * Settle a parsed table's columns, which its vertical merges, borders and written widths all
+     * go by: how many it has, the columns each cell spans and each row skips, and their widths.
+     *
+     * The table has the columns of its w:tblGrid, and any more its rows' cells need; without a grid,
+     * those of its widest row. A w:gridSpan that runs past them is cut back to them, a row that
+     * doesn't fill them skips the rest (w:gridAfter), unless its last cell's w:tcW shows it reaches
+     * further, and columns no row reaches are dropped.
+     *
+     * A column's width is its w:gridCol's. The cells' w:tcW give those the grid leaves out or
+     * gives as 0, or all of them when the grid is a placeholder the cells contradict: Word saves a
+     * grid with the widths it drew, but other programs often write equal or token ones, and Word
+     * lays the table out by the cells then. What neither tells is shared out equally.
+     * @param {Object} table - The parsed table: its rows' gridBefore, gridAfter and its columnWidths, in
+     *   points, are set, and its cells' colspan put right
+     * @param {Element|null} tblGrid - Its w:tblGrid
+     * @param {Element|null} tblPr - Its w:tblPr
+     * @param {Array<Element|null>} rowProperties - Its rows' w:trPr
+     * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each row's cells
+     * @returns {boolean} Whether the table is clearly narrower than the room it has (see tableWidth)
+     */
+    settleColumns(table, tblGrid, tblPr, rowProperties, cellElements) {
+        const { rows } = table;
+        const usable = points => (points > 0 && Number.isFinite(points) ? points : null);
+        const grid = (tblGrid ? childElements(tblGrid, 'gridCol') : []).map(col => usable(this.measureToPoints(col.getAttribute('w:w'))));
+        const spanOf = cells => cells.reduce((sum, cell) => sum + cell.colspan, 0);
+
+        const most = rows.reduce((max, row) => Math.max(max, row.cells.length), Math.max(MAX_TABLE_COLUMNS, grid.length));
+        let columns = Math.min(most, rows.reduce((max, row, i) => {
+            // Where the row's last cell starts: past the grid, that column is needed whatever the cell spans
+            if (grid.length > 0) return Math.max(max, spanOf(row.cells.slice(0, -1)) + 1);
+            const { gridBefore, gridAfter } = this.rowGridSkips(rowProperties[i], row.cells, 0);
+            return Math.max(max, gridBefore + spanOf(row.cells) + gridAfter);
+        }, Math.max(1, grid.length)));
+
+        rows.forEach((row, i) => {
+            let room = columns - row.cells.length;
+            for (const cell of row.cells) {
+                cell.colspan = 1 + Math.min(cell.colspan - 1, room);
+                room -= cell.colspan - 1;
+            }
+            Object.assign(row, this.rowGridSkips(rowProperties[i], row.cells, columns));
+        });
+
+        const style = this.resolvedTableStyle(tblPr);
+        const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
+        const preferred = this.preferredWidth(tblPr && childElement(tblPr, 'tblW'));
+        const tableWidth = preferred && (preferred.points || preferred.share * this.tableSpace.width);
+        const room = tableWidth || this.tableSpace.width;
+        const cellWidths = cellElements.map(row => row.map(tcs => {
+            const widths = tcs.map(tc => {
+                const tcPr = childElement(tc, 'tcPr');
+                const width = this.preferredWidth(tcPr && childElement(tcPr, 'tcW'));
+                return width && (width.points || width.share * room);
+            });
+            return widths.every(Boolean) ? widths.reduce((sum, width) => sum + width, 0) : null;
+        }));
+
+        const total = list => list.reduce((sum, width) => sum + width, 0);
+        const known = Array.from({ length: columns }, (_, c) => grid[c] ?? null);
+        const none = known.map(() => null);
+        const cells = this.columnWidthsFromCells(table, cellWidths, none);
+        const gridComplete = known.every(Boolean);
+        let widths = known;
+        if (cells.complete && (!gridComplete || (cells.agree && this.isPlaceholderGrid(known, cells.widths, fixed)))) {
+            widths = cells.widths;
+        } else if (!gridComplete) {
+            ({ widths } = this.columnWidthsFromCells(table, cellWidths, known));
+        }
+        const given = widths.filter(Boolean);
+        const guessed = given.length === 0;
+        if (given.length < columns) {
+            const left = tableWidth ? (tableWidth - total(given)) / (columns - given.length) : 0;
+            const share = guessed ? room / columns : left >= NO_ROOM_COLUMN ? left : total(given) / given.length;
+            widths = widths.map(width => width || share);
+        }
+        // Token widths, or a table whose own width is a share of the page now written
+        const placeholder = total(widths) < NO_ROOM_COLUMN * columns;
+        if ((placeholder && total(widths) < room) || (preferred && preferred.share && !fixed && Math.abs(total(widths) - tableWidth) > tableWidth * 0.1)) {
+            const scale = room / total(widths);
+            widths = widths.map(width => width * scale);
+        }
+
+        // The columns each row reaches, its last cell taken as far as its own width shows
+        const ends = rows.map((row, i) => {
+            const end = row.gridBefore + spanOf(row.cells);
+            const last = row.cells[row.cells.length - 1];
+            const width = cellWidths[i][row.cells.length - 1];
+            if (!last || row.gridAfter > 0 || end === columns || !width) return end + row.gridAfter;
+            let best = end;
+            let reached = total(widths.slice(end - last.colspan, end));
+            let miss = Math.abs(reached - width);
+            for (let c = end; c < columns; c++) {
+                reached += widths[c];
+                if (Math.abs(reached - width) >= miss) break;
+                miss = Math.abs(reached - width);
+                best = c + 1;
+            }
+            last.colspan += best - end;
+            return best;
+        });
+        columns = ends.reduce((max, end) => Math.max(max, end), 1);
+        rows.forEach((row, i) => {
+            row.gridAfter += columns - ends[i];
+        });
+        widths = widths.slice(0, columns);
+        this.widenTextSlivers(table, widths, cellElements);
+        table.columnWidths = widths.map(width => Math.round(width * 100) / 100);
+        return this.tableSpace.known && !guessed && total(widths) < this.tableSpace.width * NARROW_TABLE_SHARE;
+    }
+
+    /**
+     * Whether a table's grid is one a program wrote without laying the table out, and the cells'
+     * own widths say otherwise: its columns are all alike or have no room for text, or the
+     * layout is fixed, where Word goes by the cells; and a column's share of the table differs clearly.
+     * In any other grid that differs from the cells, Word has fitted the columns to their contents.
+     * @param {number[]} grid - The grid's widths
+     * @param {number[]} cells - The widths the cells ask for
+     * @param {boolean} fixed - Whether the table's layout is fixed
+     * @returns {boolean}
+     */
+    isPlaceholderGrid(grid, cells, fixed) {
+        const sum = list => list.reduce((total, width) => total + width, 0);
+        const [gridTotal, cellTotal] = [sum(grid), sum(cells)];
+        const alike = grid.every(width => Math.abs(width - grid[0]) <= 0.1);
+        if (!fixed && !alike && gridTotal >= NO_ROOM_COLUMN * grid.length) return false;
+        return grid.some((width, c) => {
+            const share = cells[c] / cellTotal;
+            return Math.abs(width / gridTotal - share) > Math.max(0.02, share * 0.2);
+        });
+    }
+
+    /**
+     * Give a column too narrow for a letter the least width that holds one, when a cell of that
+     * column alone has text, taking it from the widest column if that one can spare it
+     * @param {Object} table - The parsed table
+     * @param {number[]} widths - Its columns' widths in points, changed in place
+     * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each row's cells
+     */
+    widenTextSlivers(table, widths, cellElements) {
+        if (!widths.some(width => width < NO_ROOM_COLUMN)) return;
+        const slivers = new Set();
+        table.rows.forEach((row, i) => {
+            let column = row.gridBefore;
+            row.cells.forEach((cell, j) => {
+                if (cell.colspan === 1 && widths[column] < NO_ROOM_COLUMN && !cell.vMergeContinue &&
+                    cellElements[i][j].some(tc => tc.textContent.trim() !== '')) slivers.add(column);
+                column += cell.colspan;
+            });
+        });
+        for (const sliver of slivers) {
+            const widest = widths.indexOf(Math.max(...widths));
+            const missing = MIN_TEXT_COLUMN - widths[sliver];
+            if (widths[widest] - missing < 2 * MIN_TEXT_COLUMN) return;
+            widths[widest] -= missing;
+            widths[sliver] = MIN_TEXT_COLUMN;
+        }
     }
 
     /**
@@ -8578,8 +9013,8 @@ class DocxParser {
     }
 
     /**
-     * Parse a table cell's properties. Its content, and the table style's shading where the cell
-     * sets none (see tableCellFormats), are added by parseTable. A cell joined by a horizontal
+     * Parse a table cell's properties. Its content, its vertical alignment, and the table style's
+     * shading where the cell sets none (see tableCellFormats), are added by parseTable. A cell joined by a horizontal
      * merge (see horizontalMerges) takes its first w:tc's properties, and spans the grid columns
      * of all of them (w:gridSpan included).
      * @param {Array<Element>} tcs - The cell's w:tc elements: one, or several joined by w:hMerge
@@ -8592,7 +9027,6 @@ class DocxParser {
             paragraphs: [],
             colspan: 1,
             rowspan: 1,
-            vAlign: 'top',
             bgColor: null
         };
 
@@ -8602,7 +9036,8 @@ class DocxParser {
             // Grid span (colspan)
             const gridSpan = childElement(tcPr, 'gridSpan');
             if (gridSpan) {
-                cell.colspan = parseInt(gridSpan.getAttribute('w:val') || '1');
+                const span = parseInt(gridSpan.getAttribute('w:val'), 10);
+                if (span > 1) cell.colspan = Math.min(span, MAX_TABLE_COLUMNS);
             }
 
             // Vertical merge
@@ -8616,12 +9051,6 @@ class DocxParser {
                 }
             }
 
-            // Vertical alignment
-            const vAlign = childElement(tcPr, 'vAlign');
-            if (vAlign) {
-                cell.vAlign = vAlign.getAttribute('w:val') || 'top';
-            }
-
             // Background color: the cell's own shading wins over its table style's (see parseTable);
             // an "auto" or missing fill is none
             const fill = cellFill(childElement(tcPr, 'shd'));
@@ -8629,7 +9058,7 @@ class DocxParser {
         }
 
         if (joined.length > 0) {
-            cell.colspan = [tc, ...joined].reduce((sum, el) => sum + Math.max(1, this.parseTableCell([el]).colspan || 1), 0);
+            cell.colspan = [tc, ...joined].reduce((sum, el) => sum + this.parseTableCell([el]).colspan, 0);
         }
 
         return cell;
