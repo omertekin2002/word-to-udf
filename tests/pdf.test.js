@@ -140,6 +140,20 @@ test('separate tables near the top of their pages stay separate, with all their 
     assert.ok(parsed.elements.some(element => element.type === 'pageBreak'));
 });
 
+test('column headings and totals repeated in tables stay in the tables, not in a header or footer', async () => {
+    const pages = ['Kira', 'Aidat', 'Su'].map(name => new PdfPage()
+        .table([72, 300, 500], [72, 92, 112], [['Kalem', 'Tutar'], [name, '1.000,00']])
+        .text(72, 300, `${name} hakkında açıklama`)
+        .table([72, 300, 500], [740, 760, 780], [[`${name} no`, '7'], ['Toplam', '5,00']]));
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.deepEqual([parsed.header, parsed.footer], [null, null]);
+    const rows = parsed.elements.filter(element => element.type === 'table').flatMap(table => Array.from(table.rows, row =>
+        Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join('|')).join(' ')));
+    for (const [text, count] of [['Kalem Tutar', 3], ['Toplam 5,00', 3], ['Kira 1.000,00', 1]]) {
+        assert.equal(rows.filter(row => row === text).length, count, `${text}: ${rows}`);
+    }
+});
+
 test('a page that ends early is followed by a page break, a full one is not', async () => {
     const short = new PdfPage();
     short.paragraph(80, LONG);

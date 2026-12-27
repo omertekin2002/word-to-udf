@@ -520,7 +520,8 @@ class PdfParser {
             for (let depth = 0; depth < 6; depth++) {
                 const candidates = pages.map(page => {
                     const line = edge === 'header' ? page.lines[0] : page.lines[page.lines.length - 1];
-                    const inZone = line && (edge === 'header' ? line.y < page.height * 0.2 : line.y > page.height * 0.8);
+                    // A table's own headings and totals are its cells' text, however often they repeat
+                    const inZone = line && !this.isInTable(page, line) && (edge === 'header' ? line.y < page.height * 0.2 : line.y > page.height * 0.8);
                     return inZone ? { page, line } : null;
                 }).filter(Boolean);
 
@@ -641,6 +642,11 @@ class PdfParser {
         return page.tables;
     }
 
+    /** Whether a line is level with one of the page's tables */
+    isInTable(page, line) {
+        return this.tablesOf(page).some(table => line.y > table.y0 && line.y - line.size / 2 < table.y1);
+    }
+
     /**
      * Measure the text area the pages share: the margins, the usual font size and line pitch.
      * Pages of another width are measured on their own.
@@ -654,8 +660,7 @@ class PdfParser {
         }
         for (const group of groups.values()) {
             // The text in tables has the cells' margins, not the page's: it counts only when there is no other
-            const isInTable = (page, line) => this.tablesOf(page).some(table => line.y > table.y0 && line.y - line.size / 2 < table.y1);
-            const outside = group.flatMap(page => page.lines.filter(line => !isInTable(page, line)));
+            const outside = group.flatMap(page => page.lines.filter(line => !this.isInTable(page, line)));
             const all = group.flatMap(page => page.lines);
             const lines = outside.length > 0 ? outside : all;
             const { width } = group[0];
