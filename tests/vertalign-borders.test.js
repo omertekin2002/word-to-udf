@@ -102,7 +102,7 @@ test('note marks keep exactly one superscript="true" when their reference style 
     assert.doesNotMatch(xml, /superscript="true"[^>]*superscript=/);
     const marks = [...doc.querySelectorAll('content[superscript]')].map(el => textOf(el, content));
     // The three reference marks and the three note numbers
-    assert.deepEqual(marks.sort(), ['1', '1. ', '2', '2. ', 'i', 'i. '].sort());
+    assert.deepEqual(marks.sort(), ['1', '1 ', '2', '2 ', 'i', 'i '].sort());
 });
 
 test('a subscript run stays on the baseline and is reported once per paragraph, quoting the paragraph', async () => {

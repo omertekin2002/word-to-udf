@@ -239,7 +239,7 @@ test('in the header and in a footnote, the paragraphs are joined too', async () 
     assert.deepEqual(paragraphs(result, 'header'), ['Büro: Ad Soyad', 'Adres']);
     assert.equal(result.parsed.footnotes[1], 'Karar: kesinleşmiştir. Ek');
     const all = paragraphs(result);
-    assert.ok(all.includes('1. Karar: kesinleşmiştir.'), JSON.stringify(all));
+    assert.ok(all.includes('1 Karar: kesinleşmiştir.'), JSON.stringify(all));
     assert.ok(all.includes('Ek'), JSON.stringify(all));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs'), [
         { example: 'Büro: Ad Soyad', location: { kind: 'header' } },
@@ -253,7 +253,7 @@ test('a footnote paragraph whose text and mark are hidden leaves nothing behind'
         footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Bir')) + p(r('gizli', '<w:vanish/>'), HIDDEN) + p(r('İki')) }
     });
     const all = paragraphs(result);
-    assert.deepEqual(all.slice(all.indexOf('1. Bir')), ['1. Bir', 'İki']);
+    assert.deepEqual(all.slice(all.indexOf('1 Bir')), ['1 Bir', 'İki']);
     assert.ok(!codes(result.parsed).includes('joinedParagraphs'));
 });
 
@@ -267,7 +267,7 @@ test('a chain of hidden marks in the footer and in a footnote is reported once e
         footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Dört'), SEPARATOR) + p(r(' beş'), HIDDEN) + p(r(' altı')) }
     });
     assert.deepEqual(paragraphs(result, 'footer'), ['Bir iki üç']);
-    assert.ok(paragraphs(result).includes('1. Dört beş altı'));
+    assert.ok(paragraphs(result).includes('1 Dört beş altı'));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs'), [
         { example: 'Bir iki üç', location: { kind: 'footer' } },
         { example: 'Dört beş altı', location: { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } } }
@@ -286,7 +286,7 @@ test('a space shown by a paragraph in a chain is kept, in the body, the header a
     assert.deepEqual(paragraphs(result, 'header'), ['A B']);
     const all = paragraphs(result);
     assert.ok(all.includes('C D'), JSON.stringify(all));
-    assert.ok(all.includes('1. E F'), JSON.stringify(all));
+    assert.ok(all.includes('1 E F'), JSON.stringify(all));
     assert.equal(result.parsed.footnotes[1], 'E F');
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['A B', 'C D', 'E F']);
 });
@@ -316,7 +316,7 @@ test('bookmarks, comment ranges and proofing marks between the two paragraphs do
     assert.deepEqual(paragraphs(result, 'cell'), ['Hücre: metin']);
     const all = paragraphs(result);
     assert.ok(all.includes(HEADING + BODY), JSON.stringify(all));
-    assert.ok(all.includes('1. Karar: kesin.'), JSON.stringify(all));
+    assert.ok(all.includes('1 Karar: kesin.'), JSON.stringify(all));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['Büro: Ad Soyad', JOINED, 'Hücre: metin', 'Karar: kesin.']);
 });
 
@@ -333,7 +333,7 @@ test('a custom XML wrapper\'s properties (w:customXmlPr) around the next paragra
     assert.deepEqual(paragraphs(result, 'header'), ['Büro: Ad Soyad']);
     const all = paragraphs(result);
     assert.ok(all.includes('Başlık: metin'), JSON.stringify(all));
-    assert.ok(all.includes('1. Karar: kesin.'), JSON.stringify(all));
+    assert.ok(all.includes('1 Karar: kesin.'), JSON.stringify(all));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['Büro: Ad Soyad', 'Başlık: metin', 'Karar: kesin.']);
 });
 

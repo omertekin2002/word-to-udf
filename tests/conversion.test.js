@@ -284,7 +284,7 @@ test('regression: a footnote reference becomes a superscript number with the tex
     assert.equal(els[1].getAttribute('superscript'), 'true');
 
     const tail = els.slice(-2).map(el => textOf(el, content));
-    assert.deepEqual(tail, ['1. ', 'Source text']);
+    assert.deepEqual(tail, ['1 ', 'Source text']);
     assert.ok(content.endsWith('Source text'));
 });
 
@@ -333,7 +333,7 @@ test('an endnote reference becomes a superscript "i" with the text appended afte
         p(run('Claim') + endnoteRef(1)),
         { endnotes: { 1: endnoteBody('Source text') } });
 
-    assert.equal(content, `Claimi\n${SEPARATOR}i. Source text`);
+    assert.equal(content, `Claimi\n${SEPARATOR}i Source text`);
 
     const els = contentElements(doc);
     assert.equal(textOf(els[0], content), 'Claim');
@@ -344,7 +344,7 @@ test('an endnote reference becomes a superscript "i" with the text appended afte
     assert.equal(paragraphs.length, 4, 'the text, an empty line, the separator, the endnote');
     assert.deepEqual(contentElements(doc, paragraphs[2]).map(el => textOf(el, content)), [SEPARATOR]);
     const note = contentElements(doc, paragraphs[3]);
-    assert.deepEqual(note.map(el => textOf(el, content)), ['i. ', 'Source text']);
+    assert.deepEqual(note.map(el => textOf(el, content)), ['i ', 'Source text']);
     assert.deepEqual(note.map(el => el.getAttribute('superscript')), ['true', null]);
     assert.deepEqual(note.map(el => el.getAttribute('size')), ['10', '10']);
 });
@@ -358,7 +358,7 @@ test('footnotes and endnotes are numbered separately, with the footnotes section
         });
 
     assert.deepEqual(bodyMarks(doc, content), ['1', 'i']);
-    assert.equal(content, `A1Bi\n${SEPARATOR}1. Foot text\n${SEPARATOR}i. End text`);
+    assert.equal(content, `A1Bi\n${SEPARATOR}1 Foot text\n${SEPARATOR}i End text`);
     assert.equal(content.split('Foot text').length - 1, 1);
     assert.equal(content.split('End text').length - 1, 1);
 });
@@ -371,7 +371,7 @@ test('footnotes are still flushed at a page break, and endnotes still go last', 
             endnotes: { 1: endnoteBody('E1'), 2: endnoteBody('E2') }
         });
 
-    assert.equal(content, `A1i\n${SEPARATOR}1. F1B2ii\n${SEPARATOR}2. F2\n${SEPARATOR}i. E1ii. E2`);
+    assert.equal(content, `A1i\n${SEPARATOR}1 F1B2ii\n${SEPARATOR}2 F2\n${SEPARATOR}i E1ii E2`);
     const children = [...doc.querySelector('elements').children].map(el => el.localName);
     assert.equal(children.indexOf('page-break'), 4, 'the first footnotes section comes before the page break');
 });
@@ -396,7 +396,7 @@ test('endnote numbers follow w:endnotePr/w:numFmt in the final sectPr, then in s
         const { doc, content } = await convertBody(twoNotes, { endnotes, ...options });
         const label = JSON.stringify(options);
         assert.deepEqual(bodyMarks(doc, content), marks, label);
-        assert.ok(content.endsWith(`${marks[0]}. One${marks[1]}. Two`), label);
+        assert.ok(content.endsWith(`${marks[0]} One${marks[1]} Two`), label);
     }
 });
 
@@ -421,7 +421,7 @@ test('an endnote reference in a table cell is numbered and its text appended aft
     const cellEls = contentElements(doc, cell);
     assert.deepEqual(cellEls.map(el => textOf(el, content)), ['Cell', 'i']);
     assert.equal(cellEls[1].getAttribute('superscript'), 'true');
-    assert.equal(content, `CelliOtherAfterii\n${SEPARATOR}i. In a cellii. In the body`);
+    assert.equal(content, `CelliOtherAfterii\n${SEPARATOR}i In a cellii In the body`);
 });
 
 test('a tab or line break inside a note is written as one, and its plain text keeps a space instead', async () => {
@@ -437,7 +437,7 @@ test('a tab or line break inside a note is written as one, and its plain text ke
         assert.equal(parsed.footnotes[1], 'Source A Source B', inner);
         assert.equal(parsed.endnotes[1], 'Source A Source B', inner);
         // The tab after the note mark stays in place of the generated trailing space
-        assert.equal(content, `A1Bi\n${SEPARATOR}1.\tSource A${written}Source B\n${SEPARATOR}i.\tSource A${written}Source B`, inner);
+        assert.equal(content, `A1Bi\n${SEPARATOR}1\tSource A${written}Source B\n${SEPARATOR}i\tSource A${written}Source B`, inner);
     }
 });
 
@@ -461,7 +461,7 @@ test('separator notes never show up, and a reference to a missing endnote adds n
     const result = await convert(await zip.generateAsync({ type: 'nodebuffer' }));
     assertOffsetsInBounds(result);
     assert.deepEqual(Object.keys(result.parsed.endnotes), ['1']);
-    assert.equal(result.content, `ABi\n${SEPARATOR}i. Real note`);
+    assert.equal(result.content, `ABi\n${SEPARATOR}i Real note`);
 });
 
 test('a document without an endnotes part converts as before', async () => {
@@ -470,7 +470,7 @@ test('a document without an endnotes part converts as before', async () => {
     const { parsed, content, xml } = await convertBody(body, { footnotes });
 
     assert.deepEqual({ ...parsed.endnotes }, {});
-    assert.equal(content, `ClaimNext1\n${SEPARATOR}1. Foot text`);
+    assert.equal(content, `ClaimNext1\n${SEPARATOR}1 Foot text`);
     // The same as the document without the dangling reference
     const plain = await convertBody(p(run('Claim')) + p(run('Next') + footnoteRef(1)), { footnotes });
     assert.equal(xml, plain.xml);
@@ -496,7 +496,7 @@ test('"]]>" in an endnote keeps content.xml well-formed', async () => {
         { endnotes: { 1: endnoteBody('note ]]&gt; text') } });
 
     assert.equal(textOf(contentElements(doc).at(-1), content), 'note ]]> text');
-    assert.ok(content.endsWith('i. note ]]> text'));
+    assert.ok(content.endsWith('i note ]]> text'));
 });
 
 // Lists: bullet vs. number and the number style come from word/numbering.xml

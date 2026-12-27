@@ -26,7 +26,7 @@ const SEPARATOR = '────────────────────'
 function bodyMarks(doc, content) {
     return [...doc.querySelectorAll('elements content[superscript="true"]')]
         .map(el => textOf(el, content))
-        .filter(text => !text.endsWith('. '));
+        .filter(text => !text.endsWith(' '));
 }
 
 /** The text of each notes-section paragraph, in order: the paragraphs after each separator line */
@@ -52,8 +52,8 @@ test('a custom-marked footnote gets no number in the body or the notes, and the 
         p(r('Davacı') + customFootnoteRef(1, '*') + r(' ve') + footnoteRef(2)),
         { footnotes: { 1: customNoteBody('*', 'Yıldızlı not'), 2: noteBody('footnote', 'Normal not') } });
 
-    assert.equal(content, `Davacı* ve1\n${SEPARATOR}* Yıldızlı not1. Normal not`);
-    assert.deepEqual(notesTexts(doc, content), ['* Yıldızlı not', '1. Normal not']);
+    assert.equal(content, `Davacı* ve1\n${SEPARATOR}* Yıldızlı not1 Normal not`);
+    assert.deepEqual(notesTexts(doc, content), ['* Yıldızlı not', '1 Normal not']);
     assert.deepEqual(bodyMarks(doc, content), ['1']);
     assert.equal(parsed.elements[0].runs[1].customMark, true);
     assert.equal(parsed.elements[0].runs[4].customMark, undefined, 'an automatic reference is not marked');
@@ -67,7 +67,7 @@ test('a custom mark in the reference\'s own run, as Word saves it, is written on
         p(r('A') + sameRun + r(' B') + footnoteRef(2) + r(' C') + footnoteRef(3)),
         { footnotes: { 1: customNoteBody('†', 'Hançer'), 2: noteBody('footnote', 'Bir'), 3: noteBody('footnote', 'İki') } });
 
-    assert.equal(content, `A† B1 C2\n${SEPARATOR}† Hançer1. Bir2. İki`);
+    assert.equal(content, `A† B1 C2\n${SEPARATOR}† Hançer1 Bir2 İki`);
 });
 
 test('customMarkFollows that is off ("0", "false", "off") is an automatic reference', async () => {
@@ -75,13 +75,13 @@ test('customMarkFollows that is off ("0", "false", "off") is an automatic refere
         const { content } = await convertBody(
             p(r('A') + footnoteRef(1, ` w:customMarkFollows="${value}"`) + r(' B') + footnoteRef(2)),
             { footnotes: { 1: noteBody('footnote', 'Bir'), 2: noteBody('footnote', 'İki') } });
-        assert.equal(content, `A1 B2\n${SEPARATOR}1. Bir2. İki`, value);
+        assert.equal(content, `A1 B2\n${SEPARATOR}1 Bir2 İki`, value);
     }
     for (const value of ['1', 'true', 'on']) {
         const { content } = await convertBody(
             p(r('A') + footnoteRef(1, ` w:customMarkFollows="${value}"`) + r('*') + r(' B') + footnoteRef(2)),
             { footnotes: { 1: customNoteBody('*', 'Bir'), 2: noteBody('footnote', 'İki') } });
-        assert.equal(content, `A* B1\n${SEPARATOR}* Bir1. İki`, value);
+        assert.equal(content, `A* B1\n${SEPARATOR}* Bir1 İki`, value);
     }
 });
 
@@ -93,9 +93,9 @@ test('footnotes follow w:footnotePr numFmt and numStart in the final section: lo
             sectPr: footnotePr(numFmt('lowerRoman') + numStart(5))
         });
 
-    assert.equal(content, `Av Bvi\n${SEPARATOR}v. Birvi. İki`);
+    assert.equal(content, `Av Bvi\n${SEPARATOR}v Birvi İki`);
     assert.deepEqual(bodyMarks(doc, content), ['v', 'vi']);
-    assert.deepEqual(notesTexts(doc, content), ['v. Bir', 'vi. İki']);
+    assert.deepEqual(notesTexts(doc, content), ['v Bir', 'vi İki']);
     assert.equal(parsed.footnoteFormat, 'lowerRoman');
     assert.equal(parsed.footnoteStart, 5);
     assert.ok(!findingCodes(parsed).includes('noteNumbering'));
@@ -116,7 +116,7 @@ test('footnote numbering falls back to the settings part, per property, and the 
         const { doc, content } = await convertBody(twoNotes, { footnotes, ...options });
         const label = JSON.stringify(options);
         assert.deepEqual(bodyMarks(doc, content), marks, label);
-        assert.deepEqual(notesTexts(doc, content), [`${marks[0]}. Bir`, `${marks[1]}. İki`], label);
+        assert.deepEqual(notesTexts(doc, content), [`${marks[0]} Bir`, `${marks[1]} İki`], label);
     }
 });
 
@@ -134,7 +134,7 @@ test('endnotes follow w:endnotePr numStart as well as their format, from the fin
         const { doc, content, parsed } = await convertBody(twoNotes, { endnotes, ...options });
         const label = JSON.stringify(options);
         assert.deepEqual(bodyMarks(doc, content), marks, label);
-        assert.ok(content.endsWith(`${marks[0]}. Bir${marks[1]}. İki`), label);
+        assert.ok(content.endsWith(`${marks[0]} Bir${marks[1]} İki`), label);
         assert.ok(!findingCodes(parsed).includes('noteNumbering'), label);
     }
 });
@@ -147,7 +147,7 @@ test('a custom-marked endnote gets no number and doesn\'t advance the endnote co
             footnotes: { 1: noteBody('footnote', 'Dipnot') }
         });
 
-    assert.equal(content, `A‡ Bi C1\n${SEPARATOR}1. Dipnot\n${SEPARATOR}‡ Özeli. Olağan`);
+    assert.equal(content, `A‡ Bi C1\n${SEPARATOR}1 Dipnot\n${SEPARATOR}‡ Özeli Olağan`);
     assert.deepEqual(bodyMarks(doc, content), ['i', '1']);
 });
 
@@ -164,7 +164,7 @@ test('chicago marks run *, †, ‡, §, then doubled, tripled, for footnotes an
             sectPr: (kind === 'footnote' ? footnotePr : endnotePr)(numFmt('chicago'))
         });
         assert.deepEqual(bodyMarks(doc, content), ['*', '†', '‡', '§', '**'], kind);
-        assert.deepEqual(notesTexts(doc, content), ['*. N0', '†. N1', '‡. N2', '§. N3', '**. N4'], kind);
+        assert.deepEqual(notesTexts(doc, content), ['* N0', '† N1', '‡ N2', '§ N3', '** N4'], kind);
     }
 });
 
@@ -215,7 +215,7 @@ test('a malformed, non-positive or huge numStart is 1', async () => {
                 endnotes: { 1: noteBody('endnote', 'Son') },
                 sectPr: footnotePr(numStart(value)) + endnotePr(numStart(value))
             });
-        assert.equal(content, `A1 Bi\n${SEPARATOR}1. Bir\n${SEPARATOR}i. Son`, value);
+        assert.equal(content, `A1 Bi\n${SEPARATOR}1 Bir\n${SEPARATOR}i Son`, value);
         assert.equal(parsed.footnoteStart, 1, value);
         assert.equal(parsed.endnoteStart, 1, value);
     }
@@ -226,7 +226,7 @@ test('a document without w:footnotePr, w:numStart or w:customMarkFollows convert
     const options = { footnotes: { 1: noteBody('footnote', 'Bir'), 2: noteBody('footnote', 'İki') }, endnotes: { 1: noteBody('endnote', 'Son') } };
     const plain = await convertBody(body, options);
 
-    assert.equal(plain.content, `A1 B2 Ci\n${SEPARATOR}1. Bir2. İki\n${SEPARATOR}i. Son`);
+    assert.equal(plain.content, `A1 B2 Ci\n${SEPARATOR}1 Bir2 İki\n${SEPARATOR}i Son`);
     assert.equal(plain.parsed.footnoteFormat, 'decimal');
     assert.equal(plain.parsed.footnoteStart, 1);
     assert.equal(plain.parsed.endnoteFormat, 'lowerRoman');
@@ -252,7 +252,7 @@ test('a custom-marked footnote in a table cell and before a page break writes no
     const cellTexts = [...doc.querySelectorAll('elements cell [startOffset]')].map(el => textOf(el, content));
     assert.deepEqual(cellTexts, ['Hücre', '*']);
     // The page break flushes the custom-marked note and the first numbered one; the next is 2
-    assert.ok(content.endsWith(`Sonra1\n${SEPARATOR}* Tabloda1. BirYeni2\n${SEPARATOR}2. İki`), content);
+    assert.ok(content.endsWith(`Sonra1\n${SEPARATOR}* Tabloda1 BirYeni2\n${SEPARATOR}2 İki`), content);
 });
 
 const section = inner => `<w:p><w:pPr><w:sectPr>${inner}</w:sectPr></w:pPr></w:p>`;
@@ -264,7 +264,7 @@ test('footnotes that start again in each section do, from the section\'s or the 
     const restart = footnotePr(numRestart('eachSect'));
     const own = await convertBody(threeSections(restart, footnotePr(numRestart('eachSect') + numStart(4))), { footnotes: NOTES, sectPr: '' });
     assert.deepEqual(bodyMarks(own.doc, own.content), ['1', '4', '5']);
-    assert.deepEqual(notesTexts(own.doc, own.content).filter(text => /^\d/.test(text)), ['1. Bir', '4. İki', '5. Üç']);
+    assert.deepEqual(notesTexts(own.doc, own.content).filter(text => /^\d/.test(text)), ['1 Bir', '4 İki', '5 Üç']);
     assert.ok(!findingCodes(own.parsed).includes('noteRestarts'));
 
     const settings = await convertBody(threeSections('', ''), { footnotes: NOTES, settings: restart });

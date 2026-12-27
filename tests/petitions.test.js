@@ -41,7 +41,7 @@ const occurrences = (text, needle) => text.split(needle).length - 1;
 
 // What the UDF content should hold: the body, then the footnotes it appends as "N. text"
 const expectedPieces = petition =>
-    [...petition.texts, ...petition.footnotes.map((text, i) => `${i + 1}. ${text}`)];
+    [...petition.texts, ...petition.footnotes.map((text, i) => `${i + 1} ${text}`)];
 
 const listParagraph = (doc, content, item) => {
     const para = paragraphOf(doc, content, item.text);

@@ -611,8 +611,8 @@ class UdfGenerator {
     }
 
     /**
-     * A note's number in front of its text, as the superscript "<number>. ": without the space
-     * before the note's own tab, or when nothing follows. It takes the formatting of the note's own mark, or
+     * A note's number in front of its text, as the superscript "<number> ": without the space
+     * before the note's own tab, or when nothing follows, and without a full stop, as Word shows none. It takes the formatting of the note's own mark, or
      * without one the font of its first text. None for a custom-marked note, whose text starts with its
      * mark, nor for one that shows its number in its text: at Word's own mark, or typed at its start.
      * @param {{number: string, paragraphs: Array<Object>}} note - See appendNotesSection
@@ -632,7 +632,7 @@ class UdfGenerator {
         const next = [...marker, ...items][0];
         return [{
             fontFamily: text.fontFamily, fontSize: text.fontSize || NOTE_TEXT_SIZE, ...mark,
-            type: 'text', text: !next || next.type === 'tab' ? `${number}.` : `${number}. `, superscript: true
+            type: 'text', text: !next || next.type === 'tab' ? number : `${number} `, superscript: true
         }];
     }
 
