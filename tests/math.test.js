@@ -303,3 +303,14 @@ test('an equation between paragraphs, in the body, a cell or a w:ins, is a parag
     assert.ok(content.includes('d=4'));
     assert.equal(finding(parsed, 'equations').count, 4);
 });
+
+test('an equation between paragraphs is written in a header and a footnote too', async () => {
+    const block = value => `<m:oMathPara>${oMath(mr(value))}</m:oMathPara>`;
+    const { doc, content } = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: block('h=1') }],
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        footnotes: { 1: p(footnoteMark + r('Not')) + block('n=2') }
+    });
+    assert.equal([...doc.querySelectorAll('header content')].map(el => textOf(el, content)).join(''), 'h=1');
+    assert.ok(content.includes('n=2'));
+});

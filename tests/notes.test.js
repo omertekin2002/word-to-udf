@@ -299,3 +299,18 @@ test('a note\'s number is written where Word draws it, and typed numbers aren\'t
     assert.deepEqual(notesParagraphs(doc, content).map(note => note.text),
         ['[1] Ayraçlı', '2 Elle', '3. Numarasız', '4. 40 gün', 'Önce', '5 sonra']);
 });
+
+test('a note whose id is 0 or -1 is a note unless it is a separator, by its type or by holding only the separator line', async () => {
+    for (const [kind, reference, mark, first] of [['footnotes', footnoteRef, footnoteMark, '1'], ['endnotes', endnoteRef, endnoteMark, 'i']]) {
+        const { doc, content, parsed } = await convertBody(p(r('A') + reference(0) + reference(-1) + reference(7)), {
+            [kind]: {
+                0: p(mark + r('Sıfır')), '-1': p(mark + r('Eksi bir')), 7: p(mark + r('Yedi')),
+                3: p('<w:r><w:separator/></w:r>'), 4: p('<w:r><w:continuationSeparator/></w:r>')
+            }
+        });
+        const [one, two, three] = first === '1' ? ['1', '2', '3'] : ['i', 'ii', 'iii'];
+        assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), [`${one}. Sıfır`, `${two}. Eksi bir`, `${three}. Yedi`], kind);
+        assert.deepEqual(Object.keys(parsed[kind]).sort(), ['-1', '0', '7']);
+        assert.ok(!parsed.findings.some(finding => finding.code === 'damagedParts'));
+    }
+});
