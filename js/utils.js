@@ -32,13 +32,25 @@ function downloadBlob(blob, filename) {
 }
 
 /**
+ * Text with every character XML 1.0 forbids (control characters, U+FFFE, U+FFFF, half a surrogate
+ * pair) replaced by U+FFFD: one of them would make the whole file unreadable. The length stays
+ * the same, so offsets into the text still hold.
+ * @param {string} text
+ * @returns {string}
+ */
+function xmlCharacters(text) {
+  return text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/g,
+    found => (found.length === 2 ? found : '\uFFFD'));
+}
+
+/**
  * Escape special XML characters
  * @param {string} text - Text to escape
  * @returns {string} Escaped text
  */
 function escapeXml(text) {
   if (!text) return '';
-  return text
+  return xmlCharacters(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -53,7 +65,7 @@ function escapeXml(text) {
  * @returns {string} CDATA markup
  */
 function cdata(text) {
-  return '<![CDATA[' + (text || '').replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
+  return '<![CDATA[' + xmlCharacters(text || '').replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
 }
 
 /**
