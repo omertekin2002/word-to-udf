@@ -5,7 +5,8 @@
  *
  * A UDF keeps all its text in one pool (<content>), header first, then the body, then the footer,
  * and every element points at its part of the pool with startOffset and length. Merging puts the
- * pools one after another and moves each file's offsets along by what comes before it.
+ * bodies' text one after another, between the first file's header and footer, and points each
+ * element at where its text went.
  *
  * A UDF has one page setup, one header and one footer. The first file's are kept for the whole
  * document, and what the other files had is reported.
@@ -28,6 +29,8 @@ const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 't
 const TEXT_ATTRIBUTES = ['family', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'foreground', 'background'];
 // What the editor shows where no color is given: black on white
 const PLAIN_COLORS = { foreground: '-16777216', background: '-1' };
+// Text that shows nothing: blanks, and the zero-width space that stands for an empty paragraph
+const BLANK = /^[\s\u200B]*$/;
 // How far two margins may differ and still be the same, in points
 const PAGE_FORMAT_TOLERANCE = 0.5;
 
@@ -50,6 +53,52 @@ function decodeUdfXml(bytes, file) {
     if (damaged) throw mergeFailure('damaged', file);
     return text;
 }
+
+/**
+ * The stretches of text that spans cover, in order, with those that touch or overlap joined
+ * @param {Array<{start: number, end: number}>} spans
+ * @returns {Array<{start: number, end: number}>}
+ */
+function joinedSpans(spans) {
+    const joined = [];
+    for (const { start, end } of spans.filter(span => span.end > span.start).sort((a, b) => a.start - b.start)) {
+        const last = joined[joined.length - 1];
+        if (last && start <= last.end) last.end = Math.max(last.end, end);
+        else joined.push({ start, end });
+    }
+    return joined;
+}
+
+/** What is left of some stretches without others; both as joinedSpans gives them */
+function withoutSpans(stretches, others) {
+    const left = [];
+    let next = 0;
+    for (const { start, end } of stretches) {
+        let from = start;
+        while (next < others.length && others[next].end <= from) next++;
+        for (let i = next; i < others.length && others[i].start < end; i++) {
+            if (others[i].start > from) left.push({ start: from, end: others[i].start });
+            from = Math.max(from, others[i].end);
+            next = i;
+        }
+        if (from < end) left.push({ start: from, end });
+    }
+    return left;
+}
+
+/** How many items at the start of a list pass a test that no item after them does */
+function leadingCount(items, passes) {
+    let low = 0;
+    for (let high = items.length; low < high;) {
+        const middle = (low + high) >> 1;
+        if (passes(items[middle])) low = middle + 1;
+        else high = middle;
+    }
+    return low;
+}
+
+/** The last of some stretches, in order, that starts at a position or before it, if any does */
+const stretchAt = (stretches, position) => stretches[leadingCount(stretches, ({ start }) => start <= position) - 1];
 
 /** An element's direct children with a tag name, or all of them */
 const childrenNamed = (element, name = null) => Array.from(element.children).filter(child => name === null || child.tagName === name);
@@ -117,11 +166,13 @@ class UdfMerger {
         const [content] = childrenNamed(template, 'content');
         const [elements] = childrenNamed(template, 'elements');
         if (!content || !elements) throw mergeFailure('damaged', name);
-        return Object.assign(document, {
+        Object.assign(document, {
             xml, template, pool: content.textContent, elements,
             properties: childrenNamed(template, 'properties')[0] || null,
             styles: childrenNamed(template, 'styles')[0] || null
         });
+        this.normalizeOffsets(document);
+        return document;
     }
 
     async readZip(data, document) {
@@ -167,38 +218,38 @@ class UdfMerger {
         const styles = this.mergeStyles(documents);
         const listIds = new Set();
         const written = [];
-        let pool = '';
+        const write = elements => {
+            for (const element of elements) written.push(serializer.serializeToString(element));
+        };
+        const { headers, footers } = this.partsOf(first);
+        let footerText = null;
+        this.pool = '';
+        this.added = null;
 
         for (const document of documents) {
-            const { header, body, textStart, textEnd } = this.partsOf(document);
+            const { body } = this.partsOf(document);
+            const text = this.textOf(document);
             this.renumberLists(document, body, listIds);
             if (document === first) {
-                // The first file's header and body stay where they are
-                if (header) written.push(serializer.serializeToString(header));
-                pool = document.pool.slice(0, textEnd);
+                const header = this.append(document, text.header);
+                const own = this.append(document, text.body);
+                this.moveOffsets(headers, [header, own]);
+                this.moveOffsets(body, [own]);
+                write(headers);
+                footerText = { stretches: text.footer, homes: [own, header] };
             } else {
-                // One file's last paragraph and the next one's first are separate paragraphs
-                if (pool !== '' && !pool.endsWith('\n')) pool += '\n';
-                this.moveOffsets(body, pool.length - textStart);
-                pool += document.pool.slice(textStart, textEnd);
+                this.moveOffsets(body, [this.append(document, text.body)]);
                 const previous = this.partsOf(documents[document.index - 1]).body;
                 const isBroken = [previous[previous.length - 1], body[0]].some(element => element && element.tagName === 'page-break');
                 if (pageBreaks && body.length > 0 && !isBroken) written.push('<page-break />');
             }
-            written.push(...body.map(element => serializer.serializeToString(element)));
+            write(body);
         }
 
         // The first file's footer comes after every body, and its text at the end of the pool
-        const { footer, footerText, textEnd } = this.partsOf(first);
-        if (footer) {
-            if (footerText !== '') {
-                if (!pool.endsWith('\n')) pool += '\n';
-                this.moveOffsets([footer], pool.length - textEnd);
-                pool += footerText;
-            }
-            written.push(serializer.serializeToString(footer));
-        }
-        return this.write(documents, pool, written, styles);
+        this.moveOffsets(footers, [this.append(first, footerText.stretches), ...footerText.homes]);
+        write(footers);
+        return this.write(documents, this.pool, written, styles);
     }
 
     /** The merged content.xml, with the first file's page setup and settings */
@@ -223,47 +274,156 @@ ${elements.join('\n')}
 
     /**
      * Split a file into its header, body and footer
-     * @returns {Object} header and footer (elements or null) and body (the elements between);
-     *   textStart and textEnd: the part of the pool that is the body's; footerText: the footer's,
-     *   from textEnd on. A header's or footer's text is cut off only where the format puts it, before
-     *   or after everything the body points at; anywhere else it stays in the pool, unused.
+     * @returns {{headers: Array<Element>, footers: Array<Element>, body: Array<Element>}} The format
+     *   has one header and one footer; a further one is no part of the body either
      */
     partsOf(document) {
-        if (document.parts) return document.parts;
-        const children = childrenNamed(document.elements);
-        const header = children.find(element => element.tagName === 'header') || null;
-        const footer = children.find(element => element.tagName === 'footer') || null;
-        const body = children.filter(element => element !== header && element !== footer);
-        const spanOf = elements => {
-            const spans = elements.flatMap(element => this.addressed(element));
-            return spans.length === 0 ? null : {
-                start: Math.min(...spans.map(({ start }) => start)), end: Math.max(...spans.map(({ start, length }) => start + length))
+        if (!document.parts) {
+            const children = childrenNamed(document.elements);
+            document.parts = {
+                headers: children.filter(element => element.tagName === 'header'),
+                footers: children.filter(element => element.tagName === 'footer'),
+                body: children.filter(element => element.tagName !== 'header' && element.tagName !== 'footer')
             };
-        };
-        const size = document.pool.length;
-        const headerSpan = header && spanOf([header]);
-        const footerSpan = footer && spanOf([footer]);
-        const bodySpan = spanOf(body) || { start: headerSpan ? headerSpan.end : 0, end: headerSpan ? headerSpan.end : 0 };
-        const textStart = headerSpan && headerSpan.end <= bodySpan.start ? bodySpan.start : 0;
-        const textEnd = footerSpan && footerSpan.start >= bodySpan.end ? footerSpan.start : size;
-        document.parts = { header, footer, body, textStart, textEnd, footerText: document.pool.slice(textEnd) };
+        }
         return document.parts;
+    }
+
+    /**
+     * Which text of a file's pool is its header's, its body's and its footer's, wherever it stands.
+     * What no element points at stays with the body, except blanks after a header's or footer's
+     * text, such as the line break that ends its paragraph. Text the body points at too is the body's.
+     * @returns {{header: Array, body: Array, footer: Array}} Stretches ({ start, end }), in order
+     */
+    textOf(document) {
+        const { pool } = document;
+        const spansOf = elements => {
+            const spans = [];
+            for (const element of elements) {
+                for (const { start, length } of this.addressed(element)) spans.push({ start, end: start + length });
+            }
+            return spans;
+        };
+        const parts = this.partsOf(document);
+        const [header, body, footer] = [parts.headers, parts.body, parts.footers].map(elements => joinedSpans(spansOf(elements)));
+        const used = joinedSpans([...header, ...body, ...footer]);
+        // Each stretch with the blanks after it, up to the next text in use, and for the first those before it
+        const withBlanks = stretches => stretches.map(({ start, end }) => {
+            const from = start === used[0].start && BLANK.test(pool.slice(0, start)) ? 0 : start;
+            const next = used[leadingCount(used, stretch => stretch.end <= end)];
+            const limit = next ? Math.max(next.start, end) : pool.length;
+            let to = end;
+            while (to < limit && BLANK.test(pool[to])) to++;
+            return { start: from, end: to };
+        });
+        // Text of its own to move: not what lies wholly inside a stretch that is written anyway
+        const outside = (stretches, ...homes) => stretches.filter(({ start, end }) => !homes.some(home => {
+            const holder = stretchAt(home, start);
+            return holder && end <= holder.end;
+        }));
+        const cut = joinedSpans(withBlanks(withoutSpans(joinedSpans([...header, ...footer]), body)));
+        return {
+            header: joinedSpans(withBlanks(outside(header, body))),
+            body: withoutSpans([{ start: 0, end: pool.length }], cut),
+            footer: joinedSpans(withBlanks(outside(footer, body, header)))
+        };
+    }
+
+    /**
+     * Add stretches of a file's pool to the merged one, on a new line where they don't go on from
+     * what was added last
+     * @returns {Array<{start: number, end: number, to: number}>} The stretches, and where each went
+     */
+    append(document, stretches) {
+        return stretches.filter(({ start, end }) => end > start).map(({ start, end }) => {
+            const goesOn = this.added && this.added.document === document && this.added.end === start;
+            if (this.pool !== '' && !goesOn && !this.pool.endsWith('\n')) this.pool += '\n';
+            const to = this.pool.length;
+            this.pool += document.pool.slice(start, end);
+            this.added = { document, end };
+            return { start, end, to };
+        });
     }
 
     /** The elements, from this one down, that point at the pool */
     addressed(element) {
         const all = element.hasAttribute('startOffset') ? [element] : [];
-        all.push(...Array.from(element.getElementsByTagName('*')).filter(child => child.hasAttribute('startOffset')));
+        for (const child of Array.from(element.getElementsByTagName('*'))) {
+            if (child.hasAttribute('startOffset')) all.push(child);
+        }
         return all.map(item => ({
             item, start: Number.parseInt(item.getAttribute('startOffset'), 10) || 0, length: Number.parseInt(item.getAttribute('length'), 10) || 0
         }));
     }
 
-    /** Move what elements point at along the pool */
-    moveOffsets(elements, distance) {
+    /**
+     * Point elements at where their text went
+     * @param {Array<Element>} elements
+     * @param {Array<Array<Object>>} homes - What append returned, in the order to look for the text
+     */
+    moveOffsets(elements, homes) {
         for (const element of elements) {
-            for (const { item, start } of this.addressed(element)) item.setAttribute('startOffset', String(start + distance));
+            for (const { item, start, length } of this.addressed(element)) {
+                let to = null;
+                for (const home of homes) {
+                    const stretch = stretchAt(home, start);
+                    if (stretch && start + length <= stretch.end) {
+                        to = stretch.to + start - stretch.start;
+                        break;
+                    }
+                }
+                // No text to follow: a place inside text that isn't written, at the next that is
+                if (to === null) {
+                    const next = homes[0][leadingCount(homes[0], stretch => stretch.start < start)];
+                    to = next ? next.to : this.pool.length;
+                }
+                item.setAttribute('startOffset', String(to));
+            }
         }
+    }
+
+    /**
+     * Count a file's offsets the way the rest of the merge does, in UTF-16 units, and keep them
+     * inside its own text, so one that runs past the end can't take in the next file's. The format's
+     * documentation counts a character outside the first Unicode plane, such as an emoji, as one,
+     * and other programs as two. A file is taken to count the way that fits its elements better.
+     */
+    normalizeOffsets(document) {
+        const { pool } = document;
+        const spans = this.addressed(document.elements);
+        // The places of those characters, counted in characters
+        const wide = Array.from(pool.matchAll(/[\uD800-\uDBFF][\uDC00-\uDFFF]/g), ({ index }, before) => index - before);
+        const asUnits = position => position;
+        const asCharacters = position => position + leadingCount(wide, place => place < position);
+        const countsCharacters = wide.length > 0 &&
+            this.misfits(pool, spans, asCharacters) < this.misfits(pool, spans, asUnits);
+        const unitsOf = countsCharacters ? asCharacters : asUnits;
+        const inPool = position => Math.min(Math.max(position, 0), pool.length);
+        for (const { item, start, length } of spans) {
+            const from = inPool(unitsOf(start));
+            const size = Math.max(inPool(unitsOf(start + length)) - from, 0);
+            if (from !== start) item.setAttribute('startOffset', String(from));
+            if (size !== length) item.setAttribute('length', String(size));
+        }
+    }
+
+    /**
+     * How badly elements fit the pool for one way of counting: how many reach past its end, start or
+     * end at half a character or are a tab or picture over another one, and how many parts of the
+     * text no element shows
+     */
+    misfits(pool, spans, unitsOf) {
+        const isInside = position => /[\uD800-\uDBFF]/.test(pool[position - 1] || '') && /[\uDC00-\uDFFF]/.test(pool[position] || '');
+        const placed = spans.filter(({ length }) => length > 0)
+            .map(({ item, start, length }) => ({ tagName: item.tagName, start: unitsOf(start), end: unitsOf(start + length) }));
+        const misplaced = placed.filter(({ tagName, start, end }) => {
+            if (start < 0 || end > pool.length || isInside(start) || isInside(end)) return true;
+            if (tagName !== 'tab' && tagName !== 'image') return false;
+            return pool.slice(start, end) !== (tagName === 'tab' ? '\t' : '\uFFFC');
+        });
+        const unseen = withoutSpans([{ start: 0, end: pool.length }], joinedSpans(placed))
+            .filter(({ start, end }) => !BLANK.test(pool.slice(start, end)));
+        return misplaced.length + unseen.length;
     }
 
     /**
@@ -375,10 +535,11 @@ ${elements.join('\n')}
             return (element && element.getAttribute('bgImageData')) || '';
         };
         const edgeOf = (document, edge) => {
-            const element = this.partsOf(document)[edge];
-            if (!element) return '';
-            const words = this.addressed(element).map(({ start, length }) => document.pool.slice(start, start + length)).join('');
-            const pictures = Array.from(element.getElementsByTagName('image')).map(image => image.getAttribute('imageData'));
+            const elements = this.partsOf(document)[edge];
+            const words = elements.flatMap(element => this.addressed(element))
+                .map(({ start, length }) => document.pool.slice(start, start + length)).join('');
+            const pictures = elements.flatMap(element => Array.from(element.getElementsByTagName('image')))
+                .map(image => image.getAttribute('imageData'));
             return [words.replace(/[\s\u200B]+/g, ' ').trim(), ...pictures].join('|');
         };
 
@@ -395,7 +556,7 @@ ${elements.join('\n')}
             const format = formatOf(first);
             if (formatOf(document).some((value, i) => !isSame(value, format[i]))) this.addFinding('mergePageSetup', document);
             if (backgroundOf(document) !== backgroundOf(first)) this.addFinding('mergeBackground', document);
-            if (edgeOf(document, 'header') !== edgeOf(first, 'header') || edgeOf(document, 'footer') !== edgeOf(first, 'footer')) {
+            if (edgeOf(document, 'headers') !== edgeOf(first, 'headers') || edgeOf(document, 'footers') !== edgeOf(first, 'footers')) {
                 this.addFinding('mergeHeaders', document);
             }
         }
