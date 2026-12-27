@@ -1270,6 +1270,28 @@ function bulletCharacter(lvlText, font) {
 }
 
 /**
+ * Whether an on/off value (ST_OnOff) turns its property off: false, 0 or off, also with capitals,
+ * as Python writes False
+ * @param {string} value
+ * @returns {boolean}
+ */
+function isOffValue(value) {
+    return ['false', '0', 'off'].includes(value.trim().toLowerCase());
+}
+
+/**
+ * A color attribute's value (ST_HexColor): six hex digits, also after a "#", as some programs write
+ * @param {string|null} value - w:color's w:val, or a w:fill or w:color
+ * @returns {string|null|undefined} '#RRGGBB'; null for "auto"; undefined without a value, or for one that isn't
+ *   a color (a name, three digits), which is ignored rather than guessed at
+ */
+function hexColor(value) {
+    const digits = (value || '').trim().replace(/^#/, '');
+    if (digits.toLowerCase() === 'auto') return null;
+    return /^[0-9A-Fa-f]{6}$/.test(digits) ? '#' + digits.toUpperCase() : undefined;
+}
+
+/**
  * The whole number in an element's w:val, such as w:start's
  * @param {Element|null} element
  * @returns {number|null} null without the element, or for a w:val that isn't a whole number
@@ -1293,19 +1315,19 @@ function patternShade(shd) {
     const pattern = shd.getAttribute('w:val');
     if (!Object.prototype.hasOwnProperty.call(SHADING_PATTERN_SHARES, pattern)) return undefined;
     const share = SHADING_PATTERN_SHARES[pattern];
-    const color = shd.getAttribute('w:color') || 'auto';
-    const fill = shd.getAttribute('w:fill') || 'auto';
-    const front = color === 'auto' ? '000000' : color;
-    const back = fill === 'auto' ? 'FFFFFF' : fill;
-    if (!/^[0-9A-Fa-f]{6}$/.test(front) || !/^[0-9A-Fa-f]{6}$/.test(back)) return undefined;
+    const color = hexColor(shd.getAttribute('w:color') || 'auto');
+    const fill = hexColor(shd.getAttribute('w:fill') || 'auto');
+    if (color === undefined || fill === undefined) return undefined;
+    const front = color || '#000000';
+    const back = fill || '#FFFFFF';
     let shade = '';
-    for (let i = 0; i < 6; i += 2) {
+    for (let i = 1; i < 7; i += 2) {
         const channel = Math.round(parseInt(back.slice(i, i + 2), 16) * (1 - share) +
             parseInt(front.slice(i, i + 2), 16) * share);
         shade += channel.toString(16).padStart(2, '0');
     }
     shade = shade.toUpperCase();
-    return shade === 'FFFFFF' && color === 'auto' && fill === 'auto' ? null : '#' + shade;
+    return shade === 'FFFFFF' && !color && !fill ? null : '#' + shade;
 }
 
 /**
@@ -1322,12 +1344,19 @@ function shadingColor(shd) {
     if (!shd) return undefined;
     const shade = patternShade(shd);
     if (shade !== undefined) return shade;
-    const pattern = shd.getAttribute('w:val');
-    const solidColor = pattern === 'solid' ? shd.getAttribute('w:color') : '';
-    const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
-    if (pattern === 'nil' || !fill || fill === 'auto') return null;
-    if (/^[0-9A-Fa-f]{6}$/.test(fill)) return '#' + fill.toUpperCase();
-    return undefined;
+    return shd.getAttribute('w:val') === 'nil' ? null : solidOrFill(shd);
+}
+
+/**
+ * The color a shading that isn't a pattern draws: a solid one its pattern color (w:color), unless
+ * that is "auto", and any other its background fill (w:fill)
+ * @param {Element} shd - The w:shd element
+ * @returns {string|null|undefined} '#RRGGBB'; null for an "auto" or missing color; undefined for one
+ *   that can't be read (see hexColor)
+ */
+function solidOrFill(shd) {
+    const solidColor = shd.getAttribute('w:val') === 'solid' ? hexColor(shd.getAttribute('w:color') || 'auto') : null;
+    return solidColor === null ? hexColor(shd.getAttribute('w:fill') || 'auto') : solidColor;
 }
 
 /**
@@ -1336,16 +1365,14 @@ function shadingColor(shd) {
  * that is "auto" (as shadingColor), or for a percentage, stripe or cross pattern its pattern color
  * mixed into its fill (see patternShade)
  * @param {Element|null} shd - The w:shd element
- * @returns {string|null|undefined} '#' and the color; null when it is "auto" or missing, which
- *   overrides an earlier layer; undefined without the element
+ * @returns {string|null|undefined} '#RRGGBB'; null when it is "auto" or missing, which
+ *   overrides an earlier layer; undefined without the element, or for a color that can't be read
  */
 function cellFill(shd) {
     if (!shd) return undefined;
     const shade = patternShade(shd);
     if (shade !== undefined) return shade;
-    const solidColor = shd.getAttribute('w:val') === 'solid' ? shd.getAttribute('w:color') : '';
-    const fill = solidColor && solidColor !== 'auto' ? solidColor : shd.getAttribute('w:fill');
-    return fill && fill !== 'auto' ? '#' + fill : null;
+    return solidOrFill(shd);
 }
 
 /**
@@ -1507,7 +1534,7 @@ function formField(fldChar) {
     if (fldChar.getAttribute('w:fldCharType') !== 'begin') return null;
     const ffData = childElement(fldChar, 'ffData');
     if (!ffData) return null;
-    const on = el => !el.hasAttribute('w:val') || !['false', '0', 'off'].includes(el.getAttribute('w:val'));
+    const on = el => !el.hasAttribute('w:val') || !isOffValue(el.getAttribute('w:val'));
 
     const checkBox = childElement(ffData, 'checkBox');
     if (checkBox) {
@@ -1974,7 +2001,7 @@ function isPetitionHeading(paragraph) {
 function mathIsOn(property) {
     if (!property) return false;
     if (!property.hasAttributeNS(MATH_NS, 'val')) return true;
-    return !['0', 'false', 'off'].includes(property.getAttributeNS(MATH_NS, 'val'));
+    return !isOffValue(property.getAttributeNS(MATH_NS, 'val'));
 }
 
 /**
@@ -4473,10 +4500,33 @@ class DocxParser {
      * @returns {number|null} Points, or null for a missing or malformed value
      */
     measureToPoints(value) {
-        const match = /^\s*(-?(?:\d+\.?\d*|\.\d+))(mm|cm|in|pt|pc|pi)?\s*$/.exec(value || '');
+        const match = /^\s*([+-]?(?:\d+\.?\d*|\.\d+))(mm|cm|in|pt|pc|pi)?\s*$/.exec(value || '');
         if (!match) return null;
         const number = Number(match[1]);
         return match[2] ? number * POINTS_PER_UNIT[match[2]] : number / 20;
+    }
+
+    /**
+     * Convert an OOXML length to twips (see measureToPoints)
+     * @param {string|null} value - The attribute value
+     * @returns {number|null} Twips, a fraction of one included only as the value gives it; null for a
+     *   missing or malformed value
+     */
+    measureToTwips(value) {
+        const points = this.measureToPoints(value);
+        // Without the noise of the division: 1134 twips stay 1134
+        return points === null ? null : Math.round(points * 20 * 1000) / 1000;
+    }
+
+    /**
+     * Convert a size in half-points (w:sz, w:position) to points: a plain number counts
+     * half-points, and one with a unit such as "14pt" is a length
+     * @param {string|null} value - The attribute value
+     * @returns {number|null} Points, or null for a missing or malformed value
+     */
+    halfPointsToPoints(value) {
+        const points = this.measureToPoints(value);
+        return points === null || /[a-z]/.test(value) ? points : points * 10;
     }
 
     /**
@@ -4717,14 +4767,14 @@ class DocxParser {
             if (font('w:hAnsiTheme', 'w:hAnsi')) props.hAnsiFontFamily = font('w:hAnsiTheme', 'w:hAnsi');
         }
 
-        // Font size is in half-points
+        // Font size is in half-points, or a length with a unit; to a tenth of a point
         const sz = childElement(rPr, 'sz');
-        const halfPoints = sz ? parseInt(sz.getAttribute('w:val')) : NaN;
-        if (halfPoints > 0) props.fontSize = halfPoints / 2;
+        const fontSize = sz ? Math.round(this.halfPointsToPoints(sz.getAttribute('w:val')) * 10) / 10 : 0;
+        if (fontSize > 0) props.fontSize = fontSize;
 
         const color = childElement(rPr, 'color');
-        const colorVal = color && color.getAttribute('w:val');
-        if (colorVal) props.color = colorVal === 'auto' ? null : '#' + colorVal;
+        const colorVal = hexColor(color && color.getAttribute('w:val'));
+        if (colorVal !== undefined) props.color = colorVal;
 
         // Highlighting (w:highlight): "none" is null, so it overrides an inherited highlight;
         // a value outside Word's palette is ignored
@@ -4745,8 +4795,7 @@ class DocxParser {
         const letterSpacing = spacing ? this.measureToPoints(spacing.getAttribute('w:val')) : null;
         if (letterSpacing !== null) props.letterSpacing = letterSpacing;
         const position = childElement(rPr, 'position');
-        const positionVal = position ? position.getAttribute('w:val') || '' : '';
-        const baselineShift = /^\s*-?\d+\s*$/.test(positionVal) ? Number(positionVal) / 2 : this.measureToPoints(positionVal);
+        const baselineShift = position ? this.halfPointsToPoints(position.getAttribute('w:val')) : null;
         if (baselineShift !== null) props.baselineShift = baselineShift;
         const scale = childElement(rPr, 'w');
         const textScale = scale ? parseInt(scale.getAttribute('w:val'), 10) : NaN;
@@ -4790,22 +4839,26 @@ class DocxParser {
         if (ind) {
             // ECMA-376 names the side indents both w:left/w:right and w:start/w:end; LibreOffice's
             // Word 2010–365 filter writes the newer names. When a w:ind carries both, w:left/w:right win.
+            // One that can't be read isn't set.
             for (const [key, names] of [['leftIndent', ['w:left', 'w:start']], ['rightIndent', ['w:right', 'w:end']]]) {
                 const name = names.find(attribute => ind.hasAttribute(attribute));
-                if (name) {
-                    props[key] = this.twipsToPoints(ind.getAttribute(name));
+                const twips = name ? this.measureToTwips(ind.getAttribute(name)) : null;
+                if (twips !== null) {
+                    props[key] = this.twipsToPoints(twips);
                     // Exact, for where the first line of a paragraph pulled into the margin starts (see clampMarginIndents)
-                    if (key === 'leftIndent') props.leftIndentTwips = parseInt(ind.getAttribute(name));
+                    if (key === 'leftIndent') props.leftIndentTwips = twips;
                 }
             }
             // A hanging indent is a negative first-line indent (see hangingIndent). It replaces an
             // inherited first-line indent, and wins over w:firstLine on the same w:ind (ECMA-376 17.3.1.12).
-            if (ind.hasAttribute('w:hanging')) {
-                props.firstLineIndent = -this.twipsToPoints(ind.getAttribute('w:hanging')) || 0;
-                props.firstLineIndentTwips = -parseInt(ind.getAttribute('w:hanging'));
-            } else if (ind.hasAttribute('w:firstLine')) {
-                props.firstLineIndent = this.twipsToPoints(ind.getAttribute('w:firstLine'));
-                props.firstLineIndentTwips = parseInt(ind.getAttribute('w:firstLine'));
+            const hanging = this.measureToTwips(ind.getAttribute('w:hanging'));
+            const firstLine = this.measureToTwips(ind.getAttribute('w:firstLine'));
+            if (hanging !== null) {
+                props.firstLineIndent = -this.twipsToPoints(hanging) || 0;
+                props.firstLineIndentTwips = -hanging;
+            } else if (firstLine !== null) {
+                props.firstLineIndent = this.twipsToPoints(firstLine);
+                props.firstLineIndentTwips = firstLine;
             }
         }
 
@@ -4832,8 +4885,9 @@ class DocxParser {
             }
 
             // The line height and its rule inherit separately; lineSpacing combines them after the merge
-            const line = Number(spacing.getAttribute('w:line'));
-            if (spacing.hasAttribute('w:line') && Number.isFinite(line) && line > 0) props.line = line;
+            // A line height with a unit is a length, whose twips are the 240ths of a line w:line counts
+            const line = this.measureToTwips(spacing.getAttribute('w:line'));
+            if (line > 0) props.line = line;
             if (spacing.getAttribute('w:lineRule')) props.lineRule = spacing.getAttribute('w:lineRule');
         }
 
@@ -5001,6 +5055,7 @@ class DocxParser {
 
     /**
      * Whether an on/off property is on: absent w:val means on, "false", "0" and "off" mean off
+     * (see isOffValue)
      * @param {Element} el - The property element
      * @param {string} [attribute] - The attribute holding the value
      * @param {boolean} [ifAbsent] - The value when the attribute is absent
@@ -5008,7 +5063,7 @@ class DocxParser {
      */
     isOn(el, attribute = 'w:val', ifAbsent = true) {
         if (!el.hasAttribute(attribute)) return ifAbsent;
-        return !['false', '0', 'off'].includes(el.getAttribute(attribute));
+        return !isOffValue(el.getAttribute(attribute));
     }
 
     /**
@@ -7765,7 +7820,7 @@ class DocxParser {
             const gridCols = childElements(tblGrid, 'gridCol');
             for (const col of gridCols) {
                 const w = col.getAttribute('w:w');
-                table.columnWidths.push(this.twipsToPoints(w || '0'));
+                table.columnWidths.push(this.twipsToPoints(this.measureToTwips(w) || 0));
             }
         }
 
@@ -8035,8 +8090,8 @@ class DocxParser {
         if (NO_BORDER_VALUES.includes(val)) return null;
         const sz = (border.getAttribute('w:sz') || '').trim();
         const size = /^\d+$/.test(sz) && Number(sz) > 0 ? Number(sz) : DEFAULT_BORDER_LINE.size;
-        const color = (border.getAttribute('w:color') || '').trim();
-        return { val, size, color: /^[0-9A-Fa-f]{6}$/.test(color) ? color.toUpperCase() : 'auto' };
+        const color = hexColor(border.getAttribute('w:color'));
+        return { val, size, color: color ? color.slice(1) : 'auto' };
     }
 
     /**
@@ -8296,7 +8351,7 @@ class DocxParser {
      * Read the alignment (w:jc) and indent (w:tblInd) a table's or table style's w:tblPr sets
      * @param {Element|null} tblPr - The w:tblPr
      * @returns {{jc?: string, ind?: {w: number, type: string}}} Only what it sets: jc is the
-     *   w:jc w:val; ind is the w:tblInd width in twips (0 when missing or not a whole number) and
+     *   w:jc w:val; ind is the w:tblInd width in twips (0 when missing or unreadable) and
      *   its w:type (dxa when missing)
      */
     readTablePlacement(tblPr) {
@@ -8305,8 +8360,7 @@ class DocxParser {
         if (jc && jc.hasAttribute('w:val')) placement.jc = jc.getAttribute('w:val');
         const ind = tblPr && childElement(tblPr, 'tblInd');
         if (ind) {
-            const w = (ind.getAttribute('w:w') || '').trim();
-            placement.ind = { w: /^-?\d+$/.test(w) ? Number(w) : 0, type: ind.getAttribute('w:type') || 'dxa' };
+            placement.ind = { w: this.measureToTwips(ind.getAttribute('w:w')) || 0, type: ind.getAttribute('w:type') || 'dxa' };
         }
         return placement;
     }
@@ -8928,11 +8982,11 @@ class DocxParser {
     }
 
     /**
-     * Convert twips to points
-     * @param {string|number} twips - Value in twips
+     * Convert twips to whole points
+     * @param {number} twips - Value in twips
      * @returns {number} Value in points
      */
     twipsToPoints(twips) {
-        return Math.round(parseInt(twips) / 20);
+        return Math.round(twips / 20);
     }
 }
