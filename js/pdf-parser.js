@@ -415,7 +415,7 @@ class PdfParser {
         const frames = page.drawings.filter(drawing => drawing.y1 - drawing.y0 > 12 && isFrame(drawing) && lettersInBox(page, drawing).length > 0);
         const loose = [...page.drawings.filter(drawing => !frames.includes(drawing)), ...this.looseAreas(page, result)];
         const drawings = mergeTouchingBoxes(loose, 3).filter(box => Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE &&
-            Math.max(boxWidth(box), boxHeight(box)) >= 10 && !isInPicture(box));
+            Math.max(boxWidth(box), boxHeight(box)) >= 10 && !isInPicture(box) && !(isStrip(box) && box.parts.length > 8));
         result.left += frames.length;
 
         if (letters.length <= MAX_SCAN_LETTERS) {
@@ -447,7 +447,7 @@ class PdfParser {
      * @returns {Array<Object>}
      */
     looseAreas(page, result) {
-        // One that crosses the text of a logo or the like: only its place is known to be wrong
+        // One painted over a part of some letters can't be written with them
         const crossed = page.fills.filter(fill => !fill.isClear && brightness(fill.color) < DARK_FILL && !this.isBar(page, fill) &&
             lettersInBox(page, fill).some(char => char.order < fill.order && !char.isMark));
         result.left += crossed.length;
@@ -468,9 +468,7 @@ class PdfParser {
         });
         // The blocks of one logo stand a little apart
         const logos = mergeTouchingBoxes(loose, 6).flatMap(box => (lettersInBox(page, box).length > 0 ? box.parts : [box]));
-        // A row of dots is a line, not a picture
-        const isLine = area => Math.min(boxWidth(area), boxHeight(area)) < 8 && Math.max(boxWidth(area), boxHeight(area)) > Math.min(boxWidth(area), boxHeight(area)) * 8;
-        return logos.filter(area => !isLine(area)).map(area => ({ ...area, points: [], outline: [[area.x0, area.y0], [area.x1, area.y0], [area.x1, area.y1], [area.x0, area.y1]],
+        return logos.filter(area => !isStrip(area)).map(area => ({ ...area, points: [], outline: [[area.x0, area.y0], [area.x1, area.y0], [area.x1, area.y1], [area.x0, area.y1]],
             curved: false, closed: true, fills: true, strokes: false, color: area.color || null }));
     }
 

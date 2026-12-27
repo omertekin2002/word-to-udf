@@ -121,12 +121,17 @@ function takeHiddenLetters(interpreter) {
     }
     const coverAt = (char, [x, y]) => (strips.get(Math.floor(y / strip)) || []).findLast(cover => cover.order > char.order && coversPoint(cover, x, y) && coversWidely(cover, char));
     interpreter.chars = chars.filter(char => {
-        // All the way up its middle: a line through a word, however thick, hides only a part
-        const found = char.body.map(point => coverAt(char, point));
-        if (!found.every(Boolean)) return true;
+        // All the way up its middle: a line through a word hides only a part. A dark bar drawn a
+        // little too high or too low blacks out what is under it all the same.
+        const middle = coverAt(char, char.body[1]);
+        if (!middle) return true;
+        const [[x0, y0], , [x1, y1]] = char.body;
+        const found = [0, 1, 2, 3, 4, 5, 6].filter(i => coverAt(char, [x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * i / 6])).length;
+        const isDark = middle.color !== null && brightness(middle.color) <= DARK_BAR;
+        if (found < (isDark ? 5 : 7)) return true;
         if (char.text !== ' ') {
-            hidden.push({ char, cover: found[1] });
-            if (found[1].image) interpreter.invisible++;
+            hidden.push({ char, cover: middle });
+            if (middle.image) interpreter.invisible++;
         }
         return false;
     });
@@ -399,7 +404,7 @@ function isCellShading(tables, fill) {
 function findCodes(page) {
     const isDark = item => brightness(item.color) < 130;
     const areas = [...page.fills.filter(isDark), ...page.rules.filter(rule => rule.isArea && isDark(rule)).map(rule => (
-        { ...growBox(ruleBox(rule), 0), rule, ...thickenRule(rule) }))].filter(area => Math.min(boxWidth(area), boxHeight(area)) < 40);
+        { rule, ...thickenRule(rule) }))].filter(area => Math.min(boxWidth(area), boxHeight(area)) < 40);
     if (areas.length < 12) return [];
     return mergeTouchingBoxes(areas, 5).filter(box => box.parts.length >= 12 && Math.min(boxWidth(box), boxHeight(box)) >= 10 &&
         Math.max(boxWidth(box), boxHeight(box)) <= 300 && lettersInBox(page, box).length === 0 &&
@@ -500,6 +505,9 @@ function joinDrawings(page, boxes) {
     return [...boxes.filter(box => !small.includes(box)),
         ...joined.flatMap(box => (box.parts.length > 1 && lettersInBox(page, box).length === 0 ? [box] : box.parts))];
 }
+
+/** Whether a box is as thin as a line: many dots or dashes in one are a dotted line, not a picture */
+const isStrip = box => Math.min(boxWidth(box), boxHeight(box)) < 8 && Math.max(boxWidth(box), boxHeight(box)) > Math.min(boxWidth(box), boxHeight(box)) * 8;
 
 /** Whether a drawing goes around text rather than through it: a frame, or a shape text stands on */
 const isFrame = drawing => {

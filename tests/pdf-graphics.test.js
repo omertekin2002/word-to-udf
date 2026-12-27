@@ -52,6 +52,15 @@ test('text blacked out later is never written, only a bar where it was, and the 
     assert.ok(codes.includes('pdfCoveredText'));
 });
 
+test('a bar a little too high still hides the text; a thick line through a word doesn\'t', async () => {
+    const page = letterPage();
+    page.text(72, 200, 'Kimlik no:').text(140, 200, '12345678901').fill(138, 186, 212, 198.4, '0 0 0');
+    page.text(72, 240, 'Üstü çizili').fill(72, 235.5, 130, 237.5, '0 0 0');
+    const { xml } = await convert(page);
+    assert.ok(!xml.includes('12345678901'));
+    assert.ok(xml.includes('Üstü çizili'));
+});
+
 test('a bar with nothing under it is written too', async () => {
     const page = letterPage();
     page.text(72, 200, 'Tanık').fill(110, 190, 200, 203, '0 0 0').text(210, 200, 'dinlendi');
@@ -189,6 +198,13 @@ test('a code made of rectangles, and a logo made of them, are written as picture
         assert.equal(imagesOf(parsed.elements).length, 1);
         assert.equal(drawn[0].rulings, true);
     }
+});
+
+test('a dotted line isn\'t taken for a picture', async () => {
+    const page = letterPage();
+    for (let i = 0; i < 40; i++) circle(page, 80 + i * 6, 300, 1.5, { operator: 'f' });
+    const { drawn } = await convert(page);
+    assert.equal(drawn.length, 0);
 });
 
 test('a chart with its labels is one picture, and the labels are reported', async () => {
