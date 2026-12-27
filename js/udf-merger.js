@@ -26,6 +26,8 @@ const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 't
     'headerFOffset', 'footerFOffset'];
 // The attributes that format text, on a <style> or on the text itself
 const TEXT_ATTRIBUTES = ['family', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'foreground', 'background'];
+// What the editor shows where no color is given: black on white
+const PLAIN_COLORS = { foreground: '-16777216', background: '-1' };
 // How far two margins may differ and still be the same, in points
 const PAGE_FORMAT_TOLERANCE = 0.5;
 
@@ -315,7 +317,7 @@ ${elements.join('\n')}
                 }
             }
             // Once the styles and what uses them have their new names
-            if (own && document !== documents[0]) this.keepDefaults(document, own, documents[0]);
+            if (document !== documents[0]) this.keepDefaults(document, own, documents[0]);
         }
         return result.join('');
     }
@@ -326,9 +328,10 @@ ${elements.join('\n')}
      * it (its paragraph) or a style either names sets its own.
      */
     keepDefaults(document, style, first) {
-        const base = (first.styles ? childrenNamed(first.styles, 'style') : [])
+        const stylesOf = ({ styles }) => (styles ? childrenNamed(styles, 'style') : []);
+        const base = stylesOf(first)
             .find(other => other.getAttribute('name') === first.elements.getAttribute('resolver'));
-        const styles = new Map(childrenNamed(document.styles, 'style').map(other => [other.getAttribute('name'), other]));
+        const styles = new Map(stylesOf(document).map(other => [other.getAttribute('name'), other]));
         const isSet = (run, attribute) => {
             for (let element = run; element && element !== document.elements; element = element.parentElement) {
                 const named = ['resolver', 'style'].map(name => styles.get(element.getAttribute(name)));
@@ -337,10 +340,11 @@ ${elements.join('\n')}
             return false;
         };
         for (const attribute of TEXT_ATTRIBUTES) {
-            // Text that isn't bold has to say so under a default that is
-            const isOn = base && base.getAttribute(attribute) === 'true';
-            const value = style.getAttribute(attribute) || (isOn ? 'false' : null);
-            if (value === null || (base && base.getAttribute(attribute) === value)) continue;
+            // Text that isn't bold, or has no color, has to say so under a default that is or does
+            const inherited = base && base.getAttribute(attribute);
+            const plain = inherited === 'true' ? 'false' : (inherited && PLAIN_COLORS[attribute]);
+            const value = (style && style.getAttribute(attribute)) || plain;
+            if (!value || (base && base.getAttribute(attribute) === value)) continue;
             for (const name of ['content', 'tab', 'space', 'field']) {
                 for (const run of Array.from(document.elements.getElementsByTagName(name))) {
                     if (!isSet(run, attribute)) run.setAttribute(attribute, value);

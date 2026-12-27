@@ -214,6 +214,28 @@ test('outlined letters take the color of their outline, so none turn white on wh
     assert.deepEqual(colors, ['#000000', '#000000', '#FF0000']);
 });
 
+test('white text on a dark area stays visible', async () => {
+    const white = { color: '1 1 1' };
+    const page = new PdfPage();
+    page.fill(60, 60, 540, 120, '0 0 0.5').text(72, 95, 'Beyaz unvan', white);
+    // A rounded shape and a gradient, which aren't kept
+    page.operators.push(`0 0 0.5 rg 60 ${page.height - 200} m 540 ${page.height - 200} l 560 ${page.height - 180} 540 ${page.height - 160} 520 ${page.height - 160} c 60 ${page.height - 160} l h f`);
+    page.text(72, 185, 'Yuvarlak alan', white);
+    page.operators.push(`q 60 ${page.height - 280} 480 50 re W n /Sh sh Q`);
+    page.text(72, 260, 'Renk geçişi', white);
+    page.text(72, 330, 'Görünmeyen yazı', white);
+    page.fill(72, 400, 272, 430, '0 0 0.5').table([72, 272, 472], [400, 430, 460], [['', 'Tutar'], ['Vekil', '100']]).text(77, 420, 'Taraf', white);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const look = start => { const { color, background } = find(parsed, start).runs[0]; return [color, background]; };
+    assert.deepEqual(look('Beyaz'), ['#FFFFFF', '#000080']);
+    assert.deepEqual(look('Yuvarlak'), [undefined, undefined]);
+    assert.deepEqual(look('Renk'), [undefined, undefined]);
+    assert.deepEqual(look('Görünmeyen'), ['#FFFFFF', undefined]);
+    const cell = parsed.elements.find(element => element.type === 'table').rows[0].cells[0];
+    assert.equal(cell.bgColor, '#000080');
+    assert.deepEqual([cell.paragraphs[0].runs[0].color, cell.paragraphs[0].runs[0].background], ['#FFFFFF', undefined]);
+});
+
 test('a scanned page is written as a picture of the whole page, and reported', async () => {
     const scan = new PdfPage();
     scan.image(0, 0, 595.28, 841.89);

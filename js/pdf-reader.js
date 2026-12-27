@@ -374,6 +374,7 @@ class PdfPageInterpreter {
         this.invisible = 0; // Letters drawn invisibly: the text layer of a scan read by OCR
         this.rules = [];    // Horizontal and vertical lines
         this.fills = [];    // Filled rectangles
+        this.backdrops = []; // Areas filled with a gradient or a pattern
         this.images = [];   // Pictures' boxes
         this.drawings = []; // Curves' and slanted lines' boxes
         this.shows = 0;     // How many pieces of text were drawn, for `show`
@@ -684,8 +685,15 @@ class PdfPageInterpreter {
     }
 
     addFill(box, color) {
-        if (color === null || brightness(color) > 250 || boxWidth(box) < 1 || boxHeight(box) < 1) return;
+        if (boxWidth(box) < 1 || boxHeight(box) < 1) return;
+        if (color === null) this.backdrops.push(box);
+        if (color === null || brightness(color) > 250) return;
         this.fills.push({ ...box, color });
+    }
+
+    /** A gradient, over all of the clip */
+    shadingFill() {
+        if (this.visible && this.state.alpha !== 0) this.addFill(this.state.clip, null);
     }
 
     addDrawing(box, width) {
@@ -721,7 +729,7 @@ const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObject
     'beginGroup', 'endGroup', 'beginMarkedContent', 'beginMarkedContentProps', 'endMarkedContent', 'beginAnnotation',
     'endAnnotation', 'setLineWidth', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
     'beginText', 'setCharSpacing', 'setWordSpacing', 'setHScale', 'setLeading', 'setTextRise', 'setTextRenderingMode',
-    'setFont', 'moveText', 'setLeadingMoveText', 'setTextMatrix', 'nextLine', 'showText', 'clip', 'eoClip', 'constructPath',
+    'setFont', 'moveText', 'setLeadingMoveText', 'setTextMatrix', 'nextLine', 'showText', 'clip', 'eoClip', 'constructPath', 'shadingFill',
     'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask']);
 
 /**
@@ -768,6 +776,7 @@ async function readPdfPage(library, page, fonts, layers) {
         invisible: interpreter.invisible,
         rules: interpreter.rules,
         fills: interpreter.fills,
+        backdrops: interpreter.backdrops,
         images: interpreter.images,
         drawings: interpreter.drawings,
         width: viewport.width,

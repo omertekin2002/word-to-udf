@@ -369,7 +369,10 @@ class PdfParser {
         this.fixTurkishLetters(pages);
 
         const written = pages.filter(page => !page.picture && !page.lost);
-        for (const page of written) page.lines = this.buildLines(page.chars);
+        for (const page of written) {
+            this.keepLightText(page);
+            page.lines = this.buildLines(page.chars);
+        }
         const { header, footer } = this.takeHeadersAndFooters(written);
         this.measureText(written);
 
@@ -970,6 +973,21 @@ class PdfParser {
         elements.push(...notes.map(note => ({ ...note, spaceBefore: 0 })));
     }
 
+    /**
+     * Keep white and other light text readable without the dark area it stands on: give it the area's
+     * color as its background or, on a picture, drawing or gradient, make it black
+     */
+    keepLightText(page) {
+        for (const char of page.chars) {
+            if (!char.color || brightness(char.color) < 200) continue;
+            const [x, y] = [(char.x0 + char.x1) / 2, char.y - char.size / 3];
+            const isBehind = box => x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1;
+            const fill = page.fills.filter(box => isBehind(box) && brightness(char.color) - brightness(box.color) > 50).pop();
+            if (fill) char.background = fill.color;
+            else if ([page.images, page.drawings, page.backdrops].some(boxes => boxes.some(isBehind))) char.color = null;
+        }
+    }
+
     // ---- Underlines, strikethrough and highlighting --------------------------------------------
 
     /** Give each word the lines and fills drawn along it, which aren't part of a table */
@@ -1522,6 +1540,10 @@ class PdfParser {
             };
             const fill = page.fills.filter(box => boxArea(intersectBoxes(box, cell)) > boxArea(cell) * 0.7).pop();
             cell.bgColor = fill ? fill.color : null;
+            // The cell's own color, which its text needn't repeat
+            for (const letter of cell.letters) {
+                if (letter.background === cell.bgColor) delete letter.background;
+            }
             cell.paragraphs = this.cellParagraphs(cell, page);
         }
 

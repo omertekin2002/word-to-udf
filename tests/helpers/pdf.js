@@ -147,12 +147,14 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {})
         fontIds[name] = add(`<< /Type /Font /Subtype /Type1 /BaseFont /${base} /FirstChar 32 /LastChar 255 /Widths [${widths}] /Encoding ${encoding} >>`);
     }
     const image = add(stream('/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8', Buffer.from([0, 128, 200, 60])));
+    const shading = add('<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 600 0] /Extend [true true] ' +
+        '/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0.5] /C1 [0 0 0.2] /N 1 >> >>');
     const fonts = Object.entries(fontIds).map(([name, id]) => `/${name} ${id} 0 R`).join(' ');
     const kids = pages.map(page => {
         const content = add(stream('', latin1(page.operators.join('\n'))));
         const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${dictionary} >>`)} 0 R`);
         return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Rotate ${page.rotate} ` +
-            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
+            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> /Shading << /Sh ${shading} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
     });
     objects[0] = `<< /Type /Catalog /Pages 2 0 R ${catalog} >>`;
     objects[1] = `<< /Type /Pages /Kids [${kids.map(id => `${id} 0 R`).join(' ')}] /Count ${kids.length} >>`;

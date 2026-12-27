@@ -188,6 +188,17 @@ test('every kind of text formatting a default style sets is kept', async () => {
     assert.deepEqual(['underline', 'superscript', 'background', 'strikethrough'].map(name => second.getAttribute(name)), ['true', 'true', '-256', 'false']);
 });
 
+test('text without a color of its own doesn\'t take the first file\'s', async () => {
+    const first = await udfFile('a.udf', udfXml({ body: ['a'], styles: '<style name="hvl-default" size="12" bold="true" foreground="-65536" background="-256" />' }));
+    const look = element => ['foreground', 'background', 'bold'].map(name => element.getAttribute(name));
+    for (const styles of ['<style name="hvl-default" size="12" />', '']) {
+        const { doc } = await merge([first, await udfFile('b.udf', udfXml({ body: ['b'], styles }))]);
+        const [own, second] = doc.querySelectorAll('paragraph > content');
+        assert.deepEqual(look(own), [null, null, null]);
+        assert.deepEqual(look(second), ['-16777216', '-1', 'false'], styles);
+    }
+});
+
 test('a style called "default" that a paragraph names is kept under a new name too', async () => {
     const styles = size => `<style name="default" size="${size}" /><style name="hvl-default" size="12" />`;
     const body = ['<paragraph resolver="default">{Bir}</paragraph>'];
