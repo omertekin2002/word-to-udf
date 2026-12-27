@@ -19,6 +19,7 @@ const PARSE_FAILURE_KEYS = {
     tooLarge: 'error.tooLarge',
     pdfCorrupt: 'error.pdfCorrupt',
     pdfEncrypted: 'error.pdfEncrypted',
+    pdfProtected: 'error.pdfProtected',
     pdfLibrary: 'error.pdfLibrary',
     pdfTooLarge: 'error.pdfTooLarge'
 };
@@ -122,6 +123,7 @@ const FINDING_KEYS = {
     unrecognizedContent: 'notes.unrecognizedContent',
     pdfXfaForm: 'notes.pdfXfaForm',
     pdfLostPages: 'notes.pdfLostPages',
+    pdfDamagedPages: 'notes.pdfDamagedPages',
     pdfMissingText: 'notes.pdfMissingText',
     pdfLostPictures: 'notes.pdfLostPictures',
     pdfCoveredText: 'notes.pdfCoveredText',
@@ -240,6 +242,7 @@ const FINDING_TIERS = {
     pictureEffects: 'formatting',
     pdfXfaForm: 'content',
     pdfLostPages: 'content',
+    pdfDamagedPages: 'content',
     pdfMissingText: 'content',
     pdfLostPictures: 'content',
     pdfCoveredText: 'content',

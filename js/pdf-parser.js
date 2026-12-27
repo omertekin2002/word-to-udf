@@ -16,6 +16,7 @@
 const PDF_FAILURES = {
     pdfCorrupt: 'The PDF is damaged or is not a PDF',
     pdfEncrypted: 'The PDF opens only with a password',
+    pdfProtected: 'The PDF is protected in a way pdf.js does not know',
     pdfLibrary: 'The PDF reader could not be loaded',
     pdfTooLarge: 'The PDF is too large to convert in the browser'
 };
@@ -23,9 +24,16 @@ const PDF_FAILURES = {
 // The largest PDF read, and the most picture data (as Base64) written, in bytes
 const MAX_PDF_BYTES = 200 * 1024 * 1024;
 const MAX_PDF_PICTURE_BYTES = 200 * 1024 * 1024;
+// The largest canvas every browser draws on, in pixels: Safari on iPhones allows the least
+const MAX_CANVAS_SIDE = 8192;
+const MAX_CANVAS_AREA = 4096 * 4096;
+// How often drawing something is tried, each time at half the resolution
+const MAX_DRAWING_TRIES = 3;
+// The longest the document is worked on before the browser gets to paint and take clicks, in ms
+const MAX_WORK_TIME = 50;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
@@ -133,6 +141,10 @@ function pdfFailure(code) {
     error.code = code;
     return error;
 }
+
+/** Whether nothing at all is on a page */
+const isBareSheet = page => ['chars', 'images', 'lost', 'drawings', 'fills', 'rules', 'turned', 'repeated', 'hidden'].every(name => page[name].length === 0) &&
+    page.missing + page.invisible === 0;
 
 /** Whether a letter or word is in Turkish, by what it would be once its letters are put right */
 function looksTurkish(word) {
@@ -304,22 +316,50 @@ class PdfParser {
      * @returns {Promise<?Object>} The document (see DocxParser.parse), or null once cancelled
      */
     async parse(file, { onPage = () => {}, isCancelled = () => false } = {}) {
-        this.findings = new Map();
-        this.codePages = new Set();
-        this.pictureBytes = 0;
         if (file.size > MAX_PDF_BYTES || file.length > MAX_PDF_BYTES) throw pdfFailure('pdfTooLarge');
-        const buffer = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file;
-        // A copy: pdf.js takes the bytes over, and the receipt still needs the file's own
-        const bytes = Uint8Array.from(new Uint8Array(buffer.buffer || buffer, buffer.byteOffset || 0, buffer.byteLength));
-        const signed = this.hasSignature(bytes);
-
+        // A copy each time: pdf.js takes the bytes over, and the receipt still needs the file's own
+        const read = async () => {
+            const buffer = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file;
+            return Uint8Array.from(new Uint8Array(buffer.buffer || buffer, buffer.byteOffset || 0, buffer.byteLength));
+        };
         const library = await this.loadLibrary().catch(error => {
             console.error('PDF reader:', error);
             throw pdfFailure('pdfLibrary');
         });
+        const options = { read, onPage, isCancelled };
+        this.messages = [];
+        const stopListening = listenToPdfLibrary(message => this.messages.push(message));
+        try {
+            const document = await this.readFile(library, await read(), null, options);
+            if (document !== undefined) return document;
+            // A page is missing from the page tree, and pdf.js finds none after it: fill its place
+            const repaired = (await PdfFile.read(await read())).withPagesFilled();
+            const { bytes, added } = repaired || { bytes: await read(), added: new Set() };
+            return await this.readFile(library, bytes, added, options);
+        } finally {
+            stopListening();
+        }
+    }
+
+    /**
+     * Read the whole file, see parse
+     * @param {Uint8Array} bytes - What to read
+     * @param {?Set<number>} added - The object numbers of the empty pages put where the file misses
+     *   some; null if it wasn't looked for such places yet
+     * @returns {Promise<Object|null|undefined>} undefined if it should be, before going on
+     */
+    async readFile(library, bytes, added, { read, onPage, isCancelled }) {
+        this.findings = new Map();
+        this.codePages = new Set();
+        this.pictureBytes = 0;
+        this.contentLost = null;
+        this.messages.length = 0;
+        const signed = this.hasSignature(bytes);
         const task = library.getDocument(pdfOpenOptions(bytes));
         try {
             const pdf = await this.open(task, library);
+            const declared = this.messages.map(message => WRONG_PAGE_COUNT.exec(message)).filter(Boolean).map(match => Number(match[1]))[0] || 0;
+            if (declared > 0 && !added) return undefined;
             const layers = await pdf.getOptionalContentConfig().catch(() => null);
             const attachments = await pdf.getAttachments().catch(() => null);
             for (const [, { filename }] of attachments instanceof Map ? attachments : Object.entries(attachments || {})) {
@@ -335,11 +375,22 @@ class PdfParser {
                 onPage(number, pdf.numPages);
                 // Let the browser paint and take clicks between pages
                 await new Promise(resolve => setTimeout(resolve, 0));
-                pages.push(await this.readPage(library, pdf, number, fonts, layers));
+                this.messages.length = 0;
+                const source = await pdf.getPage(number).catch(error => {
+                    console.error(`PDF page ${number}:`, error);
+                    return null;
+                });
+                if (!source && !added) return undefined;
+                const isLost = !source || Boolean(added && source.ref && added.has(source.ref.num));
+                pages.push(isLost ? this.lostPage(number) : await this.readPage(library, source, number, fonts, layers, read));
             }
             if (isCancelled()) return null;
-            if (pages.every(page => page.lost)) throw pdfFailure('pdfCorrupt');
-            return this.buildDocument(pages, signed);
+            // Pages the file counts after one that is missing, which pdf.js doesn't look for
+            if (pages.length > 0 && pages[pages.length - 1].lost) {
+                for (let number = pages.length + 1; number <= Math.min(declared, MAX_LOST_PAGES); number++) pages.push(this.lostPage(number));
+            }
+            if (pages.every(page => page.lost)) throw pdfFailure(pages.some(page => page.tooLarge) ? 'pdfTooLarge' : 'pdfCorrupt');
+            return await this.buildDocument(pages, signed, isCancelled);
         } finally {
             await task.destroy();
         }
@@ -350,6 +401,8 @@ class PdfParser {
             return await task.promise;
         } catch (error) {
             if (error instanceof library.PasswordException || (error && error.name === 'PasswordException')) throw pdfFailure('pdfEncrypted');
+            // By a certificate, or a company's own system: no password opens it here
+            if (error && /encryption (?:method|algorithm)/.test(error.message)) throw pdfFailure('pdfProtected');
             if (error && ['InvalidPDFException', 'FormatError', 'UnknownErrorException', 'XRefParseException'].includes(error.name)) {
                 throw pdfFailure('pdfCorrupt');
             }
@@ -387,27 +440,59 @@ class PdfParser {
 
     // ---- Reading pages -------------------------------------------------------------------------
 
+    /** Report a page that isn't in the document, and give what stands for it: nothing */
+    lostPage(number, tooLarge = false) {
+        this.addFinding('pdfLostPages', '', number);
+        return { number, chars: [], rules: [], fills: [], pictures: [], width: A4_POINTS[0], height: A4_POINTS[1], lost: true, tooLarge };
+    }
+
+    /**
+     * Read a page (see convertPage), or report it. One that fails shouldn't lose the others, but it
+     * must not go missing unnoticed either.
+     * @param {Object} source - pdf.js's page
+     */
+    async readPage(library, source, number, fonts, layers, read) {
+        try {
+            return await this.convertPage(library, source, number, fonts, layers, read);
+        } catch (error) {
+            if (error && PDF_FAILURES[error.code]) throw error;
+            // The console tells a fault of the converter's own from a damaged page
+            console.error(`PDF page ${number}:`, error);
+            return this.lostPage(number);
+        }
+    }
+
+    /**
+     * Whether pdf.js passed over some of the page it just read, as the file is damaged there. Pictures
+     * the file doesn't hold are counted by themselves.
+     * @param {function(): Promise<Uint8Array>} read - Reads the file
+     */
+    async isDamaged(page, source, read) {
+        if (this.messages.some(message => PAGE_DAMAGE.test(message))) return true;
+        if (this.messages.filter(message => ABSENT_OBJECT.test(message)).length > page.absent) return true;
+        // It says nothing of a page whose content isn't in the file: it takes it for a blank one
+        if (!isBareSheet(page) || !source.ref) return false;
+        if (!this.contentLost) this.contentLost = (await PdfFile.read(await read())).pagesWithLostContent();
+        return this.contentLost.has(source.ref.num);
+    }
+
     /**
      * Read a page, and draw its pictures while pdf.js still holds it
      * @returns {Promise<Object>} What readPdfPage gives, plus number, pictures, and picture for a
      *   page written as one
      */
-    async readPage(library, pdf, number, fonts, layers) {
-        let source = null;
-        let page;
-        try {
-            source = await pdf.getPage(number);
-            page = await readPdfPage(library, source, fonts, layers);
-        } catch (error) {
-            // One damaged page shouldn't lose the others, but it must not go missing unnoticed either
-            if (number === 1 && pdf.numPages === 1) throw pdfFailure('pdfCorrupt');
-            this.addFinding('pdfLostPages', '', number);
-            return { number, chars: [], rules: [], fills: [], pictures: [], width: 595.3, height: 841.9, lost: true };
-        }
+    async convertPage(library, source, number, fonts, layers, read) {
+        const page = await readPdfPage(library, source, fonts, layers);
         page.number = number;
         page.pictures = [];
+        // Before anything is drawn, which reads the page again and says it all again
+        if (await this.isDamaged(page, source, read)) {
+            if (isBareSheet(page)) return this.lostPage(number);
+            this.addFinding('pdfDamagedPages', '', number);
+        }
         for (const address of page.annotations.links) this.addFinding('pdfLinks', address, number);
         for (const remark of page.annotations.remarks) this.addFinding('pdfComments', remark, number);
+        for (const name of page.annotations.files) this.addFinding('pdfAttachments', name, number);
 
         if (page.missing > 0) this.addFinding('pdfMissingText', '', number);
         this.dropTinyText(page);
@@ -422,8 +507,7 @@ class PdfParser {
         const draw = (box, dpi, parts) => this.drawPicture(library, source, page, box, dpi, parts);
         const lostArea = most(mergeTouchingBoxes(page.lost, 1).map(boxArea), 0) / boxArea(pageBox);
         if (lostArea > 0.5 && letters.length === 0 && page.images.length === 0 && page.drawings.length === 0) {
-            this.addFinding('pdfLostPages', '', number);
-            return { ...page, chars: [], lost: true };
+            return { ...page, ...this.lostPage(number), width: page.width, height: page.height };
         }
 
         let kind = this.isScan(page, letters) ? 'pdfScannedPages' : (isUnreadable ? 'pdfUnreadableText' : null);
@@ -448,8 +532,10 @@ class PdfParser {
             }
         }
         if (kind) {
+            const data = await draw(pageBox, this.pageDpi(page), { whole: true, isPage: true });
+            if (data === undefined) return this.lostPage(number, true);
             this.addFinding(kind, '', number);
-            page.picture = { ...pageBox, data: await draw(pageBox, this.pageDpi(page), { whole: true, isPage: true }) };
+            page.picture = { ...pageBox, data };
         } else {
             for (let i = 0; i < symbols; i++) this.addFinding('pdfSymbols', '', number);
             for (const { text } of barcodes) this.addFinding('pdfBarcodes', text, number);
@@ -458,12 +544,14 @@ class PdfParser {
             for (const text of [...page.turned, ...page.repeated]) this.addFinding('pdfRotatedText', text, number);
             for (const { box, dpi, rulings, whole } of pictures) {
                 const data = await draw(box, dpi, { rulings, whole });
-                if (data !== null) page.pictures.push({ x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1, data, outlines: outlinesOf(box) });
+                if (data === undefined) this.addFinding('pdfLostPictures', '', number);
+                else if (data !== null) page.pictures.push({ x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1, data, outlines: outlinesOf(box) });
             }
             for (const { box } of drawn) {
                 const shown = intersectBoxes(box, pageBox);
                 const data = await draw(shown, LINE_PICTURE_DPI, { whole: true });
-                if (data !== null) page.pictures.push({ ...shown, data });
+                if (data === undefined) this.addFinding('pdfMissingText', '', number);
+                else if (data !== null) page.pictures.push({ ...shown, data });
             }
             this.placeBars(page);
             this.placeSmallPictures(page);
@@ -653,16 +741,26 @@ class PdfParser {
      * @param {{whole: boolean, rulings: boolean, isPage: boolean}} parts - Whether to draw everything
      *   in the box, or its straight lines and rectangles along with its pictures and curves; and
      *   whether it is a whole page
-     * @returns {Promise<?string>} null if nothing shows there
+     * @returns {Promise<?string|undefined>} null if nothing shows there, undefined if it can't be drawn
      */
     async drawPicture(library, source, page, box, dpi, { whole = false, rulings = false, isPage = false }) {
         const inches = Math.max(boxWidth(box), boxHeight(box)) / 72;
-        const limited = isPage ? dpi : Math.min(dpi, PICTURE_MAX_PIXELS / inches);
-        const data = await this.renderRegion(library, source, {
-            box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, dpi: limited, whole, rulings, isPage,
-            written: whole || rulings ? new Set() : this.writtenPaths(page, box),
-            rotation: page.rotation, skew: isPage ? 0 : page.skew, icons: page.annotations.icons, unprinted: page.annotations.unprinted
-        });
+        const canvasLimit = Math.min(MAX_CANVAS_SIDE / inches, Math.sqrt(MAX_CANVAS_AREA / boxArea(box)) * 72);
+        const limited = Math.min(dpi, canvasLimit, isPage ? Infinity : PICTURE_MAX_PIXELS / inches);
+        const written = whole || rulings ? new Set() : this.writtenPaths(page, box);
+        let data;
+        for (let tries = 0; data === undefined; tries++) {
+            if (tries === MAX_DRAWING_TRIES) return undefined;
+            try {
+                data = await this.renderRegion(library, source, {
+                    box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, dpi: limited / 2 ** tries, whole, rulings, isPage, written,
+                    rotation: page.rotation, skew: isPage ? 0 : page.skew, icons: page.annotations.icons, unprinted: page.annotations.unprinted
+                });
+            } catch (error) {
+                // A browser short of memory can still draw it smaller
+                console.error(`PDF page ${page.number}, drawing:`, error);
+            }
+        }
         if (data === null) return null;
         this.pictureBytes += data.length;
         if (this.pictureBytes > MAX_PDF_PICTURE_BYTES) throw pdfFailure('pdfTooLarge');
@@ -942,28 +1040,47 @@ class PdfParser {
     /**
      * @param {Array<Object>} pages - See readPage
      * @param {boolean} signed - Whether the PDF is digitally signed
-     * @returns {Object} The parsed document
+     * @param {function(): boolean} isCancelled - See parse
+     * @returns {Promise<?Object>} The parsed document, or null once cancelled
      */
-    buildDocument(pages, signed) {
+    async buildDocument(pages, signed, isCancelled) {
+        let since = Date.now();
+        // Asked before each step: lets the browser paint and take clicks, one of which can cancel this
+        const isStopped = async () => {
+            if (Date.now() - since > MAX_WORK_TIME) {
+                await new Promise(resolve => setTimeout(resolve, 0));
+                since = Date.now();
+            }
+            return isCancelled();
+        };
         this.addFinding('pdfLayout');
         if (signed) this.addFinding('pdfSignature');
         this.fixTurkishLetters(pages);
 
         const written = pages.filter(page => !page.picture && !page.lost);
         for (const page of written) {
+            if (await isStopped()) return null;
             this.keepLightText(page);
             this.writeFractions(page);
             this.layLines(page);
             page.drawsBrackets = this.drawsBrackets(page);
         }
+        if (await isStopped()) return null;
         this.takeLineNumbers(written);
         this.vocabulary = this.vocabularyOf(written);
+        if (await isStopped()) return null;
         const { header, footer } = this.takeHeadersAndFooters(written);
+        if (await isStopped()) return null;
         this.measureText(written);
 
         const elements = [];
         const notes = [];
-        for (const page of pages) this.appendPage(elements, notes, page);
+        this.lastPage = null;
+        this.blankSheets = [];
+        for (const page of pages) {
+            if (await isStopped()) return null;
+            this.appendPage(elements, notes, page);
+        }
         this.appendNotes(elements, notes);
 
         this.reportFonts(written);
@@ -2127,11 +2244,14 @@ class PdfParser {
      * the page before, and keeping a page break only where that page ended early
      */
     appendPage(elements, notes, page) {
-        if (page.lost) return;
-        const previous = this.lastPage;
         const isFirst = elements.length === 0;
-        if (isFirst) this.lastPage = null;
+        if (page.lost) {
+            // What follows it doesn't go on from what comes before it
+            this.lastPage = null;
+            return;
+        }
         if (page.picture) {
+            this.appendBlankSheets(elements);
             if (!isFirst) elements.push({ type: 'pageBreak' });
             elements.push({ type: 'pagePicture', page });
             this.lastPage = { page, full: true, picture: true };
@@ -2140,7 +2260,14 @@ class PdfParser {
 
         const { blocks, notes: pageNotes } = this.pageBlocks(page);
         for (const note of pageNotes) notes.push(note);
-        if (blocks.length === 0) return; // An empty sheet
+        if (blocks.length === 0) {
+            // An empty sheet, unless its notes were all it had: they are written at the end
+            if (!isFirst && pageNotes.length === 0) this.blankSheets.push(page);
+            return;
+        }
+        if (this.blankSheets.length > 0) this.lastPage = null;
+        this.appendBlankSheets(elements);
+        const previous = this.lastPage;
         const { area } = page;
         const last = elements[elements.length - 1];
         const first = blocks[0];
@@ -2189,6 +2316,16 @@ class PdfParser {
         });
         const lastBlock = blocks[blocks.length - 1] || last;
         this.lastPage = { page, bottom: most(blocks.map(block => block.bottom), lastBlock.bottom || 0), picture: false };
+    }
+
+    /** Write the empty sheets since the last page that has something; those at the document's ends aren't */
+    appendBlankSheets(elements) {
+        for (const { area } of this.blankSheets) {
+            elements.push({ type: 'pageBreak' }, {
+                type: 'paragraph', runs: [], alignment: 'left', lineSpacing: 1, markRun: { fontFamily: 'Times New Roman', fontSize: halfPoint(area.size) }
+            });
+        }
+        this.blankSheets = [];
     }
 
     /**

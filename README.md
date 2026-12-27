@@ -99,7 +99,7 @@ The site itself still has no build step; `package.json` holds only the tests and
 
 `tests/libreoffice.test.js` converts `tests/fixtures/libreoffice/dava-dilekcesi.docx`, the same `dava dilekçesi` saved by LibreOffice (DOCX → ODT → DOCX; the commands are in that folder's README), and checks it converts to the same text as the Word-built one, with no content in a symbol font.
 
-`tests/pdf.test.js` and `tests/pdf-letters.test.js` (letters, fonts and colors) convert PDFs written by `tests/helpers/pdf.js`, which puts text, lines and pictures at given positions, and read them with the page's own copy of pdf.js. Node has no canvas, so these tests check which part of a page is drawn as a picture; the browser smoke test checks the pixels.
+`tests/pdf.test.js`, `tests/pdf-letters.test.js` (letters, fonts and colors) and `tests/pdf-robustness.test.js` (damaged, locked and very large files) convert PDFs written by `tests/helpers/pdf.js`, which puts text, lines and pictures at given positions, and read them with the page's own copy of pdf.js. Node has no canvas, so these tests check which part of a page is drawn as a picture; the browser smoke test checks the pixels.
 
 ### Editor validation kit
 
@@ -454,15 +454,19 @@ A PDF records letters, lines and pictures at positions on a page, not paragraphs
 - **Letters nothing identifies**: a PDF's font can number its letters without saying which they are, for all of them or a few. A line with such letters in its words is written as a picture, and so is the whole page when many are; a mark that stands alone (a bullet at the start of a line, an icon) is left out. All are reported. ZapfDingbats' marks (`✔`, `✘`, `●`) are written by the font's own table. Where a PDF gives other text for a stretch of letters than the page shows (`ActualText`), the letters the page shows are written: pdf.js doesn't pass the other text on. Letters such a stretch alone would identify are treated as above.
 - **Colors**: half transparent text gets the color it shows on white. Text a gradient or picture is seen through is written as text, in the editor's own color. Black is written as the editor's text color, with the near-blacks printers use for it; dark grey and navy are kept.
 - **Subscript**: written on the line in its size, as for Word files.
+- **Blank pages** between two pages with something on them are kept: a page break and an empty paragraph each. Those at the start and end of the document aren't.
+- **Damaged files**: what can be read is written, and the pages read only in part are named (`pdfDamagedPages`): pdf.js says in its console messages what it passes over, and `js/pdf-reader.js` listens to them while a file is read. A page whose content is gone from the file is reported as lost, not taken for a blank one. When a page is missing from the file's list of pages, pdf.js finds none of those after it; `js/pdf-file.js` then reads the file's own objects and puts an empty page in each such place, so the others are read and only the missing ones are reported (`pdfLostPages`). In a damaged file that is also locked, or that holds another PDF, that isn't done, and every page the file counts from the missing one on is reported.
+- **Large pages and pictures**: no picture is drawn on a canvas larger than 8192 pixels a side or 4096 × 4096 in all, which every browser can hold. One the browser still can't draw is tried twice more, at half and a quarter of the resolution, and then reported while the rest is converted.
 
 How far this matches the original depends on the PDF: when there is a Word file, converting that is more accurate, and every PDF conversion says so (`pdfLayout`). The other notes, each naming its pages, are:
 
 | Code | Reported when |
 | --- | --- |
 | `pdfXfaForm` | The PDF is a form only Adobe Reader can show (dynamic XFA), so its content couldn't be read |
-| `pdfLostPages` | A damaged page, or a scan whose picture can't be decoded, couldn't be read and is missing |
+| `pdfLostPages` | A damaged page, one missing from the file, a scan whose picture can't be decoded, or one too large for the browser to draw is missing |
+| `pdfDamagedPages` | Part of a page couldn't be read, as its data in the file is damaged or incomplete; the rest was written |
 | `pdfMissingText` | Text whose font in the PDF couldn't be opened was left out: the font is damaged, or uses an encoding (some Chinese, Japanese and Korean ones) that isn't in the file |
-| `pdfLostPictures` | A picture that can't be decoded, or that the file doesn't hold, was left out |
+| `pdfLostPictures` | A picture that can't be decoded or drawn, or that the file doesn't hold, was left out |
 | `pdfCoveredText` | Text covered by an area or a picture was left out (the note never quotes it) |
 | `pdfScannedPages` | A scanned page, or one that is a single drawing, was written as a picture |
 | `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of or draws them as shapes, or because the text runs at a slant |
@@ -479,7 +483,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfOverlaps` | Text printed over other text, such as a stamp, was written after the paragraph it covers |
 | `pdfDrawings` | A drawing or picture around or behind text was left out |
 | `pdfComments` | Remarks added to the PDF, and text boxes or stamps the file holds no look for, were left out |
-| `pdfAttachments` | Files attached in the PDF were left out |
+| `pdfAttachments` | Files attached to the PDF, or to a place on one of its pages, were left out |
 | `pdfLinks` | A link's address was left out |
 | `pdfHyphenation` | A word ended a line with a hyphen: the hyphen was taken out, or kept where it may belong to the word |
 | `pdfFractions` | A fraction was written on the line as `a/b` |
@@ -495,7 +499,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfFonts` | A font was replaced with a similar one |
 | `pdfSubscript` | Subscript was written on the line |
 
-A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`) or is over 200 MiB, or whose pictures come to more than that (`pdfTooLarge`), is refused with a message saying what to do.
+A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`), is protected in a way pdf.js can't open, such as with a certificate or a document protection system (`pdfProtected`), is over 200 MiB, has pictures that come to more than that, or has only pages too large to draw (`pdfTooLarge`), is refused with a message saying what to do.
 
 ### Merging UDF files
 `js/udf-merger.js` joins `.udf` files without converting them. A UDF keeps all its text in one pool, and each element points at its part of it, so the pools are put one after another and each file's offsets are moved along by what comes before it. Elements and attributes the converter doesn't know are kept as they are.

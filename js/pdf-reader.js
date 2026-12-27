@@ -41,10 +41,21 @@ const PICTURE_JPEG_QUALITY = 0.85;
 // A PNG is kept unless a JPEG is smaller than this share of it: line art stays sharp as PNG
 const PNG_PREFERENCE = 0.8;
 
+// What pdf.js says, and only in the console, when it passes over a damaged part of a page and goes
+// on without it: data that can't be unpacked, operators cut short or that don't exist, a form that
+// isn't in the file. What it says of fonts, colors and pictures isn't among these.
+const PAGE_DAMAGE = new RegExp('^(?:Info: Bad encoding in flate stream|Warning: (?:Invalid stream:|Filter ".*" is not supported|' +
+    'Unterminated (?:hex )?string|getHexString - ignoring|Unknown command|Skipping command|findDefaultInlineStreamEnd|' +
+    'getContentStream - ignoring|getOperatorList - ignoring (?:errors|operator|annotation data)))');
+// The same for something drawn from elsewhere in the file: a form, or a picture (see PdfPageInterpreter.absent)
+const ABSENT_OBJECT = /^Warning: getOperatorList - ignoring XObject/;
+// What it says when the last page isn't where the page tree has it, with the pages the tree counts
+const WRONG_PAGE_COUNT = /^Warning: checkLastPage - invalid \/Pages tree \/Count: (\d+)/;
+
 // Annotation types that are remarks on the document rather than part of it
-const REMARK_ANNOTATIONS = ['Text', 'Popup', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'FileAttachment'];
+const REMARK_ANNOTATIONS = ['Text', 'Popup', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret'];
 // Those that only show an icon where the remark is, and those that mark the text itself
-const ICON_ANNOTATIONS = ['Text', 'Popup', 'Caret', 'FileAttachment'];
+const ICON_ANNOTATIONS = ['Text', 'Popup', 'Caret'];
 const MARKUP_ANNOTATIONS = ['Highlight', 'Underline', 'Squiggly', 'StrikeOut'];
 // Annotation flags that keep one off the page (PDF 32000-1, 12.5.3, bits 2 and 6)
 const ANNOTATION_HIDDEN_FLAGS = 2 | 32;
@@ -124,6 +135,32 @@ function loadPdfLibrary() {
     return pdfLibrary;
 }
 
+// Those who are told what pdf.js writes in the console, and the console's own functions meanwhile
+const pdfMessageListeners = new Set();
+const consoleFunctions = {};
+
+/**
+ * Be told what pdf.js finds wrong with a file: it says so only in the console, which doesn't show it
+ * then. Everything else goes to the console as always.
+ * @param {function(string)} listener
+ * @returns {function()} Stops it
+ */
+function listenToPdfLibrary(listener) {
+    if (pdfMessageListeners.size === 0) {
+        for (const name of ['info', 'warn']) {
+            const write = consoleFunctions[name] = console[name];
+            console[name] = (...message) => {
+                if (typeof message[0] !== 'string' || !/^(?:Info|Warning): /.test(message[0])) write.apply(console, message);
+                else for (const tell of pdfMessageListeners) tell(message[0]);
+            };
+        }
+    }
+    pdfMessageListeners.add(listener);
+    return () => {
+        if (pdfMessageListeners.delete(listener) && pdfMessageListeners.size === 0) Object.assign(console, consoleFunctions);
+    };
+}
+
 /**
  * The pdf.js options a file is opened with: nothing is requested over the network, and pictures
  * are decoded in JavaScript, since the page's policy allows neither connections nor WebAssembly
@@ -133,7 +170,7 @@ function loadPdfLibrary() {
 function pdfOpenOptions(data) {
     const options = {
         data,
-        verbosity: 0,
+        verbosity: 5, // Everything it finds wrong: see listenToPdfLibrary
         fontExtraProperties: true,
         useWasm: false,
         useWorkerFetch: false,
@@ -1425,7 +1462,8 @@ function levelingMatrix(skew, { width, height }) {
  * @param {?Object} layers - The document's optional content, or null
  * @returns {Promise<Object>} chars, invisible, missing, rules, fills, images, drawings... (see PdfPageInterpreter);
  *   chars without the letters something later is painted over, which are in hidden (see
- *   takeHiddenLetters); lost: the places of the pictures that can't be read; turned: text that
+ *   takeHiddenLetters); lost: the places of the pictures that can't be read, and absent how many of
+ *   them the file doesn't hold; turned: text that
  *   doesn't run left to right, one string per line; slanted: how many of its letters stand askew,
  *   not along an edge of the page or in a pale watermark; repeated: text of a pattern; width,
  *   height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
@@ -1494,6 +1532,7 @@ async function readPdfPage(library, page, fonts, layers) {
         shapes: interpreter.shapes,
         hidden,
         lost,
+        absent: interpreter.absent.length,
         width: viewport.width,
         height: viewport.height,
         rotation,
@@ -1536,14 +1575,14 @@ function copyBitmap(bitmap) {
 }
 
 /**
- * What a page's annotations hold that the UDF can't: links' addresses and remarks
+ * What a page's annotations hold that the UDF can't: links' addresses, remarks and attached files
  * @param {Object} page - pdf.js's page
- * @returns {Promise<{links: Array<string>, remarks: Array<string>, unprinted: boolean, icons: Set<string>}>}
- *   unprinted: whether an annotation shows on screen but never prints; icons: the annotations that
- *   only show an icon on the page, by pdf.js's ids
+ * @returns {Promise<{links: Array<string>, remarks: Array<string>, files: Array<string>, unprinted: boolean, icons: Set<string>}>}
+ *   files: their names, or what the PDF says of one without; unprinted: whether an annotation shows on
+ *   screen but never prints; icons: the annotations that only show an icon on the page, by pdf.js's ids
  */
 async function readPdfAnnotations(page) {
-    const result = { links: [], remarks: [], unprinted: false, icons: new Set() };
+    const result = { links: [], remarks: [], files: [], unprinted: false, icons: new Set() };
     let annotations = [];
     try {
         annotations = await page.getAnnotations();
@@ -1556,6 +1595,13 @@ async function readPdfAnnotations(page) {
         if (subtype === 'Link') {
             const address = annotation.unsafeUrl || annotation.url;
             if (address) result.links.push(String(address));
+            continue;
+        }
+        if (subtype === 'FileAttachment') {
+            result.icons.add(String(annotation.id));
+            // What it says when the PDF gives no name
+            const name = annotation.file && annotation.file.filename !== 'unnamed' ? annotation.file.filename : '';
+            result.files.push(name || text);
             continue;
         }
         if (REMARK_ANNOTATIONS.includes(subtype)) {
@@ -1607,17 +1653,20 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
     canvas.height = Math.max(1, Math.round(boxHeight(box) * scale));
     const isDrawn = operatorFilter(OPS, { whole, written: rulings ? new Set() : written, icons });
     try {
-        await page.render({
+        const task = page.render({
             canvas,
             viewport,
             transform,
             background: '#FFFFFF',
-            // Drawn for the screen, pdf.js waits for animation frames, which a tab in the background
-            // doesn't get. Only an annotation that never prints needs that.
+            // Only an annotation that never prints needs the page drawn as on the screen
             intent: unprinted ? 'display' : 'print',
             annotationMode: library.AnnotationMode.ENABLE,
             operationsFilter: isDrawn
-        }).promise;
+        });
+        // For the screen, pdf.js draws a part in each animation frame, and a tab in the background gets
+        // none. This is how it draws for print, in one go; it has no option for it.
+        if (task._internalRenderTask) task._internalRenderTask._useRequestAnimationFrame = false;
+        await task.promise;
 
         if (!isPage && isBlank(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data)) return null;
 

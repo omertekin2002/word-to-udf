@@ -1155,6 +1155,17 @@ async function readUdf(download) {
     return { doc, pool, runs };
 }
 
+test('a PDF page with an annotation that never prints is drawn without animation frames, as in a tab in the background', async t => {
+    const { page } = await openPage(t);
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+    const scan = new PdfPage();
+    scan.image(0, 0, 595.28, 841.89).annotate('/Subtype /Square /Rect [100 100 200 200] /C [1 0 0] /F 0');
+    await page.locator('#fileInput').setInputFiles({ name: 'tarama.pdf', mimeType: 'application/pdf', buffer: buildPdf([scan]) });
+    await page.locator('#convertBtn:enabled').click();
+    await page.locator('#downloadSection').waitFor({ state: 'visible', timeout: 20000 });
+    assert.equal(await page.locator('.conversion-note[data-code="pdfScannedPages"]').count(), 1);
+});
+
 test('a PDF converts under the page\'s CSP: its text as text, a scanned page as a picture, pdf.js loaded only then', async t => {
     const { page, problems } = await openPage(t);
     const requests = [];
