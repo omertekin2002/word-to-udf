@@ -113,6 +113,13 @@ test('lines repeated on the pages become the header and footer, and page numbers
     assert.ok(result.codes.includes('pdfHeadersFooters'));
 });
 
+test('a full line on a page that ends early isn\'t joined to the next page\'s paragraph', async () => {
+    const line = 'davalı şirketin şubesinden alınan belgeler incelenmiş ve sözleşmenin feshine ilişkin ihtar';
+    const { parsed } = await convertPdf(buildPdf([1, 2].map(() => new PdfPage().text(72, 200, line))));
+    assert.deepEqual(texts(parsed.elements.filter(element => element.type === 'paragraph')), [line, line]);
+    assert.equal(parsed.elements.filter(element => element.type === 'pageBreak').length, 1);
+});
+
 test('numbers that change from page to page but don\'t count the pages stay in the text', async () => {
     const make = lines => buildPdf(lines.map((line, i) => new PdfPage().text(72, 72, line).text(72, 300, `Gövde ${'abc'[i]}`)));
     for (const lines of [['Tutar: 1000 TL', 'Tutar: 2000 TL'], ['EK 1 belgesi', 'EK 2 belgesi']]) {

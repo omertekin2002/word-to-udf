@@ -287,8 +287,8 @@ ${elements.join('\n')}
             // The style this file's text takes when nothing names one, by its own name
             const root = document.elements.getAttribute('resolver');
             const own = document.styles && childrenNamed(document.styles, 'style').find(style => style.getAttribute('name') === root);
-            const isNamed = Array.from(document.elements.getElementsByTagName('*'))
-                .some(element => ['resolver', 'style'].some(attribute => element.getAttribute(attribute) === root));
+            const named = new Set(Array.from(document.elements.getElementsByTagName('*'))
+                .flatMap(element => [element.getAttribute('resolver'), element.getAttribute('style')]));
             for (const style of document.styles ? childrenNamed(document.styles, 'style') : []) {
                 const name = style.getAttribute('name') || '';
                 if (!kept.has(name)) {
@@ -297,8 +297,9 @@ ${elements.join('\n')}
                     continue;
                 }
                 if (kept.get(name) === signature(style)) continue;
-                // Its default is written onto the text that takes it, below, so it is kept only when named
-                if (name === 'default' || (style === own && !isNamed)) continue;
+                // Its default is written onto the text that takes it, below, so it is kept only when named.
+                // The editor's own "default" is in every file, used or not.
+                if ((name === 'default' || style === own) && !named.has(name)) continue;
                 let next = name;
                 for (let number = 2; kept.has(next); number++) next = `${name}-${number}`;
                 renamed.set(name, next);

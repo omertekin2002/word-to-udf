@@ -181,6 +181,15 @@ test('a file whose default style has another name keeps its look', async () => {
     assert.equal(result.doc.querySelector(`styles > style[name="${named}"]`).getAttribute('size'), '9');
 });
 
+test('a style called "default" that a paragraph names is kept under a new name too', async () => {
+    const styles = size => `<style name="default" size="${size}" /><style name="hvl-default" size="12" />`;
+    const body = ['<paragraph resolver="default">{Bir}</paragraph>'];
+    const { doc } = await merge([await udfFile('a.udf', udfXml({ body, styles: styles(12) })), await udfFile('b.udf', udfXml({ body, styles: styles(20) }))]);
+    const sizes = Array.from(doc.querySelectorAll('paragraph'), paragraph =>
+        doc.querySelector(`styles > style[name="${paragraph.getAttribute('resolver')}"]`).getAttribute('size'));
+    assert.deepEqual(sizes, ['12', '20']);
+});
+
 test('the newest format version among the files is written', async () => {
     const file = (name, format) => udfFile(name, udfXml({ body: [name], format }));
     assert.equal((await merge([await file('a.udf', '1.7'), await file('b.udf', '1.8')])).doc.documentElement.getAttribute('format_id'), '1.8');

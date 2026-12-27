@@ -766,15 +766,17 @@ class PdfParser {
 
         let joined = false;
         if (!isFirst && previous && !previous.picture) {
-            // A table goes on only from the foot of a page, or from where its next row didn't fit
+            // Text and tables go on only from the foot of a page to the top of the next. A table also
+            // stops where its next row didn't fit.
             const nextRow = first.type === 'table' ? (first.bottom - first.top) / first.rows.length * 1.5 : 0;
-            const runsOn = room <= Math.max(littleRoom, nextRow) && first.top - area.top <= littleRoom;
+            const startsAtTop = first.top - area.top <= littleRoom;
+            const runsOn = startsAtTop && room <= Math.max(littleRoom, nextRow);
             if (last.type === 'table' && first.type === 'table' && runsOn && this.sameColumns(last, first)) {
                 this.joinTables(last, first);
                 blocks.shift();
                 joined = true;
             } else if (last.type === 'paragraph' && first.type === 'paragraph' && last.lines && first.lines &&
-                previous.page.area === area && this.continues(last.lines, first.lines[0], area, true)) {
+                previous.page.area === area && startsAtTop && room <= littleRoom && this.continues(last.lines, first.lines[0], area, true)) {
                 blocks[0] = this.paragraphOf([...last.lines, ...first.lines], area, page);
                 blocks[0].spaceBefore = last.spaceBefore;
                 elements.pop();
