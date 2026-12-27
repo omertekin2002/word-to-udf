@@ -120,17 +120,21 @@ const FINDING_KEYS = {
     pdfSignature: 'notes.pdfSignature',
     pdfPageNumbers: 'notes.pdfPageNumbers',
     pdfRotatedText: 'notes.pdfRotatedText',
+    pdfOverlaps: 'notes.pdfOverlaps',
     pdfDrawings: 'notes.pdfDrawings',
     pdfComments: 'notes.pdfComments',
     pdfAttachments: 'notes.pdfAttachments',
     pdfLinks: 'notes.pdfLinks',
     pdfHyphenation: 'notes.pdfHyphenation',
+    pdfFractions: 'notes.pdfFractions',
+    pdfLineNumbers: 'notes.pdfLineNumbers',
     pdfLayout: 'notes.pdfLayout',
     pdfHeadersFooters: 'notes.pdfHeadersFooters',
     pdfFootnotes: 'notes.pdfFootnotes',
     pdfColumns: 'notes.pdfColumns',
     pdfPageSetup: 'notes.pdfPageSetup',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
+    pdfDropCaps: 'notes.pdfDropCaps',
     pdfFonts: 'notes.pdfFonts'
 };
 
@@ -211,17 +215,21 @@ const FINDING_TIERS = {
     pdfSignature: 'content',
     pdfPageNumbers: 'content',
     pdfRotatedText: 'content',
+    pdfOverlaps: 'content',
     pdfDrawings: 'content',
     pdfComments: 'content',
     pdfAttachments: 'content',
     pdfLinks: 'content',
     pdfHyphenation: 'content',
+    pdfFractions: 'content',
+    pdfLineNumbers: 'content',
     pdfLayout: 'layout',
     pdfHeadersFooters: 'layout',
     pdfFootnotes: 'layout',
     pdfColumns: 'layout',
     pdfPageSetup: 'layout',
     pdfPicturePlacement: 'layout',
+    pdfDropCaps: 'formatting',
     pdfFonts: 'formatting'
 };
 
@@ -250,7 +258,7 @@ const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'cro
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+    'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

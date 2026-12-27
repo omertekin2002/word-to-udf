@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { assertOffsetsInBounds, loadConverter } = require('./helpers');
-const { PdfPage, buildPdf, convertPdf, loadLibrary } = require('./helpers/pdf');
+const { PdfPage, buildPdf, convertPdf, loadLibrary, widthOf } = require('./helpers/pdf');
 
 // PDF → UDF: a PDF holds only letters, lines and pictures at positions, so these check what the
 // parser works out from them, on small PDFs written in memory and read by the page's own pdf.js
@@ -341,6 +341,193 @@ test('words split at the end of a line are joined and reported; a hyphen of thei
     const { content, parsed } = await convertPdf(buildPdf([page]));
     assert.match(content, /hizmet sözleşmesi 2024-2025 yıllarını kapsar\./);
     assert.deepEqual(finding(parsed, 'pdfHyphenation').examples, ['sözleş-mesi → sözleşmesi']);
+});
+
+const linesOf = (page, x, y, lines, options) => { lines.forEach((line, i) => page.text(x, y + i * 18, line, options)); return page; };
+/** Lines the first of which reaches the right margin, as one a paragraph goes on after does */
+const convertLines = async lines => (await convertPdf(buildPdf([linesOf(new PdfPage(), 523 - widthOf(lines[0], 12), 100, lines)]))).parsed;
+const cellsOf = table => plain(Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join('|'))));
+
+test('a stamp over a line of text and a value typed over another are read whole, after the line, and reported', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Karar tarihi ve numarası bilgi amacıyla yazılmıştır.').text(140, 103, 'ASLI GİBİDİR', { font: 'B', size: 16 });
+    page.text(72, 160, 'Ödenecek tutar 5.000 TL olarak bulundu.').text(147, 160.5, '9.999');
+    page.text(72, 220, 'Son satır');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['Karar tarihi ve numarası bilgi amacıyla yazılmıştır.', 'ASLI GİBİDİR',
+        'Ödenecek tutar 5.000 TL olarak bulundu.', '9.999', 'Son satır']);
+    assert.deepEqual(finding(parsed, 'pdfOverlaps').examples, ['ASLI GİBİDİR', '9.999']);
+});
+
+test('a large first letter goes before its word, and the lines beside it stay in order', async () => {
+    const page = new PdfPage();
+    page.text(72, 128, 'D', { size: 56 });
+    linesOf(page, 102, 92, ['avalı şirket ile yapılan sözleşme uyarınca ödenmesi gereken', 'bedelin süresinde ödenmediği dosyadaki kayıtlarla sabittir;',
+        'bu nedenle davanın kabulüne karar verilmesi gerekmektedir ve']);
+    page.text(72, 146, 'yargılama giderleri davalıya yükletilmelidir.');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const content = texts(parsed.elements).join(' ');
+    assert.ok(content.startsWith('Davalı şirket ile yapılan sözleşme uyarınca ödenmesi gereken bedelin süresinde ödenmediği dosyadaki kayıtlarla sabittir; bu nedenle'), content);
+    assert.ok(find(parsed, 'Davalı').runs.every(run => (run.fontSize || 12) === 12));
+    assert.deepEqual(finding(parsed, 'pdfDropCaps').examples, ['D']);
+});
+
+test('a tall mark beside two lines doesn\'t mix them', async () => {
+    const page = new PdfPage();
+    page.text(72, 106, 'O', { size: 34 }).text(110, 94, 'Örnek Mahallesi Deneme Caddesi').text(110, 108, 'Kat 2 Daire 7 Çankaya Ankara');
+    const { content } = await convertPdf(buildPdf([page]));
+    assert.match(content, /Örnek Mahallesi Deneme Caddesi/);
+    assert.match(content, /Kat 2 Daire 7 Çankaya Ankara/);
+});
+
+test('large pale text behind the lines is a watermark: left out and reported, however it is turned', async () => {
+    const page = new PdfPage();
+    page.text(110, 190, 'TASLAK', { size: 90, color: '0.85 0.85 0.85' });
+    page.paragraph(100, `${LONG} ${LONG} ${LONG}`);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), [`${LONG} ${LONG} ${LONG}`]);
+    assert.deepEqual(finding(parsed, 'pdfRotatedText').examples, ['TASLAK']);
+});
+
+test('letters set apart are words, and only the wider gaps between them are spaces', async () => {
+    const page = new PdfPage();
+    page.spread(72, 100, 'DAVA DİLEKÇESİ', { spacing: 3, gap: 6, spaces: true });
+    page.spread(72, 140, 'SONUÇ VE İSTEM', { spacing: 3, gap: 9 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['DAVA DİLEKÇESİ', 'SONUÇ VE İSTEM']);
+});
+
+test('the copy that is a text\'s shadow is written once', async () => {
+    const page = new PdfPage();
+    page.text(75, 103, 'Kaymış gölgeli başlık', { color: '0.6 0.6 0.6' }).text(72, 100, 'Kaymış gölgeli başlık');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['Kaymış gölgeli başlık']);
+});
+
+test('narrow gaps between words without space characters are spaces', async () => {
+    const page = new PdfPage();
+    page.spread(72, 100, 'Taraf vekilleri bu konuda beyanda bulundular', { gap: 1.7 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['Taraf vekilleri bu konuda beyanda bulundular']);
+});
+
+test('a word\'s own hyphen at the end of a line stays, without a space after it', async () => {
+    for (const [end, start, whole] of [
+        ['Tarafların arasındaki ilişki ve buna dayalı uyuşmazlık işçi-', 'işveren ilişkisidir.', 'işçi-işveren'],
+        ['Karşı tarafa gönderilen belge davacı vekili tarafından e-', 'imza ile imzalandı.', 'e-imza'],
+        ['Taşıma işinin yapıldığı yol üzerinde bulunan ve Ankara-', 'İstanbul yönünde olan', 'Ankara-İstanbul'],
+        ['Bu davaya konu olan alacak dönemi itibarıyla şöyledir 2023-', '2024 yılları arası', '2023-2024'],
+        ['Karar düzeltme isteminin yapıldığı evrak numarası RG-', '7/11/2020 tarihlidir', 'RG-7/11/2020'],
+        ['Nüfus kaydında yer alan ad ve soyad Ayşe ÖRNEKOĞLU-', 'DENEMECİ olarak yazılı', 'ÖRNEKOĞLU-DENEMECİ']
+    ]) {
+        const parsed = await convertLines([end, start]);
+        assert.ok(texts(parsed.elements).join('¶').includes(whole), `${whole}: ${texts(parsed.elements).join('¶')}`);
+    }
+    // The document writes this one with its hyphen elsewhere, whatever its ending
+    const parsed = await convertLines(['Faturadaki kayıp-kaçak bedeli ile dağıtım bedeli ve kayıp-', 'kaçağın iadesi istenmiştir.']);
+    assert.match(texts(parsed.elements).join(' '), /ve kayıp-kaçağın iadesi/);
+    assert.equal(finding(parsed, 'pdfHyphenation'), null);
+});
+
+test('capitals and hyphens only browsers write are split words; a vowel alone is a syllable', async () => {
+    let parsed = await convertLines(['AÇIKLANAN NEDENLERLE DAVANIN KABULÜNE İLİŞKİN MAHKE-', 'MENİN KARARI YERİNDEDİR.']);
+    assert.match(texts(parsed.elements).join(' '), /MAHKEMENİN KARARI/);
+    parsed = await convertLines(['Davacı vekili bu nedenle başvurunun kabulünü ve sözleş\u2010', 'menin feshini istemiştir.']);
+    assert.deepEqual(texts(parsed.elements), ['Davacı vekili bu nedenle başvurunun kabulünü ve sözleşmenin feshini istemiştir.']);
+    assert.equal(finding(parsed, 'pdfHyphenation').count, 1);
+    parsed = await convertLines(['Kira sözleşmesinin ticaret siciline süresinde tescil o-', 'lunmamasından doğan zarar']);
+    assert.match(texts(parsed.elements).join(' '), /tescil olunmamasından/);
+});
+
+test('an address or a file number broken over two lines gets no space', async () => {
+    let parsed = await convertLines(['Kaynak: https://www.ornek.example/karar/arama/adres?', 'no=123456&tur=karar adresinden']);
+    assert.match(texts(parsed.elements).join(' '), /adres\?no=123456&tur=karar adresinden/);
+    parsed = await convertLines(['Yukarıda açıklanan nedenlerle mahkemenizin Esas 2024/', '1234 sayılı dosyasında']);
+    assert.match(texts(parsed.elements).join(' '), /2024\/1234 sayılı/);
+});
+
+test('table cells keep the spaces between single letters and in condensed text', async () => {
+    const page = new PdfPage();
+    page.table([72, 200, 340, 520], [100, 120, 140], [['1 / 2 / 3', '5 x 4 = 20', 'D A V A C I'], ['m. 5 b. 2 f. 1', '', 'İç A İç B']]);
+    page.spread(205, 135, 'İDARE BAŞKANLIĞI', { size: 12, gap: 1.8 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(cellsOf(parsed.elements.find(element => element.type === 'table')),
+        [['1 / 2 / 3', '5 x 4 = 20', 'D A V A C I'], ['m. 5 b. 2 f. 1', 'İDARE BAŞKANLIĞI', 'İç A İç B']]);
+});
+
+test('a slightly slanted page is read along its own lines', async () => {
+    for (const angle of [1.5, -3]) {
+        const page = new PdfPage();
+        const [cos, sin] = [Math.cos(angle * Math.PI / 180), Math.sin(angle * Math.PI / 180)];
+        const lines = ['Davalı şirketin şubesinden alınan belgeler incelenmiş ve', 'sözleşmenin feshine ilişkin ihtarnamenin süresinde',
+            'gönderilmediği anlaşılmıştır.'];
+        lines.forEach((line, i) => page.text(72 + i * 18 * sin, 300 + i * 18 * cos, line, { angle }));
+        const { parsed } = await convertPdf(buildPdf([page]));
+        assert.equal(texts(parsed.elements).join(' '), lines.join(' '), `${angle} degrees`);
+        assert.equal(finding(parsed, 'pdfRotatedText'), null);
+    }
+});
+
+test('a page slanted too far to read is written as a picture', async () => {
+    const page = new PdfPage();
+    for (let i = 0; i < 8; i++) page.text(80 + i * 6, 300 + i * 18, LONG.slice(0, 60), { angle: 20 });
+    const { parsed, drawn } = await convertPdf(buildPdf([page]));
+    assert.equal(drawn.length, 1);
+    assert.equal(finding(parsed, 'pdfUnreadableText').count, 1);
+    assert.equal(finding(parsed, 'pdfRotatedText'), null);
+});
+
+test('a lowered or raised word stays in its line', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Satır üstü yükselen ve').text(198, 106, 'alçalan').text(243, 100, 'kelime sonu');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['Satır üstü yükselen ve alçalan kelime sonu']);
+});
+
+test('spaces typed one after the other stay, underlined ones as a blank to fill in', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Tarih:     /     /2024').text(72, 140, 'D A V A   D İ L E K Ç E S İ');
+    page.text(72, 180, `Tutar:${' '.repeat(20)}TL`).line(108, 182, 168, 182);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['Tarih:     /     /2024', 'D A V A   D İ L E K Ç E S İ', `Tutar:${' '.repeat(20)}TL`]);
+    const runs = find(parsed, 'Tutar').runs;
+    assert.deepEqual(plain(runs.filter(run => run.underline).map(run => run.text)), [' '.repeat(20)]);
+});
+
+test('line numbers in the margin are left out and reported; a list keeps its numbers', async () => {
+    const page = new PdfPage();
+    const words = `${LONG} ${LONG} ${LONG}`.split(' ');
+    const lines = [];
+    while (words.length) lines.push(words.splice(0, 8).join(' '));
+    lines.forEach((line, i) => page.right(60, 100 + i * 18, String(i + 1), { size: 9 }).text(90, 100 + i * 18, line));
+    let { parsed } = await convertPdf(buildPdf([page]));
+    assert.doesNotMatch(texts(parsed.elements).join(' '), /\d/);
+    assert.equal(finding(parsed, 'pdfLineNumbers').count, lines.length);
+
+    const list = new PdfPage();
+    for (let i = 0; i < 12; i++) list.text(72, 100 + i * 24, String(i + 1)).text(100, 100 + i * 24, `Tanık ${'ABCDEFGHIJKL'[i]} dinlensin.`);
+    ({ parsed } = await convertPdf(buildPdf([list])));
+    assert.equal(finding(parsed, 'pdfLineNumbers'), null);
+    assert.match(texts(parsed.elements).join(' '), /12/);
+});
+
+test('small text beside larger text isn\'t superscript, a note mark is', async () => {
+    const page = new PdfPage();
+    page.text(72, 97, 'Yan not iki kısa', { size: 8 }).text(200, 100, 'Büyük harfli asıl metin burada', { size: 14 }).text(410, 95, '2', { size: 8 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const runs = parsed.elements.filter(element => element.type === 'paragraph').flatMap(element => Array.from(element.runs));
+    assert.deepEqual(plain(runs.filter(run => run.superscript).map(run => run.text)), ['2']);
+});
+
+test('a fraction is written on its line and reported; underlined text above a line isn\'t one', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Puan =').text(112, 92, 'Adayın puanı').line(110, 97, 186, 97).text(114, 108, 'Taban puanı').text(190, 100, 'x 80');
+    page.text(72, 200, 'Davacı').line(72, 202, 108, 202).text(72, 215, 'Vekili');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const content = texts(parsed.elements);
+    assert.equal(content[0], 'Puan = (Adayın puanı)/(Taban puanı) x 80');
+    assert.ok(content.includes('Davacı'), content.join('¶'));
+    assert.deepEqual(finding(parsed, 'pdfFractions').examples, ['(Adayın puanı)/(Taban puanı)']);
 });
 
 test('what a UDF can\'t hold is reported: links, remarks, turned text, a signature, another paper size', async () => {

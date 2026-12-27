@@ -393,12 +393,17 @@ The list comes from the output, not from the generator's own judgement, and has 
 ### PDF files
 A PDF records letters, lines and pictures at positions on a page, not paragraphs, tables or lists. `js/pdf-reader.js` reads those positions with pdf.js, and `js/pdf-parser.js` works out the document from them, in the same form `DocxParser` returns, so `UdfGenerator` writes both alike:
 
-- **Paragraphs**: lines are joined into paragraphs by their spacing, ends and indents, also across pages. Alignment, indents, line spacing, space between paragraphs, tab columns (`DAVACI : Ad Soyad`) and list markers come from where the text starts and ends. A word split by a hyphen at the end of a line is joined.
+- **Paragraphs**: lines are joined into paragraphs by their spacing, ends and indents, also across pages. Alignment, indents, line spacing, space between paragraphs, tab columns (`DAVACI : Ad Soyad`) and list markers come from where the text starts and ends.
+- **Hyphens at the end of a line**: the two halves are joined without a space. The hyphen goes only where it split a word (`sözleş-mesi`), judged by the words the document uses elsewhere, Turkish endings and how the program that made the PDF hyphenates; it stays in `işçi-işveren`, `e-imza`, `Ankara-İstanbul`, `2023-2024` and `RG-7/11/2020`. Addresses and file numbers (`2024/1234`) broken over two lines get no space either.
+- **Spaces**: a word gap is a space character of the PDF, or a gap clearly wider than the line's others, so condensed text keeps its spaces and letter-spaced headings (`DİLEKÇE`) are written as words, without the letter spacing. Several spaces typed in a row are kept (`Tarih:     /     /2024`), underlined ones as an underlined blank, except in justified lines, where they only stretch the line.
+- **Text over text**: a stamp, e-signature details or a value typed over a line is read whole and written on a line of its own after the paragraph it covers. A shadow or second copy of a text is written once. Large pale text across the lines is a watermark and left out.
+- **Drop caps** are joined to the word they start, at the paragraph's size. **Fractions** are written on the line as `a/b`, parts of several words in parentheses. **Line numbers** in the margin are left out.
+- **Slanted pages**: a page whose text stands up to 10 degrees off level is read along its own lines; one slanted further is written as a picture.
 - **Tables**: built from ruled lines, with merged cells, shading and column widths. A table that goes on over the page is one table. A table without lines is written as lines with tabs.
 - **Headers and footers**: lines and pictures repeated at the top or bottom of the pages are written once. Page numbers are left out.
 - **Footnotes**: small text under a rule at the foot of the page is written at the end of the document.
 - **Columns**: read one after the other.
-- **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
+- **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters or runs at a slant, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
 - **Hebrew and Arabic**: put in reading order, with the numbers and Latin words among them.
 - **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`...) are put right.
 
@@ -408,23 +413,27 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | --- | --- |
 | `pdfLostPages` | A damaged page couldn't be read and is missing |
 | `pdfScannedPages` | A scanned page was written as a picture |
-| `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of |
+| `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of, or because the text runs at a slant |
 | `pdfSymbols` | A few characters the PDF doesn't identify were left out |
 | `pdfTurkishLetters` | Wrongly named Turkish letters were corrected |
 | `pdfSignature` | The PDF carries an electronic signature, which isn't kept |
 | `pdfPageNumbers` | Page numbers were left out |
-| `pdfRotatedText` | Turned text, such as a watermark, was left out |
+| `pdfRotatedText` | Turned text, or a watermark across the text, was left out |
+| `pdfOverlaps` | Text printed over other text, such as a stamp, was written after the paragraph it covers |
 | `pdfDrawings` | A drawing or picture around or behind text was left out |
 | `pdfComments` | Remarks added to the PDF were left out |
 | `pdfAttachments` | Files attached in the PDF were left out |
 | `pdfLinks` | A link's address was left out |
-| `pdfHyphenation` | A word split at the end of a line was joined |
+| `pdfHyphenation` | A word ended a line with a hyphen: the hyphen was taken out, or kept where it may belong to the word |
+| `pdfFractions` | A fraction was written on the line as `a/b` |
+| `pdfLineNumbers` | Line numbers in the margin were left out |
 | `pdfLayout` | Always: the structure was worked out, not read |
 | `pdfHeadersFooters` | Repeated lines were written as the header or footer |
 | `pdfFootnotes` | Footnotes were moved to the end |
 | `pdfColumns` | A page's columns were written one after the other |
 | `pdfPageSetup` | A page isn't A4, or is turned differently from the others |
 | `pdfPicturePlacement` | A picture beside text was written on its own line |
+| `pdfDropCaps` | A drop cap was written at normal size |
 | `pdfFonts` | A font was replaced with a similar one |
 
 A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`) or is over 200 MiB, or whose pictures come to more than that (`pdfTooLarge`), is refused with a message saying what to do.
