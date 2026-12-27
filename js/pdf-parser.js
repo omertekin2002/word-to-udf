@@ -3045,9 +3045,14 @@ class PdfParser {
             }
         });
         const width = area.right - area.left;
-        for (const { first, last, start, from, to, count, isFlush } of inset) {
-            // One line that stops early in a sentence is no proof: a poem, an address
-            if (count < (isFlush ? 1 : from - start < width * 0.45 ? 3 : 2) || from - start < width * 0.3 || (from < area.right && to >= area.right - 1.5)) continue;
+        // One line that stops early in a sentence is no proof: a poem, an address
+        const isProven = ({ start, from, count, isFlush }) => count >= (isFlush ? 1 : from - start < width * 0.45 ? 3 : 2);
+        for (const block of inset) {
+            const { first, last, start, from, to, isFlush } = block;
+            // It is one where it agrees with a block that starts there and has more lines
+            const agrees = () => from - start >= width * 0.6 && inset.some(other => other !== block && isProven(other) && Math.abs(other.start - start) <= SAME_POSITION &&
+                Math.max(other.from, from) < Math.min(other.to, to));
+            if (from - start < width * 0.3 || (from < area.right && to >= area.right - 1.5) || (!isProven(block) && !agrees())) continue;
             // As far from the right as from the left, if that agrees with the lines
             const mirrored = area.right - (start - area.left);
             const right = isFlush ? from : (mirrored >= from - 1 && mirrored < to ? mirrored : from + Math.min(4, (to - from) * 0.3));

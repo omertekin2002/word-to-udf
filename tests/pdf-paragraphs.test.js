@@ -552,3 +552,14 @@ test('short lines centered on each other beside the margin are one paragraph whe
     assert.ok(block.leftIndent > 260);
     assert.equal(textOf(find(parsed, 'Davacı Vekili')), 'Davacı Vekili');
 });
+
+test('a paragraph of two lines wraps at the edge the longer ones above it show', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, 'Davacı vekili olarak sunduğumuz bu dilekçede uyuşmazlığın özetini').text(72, 108, 'taleplerimizi mahkemenizin bilgisine arz ederiz.');
+    const y = page.paragraph(144, prose('Metin', 45), { right: 480 });
+    // Amounts further out set the page's edge
+    page.text(72, y + 20, 'Toplam').right(544, y + 20, '1.250,00 TL').text(72, y + 40, 'Faiz').right(544, y + 40, '250,00 TL');
+    lines(page, y + 90, 14, [[72, 'Yukarıda açıklanan nedenlerle dair haklarımız saklı kalarak davanın'], [72, 'kabulüne karar verilmesini talep ederiz.']]);
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).map(text => text.split(/[ →]/)[0]), ['Davacı', 'Metin', 'Toplam', 'Faiz', 'Yukarıda']);
+});
