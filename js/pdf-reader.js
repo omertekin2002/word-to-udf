@@ -392,7 +392,7 @@ class PdfPageInterpreter {
 
     resetState() {
         this.state = {
-            ctm: this.base, clip: this.pageBox, fill: '#000000', stroke: '#000000', lineWidth: 1, alpha: 1,
+            ctm: this.base, clip: this.pageBox, fill: '#000000', stroke: '#000000', lineWidth: 1, alpha: 1, groupAlpha: 1,
             font: null, fontSize: 0, direction: 1, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, mode: 0,
             textMatrix: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0
         };
@@ -427,6 +427,9 @@ class PdfPageInterpreter {
         this.save();
         const mask = Boolean(group && group.smask);
         this.groupStack.push(mask);
+        // A group is drawn on its own, then laid on the page as see-through as the page's state says
+        this.state.groupAlpha *= this.state.alpha;
+        if (this.state.alpha > 0) this.state.alpha = 1;
         if (mask) this.hiddenDepth++;
     }
     endGroup() {
@@ -580,7 +583,7 @@ class PdfPageInterpreter {
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, font,
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * Math.hypot(text[0], text[1]) * Math.abs(hScale)),
-                faint: state.alpha < 0.5, color, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+                faint: state.alpha * state.groupAlpha < 0.5, color, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             });
         }
         if (font.vertical) state.y -= x;
@@ -766,7 +769,8 @@ function levelingMatrix(skew, { width, height }) {
  * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
  * @param {?Object} layers - The document's optional content, or null
  * @returns {Promise<Object>} chars, invisible, rules, fills, images, drawings (see PdfPageInterpreter);
- *   turned: text that doesn't run left to right, one string per line; width, height, rotation;
+ *   turned: text that doesn't run left to right, one string per line; slanted: how many of its
+ *   letters stand askew, not along an edge of the page or in a pale watermark; width, height, rotation;
  *   skew: how far the page was turned to level its text, in degrees clockwise;
  *   annotations: see readPdfAnnotations
  */
@@ -802,8 +806,11 @@ async function readPdfPage(library, page, fonts, layers) {
         turned.set(key, (turned.get(key) || '') + char.text);
     }
 
+    const isSlanted = ({ angle, faint, color }) => Math.abs(angle - Math.round(angle / 90) * 90) > 2 && !faint && !(color && brightness(color) > 150);
+
     return {
         chars: upright,
+        slanted: interpreter.chars.filter(isSlanted).length,
         turned: [...turned.values()].map(text => text.replace(/\s+/g, ' ').trim()).filter(Boolean),
         invisible: interpreter.invisible,
         rules: interpreter.rules,

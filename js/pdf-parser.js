@@ -67,6 +67,8 @@ const MAX_RAISED_LETTERS = 12;
 const LIST_MARKER = /^(?:[-–—•●○▪■□◆◦➢➤✓✔☐☑☒*·⋅❖]|\(?(?:\d{1,3}|[a-zçğıöşü]|[ivxlc]{1,6}|[IVXLC]{1,6}|[A-ZÇĞİÖŞÜ])[.)]|\d{1,3}(?:\.\d{1,3}){1,4}\.?|\d{1,3}[-–]\)?|\(\d{1,3}\))$/;
 // A hyphen that ends a word at the end of a line, right after a letter, a digit or a bracket
 const LINE_HYPHEN = /[\p{L}\p{N})][-\u2010\u00AD]$/u;
+// Words that join two others
+const CONJUNCTION = /^(?:ve|veya|ya|ile|ila)$/i;
 // Turkish endings, one after the other, as the end of a split word is made of
 const WORD_ENDINGS = /^(?:l[ae]r|l[ıiuü][kğ]|s[ıiuü]z|[ns]?[ıiuü]n|[ns][ıiuü]|[nyd]?[dt][ae]n?|[dt][ıiuü][rğk]?|m[ae]k?|m[ıiuü][şz]?|c[ıiuü]|ç[ıiuü]|y[ae]|y[ıiuü]|y?l[ae]|n[ae]|[ae]|[ıiuü]|[ıiuü]?[nm]|k|r)+$/;
 // Words that stand in Turkish compounds written with a hyphen, and short words that can
@@ -335,8 +337,7 @@ class PdfParser {
         const isScan = (pictureArea > 0.5 && (letters.length <= MAX_SCAN_LETTERS || page.invisible > letters.length)) ||
             (letters.length === 0 && page.invisible > 0);
         // Most of its text runs at a slant no line can be read along
-        const slanted = sum(page.turned.map(text => text.length));
-        const isSlanted = slanted > MAX_SCAN_LETTERS && slanted > letters.length;
+        const isSlanted = page.slanted > MAX_SCAN_LETTERS && page.slanted > letters.length;
         const isUnreadable = isSlanted || (unread > 0 && unread / letters.length > MAX_UNREAD_SHARE);
         const draw = (box, dpi, parts) => this.drawPicture(library, source, page, box, dpi, parts);
 
@@ -648,7 +649,42 @@ class PdfParser {
             }
             places.set(`${column} ${row} ${text}`, piece);
         }
-        return pieces.filter(piece => !dropped.has(piece));
+        return this.withoutDoubles(pieces.filter(piece => !dropped.has(piece)));
+    }
+
+    /**
+     * Leave out pieces all of whose letters stand a hair away from the same letters of longer ones:
+     * a word printed over again to make it bold, or an outline drawn around letters
+     */
+    withoutDoubles(pieces) {
+        const places = new Map();
+        const kept = new Set();
+        const cellOf = (x, y) => `${Math.floor(x / 4)} ${Math.floor(y / 4)}`;
+        const twinOf = char => {
+            const reach = char.size * 0.12;
+            for (let x = Math.floor((char.x0 - reach) / 4); x <= Math.floor((char.x0 + reach) / 4); x++) {
+                for (let y = Math.floor((char.y - reach) / 4); y <= Math.floor((char.y + reach) / 4); y++) {
+                    const twin = (places.get(`${x} ${y} ${char.text}`) || []).find(other => Math.abs(other.x0 - char.x0) < reach &&
+                        Math.abs(other.y - char.y) < reach && Math.max(other.size, char.size) < Math.min(other.size, char.size) * 1.4);
+                    if (twin) return twin;
+                }
+            }
+            return null;
+        };
+        for (const piece of [...pieces].sort((a, b) => b.chars.length - a.chars.length || a.order - b.order)) {
+            const twins = piece.chars.map(twinOf);
+            if (twins.every(Boolean)) {
+                for (const twin of twins) twin.bold = true;
+                continue;
+            }
+            kept.add(piece);
+            for (const char of piece.chars) {
+                const key = `${cellOf(char.x0, char.y)} ${char.text}`;
+                if (!places.has(key)) places.set(key, []);
+                places.get(key).push(char);
+            }
+        }
+        return pieces.filter(piece => kept.has(piece));
     }
 
     /**
@@ -731,7 +767,10 @@ class PdfParser {
         const leads = beside.every(row => startOf(row) > piece.x0);
         const row = leads ? beside[0]
             : beside.reduce((a, b) => (Math.abs(b.y - piece.y) < Math.abs(a.y - piece.y) ? b : a));
-        const isDropCap = leads && piece.chars.every(char => /\p{L}/u.test(char.text)) && startOf(row) < piece.x1 + piece.size * 0.5;
+        // "A" before "Blok" is a word of its own: a drop cap's word goes on in small letters, or all in capitals
+        const next = row.pieces.flatMap(other => other.chars).sort((a, b) => a.x0 - b.x0).slice(0, 2).map(char => char.text).join('');
+        const isDropCap = leads && piece.chars.every(char => /\p{L}/u.test(char.text)) && startOf(row) < piece.x1 + piece.size * 0.5 &&
+            !/^\p{Lu}\p{Ll}/u.test(next);
         const { y } = row;
         const last = piece.chars[piece.chars.length - 1];
         for (const char of piece.chars) {
@@ -790,7 +829,8 @@ class PdfParser {
         const isText = char => !char.filler && /[\p{L}\p{N}]/u.test(char.text);
         for (const one of a.pieces) {
             for (const other of b.pieces) {
-                if (one.x0 >= other.x1 || other.x0 >= one.x1) continue;
+                // A raised mark and a lowered one under it don't touch
+                if (one.x0 >= other.x1 || other.x0 >= one.x1 || sharedHeight(one, other) <= 0) continue;
                 const [short, long] = one.chars.length <= other.chars.length ? [one, other] : [other, one];
                 if (short.chars.length <= 3 && short.size < long.size * 0.85) continue;
                 const isAlike = one.style === other.style && Math.abs(one.y - other.y) <= one.size * 0.05;
@@ -803,7 +843,9 @@ class PdfParser {
                     if (p.x1 < q.x1) i++;
                     else k++;
                 }
-                if (count >= (isAlike ? 3 : 1)) return true;
+                // One letter over another where two texts meet end to end isn't text over text
+                const isEdge = count === 1 && short.chars.length > 2 && Math.min(one.x1, other.x1) - Math.max(one.x0, other.x0) < short.size * 0.6;
+                if (count >= (isAlike ? 3 : 1) && !isEdge) return true;
             }
         }
         return false;
@@ -913,7 +955,7 @@ class PdfParser {
                 const space = spaces[at++];
                 const width = space.x1 - space.x0;
                 if (space.x0 <= previous.x0 + (previous.x1 - previous.x0) * 0.3 && previous.x1 > previous.x0) continue;
-                if (gap <= size * 0.05 && next.x0 < space.x0 + size * 0.015) continue;
+                if (gap <= size * 0.05 && next.x0 < space.x0 + size * 0.015 && /[\p{L}\p{N}\p{M}]/u.test(next.text)) continue;
                 // Drawn twice, as the letters may be
                 const last = found[found.length - 1];
                 if (!last || space.x0 - last.x0 > width * 0.85) found.push(space);
@@ -949,7 +991,9 @@ class PdfParser {
         if (!hasSpaces && gaps.length > 3) {
             // Letters set apart by their positions ("D İ L E K Ç E"): most gaps are as wide as a space
             const middle = median(gaps);
-            if (middle > size * 0.12) return thresholds.fill(middle * 1.6);
+            // But where letters also stand close together, the wide gaps are spaces between short words
+            const close = gaps.filter(gap => gap < size * 0.05).length;
+            if (middle > size * 0.12 && close < gaps.length * 0.2) return thresholds.fill(middle * 1.6);
             // Narrow spaces: nearly all gaps are next to nothing or clearly more
             const sorted = [...gaps].sort((a, b) => a - b);
             const wide = sorted.findIndex(gap => gap >= size * 0.09);
@@ -1013,12 +1057,15 @@ class PdfParser {
                 return isAlone && Math.abs(x0 + x1 - from - to) <= Math.max(8, (to - from) * 0.2) ? { chars, letters, width: x1 - x0 } : null;
             };
             const [over, under] = [part(-0.95, 0.05), part(0.55, 1.5)];
-            if (!over || !under || Math.max(over.width, under.width) < (to - from) * 0.6) continue;
+            if (!over || !under || (Math.max(over.width, under.width) < (to - from) * 0.6 && to - from > over.letters[0].size * 1.5)) continue;
             // The rest of the formula, level with the line and next to it
             const operand = near.filter(char => char.text !== ' ' && !isWithin(char) && char.y - at > char.size * 0.08 && char.y - at < char.size * 0.5 &&
                 Math.max(from - char.x1, char.x0 - to) < char.size * 1.5)
                 .sort((a, b) => Math.max(from - a.x1, a.x0 - to) - Math.max(from - b.x1, b.x0 - to))[0];
             if (!operand) continue;
+            // A sum's total or a name over a title looks the same: a formula has a sign next to it, or whole numbers alone
+            const isNumber = ({ letters }) => letters.length <= 3 && letters.every(char => /\d/.test(char.text));
+            if (!/[=+\-\u2212\u2013×x*·÷/()%<>≤≥≈]/.test(operand.text) && !(isNumber(over) && isNumber(under))) continue;
 
             const textOf = ({ chars }) => this.buildLines(chars.map(char => ({ ...char }))).flatMap(line => line.words);
             const inBrackets = words => (words.length === 1 && /^(?:[\p{L}\p{N}]+|\d+[.,]\d+)$/u.test(words[0].text) ? words.flatMap(word => word.chars)
@@ -1059,10 +1106,15 @@ class PdfParser {
             const right = Math.max(...column.map(({ line }) => line.words[0].x1));
             const text = column.filter(({ line }) => line.words.length > 1);
             if (text.length < 5) continue;
+            const numberedLines = new Set(column.map(({ line }) => line));
             const step = median(column.slice(1).map(({ number }, i) => number - column[i].number));
             const counts = column.slice(1).filter(({ number, at }, i) => number - column[i].number === step && at - column[i].at === step).length;
-            // They stand beside lines that carry on a sentence, and nothing else is out there
-            const goesOn = text.filter(({ line }) => /^\p{Ll}/u.test(line.words[1].text)).length;
+            // They stand beside lines that carry on a sentence from a full line before, unlike a list's or a
+            // table's rows, and nothing else is out there
+            const end = Math.max(...page.lines.map(line => line.x1));
+            const isFull = line => line.x1 > end - (end - right) * 0.2 && end > page.width * 0.7 &&
+                line.words.slice(numberedLines.has(line) ? 2 : 1).every(word => word.gap < line.size * 1.5);
+            const goesOn = text.filter(({ line, at }) => at > 0 && /^\p{Ll}/u.test(line.words[1].text) && isFull(page.lines[at - 1])).length;
             const outside = page.lines.filter(line => line.x0 < right && !column.some(entry => entry.line === line)).length;
             if (step < 1 || counts < (column.length - 1) * 0.8 || column.length * step < page.lines.length * 0.7 ||
                 goesOn < text.length * 0.2 || outside > page.lines.length * 0.1) continue;
@@ -1147,15 +1199,15 @@ class PdfParser {
             if (known !== 'part') return { space: false, hyphen: false, guessed: false };
             // "alt- ve üst": the hyphen stands for the word that follows later. A space character after
             // the hyphen says nothing: Word writes one wherever a line ends
-            if (/^(?:ve|veya|ya|ile|ila)$/i.test(start) || (line.words.length === 1 && LIST_MARKER.test(end))) return apart;
+            if (CONJUNCTION.test(start) || (line.words.length === 1 && LIST_MARKER.test(end))) return apart;
             return { ...joined, guessed: this.isSplitWord(end, start) && !this.isKnownCompound(end, start) };
         }
         if (spaceAfter) return apart;
         // A file number, "2024/" and "1234"
         if (/\d\/$/.test(end) && /^\d/.test(start)) return joined;
         const isAddress = /:\/\/|www\.|@/i.test(end) && !/^(?:https?:|www\.)/i.test(start) && !/[,;)]$/.test(end);
-        if (isAddress && (/[?&=_%#@]$/.test(end) || /^[/?&=_%#.]\S/.test(start) || /[/=&?_%@]/.test(start) ||
-            /^[\w-]+(?:\.[\w-]+)*\.(?:html?|aspx?|php|jsp|pdf|docx?|com|org|net|gov|edu|tr)[.,;)]*$/i.test(start))) return joined;
+        if (isAddress && (/[?&=_%#@]$/.test(end) || /^[/?&=_#.]\w/.test(start) || (/[=&?_%]/.test(start) && !start.includes('@')) ||
+            (/[/.]$/.test(end) && /^[\w-]+(?:[./][\w-]+)*(?:\/|\.(?:html?|aspx?|php|jsp|pdf|docx?|com|org|net|gov|edu|tr))[.,;)]*$/i.test(start)))) return joined;
         // The document ends its lines with a space where a word ends, and here there is none
         const fills = line.words.length === 1 && last.chars.length > 20 && /[\p{L}\p{N}]/u.test(end);
         if (this.vocabulary && this.vocabulary.endsSpaces && (isAddress || fills)) return joined;
@@ -1203,6 +1255,8 @@ class PdfParser {
         const { words, starts, splits } = this.vocabulary || { words: new Set(), starts: new Map(), splits: false };
         const whole = left + right;
         if (words.has(whole) || (starts.get(whole.slice(0, 3)) || []).some(word => word.length > left.length + 2 && (word.startsWith(whole) || (whole.startsWith(word) && whole.length - word.length <= 5)))) return 'split';
+        // "alacaklı-" and "ve borçlu", unless the document splits its words: "çerçe-" and "ve"
+        if (CONJUNCTION.test(start)) return splits && !words.has(left) ? 'split' : 'part';
         const isWord = text => (words.has(text) && text.length > 2) || SHORT_WORDS.has(text);
         // A surname of two words: "ÖRNEKOĞLU-DENEMECİ"
         if ((isWord(left) && isWord(right)) || /.o[gğ]lu$/.test(left)) return 'part';
