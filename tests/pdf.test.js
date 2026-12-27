@@ -113,6 +113,26 @@ test('lines repeated on the pages become the header and footer, and page numbers
     assert.ok(result.codes.includes('pdfHeadersFooters'));
 });
 
+test('numbers that change from page to page but don\'t count the pages stay in the text', async () => {
+    const make = lines => buildPdf(lines.map((line, i) => new PdfPage().text(72, 72, line).text(72, 300, `Gövde ${'abc'[i]}`)));
+    for (const lines of [['Tutar: 1000 TL', 'Tutar: 2000 TL'], ['EK 1 belgesi', 'EK 2 belgesi']]) {
+        const { content, codes } = await convertPdf(make(lines));
+        for (const line of lines) assert.ok(content.includes(line), `${line}: ${content}`);
+        assert.ok(!codes.includes('pdfPageNumbers'));
+    }
+    const { content } = await convertPdf(make(['Örnek Büro Sayfa 1 / 2', 'Örnek Büro Sayfa 2 / 2']));
+    assert.doesNotMatch(content, /Sayfa/);
+    assert.equal(content.split('Örnek Büro').length - 1, 1);
+});
+
+test('separate tables near the top of their pages stay separate, with all their rows', async () => {
+    const make = last => new PdfPage().table([72, 300, 500], [72, 92, 112], [['Kira', '1.000,00'], [last, '5,00']]);
+    const { parsed } = await convertPdf(buildPdf([make('Aidat'), make('Su')]));
+    const tables = parsed.elements.filter(element => element.type === 'table');
+    assert.deepEqual(plain(tables.map(table => table.rows.length)), [2, 2]);
+    assert.ok(parsed.elements.some(element => element.type === 'pageBreak'));
+});
+
 test('a page that ends early is followed by a page break, a full one is not', async () => {
     const short = new PdfPage();
     short.paragraph(80, LONG);

@@ -284,7 +284,11 @@ ${elements.join('\n')}
         const result = [];
         for (const document of documents) {
             const renamed = new Map();
-            const defaults = [];
+            // The style this file's text takes when nothing names one, by its own name
+            const root = document.elements.getAttribute('resolver');
+            const own = document.styles && childrenNamed(document.styles, 'style').find(style => style.getAttribute('name') === root);
+            const isNamed = Array.from(document.elements.getElementsByTagName('*'))
+                .some(element => ['resolver', 'style'].some(attribute => element.getAttribute(attribute) === root));
             for (const style of document.styles ? childrenNamed(document.styles, 'style') : []) {
                 const name = style.getAttribute('name') || '';
                 if (!kept.has(name)) {
@@ -293,11 +297,8 @@ ${elements.join('\n')}
                     continue;
                 }
                 if (kept.get(name) === signature(style)) continue;
-                // The page's own default can't be renamed: it is what text without a style takes
-                if (name === 'default' || name === document.elements.getAttribute('resolver')) {
-                    defaults.push(style);
-                    continue;
-                }
+                // Its default is written onto the text that takes it, below, so it is kept only when named
+                if (name === 'default' || (style === own && !isNamed)) continue;
                 let next = name;
                 for (let number = 2; kept.has(next); number++) next = `${name}-${number}`;
                 renamed.set(name, next);
@@ -311,7 +312,7 @@ ${elements.join('\n')}
                 }
             }
             // Once the styles and what uses them have their new names
-            for (const style of defaults) this.keepDefaults(document, style, documents[0]);
+            if (own && document !== documents[0]) this.keepDefaults(document, own, documents[0]);
         }
         return result.join('');
     }
@@ -322,10 +323,9 @@ ${elements.join('\n')}
      * it (its paragraph) or a style either names sets its own.
      */
     keepDefaults(document, style, first) {
-        if (style.getAttribute('name') !== document.elements.getAttribute('resolver')) return;
         const base = (first.styles ? childrenNamed(first.styles, 'style') : [])
-            .find(other => other.getAttribute('name') === style.getAttribute('name'));
-        const styles = new Map(childrenNamed(document.styles, 'style').filter(other => other !== style).map(other => [other.getAttribute('name'), other]));
+            .find(other => other.getAttribute('name') === first.elements.getAttribute('resolver'));
+        const styles = new Map(childrenNamed(document.styles, 'style').map(other => [other.getAttribute('name'), other]));
         const isSet = (run, attribute) => {
             for (let element = run; element && element !== document.elements; element = element.parentElement) {
                 const named = ['resolver', 'style'].map(name => styles.get(element.getAttribute(name)));
@@ -334,7 +334,9 @@ ${elements.join('\n')}
             return false;
         };
         for (const attribute of ['family', 'size', 'bold', 'italic', 'foreground']) {
-            const value = style.getAttribute(attribute);
+            // Text that isn't bold has to say so under a default that is
+            const isOn = base && base.getAttribute(attribute) === 'true';
+            const value = style.getAttribute(attribute) || (isOn ? 'false' : null);
             if (value === null || (base && base.getAttribute(attribute) === value)) continue;
             for (const name of ['content', 'tab', 'space', 'field']) {
                 for (const run of Array.from(document.elements.getElementsByTagName(name))) {

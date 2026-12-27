@@ -552,6 +552,8 @@ class PdfParser {
                 const texts = new Set(repeated.entries.map(({ line }) => line.text));
                 const line = repeated.entries[repeated.entries.length - 1].line;
                 if (texts.size > 1) {
+                    // Amounts, dates or annex numbers that differ are the pages' own text
+                    if (!this.countsPages(repeated.entries, edge)) break;
                     const changing = this.changingWords(repeated.entries.map(entry => entry.line));
                     for (const entry of repeated.entries) this.addFinding('pdfPageNumbers', entry.line.text, entry.page.number);
                     const words = line.words.filter((word, i) => !changing.has(i));
@@ -598,6 +600,19 @@ class PdfParser {
         const next = edge === 'header' ? page.lines[1] : page.lines[page.lines.length - 2];
         const nearEdge = edge === 'header' ? line.y < page.height * 0.08 : line.y > page.height * 0.9;
         return nearEdge && (!next || Math.abs(next.y - line.y) > line.size * 2);
+    }
+
+    /**
+     * Whether the numbers that change in a repeated line are page numbers: they go up with the pages,
+     * and the line says so ("Sayfa 2", "2 / 5") or stands in the margin, clear of the text
+     */
+    countsPages(entries, edge) {
+        const numbers = entries.map(({ line }) => (line.text.match(/\d+/g) || []).map(Number));
+        const offsets = (at, from) => new Set(numbers.map((own, i) => own[at] - (from ? entries[i].page.number : 0)));
+        const changing = numbers[0].map((number, at) => at).filter(at => offsets(at, false).size > 1);
+        if (changing.length === 0 || changing.some(at => offsets(at, true).size > 1)) return false;
+        return entries.every(({ page, line }) => /(?:^|\s)(?:sayfa|syf|page|s\.)\s*(?:no)?\s*[.:]?\s*\d/i.test(line.text) ||
+            /(?:^|\s)\d{1,4}\s*\/\s*\d{1,4}\s*$/.test(line.text) || this.standsApart(page, line, edge));
     }
 
     /** The words of a repeated line that change from page to page: the page number, and what counts it */
@@ -743,9 +758,18 @@ class PdfParser {
         const last = elements[elements.length - 1];
         const first = blocks[0];
 
+        // What was left of the page before (a page that ends early says nothing of the bottom margin:
+        // the least it can have is the most written)
+        const foot = page => page.textBottom || Math.max(page.area.bottom, page.height - MAX_PDF_VERTICAL_MARGIN);
+        const room = previous && !previous.picture ? foot(previous.page) - previous.bottom : 0;
+        const littleRoom = Math.max(page.height * 0.12, area.pitchOf(area.size) * 5);
+
         let joined = false;
         if (!isFirst && previous && !previous.picture) {
-            if (last.type === 'table' && first.type === 'table' && this.sameColumns(last, first)) {
+            // A table goes on only from the foot of a page, or from where its next row didn't fit
+            const nextRow = first.type === 'table' ? (first.bottom - first.top) / first.rows.length * 1.5 : 0;
+            const runsOn = room <= Math.max(littleRoom, nextRow) && first.top - area.top <= littleRoom;
+            if (last.type === 'table' && first.type === 'table' && runsOn && this.sameColumns(last, first)) {
                 this.joinTables(last, first);
                 blocks.shift();
                 joined = true;
@@ -758,14 +782,11 @@ class PdfParser {
             }
         }
         if (!isFirst && !joined) {
-            // What was left of the page before, and what this one starts with
-            // (a page that ends early says nothing of the bottom margin: the least it can have is the most written)
-            const foot = page => page.textBottom || Math.max(page.area.bottom, page.height - MAX_PDF_VERTICAL_MARGIN);
-            const room = previous && !previous.picture ? foot(previous.page) - previous.bottom : 0;
+            // Whether what this page starts with would have fitted on the one before
             const needed = first.type === 'paragraph' && first.lines
                 ? first.lines.length * area.pitchOf(area.size)
                 : first.bottom - first.top;
-            const wasShort = room > Math.max(page.height * 0.12, area.pitchOf(area.size) * 5) && room > needed + area.size;
+            const wasShort = room > littleRoom && room > needed + area.size;
             if (!previous || previous.picture || wasShort || previous.page.area !== area) elements.push({ type: 'pageBreak' });
         }
 
