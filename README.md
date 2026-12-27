@@ -31,6 +31,8 @@ Convert Word documents (.docx) and PDFs to UYAP UDF format, and merge UDF files 
 
 To merge UDF files, go to the BİRLEŞTİR / MERGE section below, add two or more `.udf` files, put them in order with the arrows, and click "UDF’LERİ BİRLEŞTİR" ("Merge UDF files").
 
+Files are converted one at a time: when several are dropped together, the first is taken and a line under it, also announced to screen readers, says so.
+
 PDFs need the page to be served over `http(s)`: opened straight from the disk (`file://`), browsers don't load the PDF reader, and the page says so. Word files and merging work either way (see [Local Development](#local-development)).
 
 While a conversion runs, the page says which step it is on (reading the document, page by page for a PDF, then building the UDF) and announces it to screen readers; when it finishes, focus moves to the download button. Removing the file (KALDIR / REMOVE) during a conversion cancels it: its result is discarded and the page goes back to the empty upload state.

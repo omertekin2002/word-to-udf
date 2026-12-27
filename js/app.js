@@ -390,6 +390,7 @@ class WordToUdfApp {
         this.fileIcon = document.getElementById('fileIcon');
         this.fileName = document.getElementById('fileName');
         this.fileSize = document.getElementById('fileSize');
+        this.fileNote = document.getElementById('fileNote');
         this.removeFile = document.getElementById('removeFile');
         this.convertBtn = document.getElementById('convertBtn');
         this.progressContainer = document.getElementById('progressContainer');
@@ -495,7 +496,15 @@ class WordToUdfApp {
         const files = e.dataTransfer.files;
         if (files.length > 0) {
             this.processFile(files[0]);
+            // One that can't be converted has its own message
+            if (files.length > 1 && this.selectedFile === files[0]) setTranslatedText(this.fileNote, 'file.onlyOne', { name: files[0].name });
         }
+    }
+
+    /** Take away the message that the other files of a drop weren't taken */
+    clearFileNote() {
+        delete this.fileNote.dataset.i18n;
+        this.fileNote.textContent = '';
     }
 
     handleFileSelect(e) {
@@ -513,6 +522,7 @@ class WordToUdfApp {
         }
 
         this.cancelConversion();
+        this.clearFileNote();
         this.selectedFile = file;
         this.outputFilename = toUdfFilename(file.name);
 
@@ -535,6 +545,7 @@ class WordToUdfApp {
      */
     handleRemoveFile() {
         this.cancelConversion();
+        this.clearFileNote();
         this.selectedFile = null;
         this.fileInput.value = '';
         this.fileInfo.classList.add('hidden');
@@ -659,6 +670,7 @@ class WordToUdfApp {
             // out of the converter while it ran
             this.progressContainer.classList.add('hidden');
             this.fileInfo.classList.add('hidden');
+            this.clearFileNote();
             const convertedAt = Date.now();
             const findings = document.findings || [];
             this.showSource(source, convertedAt, { sourceHash, outputHash });

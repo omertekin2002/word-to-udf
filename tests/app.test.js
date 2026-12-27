@@ -360,9 +360,9 @@ function chooseFile(window, document, file) {
 }
 
 /** Drop `file` onto the upload zone */
-function dropFile(window, document, file) {
+function dropFile(window, document, ...files) {
     const drop = new window.Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } });
+    Object.defineProperty(drop, 'dataTransfer', { value: { files } });
     document.getElementById('uploadZone').dispatchEvent(drop);
 }
 
@@ -811,6 +811,36 @@ const REFUSED_NAMES = [
     ['doc', 'error.invalidType'],
     ['dilekce.doc.zip', 'error.invalidType']
 ];
+
+test('of several files dropped together the first is taken, and a status line says so until it is removed or converted', async () => {
+    const { window, document, strings } = await loadPage({ app: true });
+    const note = document.getElementById('fileNote');
+    const [first, second] = [fileOf('dilekce.docx', await docxWith('Dilekçe metni')), fileOf('ek.pdf', 'not read')];
+    assert.equal(note.getAttribute('role'), 'status');
+
+    dropFile(window, document, first);
+    assert.equal(note.textContent, '', 'one file needs no message');
+    dropFile(window, document, first, second);
+    assert.equal(window.app.selectedFile, first);
+    assert.equal(note.textContent, strings.tr['file.onlyOne'].replace('{name}', 'dilekce.docx'));
+    assert.ok(!visible(document.getElementById('errorMessage')), 'not an error');
+    assert.equal(document.getElementById('convertBtn').disabled, false);
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.equal(note.textContent, strings.en['file.onlyOne'].replace('{name}', 'dilekce.docx'));
+
+    document.getElementById('removeFile').click();
+    assert.equal(note.textContent, '');
+    dropFile(window, document, first, second);
+    await window.app.handleConvert();
+    assert.ok(visible(document.getElementById('downloadSection')));
+    assert.equal(note.textContent, '');
+
+    // UDF files belong in the merge section, which the message for one says
+    document.getElementById('convertAnother').click();
+    dropFile(window, document, fileOf('bir.udf', 'not read'), fileOf('iki.udf', 'not read'));
+    assert.equal(document.getElementById('errorText').textContent, strings.en['error.alreadyUdf']);
+    assert.equal(note.textContent, '');
+});
 
 test('a refused file, chosen or dropped, gets the message for its format and is never read', async () => {
     const page = await loadPage({ app: true });
