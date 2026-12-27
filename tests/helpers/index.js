@@ -11,7 +11,7 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
+const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-tables.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
 const { DOMParser, XMLSerializer } = new JSDOM('').window;
 
 /**

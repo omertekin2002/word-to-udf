@@ -461,6 +461,41 @@ function takeCheckBoxes(page) {
     }
 }
 
+/**
+ * Take the bullets of lists drawn as small shapes, as browsers do, off a page, and put characters
+ * for them among its letters: a dot, a ring, a square or a dash alone before the first word of a
+ * line, at the height of its small letters
+ */
+function takeBullets(page) {
+    const isSize = box => boxWidth(box) >= 1.8 && boxWidth(box) <= 8 && boxHeight(box) <= 8;
+    const drawn = page.shapes.filter(shape => isSize(shape) && shape.subpaths.length <= 2 && brightness(shape.fill || shape.stroke) < DARK_FILL);
+    if (drawn.length === 0 || drawn.length > 2000) return;
+    const rows = new LetterRows(page.chars);
+    const used = new Set();
+    for (const shape of drawn) {
+        const [x, y] = boxCenter(shape);
+        const [width, height] = [boxWidth(shape), boxHeight(shape)];
+        const isDash = height < 1.5 && width > height * 3;
+        if (!isDash && (height < 1.8 || Math.abs(width - height) > Math.max(0.8, width * 0.2))) continue;
+        const line = rows.between(y, y + 16).filter(char => char.y - y > char.size * 0.12 && char.y - y < char.size * 0.5);
+        const next = line.filter(char => char.x0 > shape.x1).reduce((a, b) => (a && a.x0 <= b.x0 ? a : b), null);
+        if (!next || next.x0 - shape.x1 > next.size * 2.5 || next.x0 - shape.x1 < next.size * 0.12 || Math.max(width, height) > next.size * 0.62) continue;
+        // Text before it on the line, but for that of another cell, makes it a mark in a sentence
+        const before = line.filter(char => char.x0 < shape.x1);
+        const start = Math.max(-Infinity, ...page.rules.filter(rule => !rule.horizontal && rule.at < shape.x0 && rule.from < y && rule.to > y).map(rule => rule.at));
+        if (before.some(char => char.x1 > start && shape.x0 - char.x1 < next.size * 3)) continue;
+        // Pieces of a line, and letters drawn as shapes, stand next to each other
+        if (page.shapes.some(other => other !== shape && other.order !== shape.order && boxesTouch(other, shape, next.size * 0.6) && Math.abs(boxCenter(other)[1] - y) < next.size)) continue;
+        const { isRound } = edgeOutline(shape.subpaths[0]);
+        const text = isDash ? '–' : { true: { true: '•', false: '○' }, false: { true: '▪', false: '□' } }[Boolean(isRound)][Boolean(shape.fill)];
+        page.chars.push(markLetter(page, { text, x0: shape.x0, x1: shape.x1, y: next.y, size: next.size, font: { ...next.font, id: 'mark', known: true, symbol: false }, color: next.color, solid: next.solid }));
+        used.add(shape.order);
+    }
+    if (used.size === 0) return;
+    const isLeft = box => !used.has(box.order);
+    for (const name of ['rules', 'fills', 'drawings']) page[name] = page[name].filter(isLeft);
+}
+
 // ---- Drawings, charts and codes ----------------------------------------------------------------
 
 /** Whether a dark filled area is the shading of one of the squares of a table's grid, or more */

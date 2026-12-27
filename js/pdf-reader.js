@@ -747,6 +747,7 @@ class PdfPageInterpreter {
         this.chars = [];    // Letters, in drawing order
         this.invisible = 0; // Letters drawn invisibly: the text layer of a scan read by OCR
         this.rules = [];    // Horizontal and vertical lines
+        this.dots = [];     // Pieces of lines under a point long, which dotted borders are drawn as
         this.fills = [];    // Filled rectangles
         this.backdrops = []; // Areas filled with a gradient or a pattern
         this.images = [];   // Pictures' boxes
@@ -772,7 +773,7 @@ class PdfPageInterpreter {
 
     resetState() {
         this.state = {
-            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1,
+            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1, dash: null,
             alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false,
             // The transparency of the groups this is drawn in, which they are painted with as a whole
             group: { alpha: 1, blend: 'source-over', masked: false },
@@ -910,6 +911,7 @@ class PdfPageInterpreter {
     }
 
     setLineWidth(width) { this.state.lineWidth = width; }
+    setDash(lengths) { this.state.dash = lengths && lengths.length > 0 && lengths.some(length => length > 0) ? Array.from(lengths) : null; }
     setFillRGBColor(color) {
         this.state.fill = pdfColor(color);
         this.state.pattern = null;
@@ -1067,6 +1069,8 @@ class PdfPageInterpreter {
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, font,
                 // Its place among the page's letters, and in the painting order everything on the page has
                 order: this.drawn++, painted: this.order, body,
+                // Of a turned letter, where its baseline starts and ends
+                ...(Math.abs(angle) > 2 ? { path: [x0, y0, x1, y1] } : {}),
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
@@ -1222,7 +1226,8 @@ class PdfPageInterpreter {
             } else {
                 if (fills) rectangles.push(box);
                 if (strokes) {
-                    for (const [a, b] of edges) this.addRule(boxAround([a, b]), color.stroke, width);
+                    const style = this.dashStyle();
+                    for (const [a, b] of edges) this.addRule(boxAround([a, b]), color.stroke, width, false, style);
                 }
             }
         }
@@ -1270,8 +1275,18 @@ class PdfPageInterpreter {
         }
     }
 
-    /** @param {boolean} [isArea] - Drawn as a thin filled area, not as a line */
-    addRule(box, color, thickness, isArea = false) {
+    /** How the lines stroked now are broken up: 'dashed', 'dotted' or, for a whole line, null */
+    dashStyle() {
+        const { dash, lineWidth } = this.state;
+        if (!dash) return null;
+        return dash[0] <= lineWidth * 1.5 && dash.length <= 2 ? 'dotted' : 'dashed';
+    }
+
+    /**
+     * @param {boolean} [isArea] - Drawn as a thin filled area, not as a line
+     * @param {?string} [style] - See dashStyle
+     */
+    addRule(box, color, thickness, isArea = false, style = null) {
         const horizontal = boxWidth(box) >= boxHeight(box);
         const shown = intersectBoxes(box, {
             x0: this.state.clip.x0 - 1, y0: this.state.clip.y0 - 1, x1: this.state.clip.x1 + 1, y1: this.state.clip.y1 + 1
@@ -1280,11 +1295,10 @@ class PdfPageInterpreter {
         // White lines, and patterns, aren't ruling
         if (color === null || brightness(color) > 250) return;
         const length = horizontal ? boxWidth(shown) : boxHeight(shown);
-        if (length < 1) return;
         const at = horizontal ? (shown.y0 + shown.y1) / 2 : (shown.x0 + shown.x1) / 2;
-        this.rules.push({
+        (length < 1 ? this.dots : this.rules).push({
             horizontal, at, from: horizontal ? shown.x0 : shown.y0, to: horizontal ? shown.x1 : shown.y1,
-            thickness: Math.max(thickness, 0.25), color, isArea, order: this.order, path: this.pathKey()
+            thickness: Math.max(thickness, 0.25), color, isArea, order: this.order, path: this.pathKey(), ...(style ? { style } : {})
         });
     }
 
@@ -1361,7 +1375,7 @@ class PdfPageInterpreter {
 // The operators PdfPageInterpreter follows, by pdf.js's name: only these reach its methods
 const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd',
     'beginGroup', 'endGroup', 'beginMarkedContent', 'beginMarkedContentProps', 'endMarkedContent', 'beginAnnotation',
-    'endAnnotation', 'setLineWidth', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
+    'endAnnotation', 'setLineWidth', 'setDash', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
     'beginText', 'setCharSpacing', 'setWordSpacing', 'setHScale', 'setLeading', 'setTextRise', 'setTextRenderingMode',
     'setFont', 'moveText', 'setLeadingMoveText', 'setTextMatrix', 'nextLine', 'showText', 'clip', 'eoClip', 'constructPath', 'shadingFill',
     'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask']);
@@ -1394,7 +1408,7 @@ function levelingMatrix(skew, { width, height }) {
  * @returns {Promise<Object>} chars, invisible, missing, rules, fills, images, drawings... (see PdfPageInterpreter);
  *   chars without the letters something later is painted over, which are in hidden (see
  *   takeHiddenLetters); lost: the places of the pictures that can't be read; turned: text that
- *   doesn't run left to right, one string per line; slanted: how many of its letters stand askew,
+ *   doesn't run left to right, as { text, chars } per line; slanted: how many of its letters stand askew,
  *   not along an edge of the page or in a pale watermark; repeated: text of a pattern; width,
  *   height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
  *   annotations: see readPdfAnnotations
@@ -1442,7 +1456,8 @@ async function readPdfPage(library, page, fonts, layers) {
     for (const char of interpreter.chars) {
         if (Math.abs(char.angle) <= 2) continue;
         const key = `${char.angle} ${Math.round(char.angle % 180 === 90 || char.angle % 180 === -90 ? char.x0 : char.show)}`;
-        turned.set(key, (turned.get(key) || '') + char.text);
+        if (!turned.has(key)) turned.set(key, []);
+        turned.get(key).push(char);
     }
 
     const isSlanted = ({ angle, faint, color }) => Math.abs(angle - Math.round(angle / 90) * 90) > 2 && !faint && !(color && brightness(color) > 150);
@@ -1450,11 +1465,12 @@ async function readPdfPage(library, page, fonts, layers) {
     return {
         chars: upright,
         slanted: interpreter.chars.filter(isSlanted).length,
-        turned: [...turned.values()].map(text => text.replace(/\s+/g, ' ').trim()).filter(Boolean),
+        turned: [...turned.values()].map(chars => ({ chars, text: chars.map(char => char.text).join('').replace(/\s+/g, ' ').trim() })).filter(({ text }) => text !== ''),
         repeated: [...new Set(interpreter.repeated.map(chars => drawnWords(chars).map(word => word.map(char => char.text).join('')).join(' ')))].filter(Boolean),
         invisible: interpreter.invisible,
         missing: interpreter.missing,
         rules: interpreter.rules,
+        dots: interpreter.dots,
         fills: interpreter.fills,
         backdrops: interpreter.backdrops,
         images: interpreter.images,

@@ -152,6 +152,7 @@ const FINDING_KEYS = {
     pdfPageSetup: 'notes.pdfPageSetup',
     pdfTables: 'notes.pdfTables',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
+    pdfVerticalText: 'notes.pdfVerticalText',
     pdfDropCaps: 'notes.pdfDropCaps',
     pdfFonts: 'notes.pdfFonts',
     pdfSubscript: 'notes.pdfSubscript'
@@ -271,6 +272,7 @@ const FINDING_TIERS = {
     pdfPageSetup: 'layout',
     pdfTables: 'layout',
     pdfPicturePlacement: 'layout',
+    pdfVerticalText: 'layout',
     pdfDropCaps: 'formatting',
     pdfFonts: 'formatting',
     pdfSubscript: 'formatting'

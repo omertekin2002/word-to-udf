@@ -1,0 +1,428 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { PdfPage, buildPdf, convertPdf } = require('./helpers/pdf');
+
+// Tables of a PDF: which lines and colors make one, what goes into which cell, and tables over pages
+
+const BODY = 'Davaya ilişkin belgeler ekte sunulmuş olup incelenmesi ve değerlendirilmesi saygıyla talep olunur.';
+const convert = async pages => (await convertPdf(buildPdf([].concat(pages)))).parsed;
+const textOf = ({ runs }) => runs.map(run => (run.type === 'tab' ? '→' : run.type === 'image' ? '[image]' : run.text)).join('');
+const codesOf = parsed => Array.from(parsed.findings, ({ code }) => code);
+const tablesOf = parsed => Array.from(parsed.elements).filter(({ type }) => type === 'table');
+const blocksOf = cell => Array.from(cell.blocks || cell.paragraphs);
+const cellText = cell => blocksOf(cell).map(block => (block.type === 'table' ? `<${viewOf(block).join(' / ')}>` : textOf(block))).join('|');
+/** A table's rows, each as its cells' texts; ^ goes on from above */
+const viewOf = table => Array.from(table.rows, row => Array.from(row.cells, cell => (cell.vMergeContinue ? '^' : cellText(cell)) + (cell.colspan > 1 ? `<${cell.colspan}>` : '')).join(' · '));
+/** The edges a cell draws, as letters */
+const edgesOf = ({ borders }) => ['top', 'right', 'bottom', 'left'].filter(side => borders[side]).map(side => side[0]).join('');
+const outline = parsed => Array.from(parsed.elements, element => (element.type === 'table' ? `<${viewOf(element).join(' / ')}>` : element.type === 'paragraph' ? textOf(element) : element.type))
+    .filter(text => text !== '');
+
+const XS = [72, 122, 372, 522];
+const YS = [120, 138, 156, 174];
+const ROWS = [['Sıra', 'Açıklama', 'Tutar'], ['1', 'Kira alacağı', '12.500,00'], ['2', 'Aidat borcu', '1.250,00']];
+const VIEW = ['Sıra · Açıklama · Tutar', '1 · Kira alacağı · 12.500,00', '2 · Aidat borcu · 1.250,00'];
+
+/** A page with a paragraph over and under the place of a table */
+function page({ after = 400 } = {}) {
+    const result = new PdfPage();
+    result.paragraph(80, BODY);
+    if (after) result.paragraph(after, BODY);
+    return result;
+}
+
+/** The texts of a table's cells, without its lines */
+function write(target, xs = XS, ys = YS, rows = ROWS) {
+    rows.forEach((cells, i) => cells.forEach((text, j) => text && target.text(xs[j] + 5, ys[i] + 13, text)));
+    return target;
+}
+
+const across = (target, ys = YS, [from, to] = [72, 522]) => ys.reduce((own, y) => own.line(from, y, to, y), target);
+const down = (target, xs = XS, [from, to] = [120, 174]) => xs.reduce((own, x) => own.line(x, from, x, to), target);
+
+// ---- Which lines make a table ----------------------------------------------------------------
+
+test('a table without lines at its sides keeps its outer columns, and only the edges drawn', async () => {
+    for (const isJoined of [true, false]) {
+        const target = down(write(page()), XS.slice(1, 3));
+        // Drawn whole, or cell by cell
+        if (isJoined) across(target);
+        else for (const y of YS) for (let i = 0; i < 3; i++) target.line(XS[i], y, XS[i + 1], y);
+        const [table, ...others] = tablesOf(await convert(target));
+        assert.equal(others.length, 0);
+        assert.deepEqual(viewOf(table), VIEW);
+        assert.deepEqual(Array.from(table.rows[1].cells, edgesOf), ['trb', 'trbl', 'tbl']);
+    }
+});
+
+test('lines only across, only down, only around, and only between cells make a table', async () => {
+    const cases = [
+        [across(write(page())), ['tb', 'tb', 'tb']],
+        [down(write(page()), XS.slice(1, 3)), ['r', 'rl', 'l']],
+        [down(across(write(page()), [YS[0], YS[3]]), [XS[0], XS[3]]), ['l', '', 'r']],
+        [down(across(write(page()), YS.slice(1, 3)), XS.slice(1, 3)), ['trb', 'trbl', 'tbl']]
+    ];
+    for (const [target, edges] of cases) {
+        const [table] = tablesOf(await convert(target));
+        assert.deepEqual(viewOf(table), VIEW);
+        assert.deepEqual(Array.from(table.rows[1].cells, edgesOf), edges);
+    }
+});
+
+test('the lines of a cell stay in it where a table has lines only across', async () => {
+    const target = across(page(), [120, 154, 188]);
+    [['1', 'Birinci yıla ait kira', 'Banka hesap dökümü'], ['2', 'İkinci yıla ait kira', 'Yönetim yazısı ile']].forEach((row, i) => {
+        write(target, XS, [120 + i * 34], [row]);
+        write(target, XS, [134 + i * 34], [['', 'bedeli ödenmemiştir', 'sabittir']]);
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.equal(table.rows.length, 2);
+    assert.match(viewOf(table)[0], /^1 · Birinci yıla ait kira.bedeli ödenmemiştir · Banka hesap dökümü.sabittir$/);
+});
+
+test('labels with their values, prose between two rules and text at tabs are no table', async () => {
+    const labels = down(across(page(), [120, 174]), [72, 522]);
+    write(labels, [72, 172], YS, [['DAVACI :', 'Ad Soyad'], ['VEKİLİ :', 'Av. Başka İsim'], ['KONU :', 'Alacak']]);
+    const [box] = tablesOf(await convert(labels));
+    assert.equal(box.columnWidths.length, 1);
+    const plain = await convert(write(page()));
+    assert.equal(tablesOf(plain).length, 0);
+    const ruled = page({ after: null }).line(72, 150, 522, 150).line(72, 300, 522, 300).line(72, 450, 522, 450);
+    ruled.paragraph(170, BODY);
+    ruled.paragraph(320, BODY);
+    assert.equal(tablesOf(await convert(ruled)).length, 0);
+});
+
+test('a heading and a total without lines of their own are rows of the table under and over them', async () => {
+    const target = write(page()).table(XS, YS.slice(1), []);
+    write(target, XS, [174], [['', 'Genel toplam', '13.750,00']]);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), [...VIEW, ' · Genel toplam · 13.750,00']);
+    // A signature under a table isn't
+    const signed = page().table(XS, YS, ROWS).text(300, 200, 'Davacı Vekili');
+    assert.equal(tablesOf(await convert(signed))[0].rows.length, 3);
+});
+
+/** Dashes or dots along a line, each as an area of its own */
+function pieces(target, [x0, y0, x1, y1], { length, gap, thickness }) {
+    const isAcross = y0 === y1;
+    for (let at = isAcross ? x0 : y0; at < (isAcross ? x1 : y1); at += length + gap) {
+        if (isAcross) target.fill(at, y0, at + length, y0 + thickness, '0 0 0');
+        else target.fill(x0, at, x0 + thickness, at + length, '0 0 0');
+    }
+}
+
+test('borders of dashes and dots are lines with a style, and underline nothing', async () => {
+    const cases = [[{ length: 2.25, gap: 1.5, thickness: 0.75 }, 'dashed'], [{ length: 0.5, gap: 0.5, thickness: 0.5 }, 'dotted'], [{ length: 0.75, gap: 0.75, thickness: 0.75 }, 'dotted']];
+    for (const [piece, style] of cases) {
+        const target = write(page());
+        for (const y of YS) pieces(target, [72, y, 522, y], piece);
+        for (const x of XS) pieces(target, [x, 120, x, 174], piece);
+        const [table] = tablesOf(await convert(target));
+        assert.deepEqual(viewOf(table), VIEW);
+        assert.equal(table.rows[1].cells[1].borders.top.val, style);
+        assert.ok(!table.rows.some(row => row.cells.some(cell => cell.paragraphs.some(({ runs }) => runs.some(run => run.underline)))));
+    }
+    const stroked = page().raw('[3 2] 0 d').table(XS, YS, ROWS).raw('[] 0 d');
+    assert.equal(tablesOf(await convert(stroked))[0].rows[0].cells[0].borders.top.val, 'dashed');
+});
+
+test('borders drawn as thick areas make a table, not pictures', async () => {
+    const target = write(page(), XS, [120, 144, 168, 192]);
+    for (const y of [120, 144, 168, 192]) target.fill(70, y - 2.25, 524, y + 2.25, '0 0 0');
+    for (const x of XS) target.fill(x - 2.25, 118, x + 2.25, 194, '0 0 0');
+    const parsed = await convert(target);
+    assert.deepEqual(viewOf(tablesOf(parsed)[0]), VIEW);
+    assert.equal(tablesOf(parsed)[0].rows[0].cells[0].borders.top.size, 36);
+    assert.ok(!outline(parsed).join().includes('[image]'));
+});
+
+test('double lines are one border, also with the outer line a frame of its own', async () => {
+    const target = page();
+    for (const y of [120, 160, 200]) target.line(70, y - 1.9, 524, y - 1.9).line(70, y + 1.9, 524, y + 1.9);
+    for (const x of [72, 297, 522]) target.line(x - 1.9, 118, x - 1.9, 202).line(x + 1.9, 118, x + 1.9, 202);
+    write(target, [72, 297], [125, 165], [['Belge no', 'A1'], ['Tarih', '01.01.2026']]);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), ['Belge no · A1', 'Tarih · 01.01.2026']);
+    assert.equal(table.rows[0].cells[0].borders.bottom.val, 'double');
+
+    const framed = page();
+    for (const [x0, y0, x1, y1] of [[70, 118, 524, 176], [73, 121, 121, 137], [124, 121, 521, 137], [73, 140, 121, 173], [124, 140, 521, 173]]) {
+        framed.line(x0, y0, x1, y0).line(x0, y1, x1, y1).line(x0, y0, x0, y1).line(x1, y0, x1, y1);
+    }
+    write(framed, [73, 124], [121, 140], [['a', 'b'], ['c', 'd']]);
+    assert.deepEqual(viewOf(tablesOf(await convert(framed))[0]), ['a · b', 'c · d']);
+});
+
+test('cells drawn apart from each other are one table', async () => {
+    for (const gap of [3, 8]) {
+        const target = page();
+        ROWS.forEach((row, i) => row.forEach((text, j) => {
+            const [x0, x1, y0] = [[72, 122, 372][j] + gap, [122, 372, 522][j], 120 + i * (20 + gap)];
+            target.line(x0, y0, x1, y0).line(x0, y0 + 20, x1, y0 + 20).line(x0, y0, x0, y0 + 20).line(x1, y0, x1, y0 + 20).text(x0 + 5, y0 + 14, text);
+        }));
+        const tables = tablesOf(await convert(target));
+        assert.equal(tables.length, 1);
+        assert.deepEqual(viewOf(tables[0]), VIEW);
+    }
+});
+
+test('boxes side by side stay side by side', async () => {
+    const target = page();
+    ['Hazırlayan', 'Kontrol eden', 'Onaylayan'].forEach((text, i) => target.table([72 + i * 160, 200 + i * 160], [120, 180], [[text]]));
+    const tables = tablesOf(await convert(target));
+    assert.equal(tables.length, 1);
+    assert.deepEqual(viewOf(tables[0]), ['Hazırlayan ·  · Kontrol eden ·  · Onaylayan']);
+    assert.equal(edgesOf(tables[0].rows[0].cells[1]), 'rl');
+});
+
+test('cells that only their color shows make a table with those colors', async () => {
+    const grid = page();
+    ROWS.forEach((row, i) => row.forEach((text, j) => grid.fill(XS[j], YS[i], XS[j + 1], YS[i + 1], i === 0 ? '0.2 0.4 0.8' : '0.8 0.85 0.9')));
+    const [table] = tablesOf(await convert(write(grid)));
+    assert.deepEqual(viewOf(table), VIEW);
+    assert.equal(table.rows[0].cells[2].bgColor, '#3366CC');
+    // Every other row, all across
+    const striped = page().fill(72, 120, 522, 138, '0.8 0.85 0.9').fill(72, 156, 522, 174, '0.8 0.85 0.9');
+    const [bands] = tablesOf(await convert(write(striped)));
+    assert.deepEqual(viewOf(bands), VIEW);
+    assert.deepEqual(Array.from(bands.rows, row => Boolean(row.cells[1].bgColor)), [true, false, true]);
+});
+
+test('an underline or a strike-through next to a cell\'s line stays the text\'s', async () => {
+    const target = page().table([72, 172, 272], [120, 137, 154], [['Altı çizili', 'Tam'], ['silinen', 'düz']]);
+    target.line(77, 135, 77 + 11 * 6 - 3, 135, 0.6).line(174.5, 135.5, 269, 135.5, 0.6).line(77, 148.5, 77 + 7 * 6, 148.5, 0.6);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), ['Altı çizili · Tam', 'silinen · düz']);
+    const run = (row, column) => table.rows[row].cells[column].paragraphs[0].runs[0];
+    assert.ok(run(0, 0).underline && run(0, 1).underline && run(1, 0).strike && !run(1, 1).underline);
+});
+
+test('a merged cell keeps the table\'s outer border on all its rows', async () => {
+    const target = page();
+    for (const y of [120, 192]) target.line(72, y, 522, y);
+    for (const y of [138, 156, 174]) target.line(72, y, 372, y);
+    down(target, XS.slice(0, 3), [120, 192]);
+    // Drawn row by row, though the cell has no lines in it
+    for (const y of [120, 138, 156, 174]) target.line(522, y + 0.5, 522, y + 17.5);
+    write(target, XS, [120, 138, 156, 174], [['Ad', 'Soyad', 'Fotoğraf'], ['Baro', 'Ankara'], ['Sicil', '12345'], ['Tarih', '2026']]);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(table.rows, row => row.cells[2].borders.right && row.cells[2].borders.right.val), ['single', 'single', 'single', 'single']);
+});
+
+test('tables in a cell or a frame are written in it, between its text', async () => {
+    const target = page().table([72, 172, 522], [120, 220, 240], [['Dış sol', 'Üst metin'], ['Alt sol', 'Alt sağ']]);
+    target.table([180, 260, 340], [142, 160, 178], [['iç 1', 'iç 2'], ['iç 3', 'iç 4']]).text(177, 200, 'Alt metin');
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), ['Dış sol · Üst metin|<iç 1 · iç 2 / iç 3 · iç 4>|Alt metin', 'Alt sol · Alt sağ']);
+    assert.ok(!blocksOf(table.rows[0].cells[1])[0].runs[0].underline);
+    const { xml } = await convertPdf(buildPdf([target]));
+    assert.equal((xml.match(/<table /g) || []).length, 2);
+});
+
+test('a label before a row of boxes goes into the table with them', async () => {
+    const target = page().table([150, 168, 186, 204, 222], [120, 140], [['1', '2', '3', '4']]).text(72, 134, 'TC Kimlik:');
+    const parsed = await convert(target);
+    assert.deepEqual(outline(parsed).slice(1, -1), ['<TC Kimlik: · 1 · 2 · 3 · 4>']);
+    assert.equal(edgesOf(tablesOf(parsed)[0].rows[0].cells[0]), 'r');
+});
+
+// ---- What is in the cells --------------------------------------------------------------------
+
+test('a text wider than its cell stays whole in the cell it starts in', async () => {
+    const [lost] = tablesOf(await convert(page().table([72, 172, 272], [120, 138, 156], [['Ad', 'E-posta'], ['Kişi', 'ornek.kisi@ornekhukuk.example']])));
+    assert.equal(viewOf(lost)[1], 'Kişi · ornek.kisi@ornekhukuk.example');
+    const [mixed] = tablesOf(await convert(page().table([72, 172, 272], [120, 138, 156], [['Hesap', 'Tutar'], ['TR000000000000000000', '4.500,00']])));
+    assert.equal(viewOf(mixed)[1], 'TR000000000000000000 · 4.500,00');
+    // Numbers set to the right run out to the left
+    const wide = page().table([72, 172, 222, 322], [120, 138, 156], [['Kalem', 'Tutar', 'Not'], ['a', '', 'b']]).text(218 - 11 * 6, 151, '1234.567,89');
+    assert.equal(viewOf(tablesOf(await convert(wide))[0])[1], 'a · 1234.567,89 · b');
+});
+
+test('text turned to run up or down in a cell is written across, with a note', async () => {
+    const target = page().table([72, 100, 522], [120, 220, 320], [['', 'Ad Soyad'], ['', 'Başka İsim']]);
+    target.text(90, 210, 'DAVACI TARAF', { angle: 90 }).text(82, 232, 'DAVALI TARAF', { angle: -90 }).text(560, 500, 'Kenar yazısı', { angle: 90 });
+    const parsed = await convert(target);
+    assert.deepEqual(viewOf(tablesOf(parsed)[0]), ['DAVACI TARAF · Ad Soyad', 'DAVALI TARAF · Başka İsim']);
+    const finding = code => parsed.findings.find(own => own.code === code);
+    assert.equal(finding('pdfVerticalText').count, 2);
+    assert.equal(finding('pdfRotatedText').count, 1);
+});
+
+test('pictures and text keep their order in a cell', async () => {
+    const target = page({ after: 600 }).table([72, 297, 522], [120, 330], [['Birinci başlık', '']]);
+    target.image(80, 140, 160, 190).text(77, 215, 'İkinci başlık').image(80, 225, 160, 275).text(77, 300, 'Son satır');
+    target.image(305, 125, 385, 175).text(302, 195, 'Resmin altındaki yazı');
+    const [table] = tablesOf(await convert(target));
+    const [first, second] = table.rows[0].cells.map(cell => cellText(cell).replace(/\|+/g, '|'));
+    assert.equal(first, 'Birinci başlık|[image]|İkinci başlık|[image]|Son satır');
+    assert.equal(second, '[image]|Resmin altındaki yazı');
+    assert.equal(table.rows[0].cells[1].vAlign, 'top');
+});
+
+test('empty lines and space between a cell\'s paragraphs are kept', async () => {
+    const target = page().table([72, 297, 522], [120, 260], [['DAVACI', 'Birinci satır']]);
+    target.text(77, 135 + 13.8 * 3, 'Ad Soyad').text(77, 135 + 13.8 * 4, 'İmza').text(302, 135 + 13.8, 'İkinci satır').text(302, 135 + 13.8 * 2 + 9, 'Aralıklı paragraf');
+    const [table] = tablesOf(await convert(target));
+    const [first, second] = table.rows[0].cells;
+    assert.equal(cellText(first), 'DAVACI|||Ad Soyad|İmza');
+    const last = blocksOf(second).pop();
+    assert.equal(textOf(last), 'Aralıklı paragraf');
+    assert.ok(Math.abs(last.spaceBefore - 9) <= 1, String(last.spaceBefore));
+});
+
+test('a highlight in a cell stays on its words; a cell\'s color is the cell\'s, in strips too', async () => {
+    const target = page().table([72, 297, 522], [120, 150, 180], []).fill(77, 124, 77 + 42, 138, '1 1 0').text(77, 135, 'vurgulu söz');
+    for (let y = 120; y < 150; y += 10) target.fill(297, y, 522, y + 10, '1 0.9 0.6');
+    target.text(302, 135, 'Şeritli hücre').fill(72, 150, 297, 180, '0.8 1 0.8').text(77, 165, 'Renkli hücre');
+    const [table] = tablesOf(await convert(target));
+    const cell = (row, column) => table.rows[row].cells[column];
+    assert.equal(cell(0, 0).bgColor, null);
+    assert.deepEqual(Array.from(cell(0, 0).paragraphs[0].runs, ({ text, background }) => [text, background || null]), [['vurgulu', '#FFFF00'], [' söz', null]]);
+    assert.equal(cell(0, 1).bgColor, '#FFE699');
+    assert.equal(cell(1, 0).bgColor, '#CCFFCC');
+    assert.ok(!cell(1, 0).paragraphs[0].runs[0].background);
+});
+
+test('texts that end or center on each other in a column are aligned so, whatever the padding', async () => {
+    const target = page().table([72, 297, 522], [120, 140, 160, 180], []);
+    ['12.500,00', '1.250,00', '750,00'].forEach((text, i) => target.right(510, 134 + i * 20, text));
+    ['Uzunca metin', 'Kısa', 'x'].forEach((text, i) => target.text(150 - text.replace(/ /g, '').length * 3 - (text.length - text.replace(/ /g, '').length) * 1.5, 134 + i * 20, text));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(table.rows, row => row.cells[1].paragraphs[0].alignment), ['right', 'right', 'right']);
+    assert.deepEqual(Array.from(table.rows, row => row.cells[0].paragraphs[0].alignment), ['center', 'center', 'center']);
+    assert.ok(table.rows.every(row => !row.cells[1].paragraphs[0].leftIndent));
+});
+
+test('justified text in a cell with wide padding has spaces, not tabs', async () => {
+    const target = page({ after: 500 }).table([72, 172, 522], [120, 260], [['Açıklama']]);
+    target.paragraph(135, `${BODY} ${BODY} ${BODY}`, { left: 177, right: 500, justify: true, leading: 14 });
+    const [table] = tablesOf(await convert(target));
+    const [paragraph, ...others] = table.rows[0].cells[1].paragraphs;
+    assert.equal(others.length, 0);
+    assert.equal(textOf(paragraph), `${BODY} ${BODY} ${BODY}`);
+    assert.equal(paragraph.alignment, 'justify');
+    assert.ok(paragraph.rightIndent > 5);
+    // Lines that only happen to be broken in a narrow cell aren't justified
+    const plain = page().table([72, 172, 522], [120, 160], [['Kısa metin']]).text(77, 149, 'iki satır');
+    assert.equal(tablesOf(await convert(plain))[0].rows[0].cells[0].paragraphs[0].alignment, 'left');
+});
+
+test('bullets drawn as small shapes are written as characters', async () => {
+    const dot = (target, x, y, r) => target.raw(`0 0 0 rg ${x + r} ${target.height - y} m ${x + r} ${target.height - y + r * 0.55} ${x + r * 0.55} ${target.height - y + r} ${x} ${target.height - y + r} c ` +
+        `${x - r * 0.55} ${target.height - y + r} ${x - r} ${target.height - y + r * 0.55} ${x - r} ${target.height - y} c ${x - r} ${target.height - y - r * 0.55} ${x - r * 0.55} ${target.height - y - r} ${x} ${target.height - y - r} c ` +
+        `${x + r * 0.55} ${target.height - y - r} ${x + r} ${target.height - y - r * 0.55} ${x + r} ${target.height - y} c f`);
+    const target = page().table([72, 172, 522], [120, 170], [['Talepler']]);
+    ['Tahliye kararı', 'Alacağın tahsili'].forEach((text, i) => dot(target, 184, 131 + i * 16, 2).text(194, 135 + i * 16, text));
+    const [table] = tablesOf(await convert(target));
+    assert.equal(cellText(table.rows[0].cells[1]), '•→Tahliye kararı|•→Alacağın tahsili');
+});
+
+// ---- Tables over several pages ---------------------------------------------------------------
+
+/** Rows of a table on a page, from a height down to its foot */
+function sheet(rows, { xs = XS, y = 80, height = 18, isOpen = {} } = {}) {
+    const target = new PdfPage();
+    const ys = Array.from({ length: rows.length + 1 }, (_, i) => y + i * height);
+    const own = ys.filter((_, i) => !(isOpen.top && i === 0) && !(isOpen.foot && i === rows.length));
+    own.forEach(at => target.line(xs[0], at, xs[xs.length - 1], at));
+    xs.forEach(x => target.line(x, y, x, ys[rows.length]));
+    return write(target, xs, ys, rows);
+}
+
+const items = (from, count) => Array.from({ length: count }, (_, i) => [String(from + i), `Kalem ${from + i}`, `${from + i}00,00`]);
+
+test('a heading of two rows repeated on the next page is written once, both rows as headings', async () => {
+    const heading = [['ALACAK', 'KALEMLERİ', 'TABLOSU'], ['Sıra', 'Açıklama', 'Tutar']];
+    const [table, ...others] = tablesOf(await convert([sheet([...heading, ...items(1, 37)]), sheet([...heading, ...items(38, 4)])]));
+    assert.equal(others.length, 0);
+    assert.equal(table.rows.length, 43);
+    assert.deepEqual(Array.from(table.rows.slice(0, 3), row => Boolean(row.header)), [true, true, false]);
+    // A row of data that happens to be the same isn't a heading
+    const [same] = tablesOf(await convert([sheet([['Sıra', 'Açıklama', 'Tutar'], ['1', 'Kira', '100'], ...items(2, 37)]), sheet([['Sıra', 'Açıklama', 'Tutar'], ['1', 'Kira', '100'], ...items(50, 4)])]));
+    assert.equal(same.rows.length, 44);
+    assert.equal(viewOf(same).filter(row => row === '1 · Kira · 100').length, 2);
+});
+
+test('rows at a page\'s end without a line there stay in the table', async () => {
+    const [table, ...others] = tablesOf(await convert([sheet(items(1, 39), { isOpen: { foot: true } }), sheet(items(40, 5), { isOpen: { top: true } })]));
+    assert.equal(others.length, 0);
+    assert.deepEqual(viewOf(table), items(1, 44).map(row => row.join(' · ')));
+});
+
+test('a row that goes on over the page is one row, its sentence whole', async () => {
+    const long = 'Bu cümle uzun bir hücre metninin parçasıdır ve sayfanın sonunda bitmez çünkü devamı sonraki sayfadadır.';
+    const text = Array.from({ length: 40 }, () => long).join(' ');
+    // Set the text in lines, and break the page after some of them
+    const lines = [];
+    for (const word of text.split(' ')) {
+        const last = lines[lines.length - 1];
+        const width = value => Array.from(value).reduce((sum, char) => sum + (char === ' ' ? 3 : 6), 0);
+        if (last && width(`${last} ${word}`) <= 390) lines[lines.length - 1] += ` ${word}`;
+        else lines.push(word);
+    }
+    const first = new PdfPage().table([72, 122, 522], [60, 780], [['1']]);
+    lines.slice(0, 51).forEach((line, i) => first.text(127, 75 + i * 13.8, line));
+    const second = new PdfPage().table([72, 122, 522], [60, 60 + (lines.length - 51) * 13.8 + 8, 60 + (lines.length - 51) * 13.8 + 28], [[], ['2', 'Son satır']]);
+    lines.slice(51).forEach((line, i) => second.text(127, 75 + i * 13.8, line));
+    assert.ok(lines.length > 52);
+    const [table] = tablesOf(await convert([first, second]));
+    assert.deepEqual(viewOf(table), [`1 · ${text}`, '2 · Son satır']);
+});
+
+test('a page whose rows have another split of columns goes on with the same table', async () => {
+    const heading = ['Sıra', 'Açıklama', 'Tutar'];
+    const next = sheet([heading, ...items(39, 3)]);
+    next.line(447, 98, 447, 116).text(452, 111, 'ek');
+    const [table, ...others] = tablesOf(await convert([sheet([heading, ...items(1, 38)]), next]));
+    assert.equal(others.length, 0);
+    assert.equal(table.rows.length, 42);
+    assert.equal(table.columnWidths.length, 4);
+    assert.equal(viewOf(table)[1], '1 · Kalem 1 · 100,00<2>');
+    assert.equal(viewOf(table)[39], '39 · Kalem 39 · 3900,00 · ek');
+});
+
+// ---- Tables beside text, and columns ---------------------------------------------------------
+
+test('a table in one column leaves the other column whole', async () => {
+    const target = new PdfPage();
+    const sentence = (name, from, count) => Array.from({ length: count }, (_, i) => `${name} sütunun ${from + i}. cümlesi burada yer alır ve sürer.`).join(' ');
+    const [left, right, after] = [sentence('Sol', 1, 12), sentence('Sağ', 1, 24), sentence('Son', 1, 5)];
+    const top = target.paragraph(80, left, { left: 72, right: 287, leading: 14 });
+    target.table([72, 180, 287], [top, top + 18, top + 36], [['Kira', '900'], ['Aidat', '120']]);
+    target.paragraph(top + 60, after, { left: 72, right: 287, leading: 14 });
+    target.paragraph(80, right, { left: 308, right: 523, leading: 14 });
+    assert.deepEqual(outline(await convert(target)), [left, '<Kira · 900 / Aidat · 120>', after, right]);
+});
+
+test('a paragraph beside a table stays whole', async () => {
+    const target = page().table([72, 172, 272], [120, 138, 156, 174], [['Tutar', '900'], ['Faiz', '90'], ['Masraf', '45']]);
+    const text = 'Tablonun yanında akan bu paragraf birkaç satır sürmekte ve tablonun alt kenarından sonra da devam etmektedir çünkü uzundur ve bölünmez.';
+    const words = text.split(' ');
+    const lines = [];
+    for (const word of words) {
+        const last = lines[lines.length - 1];
+        const width = value => Array.from(value).reduce((sum, char) => sum + (char === ' ' ? 3 : 6), 0);
+        if (last && last.left + width(`${last.text} ${word}`) <= 523) last.text += ` ${word}`;
+        else lines.push({ left: lines.length < 4 ? 282 : 72, text: word });
+    }
+    lines.forEach((line, i) => target.text(line.left, 130 + i * 14, line.text));
+    const parsed = await convert(target);
+    assert.ok(outline(parsed).includes(text), outline(parsed).join('\n'));
+    assert.ok(outline(parsed).includes('<Tutar · 900 / Faiz · 90 / Masraf · 45>'));
+    assert.ok(codesOf(parsed).includes('pdfTables'));
+});
+
+test('a paragraph goes on from one column to the next, and the last page keeps the columns', async () => {
+    // Lines that end at one edge, as all but a paragraph's last do
+    const full = i => `tam satır metni ${String(100 + i)} aynen sürer böyleceve`;
+    const target = new PdfPage();
+    const last = new PdfPage();
+    const put = (page, x, y, i) => page.text(x, y, full(i));
+    for (let i = 0; i < 50; i++) put(target, 72, 80 + i * 14, i);
+    for (let i = 0; i < 50; i++) put(target, 330, 80 + i * 14, 50 + i);
+    for (let i = 0; i < 6; i++) put(last, 72, 80 + i * 14, 100 + i);
+    last.text(72, 80 + 6 * 14, 'son satır burada biter.');
+    const text = [...Array.from({ length: 106 }, (_, i) => full(i)), 'son satır burada biter.'].join(' ');
+    assert.deepEqual(outline(await convert([target, last])), [text]);
+});
