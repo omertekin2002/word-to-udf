@@ -743,6 +743,18 @@ const NIL_BORDER = Symbol('nil');
 // one run of letters or digits, or a decimal number
 const SIMPLE_MATH_OPERAND = /^(?:[\p{L}\p{N}]+|\p{N}+(?:[.,]\p{N}+)+)$/u;
 
+// Where a structure of an equation (a fraction, a script, a root...) begins and ends in its linear text while
+// that is put together, and where a line of an equation array ends (see settleMathText): noncharacters,
+// which no text holds
+const MATH_START = '\uFFFE';
+const MATH_END = '\uFFFF';
+const MATH_LINE = '\uFDD0';
+// A number or word beside a structure, which would run into it: 3 and 1/2, 10^2 and 3, x_1 and y
+const MATH_JOINT = /([\p{L}\p{N}\p{M})]?)([\uFFFE\uFFFF]+)(?=([\p{L}\p{N}(√]?))/gu;
+
+// The result runs given to EQ fields (see addDisplayFieldResults) that draw a fraction, script or root
+const EQUATION_FIELD_RUNS = new WeakSet();
+
 // Word ML elements inside an equation that show no text: run properties, and deleted or moved-away runs
 const MATH_SKIPPED_WORD_ELEMENTS = ['rPr', 'del', 'moveFrom'];
 
@@ -3222,6 +3234,7 @@ function addDisplayFieldResults(doc) {
             t.setAttribute('xml:space', 'preserve');
             t.textContent = display.text;
             run.appendChild(t);
+            if (display.code === 'EQ' && /[/^_√]/.test(display.text)) EQUATION_FIELD_RUNS.add(run);
         }
         return run;
     };
@@ -3961,6 +3974,51 @@ function levelContent(parent) {
         const branch = custom || alternateContentBranch(child);
         return branch ? Array.from(branch.children) : [];
     });
+}
+
+/**
+ * The space an equation's structures need where they meet a letter, a number or each other, so that
+ * neither runs into the other (3 1/2, not 31/2), as Word's own linear format leaves one
+ * @param {string} before - The character before the joint, '' or anything else for none that matters
+ * @param {string} after - The character after it
+ * @param {boolean} ends - Whether a structure ends at the joint
+ * @param {boolean} starts - Whether one starts there
+ * @returns {string} ' ' or ''
+ */
+function mathJoint(before, after, ends, starts) {
+    if (!/[\p{L}\p{N}\p{M})]/u.test(before) || (before === ')' && !ends)) return '';
+    if (/[\p{L}\p{N}]/u.test(after)) return ends || starts ? ' ' : '';
+    return (after === '√' && starts) || (after === '(' && starts && ends) ? ' ' : '';
+}
+
+/**
+ * Take the marks of structures out of a piece of an equation's linear text, leaving a space where one is
+ * needed (see mathJoint)
+ * @param {string} text - See DocxParser.mathText
+ * @param {string} line - What ends a line of an equation array in it
+ * @returns {string}
+ */
+function settleMathText(text, line = '; ') {
+    return text.replace(MATH_JOINT, (match, before, marks, after) =>
+        before + mathJoint(before, after || '', marks.includes(MATH_END), marks.includes(MATH_START))).replaceAll(MATH_LINE, line);
+}
+
+/**
+ * Keep a paragraph's equations apart from the text and the equations beside them, as the pieces of one equation
+ * are (see mathJoint): 'Oran: 3' and 1/2 read 'Oran: 3 1/2'
+ * @param {Array<Object>} items - The paragraph's parsed items; those of an equation carry mathEdges, which is taken off
+ */
+function separateEquations(items) {
+    items.forEach((item, i) => {
+        const next = items[i + 1];
+        if (!next || item.type !== 'text' || next.type !== 'text' || !(item.mathEdges || next.mathEdges)) return;
+        const ends = Boolean(item.mathEdges && item.mathEdges.ends);
+        const starts = Boolean(next.mathEdges && next.mathEdges.starts);
+        const space = mathJoint(Array.from(item.text.slice(-2)).pop() || '', Array.from(next.text.slice(0, 2))[0] || '', ends, starts);
+        if (item.mathEdges) item.text += space;
+        else next.text = space + next.text;
+    });
+    for (const item of items) delete item.mathEdges;
 }
 
 /**
@@ -5019,6 +5077,8 @@ class DocxParser {
         // Whether HTML auto spacing follows Word's HTML rules, which the compatibility option
         // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
         this.htmlAutoSpacing = true;
+        // Where a displayed equation with no m:jc of its own goes (see displayEquationAlignment)
+        this.displayMathAlignment = 'centerGroup';
         this.endnotesMoved = false;
         // How each kind of note is numbered (see parseNoteNumbering), and the kinds whose
         // unsupported number format has been reported
@@ -5091,6 +5151,7 @@ class DocxParser {
             this.positionalTabPlaces = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
+            this.displayMathAlignment = 'centerGroup';
             this.endnotesMoved = false;
             this.noteNumbering = { footnote: null, endnote: null };
             this.noteNumberingReported = new Set();
@@ -5130,6 +5191,9 @@ class DocxParser {
                 throw parseFailure('corrupt');
             }
             settleBlockRevisions(this.document);
+            const settings = await this.settingsRoot();
+            const mathPr = settings && childElement(settings, 'mathPr', MATH_NS);
+            if (mathPr) this.displayMathAlignment = mathCharacter(settings, 'mathPr', 'defJc', this.displayMathAlignment);
             await this.prepareDrawings(this.document, this.relationships);
             this.addDisplayFieldResults(this.document);
             await this.refreshBoundControls(this.document);
@@ -5802,7 +5866,7 @@ class DocxParser {
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
 
         const hasText = paragraphs.some(para => this.paragraphRuns(para)
-            .some(run => run.namespaceURI === MATH_NS ? this.mathText(run).trim() !== ''
+            .some(run => run.namespaceURI === MATH_NS ? settleMathText(this.mathText(run)).trim() !== ''
                 : readChildren(run).some(child => isExtendedSymbol(child) || (child.namespaceURI === WORD_NS &&
                     (child.localName === 'sym' || (child.localName === 't' && (child.textContent || '').trim() !== ''))))));
         // The runs the paragraphs show: not deleted or moved away (see paragraphRuns), nor hidden
@@ -6296,9 +6360,10 @@ class DocxParser {
             const readRun = run => {
                 if (run.namespaceURI === MATH_NS) {
                     // Its hidden runs add their text to hidden
-                    const math = this.equationText(run, style.run, hidden);
+                    const edges = {};
+                    const math = this.equationText(run, style.run, hidden, [], edges).replaceAll('\n', ' ');
                     if (math.trim() !== '') {
-                        text += math;
+                        text += mathJoint(text.slice(-1), math[0], false, edges.starts) + math;
                         findings.push(['equations', shortExample(math)]);
                         const formatting = this.parseRunFormatting(run, style.run);
                         if (formatting.doubleStrike) doubleStruck = true;
@@ -6503,6 +6568,7 @@ class DocxParser {
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
                 const parsed = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
+                separateEquations(parsed);
                 settleRaisedText(parsed);
                 const backdrop = this.paragraphShading(style.paragraph, this.readParagraphProperties(pPr),
                     this.noteTableParagraph(para, note)) || this.boxFillAround(para, note);
@@ -6516,6 +6582,8 @@ class DocxParser {
                 const list = this.listItem(pPr, style);
                 const resolved = this.noteParagraphLayout(para, style, this.noteTableParagraph(para, note), list, paragraphRun);
                 resolved.numbering = list && list.numbering;
+                const display = !list && this.displayEquationAlignment(this.paragraphRuns(para), style.run);
+                if (display) resolved.layout.alignment = display;
                 if (list) markBackdrop([resolved.place.run.item], backdrop);
                 // A note paragraph in a table or text box isn't as wide as the text (see placePositionalTabs)
                 resolved.measurable = !this.noteTable(para, note) && !this.isInTextBox(para, note);
@@ -8597,6 +8665,9 @@ class DocxParser {
             this.listItems.set(paragraph, { numId: list.numbering.numId, direct: list.direct });
         }
 
+        const display = !list && this.displayEquationAlignment(runs, style.run);
+        if (display) paragraph.alignment = display;
+
         const inMargin = this.clampMarginIndents(paragraph);
         this.hangingIndent(paragraph);
 
@@ -8615,6 +8686,7 @@ class DocxParser {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
+        separateEquations(paragraph.runs);
 
         // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
         if (settleRaisedText(paragraph.runs)) lost.characterSpacing = true;
@@ -10171,6 +10243,8 @@ class DocxParser {
         }
 
         if (lost && showsText) recordLostFormatting(resolved, lost);
+        // An EQ field's fraction stands beside the text as an equation's does (see separateEquations)
+        if (EQUATION_FIELD_RUNS.has(run)) for (const item of items) item.mathEdges = { starts: true, ends: true };
         return items;
     }
 
@@ -10190,7 +10264,9 @@ class DocxParser {
      */
     parseEquation(oMath, paragraphRun = {}, hidden = null, lost = null) {
         const drawings = [];
-        const text = this.equationText(oMath, paragraphRun, hidden, drawings);
+        const edges = {};
+        const text = this.equationText(oMath, paragraphRun, hidden, drawings, edges);
+        const { starts, ends } = edges;
         // Linear text can't hold a picture: it follows the equation's
         const pictures = drawings.flatMap(drawing => this.parsePictures(drawing, hidden));
         if (text.trim() === '') return pictures;
@@ -10213,13 +10289,39 @@ class DocxParser {
             childElements(parent, 'oMath', MATH_NS)[0] !== oMath) {
             items.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
         }
-        // A tab character typed in the equation is a tab, as in a run
-        text.split('\t').forEach((part, i) => {
-            if (i > 0) items.push({ ...formatting, type: 'tab' });
-            if (part !== '') items.push({ ...formatting, text: part });
+        // A tab character typed in the equation is a tab, as in a run, and an equation array's lines are lines
+        const written = [];
+        text.split(/([\t\n])/).forEach(part => {
+            if (part === '\t') written.push({ ...formatting, type: 'tab' });
+            else if (part === '\n') written.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
+            else if (part !== '') written.push({ ...formatting, text: part, mathEdges: {} });
         });
+        // Where it meets the text beside it (see separateEquations)
+        if (written[0].mathEdges) written[0].mathEdges.starts = starts;
+        const last = written[written.length - 1];
+        if (last.mathEdges) last.mathEdges.ends = ends;
+        append(items, written);
         items.push(...pictures);
         return items;
+    }
+
+    /**
+     * Where Word draws a displayed equation (m:oMathPara) that is alone in its paragraph: at its own
+     * m:oMathParaPr/m:jc, else the document's m:mathPr/m:defJc, else centered, whatever the
+     * paragraph's own alignment. Lines grouped around their center (centerGroup) are written centered.
+     * @param {Array<Element>} runs - The paragraph's runs (see paragraphRuns)
+     * @param {Object} paragraphRun - Run properties from the paragraph's style (see resolveStyle)
+     * @returns {'left'|'center'|'right'|null} null when the paragraph holds anything else that shows, or no such equation
+     */
+    displayEquationAlignment(runs, paragraphRun) {
+        const equations = runs.filter(run => run.namespaceURI === MATH_NS);
+        if (equations.length === 0) return null;
+        const parent = equations[0].parentElement;
+        if (!equations.every(run => run.parentElement === parent) || parent.namespaceURI !== MATH_NS || parent.localName !== 'oMathPara') return null;
+        const shows = run => hiddenRunContent(run).shows && !this.parseRunFormatting(run, paragraphRun).hidden;
+        if (runs.some(run => run.namespaceURI !== MATH_NS && shows(run))) return null;
+        const alignment = mathCharacter(parent, 'oMathParaPr', 'jc', this.displayMathAlignment);
+        return ['left', 'right'].includes(alignment) ? alignment : 'center';
     }
 
     /**
@@ -10230,9 +10332,10 @@ class DocxParser {
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when a hidden run has text, which is appended
      * @param {Array<Element>} [drawings] - Receives the drawings its shown runs hold (see mathText)
-     * @returns {string}
+     * @param {Object} [edges] - Gets starts and ends: whether a structure is at the text's start and end
+     * @returns {string} The lines of an equation array are ended by line feeds
      */
-    equationText(oMath, paragraphRun = {}, hidden = null, drawings = []) {
+    equationText(oMath, paragraphRun = {}, hidden = null, drawings = [], edges = {}) {
         const hiddenRuns = { found: false, text: '' };
         const visible = { found: false };
         const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings });
@@ -10240,7 +10343,9 @@ class DocxParser {
             hidden.found = true;
             hidden.text += hiddenRuns.text;
         }
-        return hiddenRuns.found && !visible.found ? '' : text;
+        edges.starts = /^[\uFFFE\uFFFF]*\uFFFE/.test(text);
+        edges.ends = /\uFFFF[\uFFFE\uFFFF]*$/.test(text);
+        return hiddenRuns.found && !visible.found ? '' : settleMathText(text, '\n');
     }
 
     /**
@@ -10252,7 +10357,14 @@ class DocxParser {
      * name, a space and its argument. A fraction without a bar is binom(n, k), and a matrix
      * (m:m) keeps its rows and cells as matrix([a, b], [c, d]). A fraction part, base, script,
      * degree or limit is wrapped in parentheses unless it is simple (see mathOperand).
-     * Other structures (accents, bars, boxes, equation arrays, limits, ...) are read in document order.
+     * An accent (m:acc) or bar (m:bar) is its combining character after a single letter, and after
+     * the parentheses around anything longer. A limit below or above (m:limLow, m:limUpp) is
+     * base_(limit) or base^(limit), scripts before a base (m:sPre) (_sub^sup)base, and the lines
+     * of an equation array (m:eqArr) are lines, or parts separated by "; " inside another structure,
+     * without the & marks that line them up. A phantom that isn't shown (m:phant with m:show off) is hidden
+     * text. Other structures (boxes, group characters, ...) are read in document order.
+     * Where a structure meets a letter or number that would run into it, a space keeps them apart
+     * (see settleMathText, which the text needs once it is whole: until then it marks them).
      * A hidden run (m:r or w:r whose w:rPr, character style or paragraph style resolves w:vanish
      * on, see parseRunFormatting) adds nothing.
      * @param {Element} element - An m:oMath, or an element inside one
@@ -10260,7 +10372,8 @@ class DocxParser {
      *   visible?: {found: boolean}|null, drawings?: Array<Element>|null}} [context] - paragraphRun: run properties from the paragraph's
      *   style; hidden: set when a hidden run has text, which is appended to hidden.text; visible:
      *   set when a run that isn't hidden has text other than whitespace; drawings: receives each
-     *   w:drawing, w:pict and w:object of a run that isn't hidden, which adds no text
+     *   w:drawing, w:pict and w:object of a run that isn't hidden, which adds no text; aligned: whether
+     *   it is in an equation array, where & is no text
      * @returns {string}
      */
     mathText(element, context = {}) {
@@ -10300,8 +10413,9 @@ class DocxParser {
 
         const part = partName => {
             const el = childElement(element, partName, MATH_NS);
-            return el ? children(el) : '';
+            return el ? settleMathText(children(el)) : '';
         };
+        const structure = text => `${MATH_START}${text}${MATH_END}`;
         const operand = partName => this.mathOperand(childElement(element, partName, MATH_NS), context);
         const hidden = (properties, flag) => {
             const pr = childElement(element, properties, MATH_NS);
@@ -10309,42 +10423,79 @@ class DocxParser {
         };
 
         switch (name) {
-            case 't':
-                return oneLine(element.textContent || '');
+            case 't': {
+                const text = oneLine(element.textContent || '');
+                return context.aligned ? text.replaceAll('&', '') : text;
+            }
             case 'f': {
                 const properties = childElement(element, 'fPr', MATH_NS);
                 const type = properties && childElement(properties, 'type', MATH_NS);
                 if (type && type.getAttributeNS(MATH_NS, 'val') === 'noBar') {
-                    return `binom(${part('num')}, ${part('den')})`;
+                    return structure(`binom(${part('num')}, ${part('den')})`);
                 }
-                return `${operand('num')}/${operand('den')}`;
+                return structure(`${operand('num')}/${operand('den')}`);
             }
             case 'sSup':
-                return `${operand('e')}^${operand('sup')}`;
+                return structure(`${operand('e')}^${operand('sup')}`);
             case 'sSub':
-                return `${operand('e')}_${operand('sub')}`;
+                return structure(`${operand('e')}_${operand('sub')}`);
             case 'sSubSup':
-                return `${operand('e')}_${operand('sub')}^${operand('sup')}`;
+                return structure(`${operand('e')}_${operand('sub')}^${operand('sup')}`);
+            case 'sPre': {
+                const sub = operand('sub');
+                const sup = operand('sup');
+                return structure(`(${sub ? `_${sub}` : ''}${sup ? `^${sup}` : ''})${operand('e')}`);
+            }
+            case 'limLow':
+            case 'limUpp': {
+                const base = part('e');
+                const limit = operand('lim');
+                const written = Array.from(base).length > 1 ? operand('e') : base;
+                return structure(limit ? `${written}${name === 'limLow' ? '_' : '^'}${limit}` : written);
+            }
+            case 'acc':
+            case 'bar': {
+                const base = part('e');
+                if (base.trim() === '') return base;
+                const mark = name === 'acc' ? mathCharacter(element, 'accPr', 'chr', '\u0302')
+                    : mathCharacter(element, 'barPr', 'pos', 'bot') === 'top' ? '\u0305' : '\u0332';
+                return structure(`${Array.from(base).length > 1 ? `(${base})` : base}${mark}`);
+            }
+            case 'phant': {
+                const properties = childElement(element, 'phantPr', MATH_NS);
+                const show = properties && childElement(properties, 'show', MATH_NS);
+                if (!show || mathIsOn(show)) return children(element);
+                // It takes its room in Word, so what is on either side of it stays apart
+                const text = settleMathText(this.mathChildrenText(element, { ...context, hidden: null, visible: null, drawings: null }));
+                if (context.hidden && text !== '') {
+                    context.hidden.found = true;
+                    context.hidden.text += text;
+                }
+                return structure('');
+            }
+            case 'eqArr':
+                return childElements(element, 'e', MATH_NS)
+                    .map(line => this.mathChildrenText(line, { ...context, aligned: true }).trim()).join(MATH_LINE);
             case 'rad': {
                 const degree = hidden('radPr', 'degHide') ? '' : operand('deg');
-                return `${degree}√(${part('e')})`;
+                return structure(`${degree}√(${part('e')})`);
             }
             case 'd': {
                 const begin = mathCharacter(element, 'dPr', 'begChr', '(');
                 const end = mathCharacter(element, 'dPr', 'endChr', ')');
                 const separator = mathCharacter(element, 'dPr', 'sepChr', '|');
-                const parts = childElements(element, 'e', MATH_NS).map(children);
+                const parts = childElements(element, 'e', MATH_NS).map(el => settleMathText(children(el)));
                 return `${begin}${parts.join(separator)}${end}`;
             }
             case 'nary': {
                 const sub = hidden('naryPr', 'subHide') ? '' : operand('sub');
                 const sup = hidden('naryPr', 'supHide') ? '' : operand('sup');
                 const body = part('e');
-                return `${mathCharacter(element, 'naryPr', 'chr', '∫')}${sub ? `_${sub}` : ''}${sup ? `^${sup}` : ''}` +
-                    (body ? ` ${body}` : '');
+                return structure(`${mathCharacter(element, 'naryPr', 'chr', '∫')}${sub ? `_${sub}` : ''}${sup ? `^${sup}` : ''}` +
+                    (body ? ` ${body}` : ''));
             }
             case 'func':
-                return `${part('fName')} ${part('e')}`;
+                return structure(`${part('fName')} ${part('e')}`);
             case 'm': {
                 // Rows and cells can sit in the selected branch of mc:AlternateContent.
                 const matrixParts = (parent, name) => Array.from(parent.children).flatMap(child => {
@@ -10354,8 +10505,8 @@ class DocxParser {
                     return branch ? matrixParts(branch, name) : [];
                 });
                 const rows = matrixParts(element, 'mr').map(row =>
-                    `[${matrixParts(row, 'e').map(children).join(', ')}]`);
-                return `matrix(${rows.join(', ')})`;
+                    `[${matrixParts(row, 'e').map(el => settleMathText(children(el))).join(', ')}]`);
+                return structure(`matrix(${rows.join(', ')})`);
             }
             default:
                 return children(element);
@@ -10382,7 +10533,7 @@ class DocxParser {
      */
     mathOperand(part, context = {}) {
         if (!part) return '';
-        const text = this.mathChildrenText(part, context);
+        const text = settleMathText(this.mathChildrenText(part, context));
         if (text === '' || SIMPLE_MATH_OPERAND.test(text)) return text;
         const shown = Array.from(part.children).filter(child => !(child.namespaceURI === MATH_NS && child.localName.endsWith('Pr')));
         const bracketed = d => d.namespaceURI === MATH_NS && d.localName === 'd' &&
@@ -10664,7 +10815,7 @@ class DocxParser {
                 if (!this.isInReadBranch(para)) return false;
                 const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
                 return this.paragraphRuns(para).some(run => {
-                    if (run.namespaceURI === MATH_NS) return this.mathText(run).trim() !== '';
+                    if (run.namespaceURI === MATH_NS) return settleMathText(this.mathText(run)).trim() !== '';
                     const { shows, text } = hiddenRunContent(run);
                     // Whitespace alone shows nothing, and neither does a tab or a line break
                     return shows && (text.trim() !== '' || SHOWN_WITHOUT_TEXT.some(name => childElements(run, name).length > 0) ||

@@ -67,8 +67,26 @@ const LINEAR_FORMS = [
     ['an integral, the default operator, with its limits hidden',
         nary('<m:subHide m:val="on"/><m:supHide/>', '', '', mr('f(x)dx')), '∫ f(x)dx'],
     ['a function', func(mr('sin'), mr('x')), 'sin x'],
-    ['an accent, by its text', el('acc', `<m:accPr>${chr('chr', '̂')}${ctrlPr}</m:accPr>` + el('e', mr('x'))), 'x'],
-    ['a bar, by its text', el('bar', `<m:barPr><m:pos m:val="top"/>${ctrlPr}</m:barPr>` + el('e', mr('x+y'))), 'x+y'],
+    ['an accent', el('acc', `<m:accPr>${chr('chr', '\u0303')}${ctrlPr}</m:accPr>` + el('e', mr('x'))), 'x\u0303'],
+    ['an accent with no character of its own, a hat', el('acc', el('e', mr('x'))), 'x\u0302'],
+    ['a bar over a compound', el('bar', `<m:barPr><m:pos m:val="top"/>${ctrlPr}</m:barPr>` + el('e', mr('x+y'))), '(x+y)\u0305'],
+    ['a bar below', el('bar', el('e', mr('x'))), 'x\u0332'],
+    ['a mixed number', mr('3') + frac(mr('1'), mr('2')), '3 1/2'],
+    ['a decimal number beside a fraction', mr('F=1.000') + frac(mr('9'), mr('100')) + frac(mr('30'), mr('365')) + mr('=x'), 'F=1.000 9/100 30/365=x'],
+    ['a power beside a number', sup(mr('10'), mr('2')) + mr('3'), '10^2 3'],
+    ['a compound power beside a letter and a bracketed fraction', sup(mr('x'), mr('n+1')) + mr('y') + sup(mr('a'), mr('2')) + frac(mr('b+c'), mr('2')),
+        'x^(n+1) y a^2 (b+c)/2'],
+    ['a number before a root', mr('3') + rad(null, mr('x')) + mr('+') + rad(null, mr('y')), '3 √(x)+√(y)'],
+    ['a fraction of a mixed number', frac(mr('3') + frac(mr('1'), mr('2')), mr('5')), '(3 1/2)/5'],
+    ['text split over runs', mr('F') + mr('=') + mr('A') + mr('B') + delim('', mr('t')) + mr('c'), 'F=AB(t)c'],
+    ['a function of a script', sub(mr('A'), mr('i')) + delim('', mr('t')), 'A_i(t)'],
+    ['a limit below', func(el('limLow', el('e', mr('lim')) + el('lim', mr('n→∞'))), mr('a')), 'lim_(n→∞) a'],
+    ['a limit above', mr('x') + el('limUpp', el('e', mr('=')) + el('lim', mr('def'))) + mr('y'), 'x=^def y'],
+    ['scripts before a base', el('sPre', el('sub', mr('6')) + el('sup', mr('14')) + el('e', mr('C'))), '(_6^14)C'],
+    ['an equation array in a bracket, without its alignment marks',
+        delim(chr('begChr', '{') + chr('endChr', ''), el('eqArr', el('e', mr('x&amp;=1')) + el('e', mr('y&amp;=2')))), '{x=1; y=2'],
+    ['an & outside an equation array', mr('A&amp;B'), 'A&B'],
+    ['a phantom that is shown', mr('a') + el('phant', el('e', mr('+b'))), 'a+b'],
     ['a matrix with distinct rows and entries',
         el('m', el('mr', el('e', mr('1')) + el('e', mr('2'))) + el('mr', el('e', mr('3')) + el('e', mr('4')))),
         'matrix([1, 2], [3, 4])'],
@@ -241,4 +259,47 @@ test('an equation in a footnote is written as linear text in the note, and repor
     assert.deepEqual(finding(parsed, 'equations').occurrences, [
         { example: 'A/365', location: { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } } }
     ]);
+});
+
+test('the lines of an equation array are lines of the paragraph, without their alignment marks', async () => {
+    const { doc, content } = await convertBody(p(oMath(el('eqArr', el('e', mr('Asıl&amp;=1.000')) + el('e', mr('Faiz&amp;=90'))))));
+    assert.equal(content, 'Asıl=1.000\nFaiz=90');
+    assert.equal(doc.querySelectorAll('elements > paragraph').length, 1);
+    const [, lineBreak] = doc.querySelectorAll('paragraph > content');
+    assert.equal(textOf(lineBreak, content), '\n');
+});
+
+test('a phantom that isn\'t shown is left out and reported as hidden text', async () => {
+    const { content, parsed } = await convertBody(p(oMath(mr('a') + el('phant', `<m:phantPr>${chr('show', '0')}</m:phantPr>` + el('e', mr('gizli'))) + mr('b'))));
+    assert.equal(content, 'a b');
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['gizli']);
+});
+
+test('a number or word beside an equation in the text doesn\'t run into it', async () => {
+    const half = oMath(frac(mr('1'), mr('2')));
+    const note = p(footnoteMark + r('Süre 2') + half + r('yıl'));
+    const { content } = await convertBody(p(r('Oran 3') + half + r('yıl') + footnoteRef(1)) + p(r('Oran ') + half + r(', ') + half + half + r('.')) + p(r('n') + oMath(mr('x')) + r('y')),
+        { footnotes: { 1: note } });
+    assert.ok(content.startsWith('Oran 3 1/2 yıl'), content);
+    assert.ok(content.includes('Oran 1/2, 1/2 1/2.nxy'), content);
+    assert.ok(content.includes('Süre 2 1/2 yıl'), content);
+});
+
+test('a displayed equation alone in its paragraph is centered, or where it or the document says', async () => {
+    const display = (jc = '') => `<m:oMathPara>${jc && `<m:oMathParaPr>${chr('jc', jc)}</m:oMathParaPr>`}${oMath(mr('x=1'))}</m:oMathPara>`;
+    const body = p(display()) + p(display('right'), '<w:jc w:val="center"/>') + p(display('centerGroup'), '<w:ind w:left="720"/>') + display('left') +
+        p(oMath(mr('y'))) + p(r('Metin ') + display());
+    const alignments = async options => [...(await convertBody(body, options)).doc.querySelectorAll('elements > paragraph')]
+        .map(el => el.getAttribute('Alignment'));
+    assert.deepEqual(await alignments(), ['1', '2', '1', '0', '0', '0']);
+    const settings = `<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:mathPr>${chr('defJc', 'left')}</m:mathPr></w:settings>`;
+    assert.deepEqual(await alignments({ files: { 'word/settings.xml': settings } }), ['0', '2', '1', '0', '0', '0']);
+});
+
+test('an equation between paragraphs, in the body, a cell or a w:ins, is a paragraph of its own', async () => {
+    const { doc, content, parsed } = await convertBody(p(r('Önce')) + `<m:oMathPara>${oMath(mr('a=1'))}</m:oMathPara>` + oMath(mr('b=2')) +
+        '<w:ins w:id="1" w:author="A">' + oMath(mr('c=3')) + '</w:ins>' + tbl(oMath(mr('d=4')) + p('')) + p(r('Sonra')));
+    assert.deepEqual([...doc.querySelectorAll('elements > paragraph')].map(el => textOf(el.firstElementChild, content)), ['Önce', 'a=1', 'b=2', 'c=3', 'Sonra']);
+    assert.ok(content.includes('d=4'));
+    assert.equal(finding(parsed, 'equations').count, 4);
 });
