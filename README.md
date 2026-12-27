@@ -484,6 +484,8 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfLineNumbers` | Line numbers in the margin were left out |
 | `pdfLayout` | Always: the structure was worked out, not read |
 | `pdfHeadersFooters` | Repeated lines were written as the header or footer |
+| `pdfVaryingHeaders` | The header or footer also shows on pages that had none or another one |
+| `pdfBlankPages` | An empty page was left out |
 | `pdfFootnotes` | Footnotes were moved to the end |
 | `pdfColumns` | A page's columns were written one after the other |
 | `pdfPageSetup` | A page isn't A4, or is turned differently from the others |
