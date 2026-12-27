@@ -3785,6 +3785,17 @@ function copyLocation(location) {
 }
 
 /**
+ * What a paragraph's space before adds to the space after of the paragraph before it, when the larger
+ * of the two counts (see DocxParser.collapseSpacing)
+ * @param {number} before - Points to a tenth, as after is
+ * @param {number} after
+ * @returns {number}
+ */
+function spaceOver(before, after) {
+    return Math.max(0, Math.round((before - after) * 10) / 10);
+}
+
+/**
  * A length in points to a tenth, as tab stop positions are written, so an indent and a stop of the
  * same twips are written at the same place
  * @param {number} twips
@@ -4046,6 +4057,17 @@ function textBoxContent(blocks, skip) {
     };
     walk(blocks);
     return result;
+}
+
+/**
+ * The block just before a paragraph in its container, past range markup such as bookmarks
+ * @param {Element} para - The w:p element
+ * @returns {Element|null}
+ */
+function blockBefore(para) {
+    let block = para.previousElementSibling;
+    while (block && JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) block = block.previousElementSibling;
+    return block;
 }
 
 /**
@@ -5491,6 +5513,7 @@ class DocxParser {
         if (carried) write(carried);
         this.applyAutoSpacing(sequence);
         this.applyContextualSpacing(sequence);
+        this.collapseSpacing(parsed);
         // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
         if (!parsed.some(paragraph => paragraph.runs.some(showsContent))) return { paragraphs: null, dropped };
         return { paragraphs: parsed, dropped };
@@ -6112,6 +6135,8 @@ class DocxParser {
         // The items and layout of a paragraph whose mark is hidden (see paragraphMarkHidden), keyed
         // by the paragraph they are joined to: the items go in front of its own
         const carried = new Map();
+        // The paragraph written last
+        let last = null;
         try {
             for (const para of this.noteParagraphElements(note)) {
                 this.tableRun = this.noteTableRun(para, note);
@@ -6159,6 +6184,10 @@ class DocxParser {
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
                 if (marginIndents) layoutFindings.push(['marginIndents', example()]);
                 if (items.some(isDrawnTab)) layoutFindings.push(['underlinedTabs', example()]);
+                // Between two paragraphs of the note the larger space counts, as in the body (see collapseSpacing)
+                const above = this.htmlAutoSpacing && last && blockBefore(para) === last.para ? last.layout.spaceAfter : 0;
+                if (above && layout.spaceBefore) layout.spaceBefore = spaceOver(layout.spaceBefore, above);
+                last = { para, layout };
                 paragraphs.push(numbering ? { items, layout, numbering, place } : { items, layout });
             }
         } finally {
@@ -7353,6 +7382,7 @@ class DocxParser {
         // The body's first paragraph starts the document
         this.applyAutoSpacing(sequence, { start: true });
         this.applyContextualSpacing(sequence);
+        this.collapseSpacing(elements);
         return elements;
     }
 
@@ -7506,6 +7536,7 @@ class DocxParser {
         const cell = container.localName === 'tc';
         this.applyAutoSpacing(sequence, { start: cell || container.localName === 'txbxContent', end: cell });
         this.applyContextualSpacing(sequence);
+        this.collapseSpacing(elements, inCell);
         return elements;
     }
 
@@ -7518,10 +7549,7 @@ class DocxParser {
      * models Word (DomainMapper_Impl::finishParagraph and ClearPreviousParagraph): the first
      * paragraph of the document, of a table cell or of a text box has no auto space before, and the
      * last paragraph of a table cell has no auto space after, unless it is numbered. Between two
-     * paragraphs, as between two HTML paragraphs, whose margins collapse, the auto spaces don't add
-     * up: when the first has auto space after and the second auto space before, the second's is
-     * dropped, so the gap is one auto space, unless contextual spacing will drop the first's (see
-     * applyContextualSpacing), which leaves the second's as the gap. Between two items of the same
+     * paragraphs the larger space counts, automatic or not (see collapseSpacing). Between two items of the same
      * list, as between two HTML list items, there is no auto space at all: the first's auto space
      * after and the second's auto space before are both dropped, so a pasted numbered list keeps
      * one auto space above and below it and none between its items (DomainMapper_Impl::
@@ -7529,9 +7557,7 @@ class DocxParser {
      * a paragraph numbered by its own w:numPr is in the same list as a numbered paragraph before it
      * with the same w:numId, and one numbered through its paragraph style (see parseParagraph) is
      * in the same list as any numbered paragraph before it ("even for mixed list styles"). Only
-     * sides with auto spacing change: LibreOffice also drops a w:before of the second paragraph's
-     * own when the first has auto space before and the same style, which isn't followed here, so
-     * an explicit space stays. With the compatibility option the fixed spaces aren't adjusted.
+     * sides with auto spacing change. With the compatibility option the fixed spaces aren't adjusted.
      * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
      *   a table (or other block) stands between two of them
      * @param {{start?: boolean, end?: boolean}} [edges] - Whether the sequence starts the document,
@@ -7543,16 +7569,9 @@ class DocxParser {
         for (let i = 1; i < sequence.length; i++) {
             const previous = sequence[i - 1];
             const next = sequence[i];
-            if (this.sameList(previous, next)) {
-                if (auto(previous).after) previous.spaceAfter = 0;
-                if (auto(next).before) next.spaceBefore = 0;
-                continue;
-            }
-            if (!auto(previous).after || !auto(next).before) continue;
-            const before = this.contextAfter(previous);
-            const after = this.contextualSpacing.get(next);
-            if (before.on && before.style === after.style) continue;
-            next.spaceBefore = 0;
+            if (!this.sameList(previous, next)) continue;
+            if (auto(previous).after) previous.spaceAfter = 0;
+            if (auto(next).before) next.spaceBefore = 0;
         }
         const first = sequence[0];
         if (start && auto(first).before) first.spaceBefore = 0;
@@ -7594,6 +7613,30 @@ class DocxParser {
             if (!before || !after || before.style !== after.style) continue;
             if (before.on && previous.spaceAfter) previous.spaceAfter = 0;
             if (after.on && next.spaceBefore) next.spaceBefore = 0;
+        }
+    }
+
+    /**
+     * Leave the larger of two adjacent paragraphs' spaces between them: like the margins of HTML
+     * paragraphs, Word doesn't add the first's space after and the second's space before up, unless
+     * the document has the compatibility option that turns its HTML rules off (see
+     * readHtmlAutoSpacing). The UDF's spaces do add up, so the second paragraph's space before is
+     * written as what it has over the first's space after. Run once auto and contextual spacing are
+     * settled. Paragraphs are adjacent when nothing is written between them: not a table, a text
+     * box's text or a page break.
+     * @param {Array<Object>} blocks - The blocks as they are written, in document order
+     * @param {boolean} [inCell] - Whether they end up in a table cell, where a page break is a line break
+     */
+    collapseSpacing(blocks, inCell = false) {
+        if (!this.htmlAutoSpacing) return;
+        for (let i = 1; i < blocks.length; i++) {
+            const previous = blocks[i - 1];
+            const next = blocks[i];
+            if (previous.type !== 'paragraph' || next.type !== 'paragraph' || !previous.spaceAfter || !next.spaceBefore) continue;
+            if (this.textBoxBlocks.has(previous) || this.textBoxBlocks.has(next)) continue;
+            const last = previous.runs[previous.runs.length - 1];
+            if (!inCell && [last, next.runs[0]].some(item => item && item.type === 'pageBreak')) continue;
+            next.spaceBefore = spaceOver(next.spaceBefore, previous.spaceAfter);
         }
     }
 
