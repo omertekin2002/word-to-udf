@@ -735,7 +735,7 @@ test('the replace button empties its picker before opening it, so the same file 
     assert.equal(opened, 1);
     assert.ok(cleared);
     assert.equal(input.getAttribute('type'), 'file');
-    assert.equal(input.getAttribute('accept'), '.docx');
+    assert.equal(input.getAttribute('accept'), '.docx,.pdf');
 });
 
 test('replacing with a file whose conversion fails shows the error and none of the old result', async () => {
@@ -795,7 +795,7 @@ test('cancelling the replace picker leaves the result alone; a non-.docx replace
 });
 
 // A file of a format people pick by mistake gets a message naming the fix, in any case;
-// anything else that isn't a .docx gets the generic one
+// anything else that isn't a .docx or .pdf gets the generic one
 const REFUSED_NAMES = [
     ['dilekce.doc', 'error.legacyDoc'],
     ['DILEKCE.DOC', 'error.legacyDoc'],
@@ -805,8 +805,6 @@ const REFUSED_NAMES = [
     ['SABLON.DOT', 'error.otherWordFormat'],
     ['dilekce.odt', 'error.otherTextFormat'],
     ['dilekce.rtf', 'error.otherTextFormat'],
-    ['dilekce.pdf', 'error.pdf'],
-    ['Dilekce.Pdf', 'error.pdf'],
     ['dilekce.udf', 'error.alreadyUdf'],
     ['notlar.txt', 'error.invalidType'],
     ['dilekce', 'error.invalidType'],

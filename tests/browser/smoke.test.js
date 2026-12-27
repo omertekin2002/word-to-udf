@@ -16,6 +16,7 @@ const { JSDOM } = require('jsdom');
 const { chromium } = require('playwright');
 const { buildDocx, declareSize } = require('../helpers');
 const { petitions } = require('../fixtures/petitions');
+const { PdfPage, buildPdf } = require('../helpers/pdf');
 const { startServer } = require('./server');
 
 const { DOMParser } = new JSDOM('').window;
@@ -1012,8 +1013,8 @@ test('the notes save as a .txt receipt with the source\'s and the .udf\'s SHA-25
     }
     assert.equal(await page.locator('.receipt-print-warning').textContent(), strings['receipt.notVerified']);
     assert.equal(await page.locator('#resultSourceHash').textContent(), `Kaynak SHA-256: ${sha256(docx)}`);
-    for (const selector of ['.top-banner', '.rail', '.eyebrow', '.ribbon-title', '#uploadZone', '#fileInfo', '#convertBtn',
-        '#downloadBtn', '#saveNotesBtn', '#printNotesBtn', '#replaceSource', '#convertAnother', '.new-burst', '.success-icon',
+    for (const selector of ['.top-banner', '.rail', '#convert .eyebrow', '#merge', '#convert .ribbon-title', '#uploadZone', '#fileInfo', '#convertBtn',
+        '#downloadBtn', '#saveNotesBtn', '#printNotesBtn', '#replaceSource', '#convertAnother', '#downloadSection .new-burst', '#downloadSection .success-icon',
         '.seal-row', '.footer-band', '#resultConverted']) {
         assert.equal(await page.locator(selector).isVisible(), false, `${selector} is not printed`);
     }
@@ -1072,5 +1073,108 @@ test('a petition lists what to check in the UYAP editor below its notes; a no-no
     await convertFile(page, 'duz.docx', await plainDocx());
     assert.ok(!await page.locator('#conversionNotes').isVisible());
     assert.ok(!await checks.isVisible());
+    assertClean(problems);
+});
+
+/** The content.xml of a downloaded .udf: its text pool, and the text each of its runs points at */
+async function readUdf(download) {
+    const zip = await JSZip.loadAsync(await fs.readFile(await download.path()));
+    const doc = new DOMParser().parseFromString(await zip.file('content.xml').async('string'), 'application/xml');
+    const pool = doc.querySelector('content').textContent;
+    const runs = [...doc.querySelectorAll('elements content')].map(run => {
+        const start = Number(run.getAttribute('startOffset'));
+        return pool.slice(start, start + Number(run.getAttribute('length')));
+    });
+    return { doc, pool, runs };
+}
+
+test('a PDF converts under the page\'s CSP: its text as text, a scanned page as a picture, pdf.js loaded only then', async t => {
+    const { page, problems } = await openPage(t);
+    const requests = [];
+    page.on('request', request => {
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith('/js/')) requests.push(pathname);
+    });
+
+    const text = new PdfPage();
+    text.centered(80, 'ÖRNEK İŞ MAHKEMESİ SAYIN HÂKİMLİĞİNE', { font: 'B' });
+    text.paragraph(120, 'Davalı şirketin ığdır şubesinden alınan belgeler incelenmiş ve sözleşmenin feshine ilişkin ' +
+        'ihtarnamenin süresinde gönderilmediği anlaşılmıştır.', { indent: 36 });
+    // A chart of plain rectangles, drawn from the page
+    [30, 55, 80, 45].forEach((height, i) => text.fill(100 + i * 50, 500 - height, 140 + i * 50, 500, '0.2 0.4 0.7'));
+    const scan = new PdfPage();
+    scan.image(0, 0, 595.28, 841.89);
+    await page.locator('#fileInput').setInputFiles({ name: 'dava-dilekcesi.pdf', mimeType: 'application/pdf', buffer: buildPdf([text, scan]) });
+    assert.deepEqual(requests, [], 'choosing a PDF loads nothing');
+
+    await page.locator('#convertBtn:enabled').click();
+    await page.locator('#downloadSection').waitFor({ state: 'visible' });
+    assert.deepEqual(requests.sort(), ['/js/vendor/pdfjs/pdf.min.mjs', '/js/vendor/pdfjs/pdf.worker.min.mjs']);
+    assert.equal(await page.locator('.conversion-note[data-code="pdfScannedPages"]').count(), 1);
+
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#downloadBtn').click()]);
+    assert.equal(download.suggestedFilename(), 'dava-dilekcesi.udf');
+    const { doc, pool, runs } = await readUdf(download);
+    assert.ok(runs.includes('ÖRNEK İŞ MAHKEMESİ SAYIN HÂKİMLİĞİNE'));
+    assert.match(pool, /ığdır şubesinden alınan belgeler incelenmiş ve sözleşmenin feshine/);
+
+    // Each drawn from the page, not left blank
+    const pictures = [...doc.querySelectorAll('elements image')].map(image => image.getAttribute('imageData'));
+    assert.equal(pictures.length, 2);
+    const drawn = [];
+    for (const picture of pictures) drawn.push(await page.evaluate(async data => {
+        const image = await createImageBitmap(new Blob([Uint8Array.from(atob(data), char => char.charCodeAt(0))]));
+        const canvas = Object.assign(document.createElement('canvas'), { width: image.width, height: image.height });
+        const context = canvas.getContext('2d');
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(0, 0, image.width, image.height).data;
+        let count = 0;
+        for (let i = 0; i < pixels.length; i += 4) if (pixels[i] < 250) count++;
+        return { width: image.width, dark: count / (pixels.length / 4) };
+    }, picture));
+    const [chart, scanned] = drawn;
+    assert.ok(chart.dark > 0.3, `the chart's bars are there (${chart.dark})`);
+    assert.ok(scanned.width > 1000, `the scan is ${scanned.width}px wide`);
+    assert.ok(scanned.dark > 0.2, `the scan's own pixels are there (${scanned.dark})`);
+    assertClean(problems);
+});
+
+test('a PDF with a password is refused in the page\'s language, and the next file converts', async t => {
+    const { page, problems } = await openPage(t, '?lang=en');
+    const locked = buildPdf([new PdfPage().text(72, 80, 'Metin')], { locked: true });
+    await page.locator('#fileInput').setInputFiles({ name: 'kilitli.pdf', mimeType: 'application/pdf', buffer: locked });
+    await page.locator('#convertBtn:enabled').click();
+    await page.locator('#errorMessage').waitFor({ state: 'visible' });
+    assert.equal(await page.locator('#errorText').textContent(), await page.evaluate(() => t('error.pdfEncrypted')));
+
+    await convertFile(page, 'dilekce.docx', await plainDocx());
+    assert.equal(await page.locator('#errorMessage').isVisible(), false);
+    assertClean(problems, { allowConsoleErrors: [/Conversion error/] });
+});
+
+test('two converted files merge in the order set by keyboard, and download as one .udf', async t => {
+    const { page, problems } = await openPage(t);
+    const files = [];
+    for (const [name, text] of [['ek', 'Ek metni'], ['dava', 'Dava metni']]) {
+        await convertFile(page, `${name}.docx`, await buildDocx(`<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`));
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#downloadBtn').click()]);
+        files.push({ name: `${name}.udf`, mimeType: 'application/octet-stream', buffer: await fs.readFile(await download.path()) });
+        await page.locator('#convertAnother').click();
+    }
+
+    await page.locator('#mergeInput').setInputFiles(files);
+    assert.deepEqual(await page.locator('#mergeList .merge-file-name').allTextContents(), ['ek.udf', 'dava.udf']);
+    await page.locator('#mergeList li').nth(1).getByRole('button').first().focus();
+    await page.keyboard.press('Enter');
+    assert.deepEqual(await page.locator('#mergeList .merge-file-name').allTextContents(), ['dava.udf', 'ek.udf']);
+
+    await page.locator('#mergeBtn').click();
+    await page.locator('#mergeResult').waitFor({ state: 'visible' });
+    assert.equal(await page.evaluate(() => document.activeElement?.id), 'mergeDownloadBtn');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.keyboard.press('Enter')]);
+    assert.equal(download.suggestedFilename(), 'dava-birlesik.udf');
+    const { doc, runs } = await readUdf(download);
+    assert.deepEqual(runs.filter(run => run.trim()), ['Dava metni', 'Ek metni']);
+    assert.equal(doc.querySelectorAll('page-break').length, 1);
     assertClean(problems);
 });

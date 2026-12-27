@@ -11,21 +11,21 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/udf-generator.js', 'js/editor-checks.js'];
-const { DOMParser } = new JSDOM('').window;
+const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
+const { DOMParser, XMLSerializer } = new JSDOM('').window;
 
 /**
  * Load the site's scripts, unmodified, the way the page's <script> tags do.
- * @returns {{DocxParser: Function, UdfGenerator: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number}}
+ * @returns {{DocxParser: Function, PdfParser: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number}}
  */
 function loadConverter() {
-    const context = vm.createContext({ DOMParser, JSZip, TextDecoder, btoa, console });
+    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL });
     for (const file of SCRIPTS) {
         const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
         vm.runInContext(code, context, { filename: file });
     }
     // Top-level class declarations live in the shared script scope, not on the global object
-    return vm.runInContext('({ DocxParser, UdfGenerator, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS })', context);
+    return vm.runInContext('({ DocxParser, PdfParser, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS })', context);
 }
 
 const NAMESPACES = [

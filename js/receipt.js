@@ -16,14 +16,14 @@ const RECEIPT_BOM = '\uFEFF';
 const RECEIPT_TYPE = 'text/plain;charset=utf-8';
 
 /**
- * The receipt's file name, in the current language: the source's name without .docx (the way
+ * The receipt's file name, in the current language: the source's name without .docx or .pdf (the way
  * toUdfFilename() takes it), then "-donusum-notlari.txt" in Turkish or "-conversion-notes.txt"
  * in English
- * @param {string} sourceName - The .docx file's name
+ * @param {string} sourceName - The .docx or .pdf file's name
  * @returns {string}
  */
 function receiptFilename(sourceName) {
-    const base = sourceName.replace(/\.docx$/i, '');
+    const base = sourceName.replace(/\.(?:docx|pdf)$/i, '');
     return t('receipt.filename', { name: base || 'document' });
 }
 
@@ -69,7 +69,7 @@ function noteLineText({ parts, example }) {
  * @param {Object} receipt
  * @param {{name: string, size: string, lastModified: ?number, output: string}} receipt.source
  * @param {number} receipt.convertedAt - When the conversion finished (ms since the epoch)
- * @param {?string} receipt.sourceHash - SHA-256 of the .docx, or null
+ * @param {?string} receipt.sourceHash - SHA-256 of the source, or null
  * @param {?string} receipt.outputHash - SHA-256 of the .udf, or null
  * @param {Array} receipt.findings - The parser's findings
  * @param {Array<{key: string, count: ?number}>} [receipt.checks] - What to check in the UYAP editor (editorChecks())

@@ -3,14 +3,25 @@
  * Handles UI interactions and orchestrates the conversion process
  */
 
-// Messages for the parse failures DocxParser tells apart with error.code
+// The file types converted, and the message for a file of each that can't be read and has no more
+// particular one in PARSE_FAILURE_KEYS
+const SOURCE_TYPE_KEYS = {
+    docx: 'error.parse',
+    pdf: 'error.pdfParse'
+};
+
+// Messages for the parse failures DocxParser and PdfParser tell apart with error.code
 const PARSE_FAILURE_KEYS = {
     corrupt: 'error.corrupt',
     embeddedOnly: 'error.embeddedOnly',
     encrypted: 'error.encrypted',
     legacyDoc: 'error.legacyDoc',
     strict: 'error.strict',
-    tooLarge: 'error.tooLarge'
+    tooLarge: 'error.tooLarge',
+    pdfCorrupt: 'error.pdfCorrupt',
+    pdfEncrypted: 'error.pdfEncrypted',
+    pdfLibrary: 'error.pdfLibrary',
+    pdfTooLarge: 'error.pdfTooLarge'
 };
 
 // Messages for files refused by their extension that say what the file is and how to get a
@@ -23,12 +34,16 @@ const REFUSED_TYPE_KEYS = {
     dotx: 'error.otherWordFormat',
     odt: 'error.otherTextFormat',
     rtf: 'error.otherTextFormat',
-    pdf: 'error.pdf',
     udf: 'error.alreadyUdf'
 };
 
+/** Whether a file is of a type the page converts, going by its name */
+function isConvertible(filename) {
+    return Object.prototype.hasOwnProperty.call(SOURCE_TYPE_KEYS, getFileExtension(filename));
+}
+
 /**
- * The error for a file that isn't a .docx: a specific one for the formats in
+ * The error for a file that isn't a .docx or .pdf: a specific one for the formats in
  * REFUSED_TYPE_KEYS (any case), the generic error.invalidType for anything else
  * @param {string} filename
  * @returns {string} An i18n key
@@ -38,7 +53,7 @@ function refusedTypeKey(filename) {
     return Object.prototype.hasOwnProperty.call(REFUSED_TYPE_KEYS, extension) ? REFUSED_TYPE_KEYS[extension] : 'error.invalidType';
 }
 
-// Messages for the conversion findings DocxParser reports, by finding code
+// Messages for the conversion findings DocxParser and PdfParser (pdf...) report, by finding code
 const FINDING_KEYS = {
     headersFooters: 'notes.headersFooters',
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
@@ -96,7 +111,27 @@ const FINDING_KEYS = {
     fieldResults: 'notes.fieldResults',
     fieldNumbering: 'notes.fieldNumbering',
     phoneticGuides: 'notes.phoneticGuides',
-    unrecognizedContent: 'notes.unrecognizedContent'
+    unrecognizedContent: 'notes.unrecognizedContent',
+    pdfLostPages: 'notes.pdfLostPages',
+    pdfScannedPages: 'notes.pdfScannedPages',
+    pdfUnreadableText: 'notes.pdfUnreadableText',
+    pdfSymbols: 'notes.pdfSymbols',
+    pdfTurkishLetters: 'notes.pdfTurkishLetters',
+    pdfSignature: 'notes.pdfSignature',
+    pdfPageNumbers: 'notes.pdfPageNumbers',
+    pdfRotatedText: 'notes.pdfRotatedText',
+    pdfDrawings: 'notes.pdfDrawings',
+    pdfComments: 'notes.pdfComments',
+    pdfAttachments: 'notes.pdfAttachments',
+    pdfLinks: 'notes.pdfLinks',
+    pdfHyphenation: 'notes.pdfHyphenation',
+    pdfLayout: 'notes.pdfLayout',
+    pdfHeadersFooters: 'notes.pdfHeadersFooters',
+    pdfFootnotes: 'notes.pdfFootnotes',
+    pdfColumns: 'notes.pdfColumns',
+    pdfPageSetup: 'notes.pdfPageSetup',
+    pdfPicturePlacement: 'notes.pdfPicturePlacement',
+    pdfFonts: 'notes.pdfFonts'
 };
 
 // How much each finding matters to the reader, ranked as the conversion receipt is: `content` when
@@ -167,7 +202,27 @@ const FINDING_TIERS = {
     characterBorders: 'formatting',
     textEffects: 'formatting',
     pageDecorations: 'formatting',
-    pictureEffects: 'formatting'
+    pictureEffects: 'formatting',
+    pdfLostPages: 'content',
+    pdfScannedPages: 'content',
+    pdfUnreadableText: 'content',
+    pdfSymbols: 'content',
+    pdfTurkishLetters: 'content',
+    pdfSignature: 'content',
+    pdfPageNumbers: 'content',
+    pdfRotatedText: 'content',
+    pdfDrawings: 'content',
+    pdfComments: 'content',
+    pdfAttachments: 'content',
+    pdfLinks: 'content',
+    pdfHyphenation: 'content',
+    pdfLayout: 'layout',
+    pdfHeadersFooters: 'layout',
+    pdfFootnotes: 'layout',
+    pdfColumns: 'layout',
+    pdfPageSetup: 'layout',
+    pdfPicturePlacement: 'layout',
+    pdfFonts: 'formatting'
 };
 
 // The tiers, in the order the notes list them, with the heading each group of notes gets
@@ -194,7 +249,8 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
-    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering'];
+    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
+    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
@@ -216,6 +272,9 @@ function locationParts(location) {
         parts.push(['notes.location.cell', { table: location.table, row: location.row, cell: location.cell }]);
     } else if (location.kind === 'header' || location.kind === 'footer') {
         parts.push([`notes.location.${location.kind}`, {}]);
+    } else if (location.kind === 'page') {
+        // A PDF's findings: its pages are what the reader can count
+        parts.push(['notes.location.page', { page: location.page }]);
     } else {
         return [];
     }
@@ -233,7 +292,8 @@ function locationParts(location) {
  * Each note has its message key, its count (null for one), and the label and lines under it: one
  * line per place when the finding is located somewhere in particular (`parts` from
  * locationParts(), then its example), else one line per example. Examples are document text,
- * already quoted the way the notes show them (QUOTED_EXAMPLE_CODES).
+ * already quoted the way the notes show them (QUOTED_EXAMPLE_CODES). `located` says that a line
+ * counts paragraphs or tables, which notes.locationHelp explains; a PDF's page numbers need no help.
  * @param {Array<{code: string, count: number, examples: Array<string>,
  *   occurrences?: Array<{example: string, location: Object}>}>} findings
  * @returns {Array<{tier: string, key: string, notes: Array<{code: string, key: string, count: ?number,
@@ -258,14 +318,14 @@ function noteEntry({ code, count, examples, occurrences = [] }) {
     const places = occurrences
         .map(({ example, location }) => ({ parts: locationParts(location || {}), example: example ? shown(example) : null }))
         .filter(place => place.parts.length > 0);
-    const located = places.length > 0;
+    const hasPlaces = places.length > 0;
     return {
         code,
         key: FINDING_KEYS[code],
         count: count > 1 ? count : null,
-        located,
-        label: located ? 'notes.where' : (examples.length > 0 ? 'notes.examples' : null),
-        lines: located ? places : examples.map(example => ({ parts: [], example: shown(example) }))
+        located: places.some(({ parts }) => parts.some(([key]) => key !== 'notes.location.page')),
+        label: hasPlaces ? 'notes.where' : (examples.length > 0 ? 'notes.examples' : null),
+        lines: hasPlaces ? places : examples.map(example => ({ parts: [], example: shown(example) }))
     };
 }
 
@@ -276,6 +336,7 @@ class WordToUdfApp {
         this.uploadZone = document.getElementById('uploadZone');
         this.fileInput = document.getElementById('fileInput');
         this.fileInfo = document.getElementById('fileInfo');
+        this.fileIcon = document.getElementById('fileIcon');
         this.fileName = document.getElementById('fileName');
         this.fileSize = document.getElementById('fileSize');
         this.removeFile = document.getElementById('removeFile');
@@ -284,6 +345,7 @@ class WordToUdfApp {
         this.progressBar = document.getElementById('progressBar');
         this.progressFill = document.getElementById('progressFill');
         this.progressText = document.getElementById('progressText');
+        this.progressPage = document.getElementById('progressPage');
         this.downloadSection = document.getElementById('downloadSection');
         this.downloadBtn = document.getElementById('downloadBtn');
         this.resultStatus = document.getElementById('resultStatus');
@@ -394,8 +456,7 @@ class WordToUdfApp {
 
     processFile(file) {
         // Validate file type
-        const extension = getFileExtension(file.name);
-        if (extension !== 'docx') {
+        if (!isConvertible(file.name)) {
             this.showError(refusedTypeKey(file.name));
             return;
         }
@@ -407,6 +468,7 @@ class WordToUdfApp {
         // Update UI
         this.fileName.textContent = file.name;
         this.fileSize.textContent = formatFileSize(file.size);
+        this.fileIcon.setAttribute('href', getFileExtension(file.name) === 'pdf' ? '#i-pdf' : '#i-docx');
         this.uploadZone.classList.add('hidden');
         this.fileInfo.classList.remove('hidden');
         this.convertBtn.disabled = false;
@@ -416,8 +478,9 @@ class WordToUdfApp {
     }
 
     /**
-     * Remove the selected file. During a conversion this cancels it: the parser can't stop
-     * mid-way, so its result is discarded when it arrives.
+     * Remove the selected file. During a conversion this cancels it: a PDF stops being read at its
+     * next page, and a Word document's parser can't stop mid-way, so its result is discarded when
+     * it arrives.
      */
     handleRemoveFile() {
         this.cancelConversion();
@@ -455,13 +518,13 @@ class WordToUdfApp {
     /**
      * Replace the source of the result on screen with a new file (usually a new revision of
      * the same document) and convert it straight away. The old download, source line and
-     * notes go at once, before any work; a file that isn't a .docx leaves them in place and
+     * notes go at once, before any work; a file of another type leaves them in place and
      * gets the same message as on the upload zone.
      * @param {File} file
      * @returns {Promise<void>|undefined} The conversion, when one starts
      */
     replaceSource(file) {
-        if (getFileExtension(file.name) !== 'docx') {
+        if (!isConvertible(file.name)) {
             this.showError(refusedTypeKey(file.name));
             return;
         }
@@ -479,6 +542,7 @@ class WordToUdfApp {
         const run = ++this.conversionRun;
         const isStale = () => run !== this.conversionRun;
         const outputFilename = toUdfFilename(file.name);
+        const type = getFileExtension(file.name);
         // What the result will say about its source, read from the file this run converts
         const source = {
             name: file.name,
@@ -490,7 +554,7 @@ class WordToUdfApp {
         // The parser reports any failure with an English message (and an error.code for the
         // failures it can name); show the translated message for the step that failed and
         // keep the raw error for the console
-        let failureKey = 'error.parse';
+        let isParsing = true;
 
         try {
             // Show progress. The status region is revealed empty and filled a frame later:
@@ -510,17 +574,22 @@ class WordToUdfApp {
 
             // The parser and generator keep state across their awaits, and a cancelled run
             // can't be stopped, so each run gets its own: a discarded run never touches the next
-            const parser = this.createParser();
+            const parser = this.createParser(type);
             const generator = this.createGenerator();
 
-            // Read the Word document, once the browser has painted that it is doing so
+            // Read the document, once the browser has painted that it is doing so
             await this.showStage('progress.parsing');
             if (isStale()) return;
-            const document = await parser.parse(file);
+            const document = await parser.parse(file, {
+                onPage: (page, pages) => {
+                    if (!isStale()) this.showPage(page, pages);
+                },
+                isCancelled: isStale
+            });
             if (isStale()) return;
 
             // Build the UDF
-            failureKey = 'error.generic';
+            isParsing = false;
             await this.showStage('progress.converting');
             if (isStale()) return;
             const blob = await generator.generate(document);
@@ -562,8 +631,8 @@ class WordToUdfApp {
             if (isStale()) return;
             console.error('Conversion error:', error);
             // Damaged, password-protected, .doc, Strict Open XML and too-large files get a message saying what to do
-            if (failureKey === 'error.parse' && error &&
-                Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
+            let failureKey = isParsing ? SOURCE_TYPE_KEYS[type] : 'error.generic';
+            if (isParsing && error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
                 failureKey = PARSE_FAILURE_KEYS[error.code];
             }
             this.progressContainer.classList.add('hidden');
@@ -576,8 +645,12 @@ class WordToUdfApp {
         }
     }
 
-    createParser() {
-        return new DocxParser();
+    /**
+     * @param {string} [type] - The file's extension: 'pdf', or 'docx'
+     * @returns {DocxParser|PdfParser} Both give the same document model
+     */
+    createParser(type = 'docx') {
+        return type === 'pdf' ? new PdfParser() : new DocxParser();
     }
 
     createGenerator() {
@@ -601,9 +674,24 @@ class WordToUdfApp {
         const stage = PROGRESS_STAGES.indexOf(messageKey) + 1;
         this.setProgressValue(Math.round(stage / PROGRESS_STAGES.length * 100));
         setTranslatedText(this.progressText, messageKey);
+        this.progressPage.classList.add('hidden');
+    }
+
+    /**
+     * Show which of a PDF's pages is being read, and fill the bar from the reading stage's share
+     * toward the next one's. The line is kept apart from the status text, so a screen reader isn't
+     * told every page; the bar's value says it to those who ask.
+     * @param {number} page - From 1
+     * @param {number} pages
+     */
+    showPage(page, pages) {
+        this.setProgressValue(Math.round((1 + (page - 1) / pages) / PROGRESS_STAGES.length * 100));
+        setTranslatedText(this.progressPage, 'progress.page', { page, pages });
+        this.progressPage.classList.toggle('hidden', pages < 2);
     }
 
     resetProgress() {
+        this.progressPage.classList.add('hidden');
         this.setProgressValue(0);
     }
 
@@ -675,7 +763,7 @@ class WordToUdfApp {
      * on every language change.
      * @param {{name: string, size: string, lastModified: ?number, output: string}} source
      * @param {number} convertedAt - When the conversion finished (ms since the epoch)
-     * @param {{sourceHash: ?string, outputHash: ?string}} [hashes] - SHA-256 of the .docx and the
+     * @param {{sourceHash: ?string, outputHash: ?string}} [hashes] - SHA-256 of the source and the
      *   .udf, printed with the result; a missing one has no line
      */
     showSource({ name, size, lastModified, output }, convertedAt, { sourceHash = null, outputHash = null } = {}) {

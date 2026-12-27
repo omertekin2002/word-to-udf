@@ -52,6 +52,48 @@ test('the jszip devDependency is pinned to the exact installed version', () => {
         'the vendored file keeps its license header');
 });
 
+// js/vendor/pdfjs: the files js/pdf-reader.js loads, and the licenses they come with
+const PDFJS_PACKAGE = path.dirname(require.resolve('pdfjs-dist/package.json'));
+const VENDORED_PDFJS = {
+    'pdf.min.mjs': 'legacy/build/pdf.min.mjs',
+    'pdf.worker.min.mjs': 'legacy/build/pdf.worker.min.mjs',
+    LICENSE: 'LICENSE',
+    'wasm/jbig2_nowasm_fallback.js': 'wasm/jbig2_nowasm_fallback.js',
+    'wasm/openjpeg_nowasm_fallback.js': 'wasm/openjpeg_nowasm_fallback.js',
+    'wasm/LICENSE_JBIG2': 'wasm/LICENSE_JBIG2',
+    'wasm/LICENSE_OPENJPEG': 'wasm/LICENSE_OPENJPEG',
+    'wasm/LICENSE_PDFJS_JBIG2': 'wasm/LICENSE_PDFJS_JBIG2',
+    'wasm/LICENSE_PDFJS_OPENJPEG': 'wasm/LICENSE_PDFJS_OPENJPEG'
+};
+
+test('the vendored pdf.js is byte-identical to the pinned npm package, with nothing else beside it', () => {
+    const { devDependencies } = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+    const { version } = require('pdfjs-dist/package.json');
+    assert.match(devDependencies['pdfjs-dist'], /^\d+\.\d+\.\d+$/, 'pdfjs-dist is pinned to an exact version, not a range');
+    assert.equal(devDependencies['pdfjs-dist'], version);
+
+    const folder = path.join(ROOT, 'js/vendor/pdfjs');
+    for (const [name, source] of Object.entries(VENDORED_PDFJS)) {
+        assert.ok(fs.readFileSync(path.join(folder, name)).equals(fs.readFileSync(path.join(PDFJS_PACKAGE, source))),
+            `js/vendor/pdfjs/${name} differs from node_modules/pdfjs-dist/${source}: re-copy it after changing the version`);
+    }
+    const files = fs.readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+        .map(entry => path.relative(folder, path.join(entry.parentPath, entry.name)).split(path.sep).join('/'));
+    assert.deepEqual(files.sort(), Object.keys(VENDORED_PDFJS).sort());
+});
+
+test('pdf.js is loaded only from the repo, and only once a PDF is converted', () => {
+    const scripts = [...document.querySelectorAll('script, link')].map(el => el.getAttribute('src') || el.getAttribute('href'));
+    assert.ok(!scripts.some(src => src.includes('pdfjs')), 'not with the page: it is 2 MB most visits don\'t need');
+    const reader = fs.readFileSync(path.join(ROOT, 'js/pdf-reader.js'), 'utf8');
+    const imports = [...reader.matchAll(/\bimport\(([^)]*)\)/g)].map(match => match[1]);
+    assert.deepEqual(imports, ["'./vendor/pdfjs/pdf.min.mjs'", "'./vendor/pdfjs/pdf.worker.min.mjs'"]);
+    for (const file of siteFiles('js', '.js')) {
+        if (file.endsWith('pdf-reader.js')) continue;
+        assert.doesNotMatch(fs.readFileSync(path.join(ROOT, file), 'utf8'), /\bimport\(/, `${file} loads no scripts`);
+    }
+});
+
 test('the page loads JSZip from the repo, before the scripts that use it', () => {
     const scripts = [...document.querySelectorAll('script')].map(script => script.getAttribute('src'));
     assert.equal(scripts[0], VENDORED_JSZIP);

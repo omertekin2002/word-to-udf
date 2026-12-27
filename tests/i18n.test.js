@@ -86,8 +86,8 @@ test('every key used by index.html and app.js exists in both dictionaries', asyn
             keys.add(key);
         }
     }
-    const appSource = ['js/app.js', 'js/receipt.js', 'js/editor-checks.js'].map(file => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
-    const appKeys = [...appSource.matchAll(/'((?:error|progress|notes|result|receipt|checks)\.\w+)'/g)].map(match => match[1]);
+    const appSource = ['js/app.js', 'js/receipt.js', 'js/editor-checks.js', 'js/merge-app.js'].map(file => fs.readFileSync(path.join(ROOT, file), 'utf8')).join('\n');
+    const appKeys = [...appSource.matchAll(/'((?:error|progress|notes|result|receipt|checks|merge)\.[\w.]+)'/g)].map(match => match[1]);
     assert.ok(appKeys.length >= 13, 'app.js message keys found');
     for (const key of appKeys) keys.add(key);
 
@@ -215,7 +215,7 @@ test('a non-.docx file gets a translated error, which follows a language change'
     assert.equal(errorText.textContent, strings.en['error.invalidType']);
 });
 
-// Files that aren't a .docx, refused by their name, and the message each gets
+// Files that aren't a .docx or .pdf, refused by their name, and the message each gets
 const REFUSED_BY_NAME = [
     ['dilekce.doc', 'error.legacyDoc'],
     ['dilekce.docm', 'error.otherWordFormat'],
@@ -224,7 +224,6 @@ const REFUSED_BY_NAME = [
     ['sablon.dot', 'error.otherWordFormat'],
     ['dilekce.odt', 'error.otherTextFormat'],
     ['dilekce.rtf', 'error.otherTextFormat'],
-    ['dilekce.pdf', 'error.pdf'],
     ['dilekce.udf', 'error.alreadyUdf']
 ];
 
@@ -344,7 +343,7 @@ for (const lang of ['tr', 'en']) {
     });
 }
 
-test('every finding code the parser reports has a TR and an EN message, and app.js maps it', async () => {
+test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
     assert.deepEqual([...codes], ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
@@ -354,8 +353,10 @@ test('every finding code the parser reports has a TR and an EN message, and app.
         'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
         'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent']);
     const keys = run('FINDING_KEYS');
-    assert.deepEqual(Object.keys(keys).sort(), [...codes].sort());
-    for (const code of codes) {
+    const pdfCodes = run('PDF_FINDING_CODES');
+    assert.ok([...pdfCodes].every(code => code.startsWith('pdf')), 'told apart from the .docx codes');
+    assert.deepEqual(Object.keys(keys).sort(), [...codes, ...pdfCodes].sort());
+    for (const code of [...codes, ...pdfCodes]) {
         assert.equal(keys[code], `notes.${code}`);
         for (const lang of ['tr', 'en']) {
             assert.ok(strings[lang][`notes.${code}`], `${lang} message for ${code}`);
@@ -561,8 +562,8 @@ test('the landing panels list what the converter keeps and what it doesn\'t yet,
     const { document } = new JSDOM(HTML).window;
     const panel = title => [...document.querySelector(`.rail-title[data-i18n="${title}"]`).parentElement.querySelectorAll('.spec-list > li')]
         .map(li => li.dataset.i18n);
-    assert.deepEqual(panel('converts.title'), ['converts.formatting', 'converts.tables', 'converts.lists', 'converts.notes', 'converts.images']);
-    assert.deepEqual(panel('notYet.title'), ['notYet.fields', 'notYet.comments', 'notYet.trackChanges', 'notYet.check']);
+    assert.deepEqual(panel('converts.title'), ['converts.formatting', 'converts.tables', 'converts.lists', 'converts.notes', 'converts.images', 'converts.pdf']);
+    assert.deepEqual(panel('notYet.title'), ['notYet.fields', 'notYet.comments', 'notYet.trackChanges', 'notYet.ocr', 'notYet.check']);
     for (const lang of ['tr', 'en']) {
         const notYet = panel('notYet.title').map(key => strings[lang][key]).join(' | ');
         // OLE previews are embedded (#69) and first-page headers are reported (#167): neither is "not yet"

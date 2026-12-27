@@ -1,0 +1,277 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const JSZip = require('jszip');
+const { loadConverter, buildDocx, convertBody, assertOffsetsInBounds, declareSize, textOf } = require('./helpers');
+
+// Merging .udf files: pools one after another, offsets moved along, the first file's page setup,
+// header and footer kept, and everything else reported
+
+const escape = text => text.replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+
+/**
+ * A UDF's content.xml whose elements point at their own text. `header`, `body` and `footer` are
+ * lists of paragraph texts; a body entry can also be raw XML with {text} for a run pointing at it.
+ */
+function udfXml({ header = null, body = [], footer = null, format = '1.8', properties = null, styles = '', attributes = {}, extra = '' }) {
+    let pool = '';
+    const run = (text, more = '') => {
+        const start = pool.length;
+        pool += text;
+        return `<content startOffset="${start}" length="${text.length}"${more} />`;
+    };
+    const paragraph = text => {
+        const xml = `<paragraph Alignment="0"${attributes.paragraph || ''}>${run(text, attributes.run || '')}</paragraph>`;
+        pool += '\n';
+        return xml;
+    };
+    const write = entry => (entry.startsWith('<') ? entry.replace(/\{([^}]*)\}/g, (match, text) => run(text)) : paragraph(entry));
+    const headerXml = header ? `<header>${header.map(write).join('')}</header>` : '';
+    const bodyXml = body.map(write).join('');
+    const footerXml = footer ? `<footer>${footer.map(write).join('')}</footer>` : '';
+    return `<?xml version="1.0" encoding="UTF-8" ?>\n<template format_id="${format}"><content><![CDATA[${pool}]]></content>` +
+        `<properties>${properties || '<pageFormat mediaSizeName="1" leftMargin="70.9" rightMargin="70.9" topMargin="70.9" bottomMargin="70.9" paperOrientation="1" />'}</properties>` +
+        `<elements resolver="hvl-default">${headerXml}${bodyXml}${footerXml}</elements><styles>${styles}</styles>${extra}</template>`;
+}
+
+/** A .udf file as the browser gives it, with the parts beside content.xml in `others` */
+async function udfFile(name, xml, others = {}) {
+    const zip = new JSZip();
+    zip.file('content.xml', xml);
+    for (const [part, data] of Object.entries(others)) zip.file(part, data);
+    return Object.assign(await zip.generateAsync({ type: 'nodebuffer' }), { name });
+}
+
+async function merge(files, options) {
+    const { UdfMerger, parseXml } = loadConverter();
+    const { blob, xml, findings } = await new UdfMerger().merge(files, options);
+    const zip = await JSZip.loadAsync(Buffer.from(await blob.arrayBuffer()));
+    assert.deepEqual(Object.keys(zip.files), ['content.xml']);
+    assert.equal(await zip.file('content.xml').async('string'), xml);
+    const doc = parseXml(xml);
+    assert.equal(doc.getElementsByTagName('parsererror').length, 0);
+    const result = { doc, xml, content: doc.querySelector('content').textContent, findings: JSON.parse(JSON.stringify(findings)) };
+    assertOffsetsInBounds(result);
+    return result;
+}
+
+const children = doc => Array.from(doc.querySelector('elements').children, element => element.tagName);
+const runs = ({ doc, content }, selector = 'elements paragraph > content') => Array.from(doc.querySelectorAll(selector), run => textOf(run, content));
+
+test('the files follow each other in order, each on a new page, and every run keeps its text', async () => {
+    const result = await merge([
+        await udfFile('dava.udf', udfXml({ body: ['Birinci belge', 'ikinci satırı'] })),
+        await udfFile('ek-1.udf', udfXml({ body: ['Ek bir'] })),
+        await udfFile('ek-2.udf', udfXml({ body: ['Ek iki', 'son'] }))
+    ]);
+    assert.deepEqual(runs(result), ['Birinci belge', 'ikinci satırı', 'Ek bir', 'Ek iki', 'son']);
+    assert.deepEqual(children(result.doc), ['paragraph', 'paragraph', 'page-break', 'paragraph', 'page-break', 'paragraph', 'paragraph']);
+    assert.equal(result.content, 'Birinci belge\nikinci satırı\nEk bir\nEk iki\nson\n');
+    assert.deepEqual(result.findings, []);
+});
+
+test('without page breaks the files run on, still as separate paragraphs', async () => {
+    const noFeed = udfXml({ body: ['<paragraph>{Bir}</paragraph>'] });
+    const result = await merge([await udfFile('a.udf', noFeed), await udfFile('b.udf', noFeed)], { pageBreaks: false });
+    assert.deepEqual(children(result.doc), ['paragraph', 'paragraph']);
+    assert.equal(result.content, 'Bir\nBir');
+    assert.deepEqual(runs(result), ['Bir', 'Bir']);
+});
+
+test('a file that already ends or starts with a page break gets no second one', async () => {
+    const result = await merge([
+        await udfFile('a.udf', udfXml({ body: ['Bir', '<page-break />'] })),
+        await udfFile('b.udf', udfXml({ body: ['İki'] })),
+        await udfFile('c.udf', udfXml({ body: ['<page-break />', 'Üç'] }))
+    ]);
+    assert.deepEqual(children(result.doc), ['paragraph', 'page-break', 'paragraph', 'page-break', 'paragraph']);
+});
+
+test('the first file\'s header, footer and page setup are the document\'s; the others\' are dropped and reported', async () => {
+    const wide = '<pageFormat mediaSizeName="1" leftMargin="42.5" rightMargin="42.5" topMargin="70.9" bottomMargin="70.9" paperOrientation="1" />';
+    const result = await merge([
+        await udfFile('a.udf', udfXml({ header: ['Büro A'], body: ['Gövde A'], footer: ['Alt A'] })),
+        await udfFile('b.udf', udfXml({ header: ['Büro B'], body: ['Gövde B'], footer: ['Alt B'], properties: wide })),
+        await udfFile('c.udf', udfXml({ header: ['Büro A'], body: ['Gövde C'], footer: ['Alt A'] }))
+    ]);
+    assert.deepEqual(children(result.doc), ['header', 'paragraph', 'page-break', 'paragraph', 'page-break', 'paragraph', 'footer']);
+    assert.deepEqual(runs(result), ['Büro A', 'Gövde A', 'Gövde B', 'Gövde C', 'Alt A']);
+    assert.doesNotMatch(result.content, /Büro B|Alt B/, 'dropped text isn\'t left behind unseen');
+    assert.equal(result.doc.querySelector('pageFormat').getAttribute('leftMargin'), '70.9');
+    assert.deepEqual(result.findings, [{ code: 'mergeHeaders', files: ['b.udf'] }, { code: 'mergePageSetup', files: ['b.udf'] }]);
+});
+
+test('tables, pictures and elements this converter doesn\'t know are moved as they are', async () => {
+    const body = ['Önce', '<table tableName="T" columnCount="1" customAttribute="x"><row rowName="r"><cell>' +
+        '<paragraph>{Hücre &amp; metin}<image imageData="iVBO" startOffset="0" length="0" /></paragraph></cell></row></table>',
+        '<paragraph><field fieldName="ad" startOffset="0" length="4" /><unknown note="kalsın" /></paragraph>'];
+    // The image and field point at real text too
+    const source = udfXml({ body });
+    const result = await merge([await udfFile('a.udf', udfXml({ body: ['İlk'] })), await udfFile('b.udf', source)]);
+    const table = result.doc.querySelector('table');
+    assert.equal(table.getAttribute('customAttribute'), 'x');
+    assert.equal(result.doc.querySelector('unknown').getAttribute('note'), 'kalsın');
+    assert.equal(textOf(result.doc.querySelector('field'), result.content), 'Önce');
+    assert.equal(result.doc.querySelector('image').getAttribute('startOffset'), '4', 'moved past "İlk" and its line break');
+    assert.equal(result.doc.querySelector('image').getAttribute('imageData'), 'iVBO');
+});
+
+test('text that looks like markup, and "]]>", survive', async () => {
+    const text = 'a < b && c ]]> son';
+    const { cdata } = { cdata: value => value.replace(/]]>/g, ']]]]><![CDATA[>') };
+    const xml = udfXml({ body: [text] });
+    const file = await udfFile('b.udf', xml.replace(`<![CDATA[${text}`, `<![CDATA[${cdata(text)}`));
+    const result = await merge([await udfFile('a.udf', udfXml({ body: ['Bir'] })), file]);
+    assert.deepEqual(runs(result), ['Bir', text]);
+});
+
+test('lists of different files don\'t go on counting from each other', async () => {
+    const list = id => `<paragraph Numbered="true" ListId="${id}" ListLevel="1">{madde}</paragraph>`;
+    const result = await merge([
+        await udfFile('a.udf', udfXml({ body: [list(1), list(1), list(2)] })),
+        await udfFile('b.udf', udfXml({ body: [list(1), list(1), list(3)] }))
+    ]);
+    const ids = Array.from(result.doc.querySelectorAll('paragraph'), paragraph => paragraph.getAttribute('ListId'));
+    assert.deepEqual(ids.slice(0, 3), ['1', '1', '2']);
+    assert.equal(ids[3], ids[4]);
+    assert.equal(new Set(ids).size, 4, `four lists: ${ids}`);
+});
+
+test('a style another file sets differently is kept under a new name, with what uses it', async () => {
+    const style = (name, size, family = 'Arial') => `<style name="${name}" family="${family}" size="${size}" />`;
+    const result = await merge([
+        await udfFile('a.udf', udfXml({ body: ['Bir'], styles: style('hvl-default', 12, 'Times New Roman') + style('ozel', 14) })),
+        await udfFile('b.udf', udfXml({ body: ['İki', '<paragraph resolver="ozel">{Özel}</paragraph>'], styles: style('hvl-default', 11, 'Calibri') + style('ozel', 20) }))
+    ]);
+    const styles = Object.fromEntries(Array.from(result.doc.querySelectorAll('styles > style'), item => [item.getAttribute('name'), item.getAttribute('size')]));
+    assert.deepEqual(styles, { 'hvl-default': '12', ozel: '14', 'ozel-2': '20' });
+    assert.equal(result.doc.querySelectorAll('paragraph')[2 - 1].nextElementSibling.getAttribute('resolver'), 'ozel-2');
+    // The second file's own default font and size, now written on its text
+    const second = result.doc.querySelectorAll('paragraph > content')[1];
+    assert.deepEqual([second.getAttribute('family'), second.getAttribute('size')], ['Calibri', '11']);
+    assert.equal(result.doc.querySelector('paragraph > content').getAttribute('family'), null);
+});
+
+test('a file\'s own default font isn\'t written over what its paragraph\'s style sets', async () => {
+    const result = await merge([
+        await udfFile('a.udf', udfXml({ body: ['Bir'], styles: '<style name="hvl-default" family="Arial" size="12" /><style name="ozel" size="14" />' })),
+        await udfFile('b.udf', udfXml({
+            body: ['<paragraph resolver="ozel">{Stil}</paragraph>', '<paragraph resolver="koyu">{Koyu}</paragraph>', '<paragraph size="16">{Paragraf}</paragraph>', 'Düz'],
+            // "ozel" comes first, so it has its new name by the time the default is looked at
+            styles: '<style name="ozel" size="20" /><style name="koyu" bold="true" /><style name="hvl-default" family="Arial" size="11" />'
+        }))
+    ]);
+    const sizes = Array.from(result.doc.querySelectorAll('paragraph > content'), run => run.getAttribute('size'));
+    // "koyu" sets no size, so its text took the default's
+    assert.deepEqual(sizes, [null, null, '11', null, '11']);
+});
+
+test('a file whose default style has another name keeps its look', async () => {
+    const file = (name, root, size, body, more = '') => udfFile(name, udfXml({ body, styles: `<style name="${root}" family="Arial" size="${size}" ${more}/>` })
+        .replace('resolver="hvl-default"', `resolver="${root}"`));
+    const result = await merge([
+        await file('a.udf', 'kok-a', 12, ['Bir'], 'bold="true" '),
+        await file('b.udf', 'kok-b', 20, ['İki']),
+        // The first file's name for its default, used here by a paragraph too
+        await file('c.udf', 'kok-a', 9, ['Üç', '<paragraph resolver="kok-a">{Dört}</paragraph>'])
+    ]);
+    const all = Array.from(result.doc.querySelectorAll('paragraph > content'));
+    assert.deepEqual(all.map(run => run.getAttribute('size')), [null, '20', '9', null]);
+    assert.deepEqual(all.map(run => run.getAttribute('bold')).slice(0, 3), [null, 'false', 'false']);
+    const named = all[3].parentElement.getAttribute('resolver');
+    assert.equal(result.doc.querySelector(`styles > style[name="${named}"]`).getAttribute('size'), '9');
+});
+
+test('every kind of text formatting a default style sets is kept', async () => {
+    const file = (name, attributes) => udfFile(name, udfXml({ body: [name], styles: `<style name="hvl-default" size="12" ${attributes}/>` }));
+    const { doc } = await merge([await file('a.udf', 'strikethrough="true" '), await file('b.udf', 'underline="true" superscript="true" background="-256" ')]);
+    const second = doc.querySelectorAll('paragraph > content')[1];
+    assert.deepEqual(['underline', 'superscript', 'background', 'strikethrough'].map(name => second.getAttribute(name)), ['true', 'true', '-256', 'false']);
+});
+
+test('text without a color of its own doesn\'t take the first file\'s', async () => {
+    const first = await udfFile('a.udf', udfXml({ body: ['a'], styles: '<style name="hvl-default" size="12" bold="true" foreground="-65536" background="-256" />' }));
+    const look = element => ['foreground', 'background', 'bold'].map(name => element.getAttribute(name));
+    for (const styles of ['<style name="hvl-default" size="12" />', '']) {
+        const { doc } = await merge([first, await udfFile('b.udf', udfXml({ body: ['b'], styles }))]);
+        const [own, second] = doc.querySelectorAll('paragraph > content');
+        assert.deepEqual(look(own), [null, null, null]);
+        assert.deepEqual(look(second), ['-16777216', '-1', 'false'], styles);
+    }
+});
+
+test('a style called "default" that a paragraph names is kept under a new name too', async () => {
+    const styles = size => `<style name="default" size="${size}" /><style name="hvl-default" size="12" />`;
+    const body = ['<paragraph resolver="default">{Bir}</paragraph>'];
+    const { doc } = await merge([await udfFile('a.udf', udfXml({ body, styles: styles(12) })), await udfFile('b.udf', udfXml({ body, styles: styles(20) }))]);
+    const sizes = Array.from(doc.querySelectorAll('paragraph'), paragraph =>
+        doc.querySelector(`styles > style[name="${paragraph.getAttribute('resolver')}"]`).getAttribute('size'));
+    assert.deepEqual(sizes, ['12', '20']);
+});
+
+test('the newest format version among the files is written', async () => {
+    const file = (name, format) => udfFile(name, udfXml({ body: [name], format }));
+    assert.equal((await merge([await file('a.udf', '1.7'), await file('b.udf', '1.8')])).doc.documentElement.getAttribute('format_id'), '1.8');
+    assert.equal((await merge([await file('a.udf', '1.10'), await file('b.udf', '1.8')])).doc.documentElement.getAttribute('format_id'), '1.8');
+});
+
+test('signatures, other parts, backgrounds and characters outside the BMP are reported by file', async () => {
+    const plain = udfXml({ body: ['Bir'] });
+    const background = '<pageFormat mediaSizeName="1" leftMargin="70.9" rightMargin="70.9" topMargin="70.9" bottomMargin="70.9" paperOrientation="1" /><bgImage bgImageData="iVBO" />';
+    const { findings, content } = await merge([
+        await udfFile('imzali.udf', plain, { 'sign.sgn': 'imza' }),
+        await udfFile('arka-plan.udf', udfXml({ body: ['İki'], properties: background })),
+        await udfFile('veri.udf', udfXml({ body: ['Üç'], extra: '<data><item>1</item></data>' })),
+        await udfFile('emoji.udf', udfXml({ body: ['Dört 😀 beş'] }))
+    ]);
+    assert.deepEqual(findings, [
+        { code: 'mergeSignatures', files: ['imzali.udf'] },
+        { code: 'mergeOffsets', files: ['emoji.udf'] },
+        { code: 'mergeParts', files: ['veri.udf'] },
+        { code: 'mergeBackground', files: ['arka-plan.udf'] }
+    ]);
+    assert.match(content, /Dört 😀 beş/);
+});
+
+test('a .udf saved as bare XML is read too', async () => {
+    const bare = Object.assign(Buffer.from(`\uFEFF${udfXml({ body: ['Düz XML'] })}`, 'utf8'), { name: 'b.udf' });
+    assert.deepEqual(runs(await merge([await udfFile('a.udf', udfXml({ body: ['Bir'] })), bare])), ['Bir', 'Düz XML']);
+});
+
+test('a file that can\'t be merged stops the merge, and is named', async () => {
+    const good = await udfFile('a.udf', udfXml({ body: ['Bir'] }));
+    const cases = [
+        ['word.udf', Object.assign(await buildDocx('<w:p/>'), { name: 'word.udf' }), 'notUdf'],
+        ['metin.udf', Object.assign(Buffer.from('düz metin'), { name: 'metin.udf' }), 'notUdf'],
+        ['baska.udf', await udfFile('baska.udf', '<other/>'), 'notUdf'],
+        ['kesik.udf', await udfFile('kesik.udf', udfXml({ body: ['Bir'] }).slice(0, 200)), 'damaged'],
+        ['zip.udf', Object.assign(good.subarray(0, 60), { name: 'zip.udf' }), 'damaged'],
+        ['dev.udf', Object.assign(declareSize(good, 'content.xml', 200 * 1024 * 1024), { name: 'dev.udf' }), 'tooLarge']
+    ];
+    for (const [name, file, code] of cases) {
+        await assert.rejects(merge([good, file]), error => {
+            assert.equal(error.code, code, name);
+            assert.equal(error.file, name);
+            return true;
+        });
+    }
+});
+
+test('this converter\'s own output merges, with headers, footers, notes and tables', async () => {
+    const p = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const options = name => ({
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>',
+        parts: [
+            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(`Üst ${name}`) },
+            { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1', inner: p(`Alt ${name}`) }
+        ]
+    });
+    const table = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc><w:p><w:r><w:t>Hücre 1</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Hücre 2</w:t></w:r></w:p></w:tc></w:tr></w:tbl>';
+    const sources = await Promise.all(['A', 'B'].map(name => convertBody(p(`Gövde ${name}`) + table + p(escape('Son')), options(name))));
+    const files = await Promise.all(sources.map(({ xml }, i) => udfFile(`${i}.udf`, xml)));
+    const result = await merge(files);
+    const words = source => runs(source, 'elements content').map(text => text.trim()).filter(Boolean);
+    const expected = [...words(sources[0]).filter(text => text !== 'Alt A'),
+        ...words(sources[1]).filter(text => !/^(?:Üst|Alt) B$/.test(text)), 'Alt A'];
+    assert.deepEqual(words(result), expected);
+    assert.equal(result.doc.querySelectorAll('table').length, 2);
+});
