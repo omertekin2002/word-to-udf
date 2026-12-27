@@ -312,6 +312,26 @@ function afterLabels(items) {
     return result;
 }
 
+/** A page number's font size, as a whole number (see UdfGenerator.pageNumberAttrs) */
+function pageNumberSize(fontSize) {
+    return Math.max(1, Math.round(fontSize || 12));
+}
+
+/**
+ * A footer's paragraphs with an empty line at the end for the page number, which the editor draws over the
+ * footer's last line. An empty paragraph that ends the footer already is that line.
+ * @param {Array<Object>} paragraphs
+ * @param {Object} pageNumber - Its run formatting
+ * @returns {Array<Object>}
+ */
+function withPageNumberLine(paragraphs, { fontFamily, fontSize }) {
+    const last = paragraphs[paragraphs.length - 1];
+    const isEmpty = last && !last.numbering && last.runs.length === 0;
+    // A little higher than the number, which stands clear of the line's lower edge
+    const line = { type: 'paragraph', runs: [], alignment: 'center', markRun: { fontFamily, fontSize: pageNumberSize(fontSize) + 2 } };
+    return [...(isEmpty ? paragraphs.slice(0, -1) : paragraphs), line];
+}
+
 /**
  * A run as it can be read on what is written behind it (see UdfGenerator.buildContentAttrs)
  * @param {Object} run - Run data; its backdrop is the color Word draws behind it that isn't
@@ -422,8 +442,8 @@ class UdfGenerator {
         }
 
         // Footer text and pictures come last, after the body and the notes (UDF: <footer> is the last element)
-        if (document.footer) {
-            this.elements.push(this.headerFooterElement('footer', document.footer));
+        if (document.footer || document.pageNumber) {
+            this.elements.push(this.headerFooterElement('footer', document.footer || [], document.pageNumber));
         }
 
         // Generate final XML, kept so the page can scan exactly what was downloaded
@@ -546,17 +566,32 @@ class UdfGenerator {
      * the current offset, as body paragraphs are: a picture is an <image> covering one U+FFFC
      * @param {'header'|'footer'} tag - The element to write
      * @param {Array<Object>} paragraphs - Parsed paragraphs, holding only text, tabs, line breaks and pictures
+     * @param {Object|null} [pageNumber] - The page number's formatting, for a footer that shows one
      * @returns {string} The <header> or <footer> element
      */
-    headerFooterElement(tag, paragraphs) {
+    headerFooterElement(tag, paragraphs, pageNumber = null) {
         const bodyElements = this.elements;
         this.elements = [];
         try {
-            for (const paragraph of paragraphs) this.processParagraph(paragraph);
-            return `<${tag}>${this.elements.join('')}</${tag}>`;
+            const written = pageNumber ? withPageNumberLine(paragraphs, pageNumber) : paragraphs;
+            for (const paragraph of written) this.processParagraph(paragraph);
+            return `<${tag}${pageNumber ? this.pageNumberAttrs(pageNumber) : ''}>${this.elements.join('')}</${tag}>`;
         } finally {
             this.elements = bodyElements;
         }
+    }
+
+    /**
+     * The attributes that make the UYAP editor number the pages: Docs.md's own example, whose specification puts
+     * the number alone at the bottom of the page, centered. The size is a whole number, as in the example: the
+     * editor is reported not to open a file with a fraction there.
+     * @param {Object} pageNumber - Its run formatting
+     * @returns {string}
+     */
+    pageNumberAttrs({ bold, italic, fontFamily, fontSize, color }) {
+        return ` pageNumber-spec="BSP32_40" pageNumber-fontBold="${Boolean(bold)}" pageNumber-fontItalic="${Boolean(italic)}" ` +
+            `pageNumber-fontFace="${escapeXml(fontFamily || 'Times New Roman')}" pageNumber-fontSize="${pageNumberSize(fontSize)}" ` +
+            `pageNumber-color="${this.hexToRgbInt(color || '#000000')}"`;
     }
 
     /**

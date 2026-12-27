@@ -645,8 +645,13 @@ const BACKDROP_HEIGHT = 1 / 3;
 
 // Start of the VML shape id Word gives a watermark it inserts in a header (Design › Watermark):
 // a picture watermark, and a text one (a WordArt shape). Neither is a picture or text of the header's
-// own: the first is the page's background (see pageBackdrop), and the UDF has nothing for the second.
+// own: both are the page's background (see pageBackdrop and drawTextWatermark).
 const WATERMARK_SHAPE_IDS = /^(?:WordPictureWatermark|PowerPlusWaterMarkObject)/;
+
+// A text watermark drawn as a picture: pixels a point, and its color where the file gives none that can be
+// read (Word's own default, silver)
+const WATERMARK_DENSITY = 2;
+const WATERMARK_COLOR = '#C0C0C0';
 
 // Table edges a w:tblBorders sets, each under the names Word writes for it (start and end are
 // the newer names of left and right)
@@ -799,7 +804,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
@@ -846,6 +851,9 @@ const SILENT_FIELDS = ['XE', 'TC', 'TA', 'RD', 'SET', 'ASK', 'ADVANCE', 'PRIVATE
 // Fields that show the number of a page or section, or how many there are, which differ from page to
 // page: in a header or footer, written once for every page, their results are left out (see dropPageFields)
 const PAGE_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION'];
+
+// The switches of a PAGE field that leave its number in digits: none, and those that only keep its formatting
+const PLAIN_PAGE_FIELD = /^\s*PAGE(?:\s*\\\*\s*(?:MERGEFORMAT|CHARFORMAT|Arabic))*\s*$/i;
 
 // Words that only introduce a page number or count, in small letters: "Sayfa 1 / 3", "Page 1 of 3",
 // "Toplam 3 sayfanın 1. sayfası". Any character of PAGE_LABEL_OTHER beside them, a digit say, is text of its own.
@@ -1710,6 +1718,17 @@ function vmlFixed(value) {
 }
 
 /**
+ * A VML color: a name, #RGB or #RRGGBB, with the theme color Word notes after it in brackets left off
+ * @param {string|null} value
+ * @returns {string} '#RRGGBB', or '' for none or one that can't be read
+ */
+function vmlColor(value) {
+    const name = (value || '').replace(/\[.*$/, '').trim().toLowerCase();
+    const hex = /^#[0-9a-f]{3}$/.test(name) ? name.slice(1).replace(/./g, '$&$&') : /^#[0-9a-f]{6}$/.test(name) ? name.slice(1) : VML_COLORS[name];
+    return hex ? `#${hex.toUpperCase()}` : '';
+}
+
+/**
  * The color change of a VML picture's that the canvas pass applies (see pictureColor):
  * v:imagedata in black and white (bilevel, split at half the luminance) or grayscale
  * @param {Element} imageData - The v:imagedata
@@ -2032,23 +2051,63 @@ async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null
             }
         };
 
-        let blob;
-        if (typeof OffscreenCanvas === 'function') {
-            const canvas = new OffscreenCanvas(canvasWidth, canvasHeight);
-            draw(canvas.getContext('2d'));
-            blob = await canvas.convertToBlob({ type: outputType, quality: CROPPED_JPEG_QUALITY });
-        } else {
-            const canvas = document.createElement('canvas');
-            canvas.width = canvasWidth;
-            canvas.height = canvasHeight;
-            draw(canvas.getContext('2d'));
-            blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, CROPPED_JPEG_QUALITY));
-        }
-        if (!blob) throw new Error('The cropped picture could not be encoded');
-        return new Uint8Array(await blob.arrayBuffer());
+        return await canvasPicture(canvasWidth, canvasHeight, outputType, draw);
     } finally {
         bitmap.close();
     }
+}
+
+/**
+ * Draw on a new canvas and encode it
+ * @param {number} width - Pixels
+ * @param {number} height
+ * @param {string} type - 'image/png' or 'image/jpeg'
+ * @param {function(CanvasRenderingContext2D): void} draw
+ * @returns {Promise<Uint8Array>}
+ */
+async function canvasPicture(width, height, type, draw) {
+    let blob;
+    if (typeof OffscreenCanvas === 'function') {
+        const canvas = new OffscreenCanvas(width, height);
+        draw(canvas.getContext('2d'));
+        blob = await canvas.convertToBlob({ type, quality: CROPPED_JPEG_QUALITY });
+    } else {
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        draw(canvas.getContext('2d'));
+        blob = await new Promise(resolve => canvas.toBlob(resolve, type, CROPPED_JPEG_QUALITY));
+    }
+    if (!blob) throw new Error('The picture could not be encoded');
+    return new Uint8Array(await blob.arrayBuffer());
+}
+
+/**
+ * Draw a line of WordArt text stretched to its box, as Word shows a text watermark: on white, as an editor
+ * that didn't read a picture's transparency would show black behind the page's text
+ * @param {{text: string, width: number, height: number, rotation: number, flipH: boolean, flipV: boolean,
+ *   canvas: {width: number, height: number}, centre: {x: number, y: number}, font: string, bold: boolean,
+ *   italic: boolean, color: string, opacity: number}} drawing - Lengths in points; centre is the box's on the canvas
+ * @returns {Promise<Uint8Array>} A PNG
+ */
+async function canvasDrawText({ text, width, height, rotation, flipH, flipV, canvas, centre, font, bold, italic, color, opacity }) {
+    const scale = Math.min(WATERMARK_DENSITY, Math.sqrt(MAX_CANVAS_PIXELS / (canvas.width * canvas.height)));
+    const size = [canvas.width, canvas.height].map(side => Math.max(1, Math.round(side * scale)));
+    return canvasPicture(...size, 'image/png', context => {
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, ...size);
+        context.scale(scale, scale);
+        context.translate(centre.x, centre.y);
+        context.rotate(rotation * Math.PI / 180);
+        context.scale(flipH ? -1 : 1, flipV ? -1 : 1);
+        context.font = `${italic ? 'italic ' : ''}${bold ? 'bold ' : ''}100px "${font.replace(/["\\]/g, '')}", sans-serif`;
+        const line = context.measureText(text);
+        const [up, down] = [line.fontBoundingBoxAscent || 90, line.fontBoundingBoxDescent || 20];
+        context.scale(width / line.width, height / (up + down));
+        context.globalAlpha = opacity;
+        context.fillStyle = color;
+        context.fillText(text, -line.width / 2, (up - down) / 2);
+    });
 }
 
 /**
@@ -3997,7 +4056,8 @@ function levelLayout(properties) {
  * Take the fields that show a page number or count out of a header or footer: those in PAGE_FIELDS, and
  * any with one of them in its code, such as { IF { PAGE } = 1 "" "Devam" }. A complex field's content, its code
  * and result, goes; its w:fldChar begin stays as a mark of where it stood (w:fldCharType
- * "pageField", see parseRun), and a w:fldSimple becomes a run holding such a mark. A page field that
+ * "pageField", see parseRun), and a w:fldSimple becomes a run holding such a mark; the mark of a page number in
+ * digits (PLAIN_PAGE_FIELD) says so, as the UDF can show that one. A page field that
  * never ends (a damaged file) loses only its code and a number right after it, not the text that follows.
  * @param {Document} doc - The part's document; it is changed
  * @returns {boolean} Whether there was one
@@ -4044,11 +4104,13 @@ function dropPageFields(doc) {
     for (const field of [...stories.values()].flat().filter(isPageField)) {
         const result = field.content.find(el => el.localName === 't');
         const number = result && /^\s*\d+\s*$/.test(result.textContent || '') ? [result] : [];
-        complete.push({ begin: field.begin, content: [...field.content.filter(el => ['instrText', 'fldChar'].includes(el.localName)), ...number] });
+        complete.push({ ...field, content: [...field.content.filter(el => ['instrText', 'fldChar'].includes(el.localName)), ...number] });
     }
 
-    for (const { begin, content } of complete) {
+    const isNumber = (instruction, pageInCode) => !pageInCode && PLAIN_PAGE_FIELD.test(instruction);
+    for (const { begin, content, instruction = '', pageInCode } of complete) {
         begin.setAttribute('w:fldCharType', 'pageField');
+        if (isNumber(instruction, pageInCode)) begin.setAttribute('pageNumber', 'true');
         for (const el of content) el.remove();
     }
     for (const el of simple) {
@@ -4056,6 +4118,10 @@ function dropPageFields(doc) {
         const run = doc.createElementNS(WORD_NS, qualified('r'));
         const mark = doc.createElementNS(WORD_NS, qualified('fldChar'));
         mark.setAttributeNS(WORD_NS, 'w:fldCharType', 'pageField');
+        if (isNumber(el.getAttribute('w:instr') || '')) mark.setAttribute('pageNumber', 'true');
+        const shown = childElement(el, 'r');
+        const properties = shown && childElement(shown, 'rPr');
+        if (properties) run.appendChild(properties);
         run.appendChild(mark);
         el.replaceWith(run);
     }
@@ -4915,6 +4981,11 @@ class DocxParser {
         // is stored and reported (croppedImages, rotatedImages, pictureEffects, unsupportedImage).
         // Tests give their own.
         this.cropImage = typeof createImageBitmap === 'function' ? canvasCropImage : null;
+        // Draws a text watermark as a PNG: (drawing) => Promise<Uint8Array> (see canvasDrawText). Without
+        // one, as outside a browser, the watermark is left out and reported (headersFooters).
+        this.drawText = typeof createImageBitmap === 'function' ? canvasDrawText : null;
+        // The watermarks drawn, by what they show (see drawTextWatermark)
+        this.watermarks = new Map();
         this.footnotes = {};
         this.endnotes = {};
         // The [code, example] findings of each note's text, recorded when a reference to it is converted
@@ -4992,6 +5063,8 @@ class DocxParser {
         // Whether a header or footer part is being parsed, and its paragraphs that showed only a page
         // number, which aren't written (see parseHeaderFooterPart)
         this.inHeaderFooter = false;
+        // The first page number of the header or footer being parsed, with its formatting (see parseHeaderFooterPart)
+        this.pageNumber = null;
         this.pageNumberParagraphs = new WeakSet();
         // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
         this.textWidth = writtenTextWidth({});
@@ -5083,6 +5156,8 @@ class DocxParser {
             this.positionalTabPlaces = new WeakMap();
             this.inHeaderFooter = false;
             this.pageNumberParagraphs = new WeakSet();
+            this.watermarks = new Map();
+            this.pageNumber = null;
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -5194,6 +5269,7 @@ class DocxParser {
                 elements: elements,
                 header: headersFooters.header,
                 footer: headersFooters.footer,
+                pageNumber: headersFooters.pageNumber,
                 pageBackground,
                 images: this.images,
                 footnotes: this.footnotes,
@@ -5617,7 +5693,8 @@ class DocxParser {
             if (isMath || el.localName === 't') shown.push(el.textContent || '');
             else if (isPicture) {
                 const pictures = this.pictureSources(el).map(source => relationships[this.pictureRelationship(source, relationships)]);
-                shown.push(`\uFFFC${pictures.map(picture => (picture && picture.path) || '').join('|')}\uFFFC`);
+                const words = Array.from(el.getElementsByTagNameNS(VML_NS, 'textpath'), path => path.getAttribute('string') || '');
+                shown.push(`\uFFFC${[...pictures.map(picture => (picture && picture.path) || ''), ...words].join('|')}\uFFFC`);
             } else if (el.localName === 'sym') shown.push(`\uFFFC${el.getAttribute('w:char')}\uFFFC`);
             else if (el.getAttribute('w:fldCharType') === 'pageField') shown.push('\uFFFC#\uFFFC');
             else if (formField(el)) shown.push(`\uFFFC${formFieldContent(el, formField(el)).text}\uFFFC`);
@@ -5785,10 +5862,12 @@ class DocxParser {
      * first page's own header is written at the start of that page's text instead (see letterheadOf), and its
      * footer as the footer when there is no other. What is left out is noted once for the document
      * (headersFooters): another first-page, even-page or section's header or footer that says something
-     * else, page numbers, text watermarks and the layout of tables. So is a header or footer written on pages where Word
-     * shows none (headerFooterOnEveryPage).
-     * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null, background: Object|null}>} Parsed
-     *   paragraphs, or null when there is no text or picture to write, and the page's background (see chooseBackground)
+     * else, watermarks that can't be drawn and the layout of tables. So is a header or footer written on pages where Word
+     * shows none (headerFooterOnEveryPage). The footer's page number, else the header's, becomes the UDF's own
+     * (pageNumbers), when the document's pages are numbered as the UYAP editor numbers them (see numbersPagesPlainly).
+     * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null, pageNumber: Object|null, background: Object|null}>}
+     *   Parsed paragraphs, or null when there is no text or picture to write, the page number's formatting, or null
+     *   without one, and the page's background (see chooseBackground)
      */
     async parseHeadersFooters() {
         const shown = await this.shownHeadersFooters();
@@ -5809,19 +5888,22 @@ class DocxParser {
         }
         const contentOf = part => (part.path && contents.get(part.path).content) || '';
 
-        const result = { header: null, footer: null, background: null };
+        const result = { header: null, footer: null, pageNumber: null, background: null };
+        const plainNumbers = this.numbersPagesPlainly();
+        const numbers = {};
         const backdrops = [];
         const firstBackdrops = [];
         const lostText = [];
         let lost = false;
         let everywhere = false;
         const parsed = new Map();
-        const parse = async ({ kind, path }) => {
+        const parse = async ({ kind, path }, everyPage) => {
             if (!parsed.has(path)) parsed.set(path, await this.parseLocatedPart(path, kind));
-            const { paragraphs, dropped, backdrops: own } = parsed.get(path);
-            lost = lost || dropped;
+            const { paragraphs, dropped, backdrops: own, pageFields, pageNumber } = parsed.get(path);
+            const number = everyPage && plainNumbers ? pageNumber : null;
+            lost = lost || dropped || (pageFields && !number);
             append(backdrops, own);
-            return { paragraphs, shows: Boolean(paragraphs) || own.length > 0 };
+            return { paragraphs, number, shows: Boolean(paragraphs) || own.length > 0 };
         };
 
         const { sectPr: firstSection } = this.sections[0] || {};
@@ -5836,10 +5918,13 @@ class DocxParser {
                 (says(part) || part.section === this.mainSection)).sort(byWeight);
             let written = null;
             for (const part of defaults) {
-                const { paragraphs, shows } = await parse(part);
+                const { paragraphs, number, shows } = await parse(part, true);
+                // One with a page number only leaves room for another section's text, which then shows on its pages too
+                if (shows && numbers[kind]) everywhere = true;
+                numbers[kind] = numbers[kind] || number;
+                if (shows || number) written = contentOf(part);
                 if (shows) {
                     result[kind] = paragraphs;
-                    written = contentOf(part);
                     break;
                 }
             }
@@ -5849,8 +5934,8 @@ class DocxParser {
             for (const part of parts.filter(({ type }) => type === 'first')) {
                 if (contentOf(part) === written || !this.sections[part.section].startsPage) continue;
                 if (kind === 'header') {
-                    const { paragraphs, dropped, backdrops: own } = await this.letterheadOf(part);
-                    lost = lost || dropped;
+                    const { paragraphs, dropped, backdrops: own, pageFields } = await this.letterheadOf(part);
+                    lost = lost || dropped || pageFields;
                     append(firstBackdrops, own);
                     placed.add(part);
                     if (paragraphs) {
@@ -5859,7 +5944,7 @@ class DocxParser {
                         if (written !== null) everywhere = true;
                     }
                 } else if (written === null && firstSection && part.section === 0) {
-                    const { paragraphs, shows } = await parse(part);
+                    const { paragraphs, shows } = await parse(part, false);
                     if (shows) {
                         result.footer = paragraphs;
                         written = contentOf(part);
@@ -5877,6 +5962,8 @@ class DocxParser {
             if (written !== null && shown.some(part => part.kind === kind && contentOf(part) === '' && this.sections[part.section].reachesPage)) everywhere = true;
         }
 
+        result.pageNumber = numbers.footer || numbers.header || null;
+
         // The UDF has one background, on every page: the largest, a first page's own only without another
         const choice = this.chooseBackground(backdrops, firstBackdrops);
         result.background = choice.background;
@@ -5884,15 +5971,31 @@ class DocxParser {
         everywhere = everywhere || choice.everywhere;
 
         if (lost) this.addFinding('headersFooters', shortExample(lostText[0] || ''), { kind: 'document' });
+        if (result.pageNumber) this.addFinding('pageNumbers', '', { kind: 'document' });
         if (everywhere) this.addFinding('headerFooterOnEveryPage', '', { kind: 'document' });
         return result;
+    }
+
+    /**
+     * Whether Word numbers the pages as the UYAP editor does, 1, 2, 3 to the end: no section starts its own count
+     * at another number, or counts in letters or by chapter (w:pgNumType). A number the editor drew otherwise would be a wrong one.
+     * @returns {boolean}
+     */
+    numbersPagesPlainly() {
+        return this.sections.every(({ sectPr }, i) => {
+            const type = sectPr && childElement(sectPr, 'pgNumType');
+            if (!type) return true;
+            const start = type.getAttribute('w:start');
+            return (!start || (i === 0 && Number(start) === 1)) && !type.getAttribute('w:chapStyle') &&
+                ['', 'decimal'].includes(type.getAttribute('w:fmt') || '');
+        });
     }
 
     /**
      * Parse a header or footer part with what it reports located in it
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is
-     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>}>} See parseHeaderFooterPart
+     * @returns {Promise<Object>} See parseHeaderFooterPart
      */
     async parseLocatedPart(path, kind) {
         this.location = { kind };
@@ -5907,7 +6010,7 @@ class DocxParser {
      * The header of a section's first page, such as a letterhead, as the paragraphs that open the section's text
      * (see parseBodyBlocks): the UDF's <header> would show it on every page
      * @param {{path: string}} part - See shownHeadersFooters
-     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>}>} See parseHeaderFooterPart
+     * @returns {Promise<Object>} See parseHeaderFooterPart
      */
     async letterheadOf({ path }) {
         const letterhead = await this.parseLocatedPart(path, 'header');
@@ -5990,6 +6093,57 @@ class DocxParser {
     }
 
     /**
+     * Word's text watermark (Design › Watermark: TASLAK, GİZLİDİR) as a picture for the page's background, as the UDF
+     * has none of text. It is drawn on white in its color as faded as Word shows it, turned, and only where it is on the page.
+     * @param {Element} shape - The WordArt shape
+     * @param {Element} container - The w:pict holding it
+     * @returns {Promise<Object|null>} See keepBackdrop; null when it has no text or size, or can't be drawn here
+     */
+    async drawTextWatermark(shape, container) {
+        const path = childElement(shape, 'textpath', VML_NS);
+        const text = ((path && path.getAttribute('string')) || '').trim();
+        const { width, height, guessed } = vmlShapeSize(shape);
+        if (!this.drawText || text === '' || guessed || !(width > 0 && height > 0)) return null;
+        const { rotation = 0, flipH = false, flipV = false } = vmlTurn(shape, container).turn || {};
+        const box = turnedBox(width, height, rotation);
+        const at = vmlPagePosition(shape, { width, height }, this.page);
+        const centre = { x: at.left + width / 2, y: at.top + height / 2 };
+        const left = Math.max(centre.x - box.width / 2, 0);
+        const top = Math.max(centre.y - box.height / 2, 0);
+        const place = {
+            left, top, width: Math.min(centre.x + box.width / 2, this.page.width) - left,
+            height: Math.min(centre.y + box.height / 2, this.page.height) - top
+        };
+        if (!(place.width > 0 && place.height > 0)) return null;
+
+        const fill = childElement(shape, 'fill', VML_NS);
+        const opacity = vmlFixed(fill && fill.getAttribute('opacity'));
+        const drawing = {
+            text, width, height, rotation, flipH, flipV,
+            canvas: { width: place.width, height: place.height },
+            centre: { x: centre.x - left, y: centre.y - top },
+            font: (vmlStyleValue(path, 'font-family') || '').split(',')[0].replace(/["']/g, '').trim() || DEFAULT_RUN_FORMATTING.fontFamily,
+            bold: /^(?:bold|bolder|[6-9]00)$/i.test(vmlStyleValue(path, 'font-weight') || ''),
+            italic: /^(?:italic|oblique)$/i.test(vmlStyleValue(path, 'font-style') || ''),
+            color: vmlColor((fill && fill.getAttribute('color')) || shape.getAttribute('fillcolor')) || WATERMARK_COLOR,
+            opacity: opacity === null ? 1 : Math.min(Math.max(opacity, 0), 1)
+        };
+        // The headers of a document mostly share one watermark
+        const key = `watermark ${JSON.stringify(drawing)}`;
+        if (!this.watermarks.has(key)) this.watermarks.set(key, this.drawText(drawing).then(bytes => {
+            const picture = new Uint8Array(bytes || []);
+            return imageFormat(picture) === 'PNG' ? arrayBufferToBase64(picture) : null;
+        }).catch(error => {
+            console.warn('Could not draw a text watermark; leaving it out:', error);
+            return null;
+        }));
+        const data = await this.watermarks.get(key);
+        if (!data) return null;
+        this.imageFormats[key] = 'PNG';
+        return { image: { type: 'image', width: place.width, height: place.height, data }, path: key, place, faded: false, stored: data };
+    }
+
+    /**
      * The picture that becomes the page's background (<bgImage>): the largest a PNG or JPEG can be written of,
      * faded as Word shows it. The UDF shows it on every page.
      * @param {Array<Object>} backdrops - Those of the header and footer that are written (see keepBackdrop)
@@ -6037,19 +6191,21 @@ class DocxParser {
      * The UDF's <header> and <footer> hold paragraphs, so a table is written as lines with tab
      * stops at its columns (see tableLines) and a text box's paragraphs follow the one it is anchored
      * in. Fields that show a page count or number would be wrong on every page but one, so they are left out, with
-     * the words that only introduce them (see dropPageLabels), and so are text watermarks. A picture that is
-     * the page's background (see pageBackdrop) isn't in the paragraphs.
+     * the words that only introduce them (see dropPageLabels); the first page number is returned beside the text. A
+     * watermark, or picture that is the page's background (see pageBackdrop), isn't in the paragraphs.
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is: its root is w:hdr or w:ftr
-     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>}>} paragraphs is
+     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>, pageFields: boolean,
+     *   pageNumber: Object|null}>} paragraphs is
      *   null when the part is missing, unreadable or shows no text or picture; dropped says whether any
-     *   content or a table's layout was left out; backdrops are its backgrounds of the page (see keepBackdrop)
+     *   content or a table's layout was left out; backdrops are its backgrounds of the page (see keepBackdrop);
+     *   pageFields says whether it has page numbers or counts, and pageNumber is its first number in digits, with its formatting
      */
     async parseHeaderFooterPart(path, kind) {
         const file = this.partFile(path);
         if (!file) this.reportDamagedPart(path);
         const root = await this.readPartRoot(file, kind === 'header' ? 'hdr' : 'ftr', { partial: 'start' });
-        if (!root) return { paragraphs: null, dropped: false, backdrops: [] };
+        if (!root) return { paragraphs: null, dropped: false, backdrops: [], pageFields: false, pageNumber: null };
         const relationships = await this.readRelationships(file.name);
         await this.prepareDrawings(root, relationships);
         this.addDisplayFieldResults(root.ownerDocument);
@@ -6057,14 +6213,21 @@ class DocxParser {
         // What stands in a field's code, before page fields are taken out (see markInFieldInstruction)
         inFieldInstruction(root);
         // Embedded content from another program (w:altChunk) isn't converted
-        let dropped = dropPageFields(root.ownerDocument) || root.getElementsByTagNameNS(WORD_NS, 'altChunk').length > 0;
+        const pageFields = dropPageFields(root.ownerDocument);
+        let dropped = root.getElementsByTagNameNS(WORD_NS, 'altChunk').length > 0;
+        const backdrops = [];
 
-        const isWatermark = element => Array.from(element.getElementsByTagNameNS(VML_NS, '*'))
-            .some(shape => WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || '')) &&
-            element.getElementsByTagNameNS(VML_NS, 'imagedata').length === 0;
+        const watermarkShape = element => Array.from(element.getElementsByTagNameNS(VML_NS, '*'))
+            .find(shape => WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || ''));
         for (const name of PICTURE_ELEMENTS) {
-            for (const element of Array.from(root.getElementsByTagNameNS(WORD_NS, name)).filter(isWatermark)) {
-                dropped = true;
+            for (const element of Array.from(root.getElementsByTagNameNS(WORD_NS, name))) {
+                const shape = watermarkShape(element);
+                if (!shape || element.getElementsByTagNameNS(VML_NS, 'imagedata').length > 0) continue;
+                if (this.isInReadBranch(element) && fieldCharCounts(element)) {
+                    const drawn = await this.drawTextWatermark(shape, element);
+                    if (drawn) backdrops.push(drawn);
+                    else dropped = true;
+                }
                 element.remove();
             }
         }
@@ -6084,14 +6247,16 @@ class DocxParser {
 
         this.partRelationships = relationships;
         this.inHeaderFooter = true;
-        const backdrops = this.backdrops = [];
+        this.backdrops = backdrops;
+        this.pageNumber = null;
         try {
             await this.extractImages(shownRuns, relationships, true);
             const blocks = this.parseBlocks(root, true);
             if (blocks.some(block => block.type === 'table' && !blocksShowNothing(this.flattenToParagraphs([block])))) dropped = true;
             const paragraphs = this.headerFooterParagraphs(blocks);
             // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
-            return { paragraphs: paragraphs.some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped, backdrops };
+            return { paragraphs: paragraphs.some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped, backdrops,
+                pageFields, pageNumber: this.pageNumber };
         } finally {
             this.inHeaderFooter = false;
             this.backdrops = null;
@@ -8991,6 +9156,7 @@ class DocxParser {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
+        if (!this.pageNumber && !this.inDiscardedCell) this.pageNumber = paragraph.runs.find(item => item.type === 'pageField' && item.isNumber) || null;
         if (dropPageLabels(paragraph.runs) && !paragraph.numbering) this.pageNumberParagraphs.add(paragraph);
 
         // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
@@ -10331,9 +10497,7 @@ class DocxParser {
         const fill = childNamed(shape, 'fill');
         if (off(shape.getAttribute('filled')) || (fill && (off(fill.getAttribute('on')) || !['', 'solid'].includes(fill.getAttribute('type') || '')))) return '';
         const own = (fill && fill.getAttribute('color')) || shape.getAttribute('fillcolor') || 'white';
-        const value = own.replace(/\[.*$/, '').trim().toLowerCase();
-        const hex = /^#[0-9a-f]{3}$/.test(value) ? value.slice(1).replace(/./g, '$&$&') : /^#[0-9a-f]{6}$/.test(value) ? value.slice(1) : VML_COLORS[value];
-        return hex ? `#${hex.toUpperCase()}` : '';
+        return vmlColor(own);
     }
 
     /**
@@ -10496,7 +10660,9 @@ class DocxParser {
                 // Caps doesn't change; a text field's value is its result runs, written as they are.
                 const field = formField(child);
                 // Where a header's or footer's page number stood (see dropPageFields)
-                if (child.getAttribute('w:fldCharType') === 'pageField') items.push({ type: 'pageField' });
+                if (child.getAttribute('w:fldCharType') === 'pageField') {
+                    items.push({ ...formatting, type: 'pageField', isNumber: child.getAttribute('pageNumber') === 'true' });
+                }
                 else if (field) {
                     const { text, example } = formFieldContent(child, field);
                     addText(text, field.code === 'FORMCHECKBOX');

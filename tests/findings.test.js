@@ -108,21 +108,22 @@ test('an earlier section\'s footer the final section inherits is converted, with
     assert.deepEqual(findings, []);
 });
 
-test('a page number field or a table in the converted header or footer gives the finding', async () => {
+test('a page number the UDF can\'t hold, a page count or a table in the converted header or footer gives the finding; a plain page number its own', async () => {
     const pageField = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>' +
         '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
     const cases = {
-        'PAGE field': ['footer', p(r('Sayfa ') + pageField)],
+        'PAGE field': ['footer', p(r('Sayfa ') + pageField), 'pageNumbers'],
+        'PAGE field in Roman numbers': ['footer', p(r('Sayfa ') + pageField.replace(' PAGE ', ' PAGE \\* roman '))],
         'NUMPAGES simple field': ['footer', p(r('Toplam ') + '<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>3</w:t></w:r></w:fldSimple>')],
         table: ['header', tbl([[p(r('Hücre')), p('')]]) + p(r('Üst bilgi'))]
     };
-    for (const [name, [kind, inner]] of Object.entries(cases)) {
+    for (const [name, [kind, inner, code = 'headersFooters']] of Object.entries(cases)) {
         const findings = await findingsOf(p(r('Gövde')), {
             // Only the reference its part exists for: one to a missing part is a finding of its own
             sectPr: headerRefs.match(new RegExp(`<w:${kind}Reference[^>]*/>`))[0],
             parts: [kind === 'header' ? header('header1.xml', 'rIdHeader1', inner) : header('footer1.xml', 'rIdFooter1', inner, 'footer')]
         });
-        assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: [] }], name);
+        assert.deepEqual(findings, [{ code, count: 1, examples: [] }], name);
     }
 });
 

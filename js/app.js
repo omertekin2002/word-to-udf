@@ -56,6 +56,7 @@ function refusedTypeKey(filename) {
 const FINDING_KEYS = {
     damagedParts: 'notes.damagedParts',
     headersFooters: 'notes.headersFooters',
+    pageNumbers: 'notes.pageNumbers',
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
@@ -135,6 +136,7 @@ const FINDING_KEYS = {
     pdfTurkishLetters: 'notes.pdfTurkishLetters',
     pdfLetterOrder: 'notes.pdfLetterOrder',
     pdfSignature: 'notes.pdfSignature',
+    pdfPageNumberWritten: 'notes.pdfPageNumberWritten',
     pdfPageNumbers: 'notes.pdfPageNumbers',
     pdfRotatedText: 'notes.pdfRotatedText',
     pdfOverlaps: 'notes.pdfOverlaps',
@@ -165,6 +167,8 @@ const FINDING_KEYS = {
 const FINDING_TIERS = {
     damagedParts: 'content',
     headersFooters: 'content',
+    // Its words and the total go, and it may stand elsewhere
+    pageNumbers: 'content',
     comments: 'content',
     hiddenText: 'content',
     missingImage: 'content',
@@ -254,6 +258,7 @@ const FINDING_TIERS = {
     pdfTurkishLetters: 'content',
     pdfLetterOrder: 'content',
     pdfSignature: 'content',
+    pdfPageNumberWritten: 'content',
     pdfPageNumbers: 'content',
     pdfRotatedText: 'content',
     pdfOverlaps: 'content',
@@ -301,7 +306,7 @@ const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'm
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
-    'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
+    'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

@@ -172,7 +172,7 @@ test('a part Word doesn\'t show gives no note: a first-page one without w:titleP
 
 test('an even-page or other section\'s footer with only a page number, its result not stored, is noted as left out', async () => {
     const page = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
-    const earlier = await convertBody(sectionBreak(reference('footer', 2)) + BODY, {
+    const earlier = await convertBody(sectionBreak(reference('footer', 2)) + p(r('Dilekçenin uzun metni. '.repeat(20))), {
         sectPr: reference('footer', 3), parts: [part('footer', p(page), 2), part('footer', EMPTY, 3)] });
     assert.deepEqual(summaries(earlier.parsed), [HEADERS_FOOTERS]);
     const symbol = '<w:r><w:sym w:font="Wingdings" w:char="F0FE"/></w:r>';

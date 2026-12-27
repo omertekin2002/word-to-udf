@@ -345,7 +345,7 @@ for (const lang of ['tr', 'en']) {
 test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
-    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
         'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
         'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
         'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
@@ -419,7 +419,7 @@ test('a conversion with findings lists them under the download button, translate
     // The header and comments are document-wide, so they list no place. The content notes come
     // first, so the unsupported picture is listed before the flattened table, whose layout changed
     const expected = lang => [
-        { code: 'headersFooters', text: strings[lang]['notes.headersFooters'], count: null, examples: [] },
+        { code: 'pageNumbers', text: strings[lang]['notes.pageNumbers'], count: null, examples: [] },
         { code: 'comments', text: strings[lang]['notes.comments'], count: strings[lang]['notes.count'].replace('{count}', '2'), examples: [] },
         { code: 'unsupportedImage', text: strings[lang]['notes.unsupportedImage'], count: null,
             examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], 'GIF')] },

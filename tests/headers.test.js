@@ -108,7 +108,7 @@ test('a default header and footer are written as the first and last elements, ea
     assert.ok(content.startsWith(HEADER_TEXT));
     assert.ok(content.endsWith(FOOTER_TEXT));
 
-    // No page number attributes: their format isn't documented
+    // No page number in Word, none here
     assert.equal(footer.attributes.length, 0);
     assert.equal(header.attributes.length, 0);
 
@@ -197,7 +197,11 @@ test('header and footer paragraphs resolve styles, fonts, emphasis and alignment
     assert.equal(header.querySelectorAll('tab').length, 1);
 });
 
-test('fields are left out of the converted footer, their results too, and noted', async () => {
+/** The page number attributes of a <footer>: its specification, font, size, bold, italic and color */
+const pageNumberOf = footerEl => ['spec', 'fontFace', 'fontSize', 'fontBold', 'fontItalic', 'color'].map(name => footerEl.getAttribute(`pageNumber-${name}`));
+const NUMBER = ['BSP32_40', 'Times New Roman', '12', 'false', 'false', '-16777216'];
+
+test('a page number in the footer becomes the UDF\'s own, on a line under the footer\'s text; stored results never show', async () => {
     // Word's page number footer: a content control around the paragraph, with PAGE and NUMPAGES fields
     const footer = '<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val="Page Numbers (Bottom of Page)"/></w:docPartObj></w:sdtPr>' +
         `<w:sdtContent>${p(r(FOOTER_TEXT + ' — Sayfa ') + complexField('PAGE', '7') + r(' / ') + simpleField('NUMPAGES', '9'))}</w:sdtContent></w:sdt>`;
@@ -208,10 +212,12 @@ test('fields are left out of the converted footer, their results too, and noted'
 
     const footerEl = topLevel(doc).at(-1);
     assert.equal(footerEl.localName, 'footer');
-    assert.deepEqual(texts(footerEl, content), [FOOTER_TEXT + ' — Sayfa ', ' / ']);
+    assert.deepEqual(texts(footerEl, content), [FOOTER_TEXT + ' — Sayfa ', ' / ', '\u200B']);
+    assert.deepEqual(lines(footerEl, content), [FOOTER_TEXT + ' — Sayfa  / ', '\u200B'], 'the number has a line of its own');
+    assert.deepEqual(pageNumberOf(footerEl), NUMBER);
     assert.ok(!/[79]/.test(content), 'no stale field result');
     assert.ok(!content.includes('PAGE'));
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'pageNumbers', count: 1, examples: [] }]);
 });
 
 test('a field spanning paragraphs and nested fields are left out up to their matching end', async () => {
@@ -235,20 +241,75 @@ test('text sharing a run with a field boundary is kept; only the field is left o
         sectPr: reference('footer'),
         parts: [part('footer', footer)]
     });
-    assert.deepEqual(texts(topLevel(doc).at(-1), content), ['Önce ', ` ${FOOTER_TEXT}`]);
+    assert.deepEqual(texts(topLevel(doc).at(-1), content), ['Önce ', ` ${FOOTER_TEXT}`, '\u200B']);
     assert.ok(!content.includes('4'));
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'pageNumbers', count: 1, examples: [] }]);
 });
 
-test('a footer holding only a page number field writes no footer, and is noted', async () => {
-    const { doc, xml, parsed } = await convertBody(p(r('Gövde')), {
-        sectPr: reference('footer'),
-        parts: [part('footer', p(complexField('PAGE', '1')))]
-    });
-    assert.deepEqual(topLevel(doc).map(el => el.localName), ['paragraph']);
-    assert.ok(!xml.includes('<footer'));
-    assert.equal(parsed.footer, null);
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+/** Convert a document with this footer, and give its <footer>, the footer's lines and the codes of its notes */
+async function convertFooter(inner, { sectPr = '', body = p(r('Gövde')), kind = 'footer', ...options } = {}) {
+    const { doc, content, parsed } = await convertBody(body, { sectPr: reference(kind) + sectPr, parts: [part(kind, inner)], ...options });
+    const footerEl = doc.querySelector('footer');
+    return { doc, footerEl, footerLines: footerEl && lines(footerEl, content), codes: findingSummaries(parsed.findings).map(({ code }) => code) };
+}
+
+test('a footer holding only a page number writes a footer with the number and an empty line for it', async () => {
+    for (const inner of [p(complexField('PAGE', '1')), p(simpleField('PAGE', '1')), p(r('Sayfa ') + complexField('PAGE \\* MERGEFORMAT', '1') + r(' / ') + simpleField('NUMPAGES', '3')) + p('')]) {
+        const { footerEl, footerLines, codes } = await convertFooter(inner);
+        assert.deepEqual(pageNumberOf(footerEl), NUMBER);
+        assert.deepEqual(footerLines, ['\u200B']);
+        assert.deepEqual(codes, ['pageNumbers']);
+    }
+});
+
+test('the page number keeps its font, weight and color, its size as a whole number', async () => {
+    const rPr = '<w:rPr><w:rFonts w:ascii="Arial"/><w:b/><w:i/><w:color w:val="FF0000"/><w:sz w:val="17"/></w:rPr>';
+    for (const field of [complexField('PAGE', '1').replaceAll('<w:r>', `<w:r>${rPr}`), simpleField('PAGE', '1').replace('<w:r>', `<w:r>${rPr}`)]) {
+        const { footerEl } = await convertFooter(p(field));
+        assert.deepEqual(pageNumberOf(footerEl), ['BSP32_40', 'Arial', '9', 'true', 'true', '-65536']);
+    }
+});
+
+test('a page number in the header only is written at the foot; the footer keeps its text', async () => {
+    const { doc, footerEl, codes } = await convertFooter(p(r(HEADER_TEXT)) + p(complexField('PAGE', '1')), { kind: 'header' });
+    assert.equal(doc.querySelectorAll('header paragraph').length, 1);
+    assert.deepEqual(pageNumberOf(footerEl), NUMBER);
+    assert.deepEqual(codes, ['pageNumbers']);
+});
+
+test('page numbers the UYAP editor would count otherwise are left out and noted', async () => {
+    const page = p(complexField('PAGE', '5'));
+    const section = numbering => `<w:p><w:pPr><w:sectPr><w:footerReference w:type="default" r:id="rIdFooter1"/>${numbering}</w:sectPr></w:pPr>${r('Kapak')}</w:p>`;
+    for (const [inner, options] of [
+        [page, { sectPr: '<w:pgNumType w:start="5"/>' }],
+        [page, { sectPr: '<w:pgNumType w:start="0"/>' }],
+        [page, { sectPr: '<w:pgNumType w:fmt="lowerRoman"/>' }],
+        [page, { sectPr: '<w:pgNumType w:start="1"/>', body: section('') + p(r('Gövde')) }],
+        [p(complexField('PAGE \\* roman', 'v')), {}],
+        [p(simpleField('NUMPAGES', '3')), {}]
+    ]) {
+        const { footerEl, codes } = await convertFooter(inner, options);
+        assert.equal(footerEl, null, inner);
+        assert.deepEqual(codes, ['headersFooters'], inner);
+    }
+    assert.ok((await convertFooter(page, { sectPr: '<w:pgNumType w:fmt="decimal" w:start="1"/>' })).footerEl, 'counting from 1 is the editor\'s own way');
+});
+
+test('a main section with only a page number still leaves its place to another section\'s footer text', async () => {
+    const long = p(r('Dilekçenin uzun metni. '.repeat(20)));
+    const body = long + `<w:p><w:pPr><w:sectPr>${reference('footer')}</w:sectPr></w:pPr></w:p>` + p(r('Ek'));
+    const { doc, content, parsed } = await convertBody(body, { sectPr: reference('footer', 2),
+        parts: [part('footer', p(complexField('PAGE', '1'))), part('footer', p(r('Ek altbilgisi')), 2)] });
+    const footerEl = doc.querySelector('footer');
+    assert.deepEqual(lines(footerEl, content), ['Ek altbilgisi', '\u200B']);
+    assert.deepEqual(pageNumberOf(footerEl), NUMBER);
+    assert.deepEqual(findingSummaries(parsed.findings).map(({ code }) => code), ['pageNumbers', 'headerFooterOnEveryPage']);
+});
+
+test('a page number Word leaves off the first page is noted as shown on every page', async () => {
+    const { footerEl, codes } = await convertFooter(p(complexField('PAGE', '2')), { sectPr: '<w:titlePg/>' });
+    assert.deepEqual(pageNumberOf(footerEl), NUMBER);
+    assert.deepEqual(codes, ['pageNumbers', 'headerFooterOnEveryPage']);
 });
 
 test('a text box in a header follows the paragraph anchoring it; one that anchors it alone adds no line', async () => {

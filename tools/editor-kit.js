@@ -36,11 +36,13 @@ const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}
 const TAB = '<w:r><w:tab/></w:r>';
 const PAGE_BREAK = '<w:r><w:br w:type="page"/></w:r>';
 const BOLD = '<w:b/>';
-// A PAGE field showing Word's last result (1); the converter leaves it out with its result
-const PAGE_FIELD = '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>';
+// A PAGE field showing Word's last result (1), in the font and size of DOCUMENTED_PAGE_NUMBER
+const PAGE_FIELD = '<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr>' +
+    '<w:t>1</w:t></w:r></w:fldSimple>';
 /**
  * The only page-number attributes the UDF documentation shows: its footer example's, in its order
- * (Docs.md, "Altbilgi, sayfa numarası özellikleri taşıyabilir"). No other pageNumber-spec is documented.
+ * (Docs.md, "Altbilgi, sayfa numarası özellikleri taşıyabilir"), which the generator writes for a page
+ * number. No other pageNumber-spec is documented.
  */
 const DOCUMENTED_PAGE_NUMBER = [
     ['pageNumber-spec', 'BSP32_40'],
@@ -528,22 +530,20 @@ const SAMPLES = [
     {
         id: 'page-number',
         title: {
-            tr: 'Editör, Docs.md\'deki örnek pageNumber-* alt bilgi özniteliklerinden bir sayfa numarası çiziyor mu? (kit tarafından değiştirilmiş)',
-            en: 'Does the editor draw a page number from Docs.md\'s example pageNumber-* footer attributes? (edited by the kit)'
+            tr: 'Editör, Docs.md\'deki örnek pageNumber-* alt bilgi özniteliklerinden bir sayfa numarası çiziyor mu?',
+            en: 'Does the editor draw a page number from Docs.md\'s example pageNumber-* footer attributes?'
         },
         lookFor: {
-            tr: 'Belge iki sayfadır. Bu dosya, dönüştürücünün çıktısına, alt bilgi öğesine (<footer>) Docs.md\'deki örnek ' +
-                'pageNumber-* öznitelikleri eklenerek elde edildi; dönüştürücü alt bilgideki PAGE alanını yazmaz. Alt bilgide ' +
-                '("ALT BİLGİ") 1. sayfada 1, 2. sayfada 2 numarası görünmeli. Görünüyorsa nerede olduğunu (sol, orta, sağ; alt ' +
-                'bilgi yazısından önce mi sonra mı) ve biçimini (1, - 1 -, Sayfa 1, 1/2 gibi) yazın. Numara yoksa öznitelikler bu ' +
-                'değerlerle numara çizmiyor. Editör dosyayı açmıyor ya da hata veriyorsa bunu yazın. Başka bir şey görünüyorsa ' +
-                'sonuç belirsizdir.',
-            en: 'The document has two pages. This file is the converter\'s output with Docs.md\'s example pageNumber-* ' +
-                'attributes added to the footer element (<footer>); the converter doesn\'t write the footer\'s PAGE field. The ' +
-                'footer ("ALT BİLGİ") should show the number 1 on page 1 and 2 on page 2. If a number shows, note where (left, ' +
-                'centre, right; before or after the footer text) and its form (1, - 1 -, Sayfa 1, 1/2...). No number: the ' +
-                'attributes draw none with these values. The editor won\'t open the file or reports an error: note that. ' +
-                'Anything else: inconclusive.'
+            tr: 'Belge iki sayfadır. Alt bilgi öğesi (<footer>), alt bilgideki PAGE alanı için Docs.md\'deki örnek ' +
+                'pageNumber-* özniteliklerini taşır. Her sayfanın altında, ortada, "ALT BİLGİ" yazısının altındaki boş satırda ' +
+                '1. sayfada 1, 2. sayfada 2 numarası görünmeli. Görünüyorsa nerede olduğunu (sol, orta, sağ; yazıyla üst üste ' +
+                'geliyor mu) ve biçimini (1, - 1 -, Sayfa 1, 1/2 gibi) yazın. Numara yoksa öznitelikler bu değerlerle numara ' +
+                'çizmiyor. Editör dosyayı açmıyor ya da hata veriyorsa bunu yazın. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The document has two pages. The footer element (<footer>) carries Docs.md\'s example pageNumber-* attributes ' +
+                'for the PAGE field in the footer. At the bottom of each page, in the middle, on the empty line under the ' +
+                '"ALT BİLGİ" text, 1 should show on page 1 and 2 on page 2. If it does, write where it is (left, centre, right; ' +
+                'whether it runs into the text) and its form (1, - 1 -, Sayfa 1, 1/2). No number means the attributes draw none ' +
+                'with these values. If the editor won\'t open the file or reports an error, write that. Anything else is inconclusive.'
         },
         body: () => p(r('1. sayfa / page 1. Sonraki sayfaya geçmek için sayfa sonu / page break follows.')) +
             p(PAGE_BREAK) +
@@ -554,8 +554,7 @@ const SAMPLES = [
                 { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1',
                     inner: p(r('ALT BİLGİ — sayfa numarası / page number: ') + PAGE_FIELD) }
             ]
-        }),
-        derive: withDocumentedPageNumber
+        })
     }
 ];
 
@@ -595,24 +594,6 @@ function withBodyNewlines(xml) {
     const poolEnd = xml.search(pool) + xml.match(pool)[0].length;
     return xml.slice(0, poolEnd).replace(pool, () => `<content><![CDATA[${edited}]]></content>`) +
         xml.slice(poolEnd).replace(/startOffset="(\d+)"/g, (_, offset) => `startOffset="${Number(offset) + shift(Number(offset))}"`);
-}
-
-/**
- * The content.xml with Docs.md's example page-number attributes (DOCUMENTED_PAGE_NUMBER) on its
- * <footer>, which the generator writes with no attributes. Nothing else changes. This is the kit's
- * own edit, to ask whether the editor draws a page number from them; the generator never does it.
- * @param {string} xml - A content.xml the generator wrote, with one <footer>
- * @returns {string}
- */
-function withDocumentedPageNumber(xml) {
-    // Only the markup after the text pool, whose text may itself say "<footer>"
-    const pool = xml.match(/<content><!\[CDATA\[[\s\S]*?\]\]><\/content>/);
-    const poolEnd = pool ? pool.index + pool[0].length : 0;
-    const markup = xml.slice(poolEnd);
-    const footers = markup.split('<footer>').length - 1;
-    if (footers !== 1) throw new Error(`withDocumentedPageNumber: expected one <footer>, found ${footers}`);
-    const attributes = DOCUMENTED_PAGE_NUMBER.map(([name, value]) => ` ${name}="${value}"`).join('');
-    return xml.slice(0, poolEnd) + markup.replace('<footer>', () => `<footer${attributes}>`);
 }
 
 /**
@@ -674,13 +655,12 @@ function kitIndex(kit, revision) {
         '',
         'Her örnek için iki dosya vardır: <id>.docx (kaynak) ve <id>.udf (dönüştürücünün çıktısı). .udf dosyasını resmi',
         'UYAP Doküman Editörü\'nde açın; belgenin ilk satırları neye bakılacağını söyler. body-newline-b.udf (body-newline-a',
-        'ile karşılaştırmak için) ve page-number.udf (alt bilgisine belgelenmiş sayfa numarası öznitelikleri eklenmiş), dönüştürücü',
-        'çıktısı kit tarafından değiştirilerek yapılmıştır. Her dosya uydurma örnek içerik taşır.',
+        'ile karşılaştırmak için), dönüştürücü çıktısı kit tarafından değiştirilerek yapılmıştır. Her dosya uydurma örnek içerik',
+        'taşır.',
         '',
         'Each sample has two files: <id>.docx (the source) and <id>.udf (the converter\'s output). Open the .udf in the',
         'official UYAP Document Editor; the document\'s first lines say what to look for. body-newline-b.udf (to compare',
-        'with body-newline-a) and page-number.udf (with the documented page-number attributes added to its footer) are the',
-        'converter\'s output edited by the kit. Every file holds invented placeholder content.',
+        'with body-newline-a) is the converter\'s output edited by the kit. Every file holds invented placeholder content.',
         '',
         `Her sonucun dönüştürücüde neyi değiştirdiği ve gözlemin nasıl kaydedileceği: ${SHEET}`,
         `What each outcome changes in the converter, and how to record an observation: ${SHEET}`,
@@ -724,4 +704,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { buildEditorKit, withBodyNewlines, withDocumentedPageNumber, DOCUMENTED_PAGE_NUMBER, kitIndex, converterRevision, writeEditorKit, framedSquarePng, SHEET };
+module.exports = { buildEditorKit, withBodyNewlines, DOCUMENTED_PAGE_NUMBER, kitIndex, converterRevision, writeEditorKit, framedSquarePng, SHEET };

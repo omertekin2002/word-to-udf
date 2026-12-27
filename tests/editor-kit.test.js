@@ -14,7 +14,7 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 const { loadConverter, convert, assertOffsetsInBounds, textOf } = require('./helpers');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
-const { buildEditorKit, withBodyNewlines, withDocumentedPageNumber, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
+const { buildEditorKit, withBodyNewlines, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
 
 const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
@@ -337,7 +337,7 @@ test('tabs-justified: the same 96 pt stop on a left-aligned line, a justified on
     assert.ok(wrapped.text.length > 200, 'long enough to wrap onto several lines');
 });
 
-test('page-number: a two-page body and a footer whose PAGE field the converter leaves out, with Docs.md\'s six pageNumber-* attributes added by the kit', async () => {
+test('page-number: a two-page body and a footer whose PAGE field is written as Docs.md\'s six pageNumber-* attributes, on an empty line of its own', async () => {
     const { docx, xml } = samples['page-number'];
     const { doc, content } = parse(xml);
     const children = [...doc.querySelector('elements').children].map(el => el.localName);
@@ -358,22 +358,11 @@ test('page-number: a two-page body and a footer whose PAGE field the converter l
     assert.deepEqual(DOCUMENTED_PAGE_NUMBER, [...footer.attributes].map(({ name, value }) => [name, value]));
     // The footer text, without the PAGE field's frozen result
     const footerText = [...footer.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join('');
-    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: ');
-    // The source footer holds a PAGE field the generator leaves out
+    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: \u200B');
+    assert.equal(footer.querySelectorAll('paragraph').length, 2);
+    // The source footer holds the PAGE field
     const zip = await JSZip.loadAsync(docx);
     assert.match(await zip.file('word/footer1.xml').async('string'), /<w:fldSimple w:instr=" PAGE ">/);
-    // The converter's own output writes no pageNumber-* attribute; the kit's edit changes nothing else
-    const converted = (await convert(docx)).xml;
-    assert.doesNotMatch(converted, / pageNumber-[a-zA-Z]+="/);
-    assert.match(converted, /<footer><paragraph/);
-    // The text pool says "<footer>" too; only the element is edited
-    assert.ok(content.includes('(<footer>)'));
-    assert.equal(xml, withDocumentedPageNumber(converted));
-    assert.equal(xml.replace(/ pageNumber-[a-zA-Z]+="[^"]*"/g, ''), converted);
-});
-
-test('withDocumentedPageNumber refuses a content.xml without exactly one <footer>', () => {
-    assert.throws(() => withDocumentedPageNumber(samples['body-newline-a'].xml), /expected one <footer>, found 0/);
 });
 
 test('every editor check is listed for at least one sample', () => {

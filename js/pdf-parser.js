@@ -27,7 +27,7 @@ const MAX_PDF_PICTURE_BYTES = 200 * 1024 * 1024;
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
 const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
+    'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
     'pdfPicturePlacement', 'pdfDropCaps', 'pdfFonts', 'pdfSubscript'];
 
@@ -958,7 +958,7 @@ class PdfParser {
         }
         this.takeLineNumbers(written);
         this.vocabulary = this.vocabularyOf(written);
-        const { header, footer } = this.takeHeadersAndFooters(written);
+        const { header, footer, pageNumber } = this.takeHeadersAndFooters(written);
         this.measureText(written);
 
         const elements = [];
@@ -973,6 +973,7 @@ class PdfParser {
             elements: finish(elements),
             header: header.length > 0 ? finish(header) : null,
             footer: footer.length > 0 ? finish(footer) : null,
+            pageNumber,
             pageSetup,
             findings: []
         };
@@ -1857,12 +1858,18 @@ class PdfParser {
 
     /**
      * Take the lines repeated at the top and bottom of the pages, and the page numbers, out of the
-     * pages. The rest of a page is its body.
+     * pages. The rest of a page is its body. Numbers that count the pages 1, 2, 3, as the UYAP editor does, become
+     * the UDF's own page number; others are left out.
      * @param {Array<Object>} pages - The pages with text
-     * @returns {{header: Array<Object>, footer: Array<Object>}} The repeated lines as paragraphs
+     * @returns {{header: Array<Object>, footer: Array<Object>, pageNumber: Object|null}} The repeated lines as
+     *   paragraphs, and the formatting of the page number, or null when there is none to write
      */
     takeHeadersAndFooters(pages) {
-        const result = { header: [], footer: [] };
+        const result = { header: [], footer: [], pageNumber: null };
+        // The numbers taken out: the lines they are from, whether each is its page's own number on most pages, and
+        // one of their words with its line
+        const counted = [];
+        const onMost = entries => entries.length >= pages.length * 0.6;
         const pattern = line => line.text.replace(/\d+/g, '#').replace(/\s+/g, '');
         // A page number is the page's own, or that plus the same offset on every page
         const numberOf = line => {
@@ -1889,10 +1896,9 @@ class PdfParser {
                 const isNumbering = numbers.length > 1 || (numbers.length === 1 && offsets.value === 0 &&
                     this.standsApart(numbers[0].page, numbers[0].line, edge));
                 if (isNumbering) {
-                    for (const entry of numbers) {
-                        this.addFinding('pdfPageNumbers', entry.line.text, entry.page.number);
-                        drop(entry);
-                    }
+                    counted.push({ entries: numbers, plain: offsets.value === 0 && onMost(numbers), line: numbers[0].line,
+                        word: numbers[0].line.words.find(word => /\d/.test(word.text)) });
+                    numbers.forEach(drop);
                     continue;
                 }
 
@@ -1912,7 +1918,10 @@ class PdfParser {
                     // Amounts, dates or annex numbers that differ are the pages' own text
                     if (!this.countsPages(repeated.entries, edge)) break;
                     const changing = this.changingWords(repeated.entries.map(entry => entry.line));
-                    for (const entry of repeated.entries) this.addFinding('pdfPageNumbers', entry.line.text, entry.page.number);
+                    // Only a number standing alone, or as in 2/5: not an annex's EK-1 or a date's day
+                    const own = (word, page) => word && Number((/^[\s\-–—.|(]*(\d+)(?:\/\d+)?[\s\-–—.|)]*$/.exec(word.text) || [])[1]) === page.number;
+                    const at = line.words.findIndex((word, i) => changing.has(i) && repeated.entries.every(entry => own(entry.line.words[i], entry.page)));
+                    counted.push({ entries: repeated.entries, plain: at >= 0, line, word: line.words[at] });
                     const words = line.words.filter((word, i) => !changing.has(i));
                     if (words.length > 0) taken.push(this.lineOf(words, line.y, line.size));
                 } else {
@@ -1948,6 +1957,16 @@ class PdfParser {
                 result[edge][edge === 'header' ? 'unshift' : 'push'](paragraph);
                 this.addFinding('pdfHeadersFooters');
             }
+        }
+        // The footer's number, which is where the UDF has it, else the header's. Ones that start over or don't start
+        // at 1, as in a bundle of documents or a part of one, would come out as other numbers.
+        const written = counted.every(({ plain }) => plain) ? counted[counted.length - 1] : null;
+        if (written) {
+            result.pageNumber = this.formatOf(written.word.chars[0], written.line, new Set());
+            this.addFinding('pdfPageNumberWritten', written.entries[0].line.text, written.entries[0].page.number);
+        }
+        for (const { entries } of written ? [] : counted) {
+            for (const entry of entries) this.addFinding('pdfPageNumbers', entry.line.text, entry.page.number);
         }
         return result;
     }

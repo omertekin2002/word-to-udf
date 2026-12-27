@@ -36,10 +36,11 @@ const watermark = ({ style = 'width:300pt;height:200pt;mso-position-horizontal:c
 const WASHOUT = ' gain="19661f" blacklevel="22938f"';
 
 /** Convert BODY with these parts: [kind, type, inner] of each header and footer */
-async function convertWith(parts, { body = BODY, sectPr = '', cropImage, picture = PNG } = {}) {
+async function convertWith(parts, { body = BODY, sectPr = '', cropImage, drawText, picture = PNG } = {}) {
     const { DocxParser, UdfGenerator } = loadConverter();
     const parser = new DocxParser();
     if (cropImage) parser.cropImage = cropImage;
+    if (drawText) parser.drawText = drawText;
     const docx = await buildDocx(body, {
         sectPr: parts.map(([kind, type], i) => `<w:${kind}Reference w:type="${type}" r:id="rIdPart${i}"/>`).join('') + PAGE + sectPr,
         parts: parts.map(([kind, , inner], i) => ({ name: `${kind}${i}.xml`, root: kind === 'header' ? 'hdr' : 'ftr', type: kind, id: `rIdPart${i}`,
@@ -197,11 +198,51 @@ test('a first page\'s own letterhead picture is the background, with the note th
     assert.equal(doc.querySelectorAll('image').length, 0);
 });
 
-test('a text watermark is still left out, with the note', async () => {
-    const text = '<w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" style="position:absolute;width:400pt;height:100pt"><v:textpath string="TASLAK"/></v:shape></w:pict></w:r>';
-    const { data, findings } = await convertWith([['header', 'default', p(text)]]);
-    assert.equal(data, null);
-    assert.deepEqual(findings, ['headersFooters']);
+const textWatermark = (text, { style = 'width:400pt;height:100pt;rotation:315;mso-position-horizontal:center;mso-position-horizontal-relative:margin;' +
+    'mso-position-vertical:center;mso-position-vertical-relative:margin', fill = '<v:fill opacity=".5"/>' } = {}) =>
+    `<w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" style="position:absolute;${style}" fillcolor="silver" stroked="f">${fill}` +
+    `<v:textpath style="font-family:&quot;Calibri&quot;;font-size:1pt;font-weight:bold" string="${text}"/></v:shape></w:pict></w:r>`;
+
+test('a text watermark is drawn as the page\'s background, turned and faded, and never written as text', async () => {
+    const calls = [];
+    const drawText = async drawing => { calls.push(drawing); return PNG; };
+    const every = ['default', 'first', 'even'].map(type => ['header', type, p(textWatermark('TASLAK'))]);
+    const { data, margins, xml, findings } = await convertWith(every, { drawText, sectPr: '<w:titlePg/>' });
+    assert.equal(data, PNG.toString('base64'));
+    // The box around 400 × 100 pt turned by 45 degrees, in the middle of the page
+    assert.deepEqual(margins, [121, 244, 121, 244]);
+    assert.equal(calls.length, 1, 'drawn once for the three headers');
+    const { text, rotation, font, bold, italic, color, opacity, canvas, centre } = calls[0];
+    assert.deepEqual([text, rotation, font, bold, italic, color, opacity], ['TASLAK', 315, 'Calibri', true, false, '#C0C0C0', 0.5]);
+    assert.ok(Math.abs(centre.x - canvas.width / 2) < 0.01 && Math.abs(centre.y - canvas.height / 2) < 0.01);
+    assert.ok(!xml.includes('TASLAK'));
+    assert.deepEqual(findings, []);
+});
+
+test('a text watermark reaching past the page is drawn where it is on the page', async () => {
+    const calls = [];
+    const { margins } = await convertWith([['header', 'default', p(textWatermark('TASLAK', { style: 'width:400pt;height:100pt;margin-left:-172pt;' +
+        'mso-position-horizontal-relative:margin;mso-position-vertical-relative:margin' }))]], { drawText: async drawing => { calls.push(drawing); return PNG; } });
+    assert.deepEqual(margins, [0, 72, 295, 670]);
+    assert.deepEqual([calls[0].canvas.width, calls[0].centre.x], [300, 100]);
+});
+
+test('a text watermark that can\'t be drawn, or another one\'s words, are left out with the note', async () => {
+    const warn = console.warn;
+    console.warn = () => {};
+    try {
+        for (const drawText of [undefined, async () => { throw new Error('no canvas'); }]) {
+            const { data, findings } = await convertWith([['header', 'default', p(textWatermark('TASLAK'))]], { drawText });
+            assert.equal(data, null);
+            assert.deepEqual(findings, ['headersFooters']);
+        }
+    } finally {
+        console.warn = warn;
+    }
+    const other = await convertWith([['header', 'default', p(textWatermark('TASLAK'))], ['header', 'first', p(textWatermark('GİZLİDİR'))]],
+        { drawText: async () => PNG, sectPr: '<w:titlePg/>' });
+    assert.ok(other.data);
+    assert.deepEqual(other.findings, ['headersFooters']);
 });
 
 test('a page-sized picture behind the body\'s text shows on one page only: it stays in the text, no larger than the text area', async () => {

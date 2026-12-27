@@ -31,8 +31,6 @@ const { DOMParser } = new JSDOM('').window;
  *
  * Intentionally unused:
  * - <space> (an extra space between <content> elements): nothing in a Word document is converted to it.
- * - <footer pageNumber-*>: the pageNumber-spec format isn't documented well enough to
- *   produce (see the README's "Headers and footers").
  * - <paragraph family size description> (only in the <header> example), SecListTypeLevel1,
  *   <row border height>: not written, the editor's defaults apply.
  *
@@ -69,8 +67,7 @@ const DOCUMENTED = {
     // "Üstbilgi" and "Altbilgi"
     header: { written: [] },
     footer: {
-        written: [],
-        unused: ['pageNumber-spec', 'pageNumber-fontBold', 'pageNumber-fontItalic', 'pageNumber-fontFace',
+        written: ['pageNumber-spec', 'pageNumber-fontBold', 'pageNumber-fontItalic', 'pageNumber-fontFace',
             'pageNumber-fontSize', 'pageNumber-color']
     },
     // "Paragraf" and "Liste Özellikleri"
@@ -358,7 +355,7 @@ const FEATURES = [
                 '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
                 '<w:pgMar w:top="1418" w:right="1134" w:bottom="1418" w:left="1701" w:header="709" w:footer="709" w:gutter="0"/>',
             parts: [part('header', p(picture('rIdLogo') + r('Header text')), { rIdLogo: 'media/logo.png' }),
-                part('footer', p(r('Footer text')))],
+                part('footer', p(r('Footer text')) + p('<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'))],
             files: { 'word/media/logo.png': PNG }
         }
     },
@@ -458,6 +455,8 @@ test('the corpus writes every documented element and attribute the generator is 
  * reason, and cover it with a check in js/editor-checks.js.
  */
 const DOCUMENTED_VALUES = {
+    // "Altbilgi": the only specification given
+    'footer pageNumber-spec': { written: ['BSP32_40'] },
     // "Kök Eleman": format_id is "her zaman 1.8"
     'template format_id': { written: ['1.8'] },
     // "Elemanlar Bölümü"
@@ -545,6 +544,10 @@ const VALUE_FORMATS = {
     'content foreground': 'color',
     'content background': 'color',
     'style foreground': 'color',
+    'footer pageNumber-fontBold': 'boolean',
+    'footer pageNumber-fontItalic': 'boolean',
+    'footer pageNumber-fontSize': 'integer',
+    'footer pageNumber-color': 'color',
     'cell fillColor': 'color',
     'cell borderColor': 'color',
     'content size': 'points',
@@ -586,7 +589,7 @@ const VALUE_FORMATS = {
 // list id (the document's own w:numId). Every other attribute written needs a value check above.
 const FREE_TEXT = new Set(['content family', 'tab family', 'style family', 'style name', 'style description',
     'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId',
-    'bgImage bgImageSource', 'bgImage bgImageData']);
+    'footer pageNumber-fontFace', 'bgImage bgImageSource', 'bgImage bgImageData']);
 
 /** The values an attribute in DOCUMENTED_VALUES may take: documented, or a known exception */
 const allowedValues = name => [

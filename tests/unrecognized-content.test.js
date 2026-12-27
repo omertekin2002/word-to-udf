@@ -176,7 +176,7 @@ test('in the header and footer it is located there, even when nothing else is le
     assert.ok(doc.querySelector('header'));
 });
 
-test('a header or footer field\'s result is left out with the field (headersFooters), not reported again', async () => {
+test('a header or footer field\'s result is left out with the field (pageNumbers), not reported again', async () => {
     const field = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>' +
         '<w:r><w:fldChar w:fldCharType="separate"/></w:r>' + run('<w:pgNum/>') + '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
     const { parsed } = await convertBody(p(r('Metin')), {
@@ -184,7 +184,7 @@ test('a header or footer field\'s result is left out with the field (headersFoot
         sectPr: reference('footer')
     });
     assert.equal(unrecognized(parsed), null);
-    assert.ok(finding(parsed, 'headersFooters'));
+    assert.ok(finding(parsed, 'pageNumbers'));
 });
 
 test('in a footnote it is located at the reference, marked as in the note', async () => {
