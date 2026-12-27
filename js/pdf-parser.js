@@ -27,7 +27,7 @@ const MAX_PDF_PICTURE_BYTES = 200 * 1024 * 1024;
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
 const PDF_FINDING_CODES = ['pdfLostPages', 'pdfScannedPages', 'pdfUnreadableText', 'pdfSymbols', 'pdfTurkishLetters', 'pdfSignature',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
-    'pdfLayout', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfPicturePlacement',
+    'pdfLayout', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables', 'pdfPicturePlacement',
     'pdfFonts'];
 
 // Turkish letters as they come out of a font that names them by their Windows-1254 codes but is
@@ -53,6 +53,12 @@ const MAX_PDF_VERTICAL_MARGIN = 113.4;
 const SAME_POSITION = 2;
 // How far a table's lines may miss each other and still meet, in points
 const RULE_JOIN = 3;
+// How far from the left margin a table may start, and how tall its rows may be, before its place or
+// height is reported (pdfTables), in points: 1/8 in and 1 cm, as for a Word table
+const MOVED_TABLE = 9;
+const TALL_ROW = 28.35;
+// The most a row's height counts for, in points (about 7 cm)
+const MOST_ROW_HEIGHT = 200;
 // Letters and digits a scanned page may still show (a stamp, a page number) before it counts as text
 const MAX_SCAN_LETTERS = 60;
 // The share of a page's letters that can't be read before the page is written as a picture
@@ -828,6 +834,7 @@ class PdfParser {
         blocks.forEach((block, i) => {
             if (!(joined && i === 0 && block === above)) this.appendSpace(elements, above, block, area, i === 0);
             elements.push(block);
+            if (block.type === 'table') this.reportTable(block, area, page);
             above = block;
         });
         const lastBlock = blocks[blocks.length - 1] || last;
@@ -1565,12 +1572,29 @@ class PdfParser {
                 parsed.push(entry);
                 column = cell.right;
             }
-            rows.push({ type: 'row', cells: parsed });
+            // The height between its lines, for the empty space the row leaves (see
+            // UdfGenerator.rowSpace); a box taller than any signature space is a frame round a page
+            rows.push({ type: 'row', cells: parsed, height: Math.min(MOST_ROW_HEIGHT, Math.round((ys[row + 1] - ys[row]) * 10) / 10) });
         }
         return {
             type: 'table', rows, source: table, xs, top: table.y0, bottom: table.y1,
             columnWidths: xs.slice(1).map((x, i) => Math.round((x - xs[i]) * 10) / 10)
         };
+    }
+
+    /**
+     * Report a table whose place, width or empty space the UDF keeps only roughly: one narrower than
+     * the text, away from the left margin, or with a row its text leaves clearly empty
+     */
+    reportTable(table, area, page) {
+        const { xs } = table;
+        const paragraphs = table.rows.flatMap(row => row.cells.flatMap(cell => cell.paragraphs));
+        const textHeight = cell => cell.paragraphs.reduce((sum, paragraph) =>
+            sum + (paragraph.lines || []).reduce((height, line) => height + line.size * SINGLE_LINE, 0), 0);
+        const isTall = row => row.height > TALL_ROW && row.cells.every(cell => row.height - textHeight(cell) > TALL_ROW / 2);
+        if (xs[xs.length - 1] - xs[0] >= (area.right - area.left) * 0.9 && xs[0] - area.left <= MOVED_TABLE && !table.rows.some(isTall)) return;
+        const text = paragraphs.map(paragraph => paragraph.runs.map(run => run.text || '').join('')).find(line => line.trim() !== '');
+        this.addFinding('pdfTables', text || '', page.number);
     }
 
     /** A cell's paragraphs, with their alignment in it; sets the cell's vertical alignment */

@@ -439,3 +439,21 @@ test('pdf.js is opened without network access or WebAssembly', async () => {
     assert.equal(options.useWorkerFetch, false);
     assert.equal(options.url, undefined);
 });
+
+test('a narrow or moved table with tall rows keeps their empty space and is reported; a full one isn\'t', async () => {
+    const convertTable = async (xs, ys) => {
+        const page = new PdfPage();
+        page.text(72, 80, 'Yukarıdaki metin');
+        page.table(xs, ys, ys.slice(1).map((y, i) => [`a${i}`, `b${i}`]));
+        return convertPdf(buildPdf([page]));
+    };
+    const moved = await convertTable([350, 410, 470], [100, 160, 220]);
+    assert.deepEqual(finding(moved.parsed, 'pdfTables').occurrences, [{ example: 'a0', location: { kind: 'page', page: 1 } }]);
+    const [first] = moved.doc.querySelectorAll('table row cell paragraph');
+    assert.ok(Number(first.getAttribute('SpaceBelow')) > 30);
+    assert.equal(moved.doc.querySelector('table').getAttribute('columnSpans'), '60,60');
+
+    const full = await convertTable([72, 300, 523], [100, 118, 136]);
+    assert.equal(finding(full.parsed, 'pdfTables'), null);
+    assert.equal(full.doc.querySelector('table row cell paragraph').getAttribute('SpaceBelow'), null);
+});
