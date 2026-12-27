@@ -1,0 +1,302 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { assertOffsetsInBounds, loadConverter } = require('./helpers');
+const { PdfPage, buildPdf, convertPdf, loadLibrary } = require('./helpers/pdf');
+
+// PDF → UDF: a PDF holds only letters, lines and pictures at positions, so these check what the
+// parser works out from them, on small PDFs written in memory and read by the page's own pdf.js
+
+const LONG = 'Davalı şirketin ığdır şubesinden alınan belgeler incelenmiş ve sözleşmenin feshine ilişkin ihtarnamenin ' +
+    'süresinde gönderilmediği anlaşılmıştır; bu nedenle işbu davanın açılması zorunlu olmuştur.';
+
+const plain = value => JSON.parse(JSON.stringify(value));
+/** A paragraph's text, tabs as → */
+const textOf = paragraph => paragraph.runs.map(run => (run.type === 'tab' ? '→' : run.type === 'image' ? '[image]' : run.text)).join('');
+const texts = elements => Array.from(elements, element => (element.type === 'paragraph' ? textOf(element) : `<${element.type}>`)).filter(text => text !== '');
+const find = (parsed, start) => parsed.elements.find(element => element.type === 'paragraph' && textOf(element).startsWith(start));
+const finding = (parsed, code) => plain(parsed.findings.find(entry => entry.code === code) || null);
+
+test('lines wrapped by the page are joined into paragraphs, with their alignment and indent', async () => {
+    const page = new PdfPage();
+    page.centered(80, 'ÖRNEK İŞ MAHKEMESİ SAYIN HÂKİMLİĞİNE', { font: 'B' });
+    let y = page.paragraph(120, LONG, { indent: 36, justify: true });
+    y = page.paragraph(y, `İkinci paragraf: ${LONG}`, { indent: 36, justify: true });
+    page.paragraph(y, 'Son paragraf kısadır.', { indent: 36 });
+    page.right(523, y + 60, 'Davacı Vekili');
+    page.right(523, y + 78, 'Av. Ad Soyad');
+
+    const result = await convertPdf(buildPdf([page]));
+    assertOffsetsInBounds(result);
+    assert.deepEqual(texts(result.parsed.elements), ['ÖRNEK İŞ MAHKEMESİ SAYIN HÂKİMLİĞİNE', LONG, `İkinci paragraf: ${LONG}`,
+        'Son paragraf kısadır.', 'Davacı Vekili', 'Av. Ad Soyad']);
+
+    const title = find(result.parsed, 'ÖRNEK');
+    assert.equal(title.alignment, 'center');
+    assert.ok(title.runs.every(run => run.bold));
+    const body = find(result.parsed, 'Davalı');
+    assert.equal(body.alignment, 'justify');
+    assert.ok(Math.abs(body.firstLineIndent - 36) <= 1, `first line indent ${body.firstLineIndent}`);
+    assert.ok(body.lineSpacing > 1.2 && body.lineSpacing < 1.4, `line spacing ${body.lineSpacing}`);
+    // A paragraph of one line is indented like the longer ones: by its first line
+    const last = find(result.parsed, 'Son');
+    assert.deepEqual([last.leftIndent || 0, Math.round(last.firstLineIndent)], [0, 36]);
+    assert.equal(find(result.parsed, 'Av.').alignment, 'right');
+    // Always said: a PDF's structure is worked out, not read
+    assert.deepEqual(result.codes, ['pdfLayout']);
+});
+
+test('a ruled table becomes a table, with a merged cell and the text of a wrapped cell joined', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'Alacak kalemleri aşağıdadır:');
+    // The last row's first two cells have no line between them
+    page.line(72, 100, 72, 180).line(272, 100, 272, 160).line(372, 100, 372, 180).line(472, 100, 472, 180);
+    for (const y of [100, 120, 160, 180]) page.line(72, y, 472, y);
+    page.text(77, 115, 'Kalem', { font: 'B' }).text(277, 115, 'Tarih', { font: 'B' }).text(377, 115, 'Tutar', { font: 'B' });
+    page.text(77, 135, 'Asıl alacak ile sözleşmeye göre').text(77, 150, 'işlemiş faiz').text(277, 135, '01.01.2026').right(467, 135, '1.000,00');
+    page.text(77, 175, 'TOPLAM').right(467, 175, '1.000,00');
+
+    const result = await convertPdf(buildPdf([page]));
+    assertOffsetsInBounds(result);
+    const table = result.parsed.elements.find(element => element.type === 'table');
+    const cells = table.rows.map(row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join('|')));
+    assert.deepEqual(plain(cells), [['Kalem', 'Tarih', 'Tutar'], ['Asıl alacak ile sözleşmeye göre işlemiş faiz', '01.01.2026', '1.000,00'], ['TOPLAM', '1.000,00']]);
+    assert.equal(table.rows[2].cells[0].colspan, 2);
+    assert.equal(table.rows[1].cells[2].paragraphs[0].alignment, 'right');
+    assert.deepEqual(plain(table.columnWidths).map(Math.round), [200, 100, 100]);
+    assert.equal(result.doc.querySelectorAll('table row').length, 3);
+});
+
+test('a table that goes on over the page is one table', async () => {
+    const rows = from => Array.from({ length: 5 }, (_, i) => [`Kalem ${from + i}`, `${from + i}.000,00`]);
+    const first = new PdfPage();
+    first.table([72, 300, 500], [680, 700, 720, 740, 760, 780], rows(1));
+    const second = new PdfPage();
+    second.table([72, 300, 500], [72, 92, 112, 132, 152, 172], rows(6));
+    second.text(72, 220, 'Tablodan sonraki metin.');
+    const { parsed } = await convertPdf(buildPdf([first, second]));
+    const tables = parsed.elements.filter(element => element.type === 'table');
+    assert.equal(tables.length, 1);
+    assert.equal(tables[0].rows.length, 10);
+    assert.ok(!parsed.elements.some(element => element.type === 'pageBreak'));
+});
+
+test('labels and their text keep their columns with tab stops', async () => {
+    const page = new PdfPage();
+    [['DAVACI', 'Ad Soyad (T.C. Kimlik No: 00000000000)'], ['VEKİLİ', 'Av. Ad Soyad'], ['DAVALI', 'Örnek Ticaret Ltd. Şti.']].forEach(([label, text], i) => {
+        page.text(72, 80 + i * 18, label, { font: 'B' }).text(170, 80 + i * 18, ':').text(185, 80 + i * 18, text);
+    });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['DAVACI→:→Ad Soyad (T.C. Kimlik No: 00000000000)', 'VEKİLİ→:→Av. Ad Soyad', 'DAVALI→:→Örnek Ticaret Ltd. Şti.']);
+    assert.equal(find(parsed, 'VEKİLİ').leftIndent || 0, 0);
+    const stops = plain(find(parsed, 'DAVACI').tabStops).map(stop => Math.round(stop.position));
+    assert.deepEqual(stops, [98, 113]);
+});
+
+test('lines repeated on the pages become the header and footer, and page numbers are left out and reported', async () => {
+    const pages = Array.from({ length: 3 }, (_, i) => {
+        const page = new PdfPage();
+        page.centered(40, 'ÖRNEK HUKUK BÜROSU', { size: 9 });
+        page.paragraph(90, `Sayfanın ${['birinci', 'ikinci', 'üçüncü'][i]} metni. ${LONG}`, { indent: 36, justify: true });
+        page.text(72, 790, 'Örnek Caddesi No: 0', { size: 9 });
+        page.centered(810, `Sayfa ${i + 1} / 3`, { size: 9 });
+        return page;
+    });
+    const result = await convertPdf(buildPdf(pages));
+    assertOffsetsInBounds(result);
+    assert.deepEqual(texts(result.parsed.header), ['ÖRNEK HUKUK BÜROSU']);
+    assert.equal(result.parsed.header[0].alignment, 'center');
+    assert.deepEqual(texts(result.parsed.footer), ['Örnek Caddesi No: 0']);
+    assert.equal(result.content.split('ÖRNEK HUKUK BÜROSU').length - 1, 1, 'written once');
+    assert.doesNotMatch(result.content, /Sayfa \d/);
+    assert.deepEqual(finding(result.parsed, 'pdfPageNumbers').occurrences.map(({ example, location }) => [example, location.page]),
+        [['Sayfa 1 / 3', 1], ['Sayfa 2 / 3', 2], ['Sayfa 3 / 3', 3]]);
+    assert.ok(result.codes.includes('pdfHeadersFooters'));
+});
+
+test('a page that ends early is followed by a page break, a full one is not', async () => {
+    const short = new PdfPage();
+    short.paragraph(80, LONG);
+    const full = new PdfPage();
+    for (let i = 0, y = 80; i < 38; i++, y += 18) full.text(72, y, `${i + 1}. satır burada biter.`);
+    const last = new PdfPage();
+    last.paragraph(80, `Son sayfa. ${LONG}`);
+    const { parsed } = await convertPdf(buildPdf([short, full, last]));
+    const kinds = parsed.elements.filter(element => element.type === 'pageBreak' || (element.type === 'paragraph' && textOf(element) !== ''));
+    assert.equal(kinds[1].type, 'pageBreak', 'after the short page');
+    assert.equal(kinds.filter(element => element.type === 'pageBreak').length, 1);
+});
+
+test('a paragraph that goes on over the page is one paragraph', async () => {
+    const words = `${LONG} ${LONG} ${LONG}`.split(' ');
+    const whole = new PdfPage();
+    const end = whole.paragraph(0, words.join(' '));
+    // Its lines, the last three moved to the next page
+    const lines = whole.operators;
+    const first = new PdfPage();
+    const second = new PdfPage();
+    const move = (line, y) => line.replace(/ [\d.]+ Tm/, ` ${(841.89 - y).toFixed(2)} Tm`);
+    for (let i = 0; i < 35; i++) first.text(72, 72 + i * 18, `Satır ${i + 1}.`);
+    const count = lines.length;
+    lines.slice(0, 3).forEach((line, i) => first.operators.push(move(line, 72 + (35 + i) * 18)));
+    lines.slice(3).forEach((line, i) => second.operators.push(move(line, 72 + i * 18)));
+    assert.ok(end > 0 && count > 4);
+    const { parsed } = await convertPdf(buildPdf([first, second]));
+    assert.equal(textOf(parsed.elements[parsed.elements.length - 1]), words.join(' '));
+});
+
+test('Turkish letters a PDF names wrongly are put right, and reported', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, `${LONG} DAĞITIM İŞLEMİ`);
+    const { content, parsed, codes } = await convertPdf(buildPdf([page], { misread: true }));
+    assert.ok(content.includes(`${LONG} DAĞITIM İŞLEMİ`), content);
+    assert.ok(codes.includes('pdfTurkishLetters'));
+    assert.ok(finding(parsed, 'pdfTurkishLetters').examples.includes('þ → ş'));
+});
+
+test('a scanned page is written as a picture of the whole page, and reported', async () => {
+    const scan = new PdfPage();
+    scan.image(0, 0, 595.28, 841.89);
+    // Text recognition's invisible words under the picture aren't what the page shows
+    scan.paragraph(80, LONG, {}).toString();
+    scan.operators = scan.operators.map(operator => operator.replace(' 0 Tr ', ' 3 Tr '));
+    const text = new PdfPage();
+    text.paragraph(80, LONG);
+    const result = await convertPdf(buildPdf([scan, text]));
+    assertOffsetsInBounds(result);
+    assert.deepEqual(result.drawn.map(({ page, whole }) => [page, whole]), [[1, true]]);
+    assert.deepEqual(finding(result.parsed, 'pdfScannedPages').occurrences.map(({ location }) => location), [{ kind: 'page', page: 1 }]);
+    assert.equal(result.doc.querySelectorAll('elements image').length, 1);
+    assert.equal(result.content.split(LONG).length - 1, 1, 'only the text page is text');
+});
+
+test('a picture is drawn from its place on the page, and one beside text is reported', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'Kaşe ve imza:');
+    page.image(72, 100, 172, 150);
+    page.text(72, 200, 'Av. Ad Soyad');
+    page.image(300, 190, 360, 220);
+    const { parsed, drawn } = await convertPdf(buildPdf([page]));
+    assert.equal(drawn.length, 2);
+    assert.deepEqual(drawn.map(({ box }) => [box.x0, box.y0, box.x1, box.y1].map(Math.round)), [[72, 100, 172, 150], [300, 190, 360, 220]]);
+    const pictures = plain(parsed.elements).filter(element => element.runs && element.runs.some(run => run.type === 'image'));
+    assert.deepEqual(pictures.map(element => [Math.round(element.runs[0].width), Math.round(element.runs[0].height)]), [[100, 50], [60, 30]]);
+    assert.equal(finding(parsed, 'pdfPicturePlacement').count, 1);
+});
+
+test('columns are read one after the other', async () => {
+    const page = new PdfPage();
+    const column = (left, name) => {
+        for (let i = 0; i < 12; i++) page.text(left, 100 + i * 18, `${name} sütun ${String(i + 1).padStart(2, '0')}. satırı dolu.`);
+    };
+    column(72, 'Sol');
+    column(320, 'Sağ');
+    const { parsed, content } = await convertPdf(buildPdf([page]));
+    assert.ok(content.lastIndexOf('Sol sütun') < content.indexOf('Sağ sütun'), content);
+    assert.equal(finding(parsed, 'pdfColumns').occurrences[0].location.page, 1);
+});
+
+test('list items keep their numbers and hang their text', async () => {
+    const page = new PdfPage();
+    const item = (y, number, text) => {
+        page.text(90, y, number);
+        return page.paragraph(y, text, { left: 108 });
+    };
+    let y = item(80, '1.', LONG);
+    y = item(y, '2.', 'Kısa madde.');
+    item(y, '3.', LONG);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), [`1.→${LONG}`, '2.→Kısa madde.', `3.→${LONG}`]);
+    const third = find(parsed, '3.');
+    // From the margin, which is the list's own left edge on this page
+    assert.ok(Math.abs(third.firstLineIndent + 18) <= 1, `hanging by ${third.firstLineIndent}`);
+});
+
+test('words split at the end of a line are joined and reported; a hyphen of their own stays', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'Taraflar arasında düzenlenen hizmet sözleş-').text(72, 98, 'mesi 2024-2025 yıllarını kapsar.');
+    const { content, parsed } = await convertPdf(buildPdf([page]));
+    assert.match(content, /hizmet sözleşmesi 2024-2025 yıllarını kapsar\./);
+    assert.deepEqual(finding(parsed, 'pdfHyphenation').examples, ['sözleş-mesi → sözleşmesi']);
+});
+
+test('what a UDF can\'t hold is reported: links, remarks, turned text, a signature, another paper size', async () => {
+    const page = new PdfPage({ size: [612, 792] });
+    page.paragraph(80, LONG);
+    page.text(200, 600, 'TASLAK', { size: 60, angle: 45 });
+    page.annotate('/Subtype /Link /Rect [72 700 200 720] /A << /S /URI /URI (https://example.org/karar) >>');
+    page.annotate('/Subtype /Text /Rect [300 700 320 720] /Contents (Bu tarihi kontrol edin)');
+    page.annotate('/Subtype /Widget /FT /Sig /T (Imza) /Rect [0 0 0 0] /V << /Type /Sig /Filter /Adobe.PPKLite /ByteRange [0 1 2 3] /Contents <00> >>');
+    const { parsed, content } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(finding(parsed, 'pdfLinks').examples, ['https://example.org/karar']);
+    assert.deepEqual(finding(parsed, 'pdfComments').examples, ['Bu tarihi kontrol edin']);
+    assert.deepEqual(finding(parsed, 'pdfRotatedText').examples, ['TASLAK']);
+    assert.ok(finding(parsed, 'pdfSignature'));
+    assert.deepEqual(finding(parsed, 'pdfPageSetup').examples, ['216 × 279 mm']);
+    assert.doesNotMatch(content, /TASLAK/);
+});
+
+test('a bar chart drawn as plain rectangles is kept as a picture', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'Yıllara göre dağılım:');
+    [30, 55, 80, 45].forEach((height, i) => page.fill(100 + i * 50, 300 - height, 140 + i * 50, 300, '0.2 0.4 0.7'));
+    page.line(90, 300, 320, 300);
+    const { drawn } = await convertPdf(buildPdf([page]));
+    assert.equal(drawn.length, 1);
+    assert.ok(drawn[0].box.x0 <= 100 && drawn[0].box.x1 >= 290 && drawn[0].box.y0 <= 220);
+});
+
+test('a page turned by /Rotate is read the way it is shown', async () => {
+    // Shown a quarter turn clockwise: up the paper is to the right of the screen
+    const page = new PdfPage({ rotate: 90 });
+    page.text(80, 770, 'Yan çevrilmiş sayfanın ilk satırı.', { angle: 90 });
+    page.text(98, 770, 'İkinci satırı.', { angle: 90 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), ['Yan çevrilmiş sayfanın ilk satırı.', 'İkinci satırı.']);
+    assert.equal(parsed.pageSetup.landscape, true);
+});
+
+test('a locked, a damaged and a file that isn\'t a PDF each fail with their own code', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, LONG);
+    await assert.rejects(convertPdf(buildPdf([page], { locked: true })), { code: 'pdfEncrypted' });
+    await assert.rejects(convertPdf(Buffer.from('PDF değil')), { code: 'pdfCorrupt' });
+    await assert.rejects(convertPdf(Buffer.alloc(0)), { code: 'pdfCorrupt' });
+});
+
+test('a PDF reader that can\'t be loaded has its own code, so the message isn\'t about the file', async () => {
+    const { PdfParser } = loadConverter();
+    const parser = new PdfParser({ loadLibrary: async () => { throw new Error('offline'); } });
+    await assert.rejects(parser.parse(buildPdf([new PdfPage()])), { code: 'pdfLibrary' });
+});
+
+test('each page is announced before it is read, and cancelling stops at the next one', async () => {
+    const pages = Array.from({ length: 4 }, (_, i) => new PdfPage().text(72, 80, `Sayfa metni ${i + 1}`));
+    const pdf = buildPdf(pages);
+    const seen = [];
+    await convertPdf(pdf, { onPage: (page, count) => seen.push([page, count]) });
+    assert.deepEqual(seen, [[1, 4], [2, 4], [3, 4], [4, 4]]);
+
+    const read = [];
+    const { parsed } = await convertPdf(pdf, { onPage: page => read.push(page), isCancelled: () => read.length >= 2 });
+    assert.equal(parsed, null);
+    assert.deepEqual(read, [1, 2]);
+});
+
+test('the file\'s own bytes are left alone, for the receipt\'s SHA-256', async () => {
+    const pdf = buildPdf([new PdfPage().text(72, 80, 'Metin')]);
+    const copy = Buffer.from(pdf);
+    await convertPdf(pdf);
+    assert.equal(pdf.length, copy.length);
+    assert.ok(pdf.equals(copy));
+});
+
+test('pdf.js is opened without network access or WebAssembly', async () => {
+    const library = await loadLibrary();
+    const { PdfParser } = loadConverter();
+    let options;
+    const parser = new PdfParser({ loadLibrary: async () => ({ ...library, getDocument: given => { options = given; return library.getDocument(given); } }) });
+    await parser.parse(buildPdf([new PdfPage().text(72, 80, 'Metin')]));
+    assert.equal(options.useWasm, false);
+    assert.equal(options.useWorkerFetch, false);
+    assert.equal(options.url, undefined);
+});

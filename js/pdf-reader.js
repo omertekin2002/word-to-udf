@@ -1,0 +1,822 @@
+/**
+ * PDF Reader Module
+ * Reads what each page of a PDF draws, through pdf.js (vendored in js/vendor/pdfjs): its letters
+ * with their positions, fonts and colors, and its ruled lines, fills, pictures and drawings.
+ * js/pdf-parser.js rebuilds the document's paragraphs and tables from that.
+ *
+ * pdf.js is loaded the first time a PDF is converted, from this site, and runs on the page itself
+ * rather than in a worker: the page's Content-Security-Policy, which blocks every connection,
+ * then covers it too (a worker started from its own file would have no policy).
+ */
+
+// Where the vendored pdf.js is, relative to the page, and its decoders for scanned pages
+// (JBIG2, CCITT fax and JPEG 2000), which it loads from there when a picture needs one
+const PDF_DECODERS_FOLDER = 'js/vendor/pdfjs/wasm/';
+
+// A line is at most this thick, in points; anything thicker is a filled area
+const MAX_RULE_THICKNESS = 3;
+// The shortest side of a picture or drawing worth keeping, in points
+const MIN_PICTURE_SIDE = 4;
+// How far a line may stray from horizontal or vertical, in points
+const RULE_SLANT = 0.6;
+
+// Resolution limits of the pictures written: dots per inch, and pixels on the longer side
+const PICTURE_MAX_DPI = 300;
+const PICTURE_MIN_DPI = 96;
+const PICTURE_MAX_PIXELS = 1500;
+// A whole page written as a picture (a scan, or text that can't be read): readable when printed,
+// at a few hundred kilobytes a page
+const PAGE_PICTURE_DPI = 150;
+const PICTURE_JPEG_QUALITY = 0.85;
+// A PNG is kept unless a JPEG is smaller than this share of it: line art stays sharp as PNG
+const PNG_PREFERENCE = 0.8;
+
+// Annotation types that are remarks on the document rather than part of it
+const REMARK_ANNOTATIONS = ['Text', 'Popup', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'FileAttachment'];
+// The annotation flag that lets an annotation print (PDF 32000-1, 12.5.3, bit 3)
+const ANNOTATION_PRINT_FLAG = 4;
+
+// Font names, as PDF producers write them without spaces and styles, by the family the UYAP
+// editor's computer is likely to have: metric-compatible substitutes map to the font they stand for
+const PDF_FONT_FAMILIES = [
+    [/^(timesnewroman|times|liberationserif|tinos|nimbusrom|termes|freeserif)/, 'Times New Roman'],
+    [/^(arialnarrow|liberationsansnarrow)/, 'Arial Narrow'],
+    [/^(arial|helvetica|liberationsans|arimo|nimbussan|freesans|heros)/, 'Arial'],
+    [/^(couriernew|courier|liberationmono|cousine|nimbusmon|freemono)/, 'Courier New'],
+    [/^(calibri|carlito)/, 'Calibri'],
+    [/^(cambria|caladea)/, 'Cambria'],
+    [/^verdana/, 'Verdana'],
+    [/^tahoma/, 'Tahoma'],
+    [/^georgia/, 'Georgia'],
+    [/^garamond/, 'Garamond'],
+    [/^(bookantiqua|palatino)/, 'Book Antiqua'],
+    [/^bookmanoldstyle/, 'Bookman Old Style'],
+    [/^centurygothic/, 'Century Gothic'],
+    [/^comicsans/, 'Comic Sans MS'],
+    [/^trebuchet/, 'Trebuchet MS'],
+    [/^segoeui/, 'Segoe UI'],
+    [/^consolas/, 'Consolas'],
+    [/^candara/, 'Candara'],
+    [/^constantia/, 'Constantia'],
+    [/^corbel/, 'Corbel'],
+    [/^aptos/, 'Aptos']
+];
+// Names a producer makes up when it doesn't keep the font's own (CIDFont+F1, F12, TT0, T3_1...)
+const ANONYMOUS_FONT = /^(?:(?:cid)?font\+?)?(?:f|tt|t3_|t1_|c\d_|r)?\d+$|^cidfont|^type3|^unknown|^g_d\d/i;
+
+let pdfLibrary = null;
+
+/**
+ * Load pdf.js, once. The specifiers are relative to this script.
+ * @returns {Promise<Object>} Its module
+ */
+function loadPdfLibrary() {
+    if (!pdfLibrary) {
+        // Its worker code registers itself for the main thread as it loads (see the top of this file)
+        pdfLibrary = Promise.all([import('./vendor/pdfjs/pdf.min.mjs'), import('./vendor/pdfjs/pdf.worker.min.mjs')])
+            .then(([library]) => library);
+        // A load that failed (the page went offline) is tried again next time
+        pdfLibrary.catch(() => { pdfLibrary = null; });
+    }
+    return pdfLibrary;
+}
+
+/**
+ * The pdf.js options a file is opened with: nothing is requested over the network, and pictures
+ * are decoded in JavaScript, since the page's policy allows neither connections nor WebAssembly
+ * @param {Uint8Array} data - The file; pdf.js takes the buffer over
+ * @returns {Object}
+ */
+function pdfOpenOptions(data) {
+    const options = {
+        data,
+        verbosity: 0,
+        fontExtraProperties: true,
+        useWasm: false,
+        useWorkerFetch: false,
+        disableWorkerRendering: true,
+        isOffscreenCanvasSupported: false,
+        stopAtErrors: false
+    };
+    if (typeof document !== 'undefined') options.wasmUrl = new URL(PDF_DECODERS_FOLDER, document.baseURI).href;
+    return options;
+}
+
+/** a then b: the matrix that maps through b first */
+function multiplyMatrix(a, b) {
+    return [
+        a[0] * b[0] + a[2] * b[1], a[1] * b[0] + a[3] * b[1],
+        a[0] * b[2] + a[2] * b[3], a[1] * b[2] + a[3] * b[3],
+        a[0] * b[4] + a[2] * b[5] + a[4], a[1] * b[4] + a[3] * b[5] + a[5]
+    ];
+}
+
+function mapPoint(m, x, y) {
+    return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+}
+
+/** The box around some [x, y] points */
+function boxAround(points) {
+    const xs = points.map(point => point[0]);
+    const ys = points.map(point => point[1]);
+    return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+}
+
+/** The box a matrix maps a rectangle's box to */
+function mapBox(m, x0, y0, x1, y1) {
+    return boxAround([mapPoint(m, x0, y0), mapPoint(m, x1, y0), mapPoint(m, x0, y1), mapPoint(m, x1, y1)]);
+}
+
+function intersectBoxes(a, b) {
+    return { x0: Math.max(a.x0, b.x0), y0: Math.max(a.y0, b.y0), x1: Math.min(a.x1, b.x1), y1: Math.min(a.y1, b.y1) };
+}
+
+function unionBoxes(a, b) {
+    return { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) };
+}
+
+const boxWidth = box => Math.max(0, box.x1 - box.x0);
+const boxHeight = box => Math.max(0, box.y1 - box.y0);
+const boxArea = box => boxWidth(box) * boxHeight(box);
+
+/** Whether two boxes touch or overlap, allowing a gap between them */
+function boxesTouch(a, b, gap = 0) {
+    return a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap;
+}
+
+/** Merge boxes that touch, until none do: strips of one picture, strokes of one drawing */
+function mergeTouchingBoxes(items, gap) {
+    let boxes = [...items].sort((a, b) => a.y0 - b.y0);
+    for (;;) {
+        const merged = [];
+        for (const box of boxes) {
+            const at = merged.findIndex(other => boxesTouch(other, box, gap));
+            if (at < 0) merged.push({ ...box });
+            else merged[at] = { ...unionBoxes(merged[at], box), dpi: Math.max(merged[at].dpi || 0, box.dpi || 0) };
+        }
+        // A grown box can reach one it didn't touch before
+        if (merged.length === boxes.length) return merged;
+        boxes = merged;
+    }
+}
+
+/**
+ * Read a TrueType or OpenType font's own record of its style, for fonts whose PDF name says nothing
+ * @param {?Uint8Array} data - The font file pdf.js built from the embedded one
+ * @returns {{family: ?string, bold: boolean, italic: boolean}}
+ */
+function readFontStyle(data) {
+    const style = { family: null, bold: false, italic: false };
+    if (!data || data.length < 12) return style;
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+    try {
+        const tables = {};
+        const count = view.getUint16(4);
+        for (let i = 0; i < count; i++) {
+            const entry = 12 + i * 16;
+            const tag = String.fromCharCode(...[0, 1, 2, 3].map(k => view.getUint8(entry + k)));
+            tables[tag] = { offset: view.getUint32(entry + 8), length: view.getUint32(entry + 12) };
+        }
+        if (tables.head) {
+            const macStyle = view.getUint16(tables.head.offset + 44);
+            style.bold = (macStyle & 1) !== 0;
+            style.italic = (macStyle & 2) !== 0;
+        }
+        if (tables['OS/2'] && view.getUint16(tables['OS/2'].offset + 4) >= 600) style.bold = true;
+        if (tables.post && view.getInt32(tables.post.offset + 4) !== 0) style.italic = true;
+        if (tables.name) {
+            const start = tables.name.offset;
+            const strings = start + view.getUint16(start + 4);
+            for (let i = 0; i < view.getUint16(start + 2) && !style.family; i++) {
+                const record = start + 6 + i * 12;
+                if (view.getUint16(record + 6) !== 1) continue; // Name ID 1: the family
+                const wide = view.getUint16(record) !== 1; // Every platform but the Macintosh writes UTF-16
+                const length = view.getUint16(record + 8);
+                const offset = strings + view.getUint16(record + 10);
+                let name = '';
+                for (let k = 0; k < length; k += wide ? 2 : 1) {
+                    name += String.fromCharCode(wide ? view.getUint16(offset + k) : view.getUint8(offset + k));
+                }
+                style.family = name.trim() || null;
+            }
+        }
+    } catch (error) {
+        // A table that points past the end: whatever was read before it stands
+    }
+    return style;
+}
+
+/**
+ * The font text is written in: its family as the UYAP editor would know it, and its style
+ * @param {Object} font - pdf.js's font object
+ * @returns {{name: string, family: string, known: boolean, bold: boolean, italic: boolean, symbol: ?string}}
+ *   known is false when the PDF doesn't say which font it is and the family is a guess. symbol names
+ *   the SYMBOL_FONTS table that reads its characters, if it is a symbol font.
+ */
+function describePdfFont(font) {
+    const name = String((font && font.name) || '').replace(/^[A-Z]{6}\+/, '').replace(/#20/g, ' ');
+    const result = { name, family: 'Times New Roman', known: true, bold: false, italic: false, symbol: null };
+    const styled = value => ({
+        bold: /bold|black|heavy|demi(?!light)|,b/i.test(value) || /[-,](?:bd|bdit|b|bi)$/i.test(value),
+        italic: /italic|oblique|kursiv/i.test(value) || /[-,](?:it|bdit|i|bi)$/i.test(value)
+    });
+
+    let source = name;
+    const style = styled(name);
+    if (!name || ANONYMOUS_FONT.test(name.replace(/[\s,-].*$/, ''))) {
+        const own = readFontStyle(font && font.data);
+        source = own.family && !ANONYMOUS_FONT.test(own.family) ? own.family : '';
+        style.bold = style.bold || own.bold || styled(source).bold;
+        style.italic = style.italic || own.italic || styled(source).italic;
+    }
+    result.bold = style.bold || Boolean(font && (font.bold || font.black));
+    result.italic = style.italic || Boolean(font && font.italic);
+
+    const compact = source.toLowerCase().replace(/[\s_-]/g, '');
+    if (/^wingdings2/.test(compact)) result.symbol = 'wingdings 2';
+    else if (/^wingdings/.test(compact)) result.symbol = 'wingdings';
+    else if (/^symbol/.test(compact)) result.symbol = 'symbol';
+
+    const family = PDF_FONT_FAMILIES.find(([pattern]) => pattern.test(compact));
+    if (family) {
+        result.family = family[1];
+    } else if (result.symbol || source === '') {
+        // Nothing names it: serif, sans-serif or monospaced, as pdf.js draws it
+        const fallback = (font && font.fallbackName) || 'serif';
+        result.family = fallback === 'monospace' ? 'Courier New' : (fallback === 'sans-serif' ? 'Arial' : 'Times New Roman');
+        result.known = Boolean(result.symbol);
+    } else {
+        // Another font, by its own name: "PalatinoLinotype-Bold" is "Palatino Linotype"
+        result.family = source.replace(/[-,].*$/, '').replace(/(?:PS)?MT$/, '')
+            .replace(/([a-zçğıöşü])([A-ZÇĞİÖŞÜ])/g, '$1 $2').trim() || 'Times New Roman';
+    }
+    return result;
+}
+
+/**
+ * The text a glyph stands for, or null when the PDF doesn't say: its font has no map to Unicode,
+ * or maps it to a private code no symbol table knows
+ * @param {Object} glyph - pdf.js's glyph
+ * @param {{symbol: ?string}} style - The font, see describePdfFont
+ * @returns {?string} '' for a character that shows nothing
+ */
+function glyphText(glyph, style) {
+    const text = glyph.unicode;
+    if (typeof text !== 'string' || text === '') return null;
+    let result = '';
+    for (const char of text) {
+        const code = char.codePointAt(0);
+        if (code >= 0xE000 && code <= 0xF8FF || (style.symbol && style.symbol !== 'symbol' && code < 0x100 && code > 0x20)) {
+            // Symbol fonts' codes, F000 to F0FF or their low byte alone
+            const low = code & 0xFF;
+            const tables = style.symbol ? [style.symbol] : (low === 0xB7 ? ['symbol'] : ['wingdings', 'symbol']);
+            const symbol = tables.map(table => SYMBOL_FONTS[table][low]).find(Boolean);
+            if (!symbol) return null;
+            result += symbol;
+        } else if (code === 0x09 || code === 0x0A || code === 0x0D) {
+            result += ' ';
+        } else if (code < 0x20 || (code >= 0x7F && code < 0xA0) || code === 0xFFFD || code === 0xFFFF) {
+            return null;
+        } else if (code >= 0xFB00 && code <= 0xFB06) {
+            result += char.normalize('NFKC'); // Joined letters: ff, fi, fl...
+        } else if (/\p{Zs}/u.test(char)) {
+            result += ' ';
+        } else if (code !== 0x200B && code !== 0x200C && code !== 0x200D && code !== 0xFEFF && code !== 0x2060) {
+            result += char;
+        }
+    }
+    return result;
+}
+
+/** A pdf.js color ('#rrggbb') as '#RRGGBB', or null for a pattern */
+function pdfColor(value) {
+    return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value.toUpperCase() : null;
+}
+
+/** How bright a '#RRGGBB' color is, 0 (black) to 255 (white) */
+function brightness(color) {
+    const channel = i => parseInt(color.substring(i, i + 2), 16);
+    return 0.299 * channel(1) + 0.587 * channel(3) + 0.114 * channel(5);
+}
+
+/**
+ * Follows a page's drawing operators, keeping what is drawn where. Everything is in points from
+ * the page's top left corner, x to the right and y down.
+ */
+class PdfPageInterpreter {
+    /**
+     * @param {Object} library - pdf.js
+     * @param {Object} objects - { get(id) }: the page's fonts
+     * @param {Object} viewport - The page's viewport at scale 1
+     * @param {Map<string, Object>} fonts - Fonts described so far, by pdf.js's name for them
+     * @param {?Object} layers - The document's optional content (layers), or null
+     */
+    constructor(library, objects, viewport, fonts, layers) {
+        this.library = library;
+        this.objects = objects;
+        this.fonts = fonts;
+        this.layers = layers;
+        this.base = viewport.transform.slice();
+        this.pageBox = { x0: 0, y0: 0, x1: viewport.width, y1: viewport.height };
+        this.names = new Map(Object.entries(library.OPS).map(([name, code]) => [code, name]));
+
+        this.chars = [];    // Letters, in drawing order
+        this.invisible = 0; // Letters drawn invisibly: the text layer of a scan read by OCR
+        this.rules = [];    // Horizontal and vertical lines
+        this.fills = [];    // Filled rectangles
+        this.images = [];   // Pictures' boxes
+        this.drawings = []; // Curves' and slanted lines' boxes
+        this.shows = 0;     // How many pieces of text were drawn, for `show`
+
+        this.stack = [];
+        this.hiddenDepth = 0;
+        this.groupStack = [];
+        this.contentStack = [];
+        this.resetState();
+    }
+
+    resetState() {
+        this.state = {
+            ctm: this.base, clip: this.pageBox, fill: '#000000', stroke: '#000000', lineWidth: 1, alpha: 1,
+            font: null, fontSize: 0, direction: 1, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, mode: 0,
+            textMatrix: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0
+        };
+        this.pendingClip = false;
+    }
+
+    /** @param {{fnArray: Array<number>, argsArray: Array}} operators - See getOperatorList in pdf.js */
+    run({ fnArray, argsArray }) {
+        for (let i = 0; i < fnArray.length; i++) {
+            const name = this.names.get(fnArray[i]);
+            if (typeof this[name] === 'function' && PDF_OPERATORS.has(name)) this[name](...(argsArray[i] || []));
+        }
+    }
+
+    /** Whether what is drawn now shows: not in a hidden layer, nor part of a transparency mask */
+    get visible() {
+        return this.hiddenDepth === 0 && this.contentStack.every(Boolean);
+    }
+
+    save() { this.stack.push({ ...this.state }); }
+    restore() { if (this.stack.length > 0) this.state = this.stack.pop(); }
+    transform(...m) { this.state.ctm = multiplyMatrix(this.state.ctm, m); }
+
+    paintFormXObjectBegin(matrix, bbox) {
+        this.save();
+        if (matrix) this.transform(...matrix);
+        if (bbox) this.state.clip = intersectBoxes(this.state.clip, mapBox(this.state.ctm, ...bbox));
+    }
+    paintFormXObjectEnd() { this.restore(); }
+
+    beginGroup(group) {
+        this.save();
+        const mask = Boolean(group && group.smask);
+        this.groupStack.push(mask);
+        if (mask) this.hiddenDepth++;
+    }
+    endGroup() {
+        if (this.groupStack.pop()) this.hiddenDepth--;
+        this.restore();
+    }
+
+    beginMarkedContent() { this.contentStack.push(true); }
+    beginMarkedContentProps(tag, properties) {
+        let shown = true;
+        if (tag === 'OC' && this.layers && properties) {
+            try {
+                shown = this.layers.isVisible(properties);
+            } catch (error) {
+                shown = true;
+            }
+        }
+        this.contentStack.push(shown);
+    }
+    endMarkedContent() { this.contentStack.pop(); }
+
+    beginAnnotation(id, rect, transform, matrix) {
+        // Each starts over from the page's own state, as in pdf.js
+        this.stack = [];
+        this.resetState();
+        if (rect) this.state.clip = intersectBoxes(this.pageBox, mapBox(this.state.ctm, ...rect));
+        if (transform) this.transform(...transform);
+        if (matrix) this.transform(...matrix);
+    }
+    endAnnotation() {
+        this.stack = [];
+        this.resetState();
+    }
+
+    setLineWidth(width) { this.state.lineWidth = width; }
+    setFillRGBColor(color) { this.state.fill = pdfColor(color); }
+    setStrokeRGBColor(color) { this.state.stroke = pdfColor(color); }
+    setFillColorN() { this.state.fill = null; }
+    setStrokeColorN() { this.state.stroke = null; }
+    setGState(entries) {
+        for (const [key, value] of entries) {
+            if (key === 'LW') this.setLineWidth(value);
+            else if (key === 'ca') this.state.alpha = value;
+            else if (key === 'Font') this.setFont(value[0], value[1]);
+        }
+    }
+
+    beginText() {
+        this.setTextMatrix([1, 0, 0, 1, 0, 0]);
+    }
+    setCharSpacing(spacing) { this.state.charSpacing = spacing; }
+    setWordSpacing(spacing) { this.state.wordSpacing = spacing; }
+    setHScale(scale) { this.state.hScale = scale / 100; }
+    setLeading(leading) { this.state.leading = -leading; }
+    setTextRise(rise) { this.state.rise = rise; }
+    setTextRenderingMode(mode) { this.state.mode = mode; }
+    setFont(id, size) {
+        this.state.font = this.fontNamed(id);
+        this.state.fontSize = Math.abs(size);
+        this.state.direction = size < 0 ? -1 : 1;
+    }
+    moveText(x, y) {
+        const state = this.state;
+        state.x = state.lineX += x;
+        state.y = state.lineY += y;
+    }
+    setLeadingMoveText(x, y) {
+        this.setLeading(-y);
+        this.moveText(x, y);
+    }
+    setTextMatrix(...args) {
+        const state = this.state;
+        state.textMatrix = args.length === 1 ? Array.from(args[0]) : args;
+        state.x = state.lineX = 0;
+        state.y = state.lineY = 0;
+    }
+    nextLine() { this.moveText(0, this.state.leading); }
+
+    /** A font's description, with what the page needs of pdf.js's own object */
+    fontNamed(id) {
+        if (!this.fonts.has(id)) {
+            let font = null;
+            try {
+                font = this.objects.get(id);
+            } catch (error) {
+                // A font pdf.js couldn't load
+            }
+            const matrix = (font && font.fontMatrix) || [0.001, 0, 0, 0.001, 0, 0];
+            // A Type 3 font draws its letters itself, at a scale of its own
+            let height = 1;
+            if (font && font.isType3Font) {
+                const box = font.bbox || [0, 0, 0, 0];
+                height = Math.abs(box[3] - box[1]) * Math.abs(matrix[3]) || 1;
+            }
+            this.fonts.set(id, { id, ...describePdfFont(font), matrix, height, vertical: Boolean(font && font.vertical) });
+        }
+        return this.fonts.get(id);
+    }
+
+    showText(glyphs) {
+        const state = this.state;
+        const { font, fontSize } = state;
+        if (!font || fontSize === 0) return;
+        const show = this.shows++;
+        const text = multiplyMatrix(state.ctm, state.textMatrix);
+        const advance = fontSize * font.matrix[0];
+        const hScale = state.hScale * state.direction;
+        // The way the line runs, in degrees clockwise on the page
+        const angle = Math.round(Math.atan2(text[1] * hScale, text[0] * hScale) * 180 / Math.PI);
+        const size = fontSize * font.height * Math.hypot(text[2], text[3]);
+        // Letters slanted by the matrix rather than by the font
+        const slant = Math.abs(text[0] * text[2] + text[1] * text[3]) /
+            ((Math.hypot(text[0], text[1]) * Math.hypot(text[2], text[3])) || 1);
+        const hidden = !this.visible || state.alpha === 0;
+        const invisible = state.mode === 3 || state.mode === 7;
+        // Filled and outlined: how word processors draw bold in a font without one
+        const outlined = state.mode === 2 && state.lineWidth > 0;
+
+        let x = 0;
+        for (const glyph of glyphs) {
+            if (typeof glyph === 'number') {
+                x += (font.vertical ? 1 : -1) * glyph * fontSize / 1000;
+                continue;
+            }
+            const spacing = (glyph.isSpace ? state.wordSpacing : 0) + state.charSpacing;
+            const width = font.vertical && glyph.vmetric ? 0 : glyph.width * advance;
+            const [x0, y0] = mapPoint(text, state.x + x * hScale, state.y + state.rise);
+            const [x1, y1] = mapPoint(text, state.x + (x + width) * hScale, state.y + state.rise);
+            const middle = [(x0 + x1) / 2, (y0 + y1) / 2 - size / 3];
+            if (font.vertical && glyph.vmetric) x += glyph.vmetric[0] * advance - spacing * state.direction;
+            else x += width + spacing * state.direction;
+
+            if (hidden || middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1 ||
+                middle[1] < state.clip.y0 - size || middle[1] > state.clip.y1 + size) continue;
+            const string = glyphText(glyph, font);
+            if (string === '') continue;
+            if (invisible) {
+                if (string !== ' ') this.invisible++;
+                continue;
+            }
+            this.chars.push({
+                text: string === null ? '\uFFFD' : string, unread: string === null,
+                x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, angle, show, font,
+                // Letter spacing is part of the letter, so spaced-out letters stay one word
+                spaced: Math.max(0, spacing * Math.hypot(text[0], text[1]) * Math.abs(hScale)),
+                color: state.fill, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+            });
+        }
+        if (font.vertical) state.y -= x;
+        else state.x += x * hScale;
+    }
+
+    clip() { this.pendingClip = true; }
+    eoClip() { this.pendingClip = true; }
+
+    constructPath(paint, data, bounds) {
+        const state = this.state;
+        const operation = this.names.get(paint);
+        if (this.visible && bounds && data && data[0] && operation !== 'endPath') this.paintPath(operation, data[0]);
+        if (this.pendingClip) {
+            this.pendingClip = false;
+            if (bounds) state.clip = intersectBoxes(state.clip, mapBox(state.ctm, bounds[0], bounds[1], bounds[2], bounds[3]));
+        }
+    }
+
+    /**
+     * Sort a painted path into lines, filled rectangles and drawings
+     * @param {string} operation - The paint operator
+     * @param {ArrayLike<number>} data - pdf.js's path: each operator's code, then its coordinates
+     */
+    paintPath(operation, data) {
+        const { ctm, clip, alpha } = this.state;
+        const strokes = /stroke/i.test(operation);
+        const fills = /fill/i.test(operation);
+        const color = { stroke: this.state.stroke, fill: this.state.fill };
+        if (fills && !strokes && alpha === 0) return;
+
+        const subpaths = [];
+        let current = null;
+        for (let i = 0; i < data.length;) {
+            const operator = data[i++];
+            if (operator === 0) {
+                current = { points: [mapPoint(ctm, data[i], data[i + 1])], curved: false, closed: false };
+                subpaths.push(current);
+                i += 2;
+            } else if (operator === 1) {
+                if (current) current.points.push(mapPoint(ctm, data[i], data[i + 1]));
+                i += 2;
+            } else if (operator === 2 || operator === 3) {
+                const count = operator === 2 ? 6 : 4;
+                for (let k = 0; k < count && current; k += 2) current.points.push(mapPoint(ctm, data[i + k], data[i + k + 1]));
+                if (current) current.curved = true;
+                i += count;
+            } else if (operator === 4) {
+                if (current) current.closed = true;
+            } else {
+                break;
+            }
+        }
+
+        const width = this.state.lineWidth * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]));
+        const rectangles = [];
+        for (const { points, curved, closed } of subpaths) {
+            if (points.length < 2) continue;
+            const box = boxAround(points);
+            const isThin = Math.min(boxWidth(box), boxHeight(box)) <= MAX_RULE_THICKNESS;
+            const edges = points.map((point, i) => [point, points[i + 1] || (closed || fills ? points[0] : null)]).filter(edge => edge[1]);
+            const isSquare = edges.every(([a, b]) => Math.abs(a[0] - b[0]) <= RULE_SLANT || Math.abs(a[1] - b[1]) <= RULE_SLANT);
+
+            if (fills && !strokes && isThin && !(curved && Math.max(boxWidth(box), boxHeight(box)) < 12)) {
+                this.addRule(box, color.fill, Math.min(boxWidth(box), boxHeight(box)));
+            } else if (curved || !isSquare) {
+                this.addDrawing(box, width);
+            } else {
+                if (fills) rectangles.push(box);
+                if (strokes) {
+                    for (const [a, b] of edges) this.addRule(boxAround([a, b]), color.stroke, width);
+                }
+            }
+        }
+        // One rectangle just inside another in the same path is a frame drawn as an area
+        for (const box of rectangles) {
+            const inner = rectangles.find(other => other !== box && other.x0 >= box.x0 && other.x1 <= box.x1 &&
+                other.y0 >= box.y0 && other.y1 <= box.y1 && other.x0 - box.x0 <= MAX_RULE_THICKNESS &&
+                box.x1 - other.x1 <= MAX_RULE_THICKNESS && other.y0 - box.y0 <= MAX_RULE_THICKNESS && box.y1 - other.y1 <= MAX_RULE_THICKNESS);
+            const isInner = rectangles.some(other => other !== box && boxArea(other) > boxArea(box) &&
+                Math.abs(other.x0 - box.x0) <= MAX_RULE_THICKNESS && Math.abs(other.y1 - box.y1) <= MAX_RULE_THICKNESS &&
+                Math.abs(other.x1 - box.x1) <= MAX_RULE_THICKNESS && Math.abs(other.y0 - box.y0) <= MAX_RULE_THICKNESS);
+            if (inner && !isInner) {
+                const thickness = Math.max(inner.x0 - box.x0, inner.y0 - box.y0, 0.25);
+                this.addRule({ ...box, y1: inner.y0 }, color.fill, thickness);
+                this.addRule({ ...box, y0: inner.y1 }, color.fill, thickness);
+                this.addRule({ ...box, x1: inner.x0 }, color.fill, thickness);
+                this.addRule({ ...box, x0: inner.x1 }, color.fill, thickness);
+            } else if (!isInner) {
+                this.addFill(intersectBoxes(box, clip), color.fill);
+            }
+        }
+    }
+
+    addRule(box, color, thickness) {
+        const horizontal = boxWidth(box) >= boxHeight(box);
+        const shown = intersectBoxes(box, {
+            x0: this.state.clip.x0 - 1, y0: this.state.clip.y0 - 1, x1: this.state.clip.x1 + 1, y1: this.state.clip.y1 + 1
+        });
+        if (shown.x1 < shown.x0 || shown.y1 < shown.y0) return;
+        // White lines, and patterns, aren't ruling
+        if (color === null || brightness(color) > 250) return;
+        const length = horizontal ? boxWidth(shown) : boxHeight(shown);
+        if (length < 1) return;
+        const at = horizontal ? (shown.y0 + shown.y1) / 2 : (shown.x0 + shown.x1) / 2;
+        this.rules.push({
+            horizontal, at, from: horizontal ? shown.x0 : shown.y0, to: horizontal ? shown.x1 : shown.y1,
+            thickness: Math.max(thickness, 0.25), color
+        });
+    }
+
+    addFill(box, color) {
+        if (color === null || brightness(color) > 250 || boxWidth(box) < 1 || boxHeight(box) < 1) return;
+        this.fills.push({ ...box, color });
+    }
+
+    addDrawing(box, width) {
+        const shown = intersectBoxes({ x0: box.x0 - width / 2, y0: box.y0 - width / 2, x1: box.x1 + width / 2, y1: box.y1 + width / 2 }, this.state.clip);
+        if (shown.x1 <= shown.x0 || shown.y1 <= shown.y0) return;
+        this.drawings.push(shown);
+    }
+
+    /** A picture fills the unit square of the current matrix */
+    addImage(width, height) {
+        if (!this.visible || this.state.alpha === 0) return;
+        const full = mapBox(this.state.ctm, 0, 0, 1, 1);
+        const shown = intersectBoxes(full, this.state.clip);
+        if (shown.x1 - shown.x0 < 0.5 || shown.y1 - shown.y0 < 0.5) return;
+        const sides = [Math.hypot(this.state.ctm[0], this.state.ctm[1]), Math.hypot(this.state.ctm[2], this.state.ctm[3])];
+        this.images.push({ ...shown, dpi: Math.max(width / (sides[0] || 1), height / (sides[1] || 1)) * 72 });
+    }
+    paintImageXObject(id, width, height) { this.addImage(width || 1, height || 1); }
+    paintInlineImageXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1); }
+    paintImageMaskXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1); }
+    paintSolidColorImageMask() {
+        // One pixel stretched over an area: a filled rectangle, or a line
+        if (!this.visible || this.state.fill === null) return;
+        const box = mapBox(this.state.ctm, 0, 0, 1, 1);
+        const thickness = Math.min(boxWidth(box), boxHeight(box));
+        if (thickness <= MAX_RULE_THICKNESS) this.addRule(box, this.state.fill, thickness);
+        else this.addFill(intersectBoxes(box, this.state.clip), this.state.fill);
+    }
+}
+
+// The operators PdfPageInterpreter follows, by pdf.js's name: only these reach its methods
+const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd',
+    'beginGroup', 'endGroup', 'beginMarkedContent', 'beginMarkedContentProps', 'endMarkedContent', 'beginAnnotation',
+    'endAnnotation', 'setLineWidth', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
+    'beginText', 'setCharSpacing', 'setWordSpacing', 'setHScale', 'setLeading', 'setTextRise', 'setTextRenderingMode',
+    'setFont', 'moveText', 'setLeadingMoveText', 'setTextMatrix', 'nextLine', 'showText', 'clip', 'eoClip', 'constructPath',
+    'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask']);
+
+/**
+ * Read one page: what it draws, turned so its text reads upright, and its annotations
+ * @param {Object} library - pdf.js
+ * @param {Object} page - pdf.js's page
+ * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
+ * @param {?Object} layers - The document's optional content, or null
+ * @returns {Promise<Object>} chars, invisible, rules, fills, images, drawings (see PdfPageInterpreter);
+ *   turned: text that doesn't run left to right, one string per line; width, height, rotation;
+ *   annotations: see readPdfAnnotations
+ */
+async function readPdfPage(library, page, fonts, layers) {
+    const operators = await page.getOperatorList({ annotationMode: library.AnnotationMode.ENABLE });
+    const interpret = rotation => {
+        const viewport = page.getViewport({ scale: 1, rotation });
+        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers);
+        interpreter.run(operators);
+        return { interpreter, viewport, rotation };
+    };
+
+    let result = interpret(page.rotate);
+    const quarter = angle => ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
+    // A page whose text mostly runs another way (a scan or a sheet printed sideways) is turned to read it
+    const counts = new Map();
+    for (const { angle } of result.interpreter.chars) counts.set(quarter(angle), (counts.get(quarter(angle)) || 0) + 1);
+    const [main, count] = [...counts].sort((a, b) => b[1] - a[1])[0] || [0, 0];
+    if (main !== 0 && count > result.interpreter.chars.length * 0.7) {
+        result = interpret(((page.rotate - main) % 360 + 360) % 360);
+    }
+
+    const { interpreter, viewport, rotation } = result;
+    const upright = interpreter.chars.filter(char => Math.abs(char.angle) <= 2);
+    const turned = new Map();
+    for (const char of interpreter.chars) {
+        if (Math.abs(char.angle) <= 2) continue;
+        const key = `${char.angle} ${Math.round(char.angle % 180 === 90 || char.angle % 180 === -90 ? char.x0 : char.show)}`;
+        turned.set(key, (turned.get(key) || '') + char.text);
+    }
+
+    return {
+        chars: upright,
+        turned: [...turned.values()].map(text => text.replace(/\s+/g, ' ').trim()).filter(Boolean),
+        invisible: interpreter.invisible,
+        rules: interpreter.rules,
+        fills: interpreter.fills,
+        images: interpreter.images,
+        drawings: interpreter.drawings,
+        width: viewport.width,
+        height: viewport.height,
+        rotation,
+        annotations: await readPdfAnnotations(page)
+    };
+}
+
+/**
+ * What a page's annotations hold that the UDF can't: links' addresses and remarks
+ * @param {Object} page - pdf.js's page
+ * @returns {Promise<{links: Array<string>, remarks: Array<string>, unprinted: boolean}>}
+ *   unprinted: whether an annotation shows on screen but never prints
+ */
+async function readPdfAnnotations(page) {
+    const result = { links: [], remarks: [], unprinted: false };
+    let annotations = [];
+    try {
+        annotations = await page.getAnnotations();
+    } catch (error) {
+        // Damaged annotations: the page itself still reads
+    }
+    for (const annotation of annotations) {
+        const { subtype } = annotation;
+        if (subtype === 'Link') {
+            const address = annotation.unsafeUrl || annotation.url;
+            if (address) result.links.push(String(address));
+            continue;
+        }
+        if (REMARK_ANNOTATIONS.includes(subtype)) {
+            const text = (annotation.contentsObj && annotation.contentsObj.str) || '';
+            // Each remark's popup repeats it
+            if (subtype !== 'Popup') result.remarks.push(text.replace(/\s+/g, ' ').trim());
+            continue;
+        }
+        if (!((annotation.annotationFlags || 0) & ANNOTATION_PRINT_FLAG)) result.unprinted = true;
+    }
+    return result;
+}
+
+/**
+ * Draw part of a page as a picture, on white: a picture or drawing in it, or all of it
+ * @param {Object} library - pdf.js
+ * @param {Object} page - pdf.js's page
+ * @param {Object} options
+ * @param {{x0: number, y0: number, x1: number, y1: number}} options.box - The part, in points
+ * @param {number} options.rotation - The rotation the page was read at
+ * @param {number} options.dpi - Resolution
+ * @param {boolean} options.whole - Draw everything, not only pictures and drawings
+ * @param {boolean} options.unprinted - Whether the page has annotations that show but don't print
+ * @returns {Promise<string>} A PNG or JPEG, whichever suits it, in Base64
+ */
+async function renderPdfRegion(library, page, { box, rotation, dpi, whole, unprinted }) {
+    const scale = dpi / 72;
+    const { OPS } = library;
+    const viewport = page.getViewport({ scale, rotation, offsetX: -box.x0 * scale, offsetY: -box.y0 * scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(boxWidth(box) * scale));
+    canvas.height = Math.max(1, Math.round(boxHeight(box) * scale));
+    try {
+        await page.render({
+            canvas,
+            viewport,
+            background: '#FFFFFF',
+            // Drawn for the screen, pdf.js waits for animation frames, which a tab in the background
+            // doesn't get. Only an annotation that never prints needs that.
+            intent: unprinted ? 'display' : 'print',
+            annotationMode: library.AnnotationMode.ENABLE,
+            operationsFilter: whole ? null : (i, { fnArray, argsArray }) => {
+                if (fnArray[i] === OPS.showText) return false;
+                return fnArray[i] !== OPS.constructPath || !isRuling(library, argsArray[i]);
+            }
+        }).promise;
+
+        const encode = type => new Promise(resolve => canvas.toBlob(resolve, type, PICTURE_JPEG_QUALITY));
+        const [png, jpeg] = [await encode('image/png'), await encode('image/jpeg')];
+        const best = jpeg && (!png || jpeg.size < png.size * PNG_PREFERENCE) ? jpeg : png;
+        if (!best) throw new Error('The browser could not encode a picture of the page');
+        return arrayBufferToBase64(await best.arrayBuffer());
+    } finally {
+        // Free the pixels now rather than when the canvas is collected
+        canvas.width = canvas.height = 0;
+    }
+}
+
+/**
+ * Whether a constructPath operator paints straight lines and rectangles, which the document's
+ * own tables, underlines and shading replace
+ */
+function isRuling({ OPS }, [paint, data]) {
+    if (paint === OPS.endPath || !data || !data[0]) return false;
+    const path = data[0];
+    if (typeof path.length !== 'number') return false; // Already turned into a Path2D
+    let last = null;
+    for (let i = 0; i < path.length;) {
+        const operator = path[i++];
+        if (operator === 4) continue;
+        if (operator !== 0 && operator !== 1) return false;
+        const point = [path[i], path[i + 1]];
+        if (operator === 1 && last && Math.abs(point[0] - last[0]) > RULE_SLANT && Math.abs(point[1] - last[1]) > RULE_SLANT) return false;
+        last = point;
+        i += 2;
+    }
+    return true;
+}

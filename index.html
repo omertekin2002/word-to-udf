@@ -8,8 +8,8 @@
     content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="description" data-i18n-attr="content:meta.description"
-    content="Word belgelerini (.docx) çevrimiçi olarak UYAP UDF biçimine dönüştürün. Ücretsiz, hızlı ve güvenli: dosyalarınız tarayıcınızdan hiç çıkmaz.">
-  <title>Word’den UDF’ye Dönüştürücü | UYAP Belge Dönüştürücü</title>
+    content="Word (.docx) ve PDF belgelerini çevrimiçi olarak UYAP UDF biçimine dönüştürün, UDF dosyalarını birleştirin. Ücretsiz, hızlı ve güvenli: dosyalarınız tarayıcınızdan hiç çıkmaz.">
+  <title>Word ve PDF’den UDF’ye Dönüştürücü | UYAP Belge Dönüştürücü</title>
   <link rel="icon" href="favicon.ico?v=1" sizes="any">
   <link rel="icon" type="image/svg+xml" href="favicon.svg?v=1">
   <link rel="apple-touch-icon" sizes="180x180" href="assets/apple-touch-icon.png?v=1">
@@ -26,6 +26,8 @@
     <symbol id="i-wrench" viewBox="0 0 32 32"><path d="M20 4a7 7 0 0 0-6 10L4 24l4 4 10-10a7 7 0 0 0 10-6l-4 3-4-1-1-4z" fill="#c0d4a7" stroke="#000" stroke-width="2" stroke-linejoin="round"/></symbol>
     <symbol id="i-floppy" viewBox="0 0 32 32"><path d="M4 4h20l4 4v20H4z" fill="#8c9ae0" stroke="#000" stroke-width="2"/><rect x="9" y="4" width="13" height="8" fill="#fff" stroke="#000" stroke-width="2"/><rect x="17" y="6" width="3" height="4" fill="#000"/><rect x="8" y="17" width="16" height="11" fill="#fff" stroke="#000" stroke-width="2"/><path d="M11 21h10M11 24h7" stroke="#000" stroke-width="1.5"/></symbol>
     <symbol id="i-docx" viewBox="0 0 48 48"><path d="M10 4h20l10 10v30H10z" fill="#fff" stroke="#000" stroke-width="2.5"/><path d="M30 4v10h10" fill="#fcc20f" stroke="#000" stroke-width="2.5"/><rect x="4" y="20" width="26" height="14" fill="#9ab6c8" stroke="#000" stroke-width="2.5"/><text x="17" y="31" font-family="Arial Black, Arial, sans-serif" font-weight="900" font-size="9" text-anchor="middle" fill="#000">DOCX</text><path d="M16 39h18" stroke="#000" stroke-width="2.5"/></symbol>
+    <symbol id="i-pdf" viewBox="0 0 48 48"><path d="M10 4h20l10 10v30H10z" fill="#fff" stroke="#000" stroke-width="2.5"/><path d="M30 4v10h10" fill="#fcc20f" stroke="#000" stroke-width="2.5"/><rect x="4" y="20" width="26" height="14" fill="#d77a7a" stroke="#000" stroke-width="2.5"/><text x="17" y="31" font-family="Arial Black, Arial, sans-serif" font-weight="900" font-size="10" text-anchor="middle" fill="#000">PDF</text><path d="M16 39h18" stroke="#000" stroke-width="2.5"/></symbol>
+    <symbol id="i-udf" viewBox="0 0 48 48"><path d="M10 4h20l10 10v30H10z" fill="#fff" stroke="#000" stroke-width="2.5"/><path d="M30 4v10h10" fill="#fcc20f" stroke="#000" stroke-width="2.5"/><rect x="4" y="20" width="26" height="14" fill="#c0d4a7" stroke="#000" stroke-width="2.5"/><text x="17" y="31" font-family="Arial Black, Arial, sans-serif" font-weight="900" font-size="10" text-anchor="middle" fill="#000">UDF</text><path d="M16 39h18" stroke="#000" stroke-width="2.5"/></symbol>
   </svg>
 
   <div class="page-frame" id="top">
@@ -34,11 +36,11 @@
     <header class="top-banner">
       <div class="banner-id">
         <h1 class="site-title"><a href="#top" class="wordmark">WORD TO UDF</a></h1>
-        <p class="tagline" data-i18n="banner.tagline">.DOCX’TEN UYAP UDF’YE.</p>
+        <p class="tagline" data-i18n="banner.tagline">.DOCX VE .PDF’TEN UYAP UDF’YE.</p>
       </div>
       <div class="banner-right">
         <a href="https://omertekin2002.github.io/" class="sticker-tab">BY <span class="stripe">ömer</span> TEKIN</a>
-        <p class="phone-callout">.DOCX &rarr; .UDF
+        <p class="phone-callout">.DOCX / .PDF &rarr; .UDF
           <span class="lang-toggle" role="group" aria-label="Dil" data-i18n-attr="aria-label:lang.label">
             <button type="button" class="lang-btn" data-set-lang="tr" lang="tr" aria-label="TR Türkçe" aria-pressed="true">TR</button>
             <button type="button" class="lang-btn" data-set-lang="en" lang="en" aria-label="EN English" aria-pressed="false">EN</button>
@@ -62,7 +64,7 @@
 
         <div class="cta-red">
           <p><b data-i18n="privacy.lead">Dosyalarınız tarayıcınızdan hiç çıkmaz.</b>
-            <span data-i18n="privacy.body">Dönüştürme tamamen kendi bilgisayarınızda yapılır; hiçbir şey bir sunucuya yüklenmez.</span></p>
+            <span data-i18n="privacy.body">Dönüştürme ve birleştirme tamamen kendi bilgisayarınızda yapılır; hiçbir şey bir sunucuya yüklenmez.</span></p>
         </div>
 
         <div class="rail-box">
@@ -73,6 +75,7 @@
             <li data-i18n="converts.lists">Numaralı ve madde işaretli listeler</li>
             <li data-i18n="converts.notes">Dipnotlar, son notlar, ana üst ve alt bilgi</li>
             <li data-i18n="converts.images">Görseller, OLE önizlemeleri dahil</li>
+            <li data-i18n="converts.pdf">PDF’lerdeki metin, tablolar ve görseller</li>
           </ul>
         </div>
 
@@ -82,6 +85,7 @@
             <li data-i18n="notYet.fields">Sayfa numaraları ve otomatik güncellenen alanlar</li>
             <li data-i18n="notYet.comments">Açıklamalar</li>
             <li data-i18n="notYet.trackChanges">Değişiklik izleme: değişiklikler kabul edilmiş sayılır ve bildirilir</li>
+            <li data-i18n="notYet.ocr">Taranmış PDF’lerde metin tanıma (OCR): bu sayfalar görsel olarak yazılır</li>
             <li data-i18n="notYet.check">Atlanan ya da tam aktarılamayan kısımlar her dönüştürmeden sonra listelenir; imzalamadan önce sonucu UYAP editöründe kontrol edin</li>
           </ul>
         </div>
@@ -94,20 +98,20 @@
           <h2 class="eyebrow tint-olive" data-i18n="convert.heading">DÖNÜŞTÜR</h2>
 
           <article class="ribbon tool" id="uploadCard">
-            <h3 class="ribbon-title" data-i18n="upload.title">BİR WORD BELGESİ SEÇİN</h3>
+            <h3 class="ribbon-title" data-i18n="upload.title">BİR WORD YA DA PDF BELGESİ SEÇİN</h3>
             <div class="tool-body tint-sky">
 
               <div class="upload-zone" id="uploadZone">
-                <input type="file" id="fileInput" accept=".docx" class="file-input" aria-label="Word belgesi yükleyin" data-i18n-attr="aria-label:upload.inputLabel">
+                <input type="file" id="fileInput" accept=".docx,.pdf" class="file-input" aria-label="Word ya da PDF belgesi yükleyin" data-i18n-attr="aria-label:upload.inputLabel">
                 <div class="upload-content">
                   <svg class="upload-icon" aria-hidden="true"><use href="#i-docx"/></svg>
-                  <p class="upload-text" data-i18n-html="upload.text"><strong>.docx</strong> dosyanızı buraya sürükleyip bırakın</p>
+                  <p class="upload-text" data-i18n-html="upload.text"><strong>.docx</strong> ya da <strong>.pdf</strong> dosyanızı buraya sürükleyip bırakın</p>
                   <p class="upload-subtext" data-i18n-html="upload.subtext">ya da <u>göz atmak için tıklayın</u></p>
                 </div>
               </div>
 
               <div class="file-info hidden" id="fileInfo">
-                <svg class="file-icon" aria-hidden="true"><use href="#i-docx"/></svg>
+                <svg class="file-icon" aria-hidden="true"><use id="fileIcon" href="#i-docx"/></svg>
                 <div class="file-details">
                   <p class="file-name" id="fileName">document.docx</p>
                   <p class="file-size" id="fileSize">0 KB</p>
@@ -120,7 +124,9 @@
                   aria-label="Dönüştürme ilerlemesi" data-i18n-attr="aria-label:progress.label">
                   <div class="progress-fill" id="progressFill"></div>
                 </div>
-                <p class="progress-text" id="progressText" role="status" data-i18n="progress.parsing">Word belgesi okunuyor...</p>
+                <p class="progress-text" id="progressText" role="status" data-i18n="progress.parsing">Belge okunuyor...</p>
+                <!-- Which of a PDF's pages is being read: filled by app.js -->
+                <p class="progress-page hidden" id="progressPage"></p>
               </div>
 
               <button type="button" class="btn btn-primary convert-btn" id="convertBtn" disabled data-i18n="convert.button">UDF’YE DÖNÜŞTÜR &rarr;</button>
@@ -169,7 +175,7 @@
                   <button type="button" class="btn replace-source" id="replaceSource" data-i18n="download.replace">KAYNAĞI DEĞİŞTİR</button>
                   <button type="button" class="convert-another" id="convertAnother" data-i18n="download.another">Başka bir dosya dönüştür</button>
                 </div>
-                <input type="file" id="replaceInput" accept=".docx" class="hidden" aria-label="Yeni kaynak Word belgesini seçin" data-i18n-attr="aria-label:download.replaceInputLabel">
+                <input type="file" id="replaceInput" accept=".docx,.pdf" class="hidden" aria-label="Yeni kaynak Word ya da PDF belgesini seçin" data-i18n-attr="aria-label:download.replaceInputLabel">
               </div>
 
               <div class="error-message hidden" id="errorMessage" role="alert">
@@ -194,6 +200,60 @@
           </div>
         </section>
 
+        <!-- MERGE: several .udf files into one (js/merge-app.js) -->
+        <section id="merge">
+          <h2 class="eyebrow tint-periwinkle" data-i18n="merge.heading">BİRLEŞTİR</h2>
+
+          <article class="ribbon tool" id="mergeCard">
+            <h3 class="ribbon-title" data-i18n="merge.title">UDF DOSYALARINI TEK DOSYA YAPIN</h3>
+            <div class="tool-body tint-sage">
+
+              <div class="upload-zone merge-zone" id="mergeZone">
+                <input type="file" id="mergeInput" accept=".udf" multiple class="file-input" aria-label="Birleştirilecek UDF dosyalarını ekleyin" data-i18n-attr="aria-label:merge.inputLabel">
+                <div class="upload-content">
+                  <svg class="upload-icon" aria-hidden="true"><use href="#i-udf"/></svg>
+                  <p class="upload-text" data-i18n-html="merge.text"><strong>.udf</strong> dosyalarınızı buraya sürükleyip bırakın</p>
+                  <p class="upload-subtext" data-i18n-html="merge.subtext">ya da <u>göz atmak için tıklayın</u>; birden çok dosya seçebilirsiniz</p>
+                </div>
+              </div>
+
+              <div class="merge-files hidden" id="mergeFiles">
+                <h4 class="conversion-notes-title" id="mergeListTitle" data-i18n="merge.listTitle">Birleştirme sırası</h4>
+                <p class="conversion-notes-help" data-i18n="merge.listHelp">Dosyalar bu sırayla birleştirilir. Sayfa düzeni, üst bilgi ve alt bilgi ilk dosyadan alınır.</p>
+                <!-- One item per file, in merge order: filled by merge-app.js -->
+                <ol class="merge-list" id="mergeList" aria-labelledby="mergeListTitle"></ol>
+                <label class="merge-option"><input type="checkbox" id="mergePageBreaks" checked>
+                  <span data-i18n="merge.pageBreaks">Her dosyayı yeni bir sayfada başlat</span></label>
+                <p class="merge-need-two hidden" id="mergeNeedTwo" data-i18n="merge.needTwo">Birleştirmek için en az iki UDF dosyası ekleyin.</p>
+              </div>
+              <!-- Tells screen readers what changed in the list, and that a merge finished -->
+              <p class="visually-hidden" id="mergeStatus" role="status"></p>
+
+              <button type="button" class="btn btn-primary convert-btn" id="mergeBtn" disabled data-i18n="merge.button">UDF’LERİ BİRLEŞTİR &rarr;</button>
+
+              <div class="download-section merge-result hidden" id="mergeResult">
+                <span class="new-burst" aria-hidden="true" data-i18n="download.burst">TAMAM!</span>
+                <svg class="success-icon" aria-hidden="true"><use href="#i-floppy"/></svg>
+                <p class="success-text" data-i18n="merge.success">Birleştirme tamamlandı.</p>
+                <p class="result-source" id="mergeOutput"></p>
+                <button type="button" class="btn btn-primary download-btn" id="mergeDownloadBtn" data-i18n="merge.download">BİRLEŞİK UDF’Yİ İNDİR</button>
+                <p class="merge-check" data-i18n="merge.check">Birleşik dosya UYAP Doküman Editörü’nde kontrol edilmedi. İmzalamadan önce editörde açıp baştan sona kontrol edin.</p>
+                <div class="conversion-notes hidden" id="mergeNotes" role="region" aria-labelledby="mergeNotesTitle">
+                  <h4 class="conversion-notes-title" id="mergeNotesTitle" data-i18n="merge.notesTitle">Bu birleştirmeyle ilgili notlar</h4>
+                  <ul class="conversion-notes-tier-list" id="mergeNotesList"></ul>
+                </div>
+                <button type="button" class="convert-another" id="mergeAnother" data-i18n="merge.another">Listeyi temizle, yeniden başla</button>
+              </div>
+
+              <div class="error-message hidden" id="mergeError" role="alert">
+                <span class="error-icon" aria-hidden="true" data-i18n="error.icon">HATA</span>
+                <p class="error-text" id="mergeErrorText" data-i18n="merge.error.generic">Birleştirme sırasında bir hata oluştu. Lütfen tekrar deneyin.</p>
+              </div>
+
+            </div>
+          </article>
+        </section>
+
       </main>
     </div>
 
@@ -201,6 +261,7 @@
     <footer class="footer-band">
       <nav class="icon-nav" aria-label="Alt bilgi" data-i18n-attr="aria-label:footer.navLabel">
         <a href="#convert"><svg aria-hidden="true"><use href="#i-docx"/></svg><span data-i18n="footer.convert">DÖNÜŞTÜR</span></a>
+        <a href="#merge"><svg aria-hidden="true"><use href="#i-udf"/></svg><span data-i18n="footer.merge">BİRLEŞTİR</span></a>
         <a href="https://github.com/omertekin2002/word-to-udf" target="_blank" rel="noopener noreferrer"><svg aria-hidden="true"><use href="#i-wrench"/></svg><span data-i18n="footer.source">KAYNAK</span></a>
       </nav>
       <p class="legal">
@@ -216,11 +277,15 @@
   <script src="js/vendor/jszip.min.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/docx-parser.js"></script>
+  <script src="js/pdf-reader.js"></script>
+  <script src="js/pdf-parser.js"></script>
   <script src="js/udf-generator.js"></script>
+  <script src="js/udf-merger.js"></script>
   <script src="js/i18n.js"></script>
   <script src="js/editor-checks.js"></script>
   <script src="js/receipt.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/merge-app.js"></script>
 </body>
 
 </html>

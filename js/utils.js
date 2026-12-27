@@ -81,12 +81,12 @@ function getFileExtension(filename) {
 }
 
 /**
- * Output filename for a converted file: a trailing .docx (any case) becomes .udf
+ * Output filename for a converted file: a trailing .docx or .pdf (any case) becomes .udf
  * @param {string} filename - The input filename
  * @returns {string} The .udf filename
  */
 function toUdfFilename(filename) {
-  const base = filename.replace(/\.docx$/i, '');
+  const base = filename.replace(/\.(?:docx|pdf)$/i, '');
   return (base || 'document') + '.udf';
 }
 

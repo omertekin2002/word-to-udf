@@ -595,6 +595,11 @@ p {
   font: 700 12px/1.2 var(--font-ui);
 }
 
+.progress-page {
+  margin-top: 4px;
+  font: 12px/1.2 var(--font-ui);
+}
+
 .download-section {
   position: relative;
   display: flex;
@@ -758,6 +763,99 @@ p {
   cursor: pointer;
 }
 
+/* ---------- Merge tool ---------- */
+
+/* Shorter than the converter's: it stays in place above the list, to add more files */
+.merge-zone {
+  min-height: 150px;
+}
+
+.merge-files {
+  padding: 12px;
+  background: var(--white);
+  border: 1px solid var(--ink);
+}
+
+.merge-list {
+  margin: 10px 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: merge;
+  border-top: 1px solid var(--ink);
+}
+
+.merge-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--ink);
+  counter-increment: merge;
+}
+
+.merge-item::before {
+  content: counter(merge);
+  min-width: 24px;
+  font: 900 18px/1 var(--font-display);
+  text-align: center;
+}
+
+/* The end of a long name tells revisions apart, so it wraps here instead of being cut */
+.merge-file-name {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.merge-item-buttons {
+  display: flex;
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.merge-item-buttons .remove-file {
+  position: relative;
+  min-width: 28px;
+  min-height: 28px;
+}
+
+.merge-item-buttons .remove-file:disabled {
+  background: var(--white);
+  color: #808080;
+  border-color: #808080;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.merge-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font: 700 13px/1.3 var(--font-ui);
+  cursor: pointer;
+}
+
+.merge-option input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  flex-shrink: 0;
+  accent-color: var(--ink);
+}
+
+.merge-option input:focus-visible {
+  outline: 2px dotted var(--ink);
+  outline-offset: 2px;
+}
+
+.merge-need-two {
+  margin-top: 8px;
+  font: 12px/1.4 var(--font-ui);
+}
+
+.merge-check {
+  font: 12px/1.4 var(--font-ui);
+}
+
 .error-message {
   display: flex;
   align-items: baseline;
@@ -805,16 +903,16 @@ p {
 .icon-nav {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(2, 1fr);
-  max-width: 240px;
+  grid-template-columns: repeat(3, 1fr);
+  max-width: 360px;
   margin: 0 auto 16px;
 }
 
 .icon-nav::before {
   content: "";
   position: absolute;
-  left: 25%;
-  right: 25%;
+  left: 16.7%;
+  right: 16.7%;
   top: 22px;
   height: 2px;
   background: var(--rule-green);
@@ -945,6 +1043,15 @@ p {
   .stack {
     padding: 12px;
   }
+
+  .merge-item {
+    flex-wrap: wrap;
+  }
+
+  .merge-item-buttons {
+    width: 100%;
+    justify-content: flex-end;
+  }
 }
 
 /* ---------- Print: the result as its receipt ---------- */
@@ -989,6 +1096,7 @@ p {
   .result-actions,
   .result-source-time,
   .seal-row,
+  #merge,
   .footer-band {
     display: none !important;
   }

@@ -18,7 +18,10 @@ test('toUdfFilename replaces only a trailing .docx, in any case', () => {
         'taslak.docx.son.docx': 'taslak.docx.son.udf',
         'dilekçe 2026.docx': 'dilekçe 2026.udf',
         '.docx': 'document.udf',
-        '.DOCX': 'document.udf'
+        '.DOCX': 'document.udf',
+        'dilekçe.pdf': 'dilekçe.udf',
+        'TARAMA.PDF': 'TARAMA.udf',
+        'ek.pdf.docx': 'ek.pdf.udf'
     };
     for (const [input, expected] of Object.entries(cases)) {
         assert.equal(toUdfFilename(input), expected, input);

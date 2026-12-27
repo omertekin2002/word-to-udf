@@ -20,9 +20,9 @@ function groups(document) {
 
 const finding = code => ({ code, count: 1, examples: [] });
 
-test('every finding code the parser reports has exactly one tier, and the map has no other codes', async () => {
+test('every finding code the parsers report has exactly one tier, and the map has no other codes', async () => {
     const { run } = await loadPage({ app: true });
-    const codes = [...run('FINDING_CODES')];
+    const codes = [...run('FINDING_CODES'), ...run('PDF_FINDING_CODES')];
     const tiers = run('FINDING_TIERS');
     assert.deepEqual(Object.keys(tiers).sort(), [...codes].sort());
     for (const code of codes) assert.ok(TIERS.includes(tiers[code]), `${code} has tier ${tiers[code]}`);

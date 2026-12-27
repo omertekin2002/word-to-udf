@@ -1,0 +1,214 @@
+/**
+ * Test helpers for PDFs: write small ones in memory, letter by letter where a test needs them, and
+ * run the page's own pdf.js on them. The text is synthetic, like the .docx fixtures'.
+ */
+
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+const { loadConverter } = require('./index');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const A4 = [595.28, 841.89];
+
+// Every letter is half the font size wide and a space a quarter, so tests can work out positions
+const LETTER = 0.5;
+const SPACE = 0.25;
+const widthOf = (text, size) => Array.from(text).reduce((width, char) => width + (char === ' ' ? SPACE : LETTER) * size, 0);
+
+// The Turkish letters WinAnsiEncoding lacks, at codes it leaves to others, by their glyph names
+const TURKISH = { 'Ğ': [0xD0, 'Gbreve'], 'İ': [0xDD, 'Idotaccent'], 'Ş': [0xDE, 'Scedilla'], 'ğ': [0xF0, 'gbreve'], 'ı': [0xFD, 'dotlessi'], 'ş': [0xFE, 'scedilla'] };
+const FONTS = { T: 'Times-Roman', B: 'Times-Bold', I: 'Times-Italic', H: 'Helvetica' };
+
+const latin1 = text => Buffer.from(text, 'latin1');
+
+/** A string's bytes in the fonts below, as a PDF hex string */
+function encode(text) {
+    const codes = Array.from(text, char => {
+        if (TURKISH[char]) return TURKISH[char][0];
+        const code = char.codePointAt(0);
+        if (code > 0xFF) throw new Error(`No code for ${char}`);
+        return code;
+    });
+    return `<${codes.map(code => code.toString(16).padStart(2, '0')).join('')}>`;
+}
+
+/**
+ * One page's content, drawn with y down from the top edge like the parser's own positions
+ */
+class PdfPage {
+    constructor({ size = A4, rotate = 0 } = {}) {
+        [this.width, this.height] = size;
+        this.rotate = rotate;
+        this.operators = [];
+        this.annotations = [];
+        this.images = [];
+    }
+
+    /** Text whose baseline starts at x, y. `mode` 3 is invisible, as under a scan */
+    text(x, y, text, { font = 'T', size = 12, color = null, mode = 0, wordSpacing = 0, angle = 0 } = {}) {
+        const [cos, sin] = [Math.cos(angle * Math.PI / 180), Math.sin(angle * Math.PI / 180)].map(value => value.toFixed(5));
+        // Each word placed on its own when the spaces are stretched, as word processors do
+        this.operators.push(`BT /${font} ${size} Tf ${mode} Tr ${color || '0 0 0'} rg ${wordSpacing} Tw ` +
+            `${cos} ${sin} ${-sin} ${cos} ${x} ${this.height - y} Tm ${encode(text)} Tj ET`);
+        return this;
+    }
+
+    centered(y, text, options = {}) {
+        return this.text((this.width - widthOf(text, options.size || 12)) / 2, y, text, options);
+    }
+
+    right(x, y, text, options = {}) {
+        return this.text(x - widthOf(text, options.size || 12), y, text, options);
+    }
+
+    /**
+     * A paragraph set in lines between left and right, the way a word processor breaks it
+     * @returns {number} The y of the line after it
+     */
+    paragraph(y, text, { left = 72, right = this.width - 72, indent = 0, hanging = 0, size = 12, leading = size * 1.5, justify = false, font = 'T' } = {}) {
+        const lines = [];
+        let line = [];
+        for (const word of text.split(' ')) {
+            const start = left + (lines.length === 0 ? indent : hanging);
+            if (line.length > 0 && start + widthOf([...line, word].join(' '), size) > right) {
+                lines.push(line);
+                line = [];
+            }
+            line.push(word);
+        }
+        lines.push(line);
+        lines.forEach((words, i) => {
+            const start = left + (i === 0 ? indent : hanging);
+            const content = words.join(' ');
+            const spare = right - start - widthOf(content, size);
+            const wordSpacing = justify && i < lines.length - 1 && words.length > 1 ? spare / (words.length - 1) : 0;
+            this.text(start, y + i * leading, content, { font, size, wordSpacing });
+        });
+        return y + lines.length * leading;
+    }
+
+    line(x0, y0, x1, y1, width = 0.5) {
+        this.operators.push(`0 0 0 RG ${width} w ${x0} ${this.height - y0} m ${x1} ${this.height - y1} l S`);
+        return this;
+    }
+
+    fill(x0, y0, x1, y1, color) {
+        this.operators.push(`${color} rg ${x0} ${this.height - y1} ${x1 - x0} ${y1 - y0} re f`);
+        return this;
+    }
+
+    /** A ruled table: column edges, row edges, and each row's cell texts */
+    table(xs, ys, rows, { size = 12 } = {}) {
+        for (const x of xs) this.line(x, ys[0], x, ys[ys.length - 1]);
+        for (const y of ys) this.line(xs[0], y, xs[xs.length - 1], y);
+        rows.forEach((cells, i) => cells.forEach((text, j) => {
+            if (text) this.text(xs[j] + 5, ys[i] + size + 3, text, { size });
+        }));
+        return this;
+    }
+
+    /** A small gray picture drawn in a box */
+    image(x0, y0, x1, y1) {
+        this.images.push(true);
+        this.operators.push(`q ${x1 - x0} 0 0 ${y1 - y0} ${x0} ${this.height - y1} cm /Im Do Q`);
+        return this;
+    }
+
+    annotate(dictionary) {
+        this.annotations.push(dictionary);
+        return this;
+    }
+}
+
+/**
+ * Write a PDF
+ * @param {Array<PdfPage>} pages
+ * @param {Object} [options]
+ * @param {boolean} [options.misread] - Leave out what says which Turkish letters the codes are
+ * @param {boolean} [options.locked] - Encrypt it, so it asks for a password
+ * @param {string} [options.catalog] - More entries of the document catalog
+ * @returns {Buffer}
+ */
+function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {}) {
+    const objects = [];
+    const add = body => objects.push(body);
+    const stream = (dictionary, data) => Buffer.concat([latin1(`<< ${dictionary} /Length ${data.length} >>\nstream\n`), data, latin1('\nendstream')]);
+    const fontIds = {};
+    add(''); // The catalog and the page tree, written once their references are known
+    add('');
+    const widths = Array.from({ length: 224 }, (_, i) => (i === 0 ? SPACE : LETTER) * 1000).join(' ');
+    const differences = Object.values(TURKISH).map(([code, name]) => `${code} /${name}`).join(' ');
+    for (const [name, base] of Object.entries(FONTS)) {
+        const encoding = misread ? '/WinAnsiEncoding' : `<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [${differences}] >>`;
+        fontIds[name] = add(`<< /Type /Font /Subtype /Type1 /BaseFont /${base} /FirstChar 32 /LastChar 255 /Widths [${widths}] /Encoding ${encoding} >>`);
+    }
+    const image = add(stream('/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8', Buffer.from([0, 128, 200, 60])));
+    const fonts = Object.entries(fontIds).map(([name, id]) => `/${name} ${id} 0 R`).join(' ');
+    const kids = pages.map(page => {
+        const content = add(stream('', latin1(page.operators.join('\n'))));
+        const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${dictionary} >>`)} 0 R`);
+        return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Rotate ${page.rotate} ` +
+            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
+    });
+    objects[0] = `<< /Type /Catalog /Pages 2 0 R ${catalog} >>`;
+    objects[1] = `<< /Type /Pages /Kids [${kids.map(id => `${id} 0 R`).join(' ')}] /Count ${kids.length} >>`;
+    let trailer = '/Root 1 0 R';
+    if (locked) {
+        // Keys no password was made for: an empty one doesn't open it
+        const id = add(`<< /Filter /Standard /V 1 /R 2 /P -4 /O <${'5a'.repeat(32)}> /U <${'a5'.repeat(32)}> >>`);
+        trailer += ` /Encrypt ${id} 0 R /ID [<${'00'.repeat(16)}> <${'00'.repeat(16)}>]`;
+    }
+
+    const parts = [latin1('%PDF-1.7\n')];
+    let length = parts[0].length;
+    const offsets = [];
+    objects.forEach((body, i) => {
+        const part = Buffer.concat([latin1(`${i + 1} 0 obj\n`), Buffer.isBuffer(body) ? body : latin1(body), latin1('\nendobj\n')]);
+        offsets.push(length);
+        parts.push(part);
+        length += part.length;
+    });
+    parts.push(latin1(`xref\n0 ${objects.length + 1}\n0000000000 65535 f \n` +
+        offsets.map(offset => `${String(offset).padStart(10, '0')} 00000 n \n`).join('') +
+        `trailer\n<< /Size ${objects.length + 1} ${trailer} >>\nstartxref\n${length}\n%%EOF\n`));
+    return Buffer.concat(parts);
+}
+
+/** The page's own copy of pdf.js, loaded the way js/pdf-reader.js does */
+function loadLibrary() {
+    const load = name => import(pathToFileURL(path.join(ROOT, 'js/vendor/pdfjs', name)).href);
+    return Promise.all([load('pdf.min.mjs'), load('pdf.worker.min.mjs')]).then(([library]) => library);
+}
+
+// A 1×1 PNG, standing for what a browser would draw: Node has no canvas
+const DRAWN = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+/**
+ * Parse a PDF and generate its UDF
+ * @param {Buffer} pdf
+ * @param {Object} [options] - PdfParser.parse's options
+ * @returns {Promise<Object>} { parsed, xml, doc, content, drawn, codes } - drawn: the regions drawn
+ *   as pictures; codes: the findings' codes
+ */
+async function convertPdf(pdf, options) {
+    const { PdfParser, UdfGenerator, parseXml } = loadConverter();
+    const drawn = [];
+    const parser = new PdfParser({
+        loadLibrary,
+        renderRegion: async (library, page, region) => {
+            drawn.push({ page: page.pageNumber, ...region });
+            return DRAWN;
+        }
+    });
+    const parsed = await parser.parse(pdf, options);
+    if (parsed === null) return { parsed };
+    const generator = new UdfGenerator();
+    await generator.generate(parsed);
+    const doc = parseXml(generator.xml);
+    return {
+        parsed, xml: generator.xml, doc, content: doc.querySelector('content').textContent, drawn,
+        codes: Array.from(parsed.findings, finding => finding.code)
+    };
+}
+
+module.exports = { PdfPage, buildPdf, convertPdf, loadLibrary, widthOf };
