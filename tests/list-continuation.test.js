@@ -282,5 +282,5 @@ test('lists not continued keep their behavior: numId 0, a numId naming no list, 
     // The numId guess: each list is its own group, with its numId, and is reported as before
     const unreadable = await convertBody(item('bir', 1) + item('iki', 2), { numbering: '<w:abstractNum' });
     assert.deepEqual(listIds(unreadable, ['bir', 'iki']), { bir: '1', iki: '2' });
-    assert.deepEqual(findingSummaries(unreadable.parsed.findings), [{ code: 'listMarkers', count: 2, examples: ['bir', 'iki'] }]);
+    assert.deepEqual(findingSummaries(unreadable.parsed.findings), [{ code: 'damagedParts', count: 1, examples: ['numbering.xml'] }, { code: 'listMarkers', count: 2, examples: ['bir', 'iki'] }]);
 });

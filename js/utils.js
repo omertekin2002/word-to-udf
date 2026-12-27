@@ -48,12 +48,14 @@ function escapeXml(text) {
 
 /**
  * Wrap text in a CDATA section. Every "]]>" is split across two sections so it
- * can't end the section early; the parsed text is unchanged.
+ * can't end the section early; the parsed text is unchanged. A carriage return is written as the
+ * line feed every XML reader reads it as; one before a line feed, which a reader would join with it into one
+ * character and so shift every offset after it, as a space. The text keeps its length.
  * @param {string} text - Text to wrap
  * @returns {string} CDATA markup
  */
 function cdata(text) {
-  return '<![CDATA[' + (text || '').replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
+  return '<![CDATA[' + (text || '').replace(/\r(?=\n)/g, ' ').replace(/\r/g, '\n').replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
 }
 
 /**
