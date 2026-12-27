@@ -242,6 +242,29 @@ test('a letterhead picture is written once; different pictures in one place, suc
     assert.deepEqual(pictures(parsed.footer || []), []);
 });
 
+test('Hebrew and Arabic are written in reading order, with the numbers and Latin words among them', async () => {
+    // Drawn left to right as they look on the page, so each is typed here backwards
+    const seen = text => Array.from(text).reverse().join('');
+    const cases = [
+        [seen('אבג'), 'אבג'],
+        [`${seen('גדם')} ${seen('אבג')}`, 'אבג גדם'],
+        [`${seen('גדם')} 1.250,00 ${seen('אבג')}`, 'אבג 1.250,00 גדם'],
+        [`${seen('شركة')} ABC Ltd ${seen('אבג')} ${seen('אם')}`, 'אם אבג ABC Ltd شركة']
+    ];
+    // In a Turkish document, a name in Arabic or Hebrew leaves its sentence as it is
+    const turkish = [
+        [`Unvan: ${seen('شركة')} ${seen('אבג')} (2026)`, 'Unvan: אבג شركة (2026)'],
+        ['Tutar 1.250,00 TL olarak hesaplanmıştır', 'Tutar 1.250,00 TL olarak hesaplanmıştır'],
+        [seen('אבג'), 'אבג']
+    ];
+    for (const list of [cases, turkish]) {
+        const page = new PdfPage();
+        list.forEach(([drawn], i) => page.text(72, 80 + i * 60, drawn));
+        const { parsed } = await convertPdf(buildPdf([page]));
+        assert.deepEqual(texts(parsed.elements), list.map(([, expected]) => expected));
+    }
+});
+
 test('columns are read one after the other', async () => {
     const page = new PdfPage();
     const column = (left, name) => {

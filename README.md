@@ -399,6 +399,7 @@ A PDF records letters, lines and pictures at positions on a page, not paragraphs
 - **Footnotes**: small text under a rule at the foot of the page is written at the end of the document.
 - **Columns**: read one after the other.
 - **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
+- **Hebrew and Arabic**: put in reading order, with the numbers and Latin words among them.
 - **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`...) are put right.
 
 How far this matches the original depends on the PDF: when there is a Word file, converting that is more accurate, and every PDF conversion says so (`pdfLayout`). The other notes, each naming its pages, are:

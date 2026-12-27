@@ -282,8 +282,8 @@ function glyphText(glyph, style) {
             result += ' ';
         } else if (code < 0x20 || (code >= 0x7F && code < 0xA0) || code === 0xFFFD || code === 0xFFFF) {
             return null;
-        } else if (code >= 0xFB00 && code <= 0xFB06) {
-            result += char.normalize('NFKC'); // Joined letters: ff, fi, fl...
+        } else if ((code >= 0xFB00 && code <= 0xFB06) || (code >= 0xFB1D && code <= 0xFDFF) || (code >= 0xFE70 && code <= 0xFEFC)) {
+            result += char.normalize('NFKC'); // Joined letters (ff, fi, fl...), and Arabic letters by their shape in a word
         } else if (/\p{Zs}/u.test(char)) {
             result += ' ';
         } else if (code !== 0x200B && code !== 0x200C && code !== 0x200D && code !== 0xFEFF && code !== 0x2060) {
@@ -291,6 +291,51 @@ function glyphText(glyph, style) {
         }
     }
     return result;
+}
+
+const RIGHT_TO_LEFT = /[\p{Script=Hebrew}\p{Script=Arabic}\p{Script=Syriac}\p{Script=Thaana}]/u;
+
+/**
+ * Put letters that stand left to right on a page in the order they are read, where some are Hebrew
+ * or Arabic: a simple form of the Unicode bidirectional algorithm, for one line
+ * @param {Array<{text: string}>} items - Letters and spaces, by position
+ * @param {boolean} isRightToLeft - Whether the text around the line reads right to left
+ * @returns {Array<{text: string}>}
+ */
+function inReadingOrder(items, isRightToLeft) {
+    if (!items.some(({ text }) => RIGHT_TO_LEFT.test(text))) return items;
+    // R and L: letters read right to left and left to right; D: numbers; null: what takes its neighbours' side
+    const sides = items.map(({ text }) => (/\p{L}/u.test(text) ? (RIGHT_TO_LEFT.test(text) ? 'R' : 'L') : (/\p{Nd}/u.test(text) ? 'D' : null)));
+    // The dots, commas and strokes in 1.250,00 and 01/02/2026 are the number's
+    sides.forEach((side, i) => {
+        if (side === null && /^[.,:/-]$/.test(items[i].text) && sides[i - 1] === 'D' && sides[i + 1] === 'D') sides[i] = 'D';
+    });
+    const base = isRightToLeft || !sides.includes('L') ? 'R' : 'L';
+    const letterFrom = (i, step) => {
+        while (i >= 0 && i < sides.length && sides[i] !== 'R' && sides[i] !== 'L') i += step;
+        return sides[i] || base;
+    };
+    const resolved = sides.map((side, i) => {
+        if (side === 'R' || side === 'L') return side;
+        const before = letterFrom(i, -1);
+        return before === letterFrom(i, 1) ? before : base;
+    });
+    /** Reverse each stretch of items `isIn` holds for */
+    const reverse = (entries, isIn) => {
+        const result = [];
+        for (let i = 0; i < entries.length;) {
+            let end = i;
+            while (end < entries.length && isIn(entries[end])) end++;
+            if (end > i) result.push(...entries.slice(i, end).reverse());
+            else result.push(entries[end++]);
+            i = end;
+        }
+        return result;
+    };
+    const entries = items.map((item, i) => ({ item, isRight: resolved[i] === 'R', isNumber: sides[i] === 'D' }));
+    // What reads right to left is turned around, and the numbers in it back again
+    const turned = reverse(entries, entry => base === 'R' || entry.isRight);
+    return reverse(turned, entry => (base === 'R' && !entry.isRight) || (entry.isRight && entry.isNumber)).map(({ item }) => item);
 }
 
 /** A pdf.js color ('#rrggbb') as '#RRGGBB', or null for a pattern */

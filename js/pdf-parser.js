@@ -1261,10 +1261,50 @@ class PdfParser {
     }
 
     /**
+     * A line with its words, and their letters, in reading order. Words stand left to right on the
+     * page, which for Hebrew and Arabic is backwards; the columns between tabs keep their places.
+     */
+    readLine(line, page) {
+        if (!RIGHT_TO_LEFT.test(line.text)) return line;
+        // An Arabic name in a Turkish document doesn't turn its sentence around
+        if (page.rightToLeft === undefined) {
+            const letters = page.chars.filter(char => /\p{L}/u.test(char.text));
+            page.rightToLeft = letters.filter(char => RIGHT_TO_LEFT.test(char.text)).length > letters.length / 2;
+        }
+        const words = [];
+        for (let start = 0; start < line.words.length;) {
+            let end = start + 1;
+            while (end < line.words.length && !line.words[end].tab) end++;
+            // A vowel mark goes with the letter it stands over
+            const items = [];
+            line.words.slice(start, end).forEach((word, i) => {
+                if (i > 0) items.push({ text: ' ' });
+                const letters = word.chars.filter(char => !/^\p{M}+$/u.test(char.text)).map(char => ({ text: char.text, chars: [char] }));
+                for (const mark of word.chars.filter(char => /^\p{M}+$/u.test(char.text))) {
+                    const distance = ({ chars: [char] }) => Math.abs(char.x0 + char.x1 - mark.x0 - mark.x1);
+                    if (letters.length === 0) letters.push({ text: mark.text, chars: [mark] });
+                    else letters.reduce((nearest, letter) => (distance(letter) < distance(nearest) ? letter : nearest)).chars.push(mark);
+                }
+                items.push(...letters);
+            });
+            let word = { chars: [], tab: line.words[start].tab };
+            words.push(word);
+            for (const item of inReadingOrder(items, page.rightToLeft)) {
+                if (item.chars) word.chars.push(...item.chars);
+                else words.push(word = { chars: [], tab: false });
+            }
+            start = end;
+        }
+        for (const word of words) word.text = word.chars.map(char => char.text).join('');
+        return { ...line, words };
+    }
+
+    /**
      * The runs of some lines: letters of one format together, a space between words, a tab where
      * one was, and a word broken over two lines put back together
      */
-    runsOf(lines, page) {
+    runsOf(positioned, page) {
+        const lines = positioned.map(line => this.readLine(line, page));
         const runs = [];
         const push = (text, format) => {
             const run = runs[runs.length - 1];

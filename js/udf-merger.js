@@ -24,6 +24,8 @@ const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 
 // The <pageFormat> attributes that lay out the page
 const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'paperOrientation',
     'headerFOffset', 'footerFOffset'];
+// The attributes that format text, on a <style> or on the text itself
+const TEXT_ATTRIBUTES = ['family', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'foreground', 'background'];
 // How far two margins may differ and still be the same, in points
 const PAGE_FORMAT_TOLERANCE = 0.5;
 
@@ -320,7 +322,7 @@ ${elements.join('\n')}
 
     /**
      * Text that names no font or size takes the document's default style. When this file's default
-     * differs from the one kept, write its font and size onto that text, unless the text, what holds
+     * differs from the one kept, write its formatting onto that text, unless the text, what holds
      * it (its paragraph) or a style either names sets its own.
      */
     keepDefaults(document, style, first) {
@@ -334,7 +336,7 @@ ${elements.join('\n')}
             }
             return false;
         };
-        for (const attribute of ['family', 'size', 'bold', 'italic', 'foreground']) {
+        for (const attribute of TEXT_ATTRIBUTES) {
             // Text that isn't bold has to say so under a default that is
             const isOn = base && base.getAttribute(attribute) === 'true';
             const value = style.getAttribute(attribute) || (isOn ? 'false' : null);

@@ -181,6 +181,13 @@ test('a file whose default style has another name keeps its look', async () => {
     assert.equal(result.doc.querySelector(`styles > style[name="${named}"]`).getAttribute('size'), '9');
 });
 
+test('every kind of text formatting a default style sets is kept', async () => {
+    const file = (name, attributes) => udfFile(name, udfXml({ body: [name], styles: `<style name="hvl-default" size="12" ${attributes}/>` }));
+    const { doc } = await merge([await file('a.udf', 'strikethrough="true" '), await file('b.udf', 'underline="true" superscript="true" background="-256" ')]);
+    const second = doc.querySelectorAll('paragraph > content')[1];
+    assert.deepEqual(['underline', 'superscript', 'background', 'strikethrough'].map(name => second.getAttribute(name)), ['true', 'true', '-256', 'false']);
+});
+
 test('a style called "default" that a paragraph names is kept under a new name too', async () => {
     const styles = size => `<style name="default" size="${size}" /><style name="hvl-default" size="12" />`;
     const body = ['<paragraph resolver="default">{Bir}</paragraph>'];
