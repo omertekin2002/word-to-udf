@@ -852,8 +852,8 @@ const SILENT_FIELDS = ['XE', 'TC', 'TA', 'RD', 'SET', 'ASK', 'ADVANCE', 'PRIVATE
 // page: in a header or footer, written once for every page, their results are left out (see dropPageFields)
 const PAGE_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION'];
 
-// The switches of a PAGE field that leave its number in digits: none, and those that only keep its formatting
-const PLAIN_PAGE_FIELD = /^\s*PAGE(?:\s*\\\*\s*(?:MERGEFORMAT|CHARFORMAT|Arabic))*\s*$/i;
+// The switches of a PAGE field that leave its number in digits: none, and those that only keep its formatting or put it between dashes
+const PLAIN_PAGE_FIELD = /^\s*PAGE(?:\s*\\\*\s*(?:MERGEFORMAT|CHARFORMAT|Arabic|ArabicDash))*\s*$/i;
 
 // Words that only introduce a page number or count, in small letters: "Sayfa 1 / 3", "Page 1 of 3",
 // "Toplam 3 sayfanın 1. sayfası". Any character of PAGE_LABEL_OTHER beside them, a digit say, is text of its own.
@@ -4143,8 +4143,11 @@ function dropPageLabels(items) {
     const settle = () => {
         const isText = item => item.type === 'text';
         const text = segment.filter(isText).map(item => item.text).join(' ').toLocaleLowerCase('tr-TR');
+        // Word's own page number footers space the word out: "1 | S a y f a"
+        const words = text.match(/\p{L}+/gu) || [];
+        const spaced = words.length > 1 && words.every(word => word.length === 1) ? [words.join('')] : words;
         const label = segment.some(item => item.type === 'pageField') && !PAGE_LABEL_OTHER.test(text) &&
-            (text.match(/\p{L}+/gu) || []).every(word => PAGE_WORDS.includes(word));
+            spaced.every(word => PAGE_WORDS.includes(word));
         append(kept, segment.filter(item => item.type !== 'pageField' && !(label && isText(item))));
         segment = [];
     };
@@ -5063,6 +5066,8 @@ class DocxParser {
         // Whether a header or footer part is being parsed, and its paragraphs that showed only a page
         // number, which aren't written (see parseHeaderFooterPart)
         this.inHeaderFooter = false;
+        // Whether that part's tables are written as lines: not a first page's header, which opens the body (see letterheadOf)
+        this.tablesAsLines = false;
         // The first page number of the header or footer being parsed, with its formatting (see parseHeaderFooterPart)
         this.pageNumber = null;
         this.pageNumberParagraphs = new WeakSet();
@@ -5155,6 +5160,7 @@ class DocxParser {
             this.marginIndentNotes = new WeakMap();
             this.positionalTabPlaces = new WeakMap();
             this.inHeaderFooter = false;
+            this.tablesAsLines = false;
             this.pageNumberParagraphs = new WeakSet();
             this.watermarks = new Map();
             this.pageNumber = null;
@@ -5987,7 +5993,7 @@ class DocxParser {
             if (!type) return true;
             const start = type.getAttribute('w:start');
             return (!start || (i === 0 && Number(start) === 1)) && !type.getAttribute('w:chapStyle') &&
-                ['', 'decimal'].includes(type.getAttribute('w:fmt') || '');
+                ['', 'decimal', 'numberInDash'].includes(type.getAttribute('w:fmt') || '');
         });
     }
 
@@ -5995,29 +6001,29 @@ class DocxParser {
      * Parse a header or footer part with what it reports located in it
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is
+     * @param {boolean} [inBody] - See parseHeaderFooterPart
      * @returns {Promise<Object>} See parseHeaderFooterPart
      */
-    async parseLocatedPart(path, kind) {
+    async parseLocatedPart(path, kind, inBody = false) {
         this.location = { kind };
         try {
-            return await this.parseHeaderFooterPart(path, kind);
+            return await this.parseHeaderFooterPart(path, kind, inBody);
         } finally {
             this.location = { kind: 'document' };
         }
     }
 
     /**
-     * The header of a section's first page, such as a letterhead, as the paragraphs that open the section's text
+     * The header of a section's first page, such as a letterhead, as the paragraphs and tables that open the section's text
      * (see parseBodyBlocks): the UDF's <header> would show it on every page
      * @param {{path: string}} part - See shownHeadersFooters
      * @returns {Promise<Object>} See parseHeaderFooterPart
      */
     async letterheadOf({ path }) {
-        const letterhead = await this.parseLocatedPart(path, 'header');
-        if (letterhead.paragraphs) {
-            const last = letterhead.paragraphs[letterhead.paragraphs.length - 1];
-            last.spaceAfter = Math.max(last.spaceAfter || 0, LETTERHEAD_GAP);
-        }
+        const letterhead = await this.parseLocatedPart(path, 'header', true);
+        const last = letterhead.paragraphs && letterhead.paragraphs[letterhead.paragraphs.length - 1];
+        // After a table, the empty paragraph Word needs there keeps the body's text apart
+        if (last && last.type !== 'table') last.spaceAfter = Math.max(last.spaceAfter || 0, LETTERHEAD_GAP);
         return letterhead;
     }
 
@@ -6195,13 +6201,14 @@ class DocxParser {
      * watermark, or picture that is the page's background (see pageBackdrop), isn't in the paragraphs.
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is: its root is w:hdr or w:ftr
+     * @param {boolean} [inBody] - Whether it is written in the body, where a table stays one
      * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean, backdrops: Array<Object>, pageFields: boolean,
      *   pageNumber: Object|null}>} paragraphs is
      *   null when the part is missing, unreadable or shows no text or picture; dropped says whether any
      *   content or a table's layout was left out; backdrops are its backgrounds of the page (see keepBackdrop);
      *   pageFields says whether it has page numbers or counts, and pageNumber is its first number in digits, with its formatting
      */
-    async parseHeaderFooterPart(path, kind) {
+    async parseHeaderFooterPart(path, kind, inBody = false) {
         const file = this.partFile(path);
         if (!file) this.reportDamagedPart(path);
         const root = await this.readPartRoot(file, kind === 'header' ? 'hdr' : 'ftr', { partial: 'start' });
@@ -6247,18 +6254,20 @@ class DocxParser {
 
         this.partRelationships = relationships;
         this.inHeaderFooter = true;
+        this.tablesAsLines = !inBody;
         this.backdrops = backdrops;
         this.pageNumber = null;
         try {
             await this.extractImages(shownRuns, relationships, true);
             const blocks = this.parseBlocks(root, true);
-            if (blocks.some(block => block.type === 'table' && !blocksShowNothing(this.flattenToParagraphs([block])))) dropped = true;
+            if (!inBody && blocks.some(block => block.type === 'table' && !blocksShowNothing(this.flattenToParagraphs([block])))) dropped = true;
             const paragraphs = this.headerFooterParagraphs(blocks);
             // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
-            return { paragraphs: paragraphs.some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped, backdrops,
+            return { paragraphs: this.flattenToParagraphs(paragraphs).some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped, backdrops,
                 pageFields, pageNumber: this.pageNumber };
         } finally {
             this.inHeaderFooter = false;
+            this.tablesAsLines = false;
             this.backdrops = null;
             this.partRelationships = null;
         }
@@ -6268,14 +6277,19 @@ class DocxParser {
      * The paragraphs a header's or footer's parsed blocks are written as: every paragraph, as in a table
      * cell (see paragraphIsWritten), but one that held only a page number or anchors a text box, and each table as
      * lines (see tableLines). The empty paragraph Word needs after a table that ends the part isn't kept.
+     * A part written in the body keeps both (see tablesAsLines).
      * @param {Array<Object>} blocks - Parsed paragraphs and tables
-     * @returns {Array<Object>}
+     * @returns {Array<Object>} Paragraphs, and tables where they stay
      */
     headerFooterParagraphs(blocks) {
         const paragraphs = [];
         blocks.forEach((block, i) => {
             if (block.type === 'table') {
-                append(paragraphs, this.tableLines(block, this.textWidth));
+                if (this.tablesAsLines) append(paragraphs, this.tableLines(block, this.textWidth));
+                else {
+                    for (const paragraph of this.flattenToParagraphs([block])) paragraph.runs = headerFooterItems(paragraph.runs);
+                    paragraphs.push(block);
+                }
                 return;
             }
             if (this.pageNumberParagraphs.has(block)) return;
@@ -6283,7 +6297,7 @@ class DocxParser {
             if (blocks[i + 1] && this.textBoxBlocks.has(blocks[i + 1]) && !this.textBoxBlocks.has(block) && !block.numbering &&
                 showsNothing(block.runs.filter(item => item.type !== 'image' || item.data))) return;
             const previous = blocks[i - 1];
-            if (i === blocks.length - 1 && previous && previous.type === 'table' && !block.numbering && showsNothing(block.runs)) return;
+            if (this.tablesAsLines && i === blocks.length - 1 && previous && previous.type === 'table' && !block.numbering && showsNothing(block.runs)) return;
             block.runs = headerFooterItems(block.runs);
             paragraphs.push(block);
         });
@@ -8605,7 +8619,7 @@ class DocxParser {
         if (!location) return;
         this.marginIndentNotes.delete(paragraph);
         // In a header's or footer's table, written as lines, it only reaches into the cell's own margin
-        if (this.inHeaderFooter && this.tableDepth > 0) return;
+        if (this.tablesAsLines && this.tableDepth > 0) return;
         this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
     }
 
@@ -9157,7 +9171,11 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
         if (!this.pageNumber && !this.inDiscardedCell) this.pageNumber = paragraph.runs.find(item => item.type === 'pageField' && item.isNumber) || null;
-        if (dropPageLabels(paragraph.runs) && !paragraph.numbering) this.pageNumberParagraphs.add(paragraph);
+        if (dropPageLabels(paragraph.runs) && !paragraph.numbering) {
+            this.pageNumberParagraphs.add(paragraph);
+            // The formatting of words that aren't written isn't lost
+            for (const name of Object.keys(lost)) lost[name] = false;
+        }
 
         // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
         if (settleRaisedText(paragraph.runs)) lost.characterSpacing = true;
@@ -11149,7 +11167,7 @@ class DocxParser {
                 return null;
             }
             if (path) embedded = true;
-            if (path && anchor && !this.inHeaderFooter && liesBehindText(anchor)) this.fitPage(image);
+            if (path && anchor && (this.inHeaderFooter || liesBehindText(anchor))) this.fitPage(image);
             // Grayscale and Black and White are applied with the crop and turn; other color
             // changes, transparency and frames are only reported
             const color = path ? pictureColor(blip) : null;
@@ -11171,8 +11189,9 @@ class DocxParser {
     }
 
     /**
-     * Shrink a picture that lies behind the text, which it takes no room from in Word, to what the page's text area holds:
-     * written in the text, one as large as the page would leave a page of its own that can't hold it
+     * Shrink a picture that lies behind the text, which it takes no room from in Word, or that floats in a header or
+     * footer, to what the page's text area holds: written in the text, one as large as the page would leave a page of its
+     * own that can't hold it, and a letterhead's band across the page would run off its right edge
      * @param {Object} image - The parsed image
      */
     fitPage(image) {
@@ -11297,7 +11316,10 @@ class DocxParser {
                 // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing). In
                 // a v:group, Word positions every shape absolutely within the group, so only the
                 // outermost group's own style says whether the picture floats.
-                if (path && isVmlAbsolute(outermostVmlGroup(picture, element) || shape, element)) floating = true;
+                if (path && isVmlAbsolute(outermostVmlGroup(picture, element) || shape, element)) {
+                    floating = true;
+                    if (this.inHeaderFooter) this.fitPage(image);
+                }
                 // Its crop, turn, grayscale and black and white are applied, as for a DrawingML
                 // picture; a crop or turn that can't be read, another color change or a frame is reported
                 const cropped = vmlCrop(picture);
@@ -11588,7 +11610,7 @@ class DocxParser {
     parseTable(tbl, enterCell = null, bodyLevel = false) {
         const depth = this.tableDepth + 1;
         const tooDeep = depth > MAX_TABLE_DEPTH;
-        const flattened = tooDeep || this.inHeaderFooter;
+        const flattened = tooDeep || this.tablesAsLines;
         const table = {
             type: 'table',
             rows: [],
@@ -11684,7 +11706,7 @@ class DocxParser {
             return null;
         }
         // Written as lines, it still stands where Word puts it (see tableLines)
-        if (this.inHeaderFooter) {
+        if (this.tablesAsLines) {
             const style = this.resolvedTableStyle(tblPr);
             table.placement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
         }

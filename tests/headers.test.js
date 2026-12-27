@@ -270,6 +270,19 @@ test('the page number keeps its font, weight and color, its size as a whole numb
     }
 });
 
+test('a number Word puts between dashes, by a switch or the section\'s format, is the plain number', async () => {
+    for (const [inner, sectPr] of [[p(complexField('PAGE \\* ArabicDash', '- 1 -')), ''], [p(complexField('PAGE', '- 1 -')), '<w:pgNumType w:fmt="numberInDash"/>']]) {
+        const { footerEl, codes } = await convertFooter(inner, { sectPr });
+        assert.deepEqual(pageNumberOf(footerEl), NUMBER);
+        assert.deepEqual(codes, ['pageNumbers']);
+    }
+});
+
+test('the formatting of words that go with a page number isn\'t reported as lost', async () => {
+    const { codes } = await convertFooter(p(complexField('PAGE', '1') + r(' | ') + r('Sayfa', '<w:spacing w:val="60"/><w:u w:val="double"/>')));
+    assert.deepEqual(codes, ['pageNumbers']);
+});
+
 test('a page number in the header only is written at the foot; the footer keeps its text', async () => {
     const { doc, footerEl, codes } = await convertFooter(p(r(HEADER_TEXT)) + p(complexField('PAGE', '1')), { kind: 'header' });
     assert.equal(doc.querySelectorAll('header paragraph').length, 1);
@@ -368,6 +381,21 @@ test('a header table cell too wide for one line keeps the cells as paragraphs in
     assert.ok(Math.abs(Number(second.getAttribute('LeftIndent')) - 227) <= 1);
 });
 
+test('a picture that floats across the page in a header or footer is shrunk to the text\'s width', async () => {
+    const band = anchoredPictureRun().replace('cx="1828800" cy="914400"', 'cx="7560000" cy="1260000"');
+    const vmlBand = vmlPictureRun().replace('width:120pt;height:40pt', 'position:absolute;width:600pt;height:100pt');
+    for (const inner of [band, vmlBand]) {
+        const { doc, parsed } = await convertBody(p(r('Gövde')), {
+            sectPr: reference('header') + '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:left="1440" w:right="1440" w:top="1440" w:bottom="1440"/>',
+            parts: [part('header', p(inner), 1, LOGO_RELS)], files: LOGO });
+        const image = doc.querySelector('header image');
+        const [width, height] = ['width', 'height'].map(name => Number(image.getAttribute(name)));
+        assert.ok(width <= 451.3 && width > 440, `${width}`);
+        assert.ok(Math.abs(width / height - 6) < 0.1);
+        assert.deepEqual(findingSummaries(parsed.findings).map(({ code }) => code), ['floatingImages']);
+    }
+});
+
 test('a page number in a header table or text box goes, and leaves no empty line', async () => {
     const box = textBox.replaceAll(r('Kutu metni'), r('Sayfa ') + complexField('PAGE', '1'));
     const { headerLines } = await convertHeader(
@@ -384,7 +412,10 @@ test('the words around a page number go with it when they say nothing else on th
         [p(r('- ') + page + r(' -')), null],
         [p(r('Page ') + page + r(' of ') + pages), null],
         [p(r('Toplam ') + pages + r(' sayfanın ') + page + r('. sayfası')), null],
+        [p(page + r(' | ') + r('S a y f a', '<w:spacing w:val="60"/>')), null],
+        [p(page + r(' | ') + r('P a g e')), null],
         [p(r('Örnek Büro') + tab + r('Sayfa ') + page), ['Örnek Büro\t']],
+        [p(page + r(' | ') + r('A y ş e')), [' | A y ş e']],
         // Any other word or number beside it keeps the whole text
         [p(r('Dosya No: 2026/1 - Sayfa ') + page), ['Dosya No: 2026/1 - Sayfa ']],
         [p(r('Sayfa ') + page + r(' / 3')), ['Sayfa  / 3']],

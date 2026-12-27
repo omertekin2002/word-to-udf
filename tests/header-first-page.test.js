@@ -97,6 +97,24 @@ test('a first page\'s own header opens the body\'s text, on that page only, befo
     assert.deepEqual(summaries(result.parsed), [], 'nothing is lost, and no page shows more than in Word');
 });
 
+test('a table in a first page\'s own header stays a table, as the body holds tables, with the text after it kept apart', async () => {
+    const cell = inner => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/></w:tcPr>${inner}</w:tc>`;
+    const table = '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="4500"/><w:gridCol w:w="4500"/></w:tblGrid>' +
+        `<w:tr>${cell(p(r('Bir') + '<w:r><w:br w:type="page"/></w:r>' + r('İki')))}${cell(p(r('Büro')) + p(r('Adres')))}</w:tr></w:tbl>`;
+    const { doc, content, parsed } = await convertBody(BODY, {
+        sectPr: reference('header', 2, 'first') + '<w:titlePg/>', parts: [part('header', table + EMPTY, 2)] });
+    assert.deepEqual([...doc.querySelector('elements').children].map(el => el.localName), ['table', 'paragraph', 'paragraph']);
+    assert.deepEqual([...doc.querySelectorAll('cell')].map(el => [...el.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join('|')),
+        ['Bir|\n|İki', 'Büro|Adres']);
+    assert.equal(doc.querySelectorAll('page-break').length, 0);
+    assert.deepEqual(summaries(parsed), [], 'nothing is lost');
+
+    // In a header of every page it is written as lines
+    const everywhere = await convertBody(BODY, { sectPr: reference('header', 2), parts: [part('header', table + EMPTY, 2)] });
+    assert.equal(everywhere.doc.querySelectorAll('table').length, 0);
+    assert.deepEqual(summaries(everywhere.parsed), [HEADERS_FOOTERS]);
+});
+
 test('beside another header it is written too, with the note that the first page shows both', async () => {
     const result = await convertBody(BODY, {
         sectPr: reference('header') + reference('header', 2, 'first') + '<w:titlePg/>', parts: [DEFAULT_HEADER, LETTERHEAD] });

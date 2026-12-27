@@ -100,6 +100,18 @@ test('the first file\'s header, footer and page setup are the document\'s; the o
     assert.deepEqual(result.findings, [{ code: 'mergeHeaders', files: ['b.udf'] }, { code: 'mergePageSetup', files: ['b.udf'] }]);
 });
 
+test('page numbers only one of the files has are reported with its footer', async () => {
+    const plain = udfXml({ header: [], body: ['Gövde'], footer: ['Alt'] });
+    const numbered = plain.replace('<footer', '<footer pageNumber-spec="BSP32_40" pageNumber-fontSize="12"');
+    assert.notEqual(plain, numbered);
+    for (const [first, second, expected] of [
+        [plain, numbered, [{ code: 'mergeHeaders', files: ['b.udf'] }]], [numbered, plain, [{ code: 'mergeHeaders', files: ['b.udf'] }]], [numbered, numbered, []]
+    ]) {
+        const result = await merge([await udfFile('a.udf', first), await udfFile('b.udf', second)]);
+        assert.deepEqual(result.findings, expected);
+    }
+});
+
 test('tables, pictures and elements this converter doesn\'t know are moved as they are', async () => {
     const body = ['Önce', '<table tableName="T" columnCount="1" customAttribute="x"><row rowName="r"><cell>' +
         '<paragraph>{Hücre &amp; metin}<image imageData="iVBO" startOffset="0" length="0" /></paragraph></cell></row></table>',

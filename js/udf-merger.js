@@ -375,7 +375,9 @@ ${elements.join('\n')}
             if (!element) return '';
             const words = this.addressed(element).map(({ start, length }) => document.pool.slice(start, start + length)).join('');
             const pictures = Array.from(element.getElementsByTagName('image')).map(image => image.getAttribute('imageData'));
-            return [words.replace(/[\s\u200B]+/g, ' ').trim(), ...pictures].join('|');
+            // A page number the editor draws is no text of the file's
+            const number = element.hasAttribute('pageNumber-spec') ? ['#'] : [];
+            return [words.replace(/[\s\u200B]+/g, ' ').trim(), ...pictures, ...number].join('|');
         };
 
         for (const document of documents) {
