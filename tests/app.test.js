@@ -704,7 +704,7 @@ test('"replace source" with a same-name revision drops the old download and note
     assert.equal(document.getElementById('fileName').textContent, 'dilekce.docx');
 
     call2.resolve(await parsedWith(parser, call2, []));
-    await settle();
+    await untilResult(window);
     assert.ok(visible(document.getElementById('downloadSection')));
     assert.equal(document.activeElement, document.getElementById('downloadBtn'));
     assert.ok(!visible(document.getElementById('conversionNotes')), 'the new result has no notes');
@@ -885,7 +885,7 @@ test('replacing again while a replacement still converts drops the earlier one',
     assert.ok(visible(document.getElementById('progressContainer')), 'C still converts');
 
     callC.resolve(await parsedWith(parser, callC, []));
-    await settle();
+    await untilResult(window);
     assert.ok(visible(document.getElementById('downloadSection')));
     assert.ok(!visible(document.getElementById('conversionNotes')), 'B\'s notes never show');
     assert.ok(sourceLines(document)[0].includes(moment('dateTime', CONVERTED_AT, 'tr')));
@@ -904,7 +904,7 @@ test('replacing again while a replacement still converts drops the earlier one',
     await settle();
     assert.ok(!visible(document.getElementById('errorMessage')));
     callE.resolve(await parser.real(callE.file));
-    await settle();
+    await untilResult(window);
     assert.ok(visible(document.getElementById('downloadSection')));
     assert.deepEqual(page.errors, []);
 });
@@ -1279,7 +1279,7 @@ test('replacing the source or converting another drops the old receipt and its h
     assert.equal(downloads.length, 0, 'nothing to save while the new revision converts');
 
     call2.resolve(await parsedWith(parser, call2, []));
-    await settle();
+    await untilResult(window);
     document.getElementById('saveNotesBtn').click();
     const { lines } = await receiptOf(downloads[0]);
     assert.equal(lines[4], `Kaynak SHA-256: ${sha256(newDocx)}`);

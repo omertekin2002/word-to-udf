@@ -18,7 +18,8 @@ const MERGE_FINDING_KEYS = {
     mergeOffsets: 'merge.notes.mergeOffsets',
     mergeParts: 'merge.notes.mergeParts',
     mergePageSetup: 'merge.notes.mergePageSetup',
-    mergeBackground: 'merge.notes.mergeBackground'
+    mergeBackground: 'merge.notes.mergeBackground',
+    mergeDefaultFont: 'merge.notes.mergeDefaultFont'
 };
 
 /**

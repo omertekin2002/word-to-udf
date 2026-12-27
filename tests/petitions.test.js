@@ -132,8 +132,8 @@ test('dava dilekçesi: heading, party block, footnotes and signature keep their 
             '99.3:0:0,113.4:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0',
             `${label} line keeps its tab stops`);
         // w:left="2268" w:hanging="2268": the label starts at the margin, wrapped lines under the value
-        assert.equal(el.closest('paragraph').getAttribute('LeftIndent'), '113.0', `${label} line's left indent`);
-        assert.equal(el.closest('paragraph').getAttribute('FirstLineIndent'), '-113.0', `${label} line hangs`);
+        assert.equal(el.closest('paragraph').getAttribute('LeftIndent'), '113.4', `${label} line's left indent`);
+        assert.equal(el.closest('paragraph').getAttribute('FirstLineIndent'), '-113.4', `${label} line hangs`);
     }
 
     for (const number of ['1', '2']) {

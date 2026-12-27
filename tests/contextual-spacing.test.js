@@ -80,7 +80,8 @@ test('only the first item keeps the list style\'s space before', async () => {
         styled('ListParagraph', 'Üçüncü') + p(r('Sonuç')), { styles });
 
     assert.deepEqual(spacings(result, ['Birinci', 'İkinci', 'Üçüncü']), [
-        ['6.0', null],
+        // 6 pt, which the 8 pt of the paragraph before it cover (see tests/collapsed-spacing.test.js)
+        [null, null],
         [null, null],
         [null, '8.0']
     ]);
@@ -100,14 +101,15 @@ test('the paragraph\'s own w:contextualSpacing turns the style\'s on or off', as
 
     assert.deepEqual(spacings(result, ['Açık', 'Kapalı', 'Yanlış', 'Son', 'Gövde bir', 'Gövde iki']), [
         // Next is the same style, and this one has it on
-        ['6.0', null],
-        // Turned off: both sides keep their space, though the neighbours have it on
+        [null, null],
+        // Turned off: both sides keep their space, though the neighbours have it on: 6 pt above the
+        // first, and between the two the larger, 8 pt
         ['6.0', '8.0'],
-        ['6.0', '8.0'],
+        [null, '8.0'],
         // Previous has it off, but this one has it on
         [null, '8.0'],
         // A style without it, turned on by the paragraphs themselves
-        ['6.0', null],
+        [null, null],
         [null, '8.0']
     ]);
 });
@@ -121,7 +123,8 @@ test('only the paragraph with contextual spacing loses its space', async () => {
     assert.deepEqual(spacings(result, ['İşaretli', 'İşaretsiz', 'Yine işaretsiz', 'Sonra işaretli']), [
         ['6.0', null],
         ['6.0', '8.0'],
-        ['6.0', '8.0'],
+        // The 8 pt of the paragraph before it are the larger space
+        [null, '8.0'],
         [null, '8.0']
     ]);
 });
@@ -219,7 +222,7 @@ test('it applies across a page break between paragraphs, and to a paragraph a pa
 
     assert.equal(result.doc.querySelectorAll('page-break').length, 2);
     assert.deepEqual(spacings(result, ['Birinci', 'Yeni sayfa', 'Bölünen başı', 'Bölünen sonu', 'Son']), [
-        ['6.0', null],
+        [null, null],
         [null, null],
         // The split paragraph's previous and next paragraphs have its style: no space on either side
         [null, null],

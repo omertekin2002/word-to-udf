@@ -969,10 +969,11 @@ const NO_SPACING = { SpaceAbove: null, SpaceBelow: null, LineSpacing: null };
 test('w:before and w:after become SpaceAbove and SpaceBelow in points', async () => {
     const { doc, content } = await convertBody(
         p(run('Spaced'), '<w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>') +
-        p(run('Half points'), '<w:pPr><w:spacing w:before="30" w:after="0"/></w:pPr>') +
+        p(run('Half points'), '<w:pPr><w:spacing w:before="150" w:after="0"/></w:pPr>') +
         p(run('Measure'), '<w:pPr><w:spacing w:after="6pt"/></w:pPr>'));
 
     assert.deepEqual(spacingOf(doc, content, 'Spaced'), { ...NO_SPACING, SpaceAbove: '12.0', SpaceBelow: '6.0' });
+    // 7.5 pt from the paragraph above, which has 6 of them (see tests/collapsed-spacing.test.js)
     assert.deepEqual(spacingOf(doc, content, 'Half points'), { ...NO_SPACING, SpaceAbove: '1.5' });
     assert.deepEqual(spacingOf(doc, content, 'Measure'), { ...NO_SPACING, SpaceBelow: '6.0' });
 });
@@ -994,7 +995,7 @@ test('auto line spacing becomes the fraction over single spacing', async () => {
     assert.deepEqual(spacingOf(doc, content, 'Tighter'), NO_SPACING);
 });
 
-test('exact and at-least line spacing write no LineSpacing, even over a style\'s auto spacing', async () => {
+test('exact and at-least line spacing give the height of the text as LineSpacing, even over a style\'s auto spacing', async () => {
     const { doc, content } = await convertBody(
         styled('OneHalf', run('Exact'), '<w:spacing w:line="360" w:lineRule="exact"/>') +
         styled('OneHalf', run('At least'), '<w:spacing w:line="480" w:lineRule="atLeast"/>') +
@@ -1002,8 +1003,9 @@ test('exact and at-least line spacing write no LineSpacing, even over a style\'s
             styles: paragraphStyle('OneHalf', { pPr: '<w:spacing w:line="360" w:lineRule="auto"/>' })
         });
 
-    assert.deepEqual(spacingOf(doc, content, 'Exact'), NO_SPACING);
-    assert.deepEqual(spacingOf(doc, content, 'At least'), NO_SPACING);
+    // 18 and 24 pt over the 11.5 pt of a line of 10 pt text (see tests/line-heights.test.js)
+    assert.deepEqual(spacingOf(doc, content, 'Exact'), { ...NO_SPACING, LineSpacing: '0.57' });
+    assert.deepEqual(spacingOf(doc, content, 'At least'), { ...NO_SPACING, LineSpacing: '1.09' });
     assert.equal(spacingOf(doc, content, 'From style').LineSpacing, '0.5');
 });
 
@@ -1016,8 +1018,8 @@ test('the line height and its rule are inherited separately', async () => {
                 paragraphStyle('Exact', { pPr: '<w:spacing w:line="360" w:lineRule="exact"/>' })
         });
 
-    assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), NO_SPACING);
-    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), NO_SPACING);
+    assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), { ...NO_SPACING, LineSpacing: '0.57' });
+    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), { ...NO_SPACING, LineSpacing: '1.09' });
     assert.equal(spacingOf(doc, content, 'Direct auto rule').LineSpacing, '0.5');
 });
 
@@ -1036,7 +1038,7 @@ test('spacing merges per attribute through docDefaults, the w:basedOn chain and 
     assert.deepEqual(spacingOf(doc, content, 'Style before, direct after'),
         { SpaceAbove: '12.0', SpaceBelow: '6.0', LineSpacing: '0.08' });
     assert.deepEqual(spacingOf(doc, content, 'Direct after zero'),
-        { SpaceAbove: '12.0', SpaceBelow: null, LineSpacing: '0.08' });
+        { SpaceAbove: '6.0', SpaceBelow: null, LineSpacing: '0.08' });
     assert.deepEqual(spacingOf(doc, content, 'Style only'),
         { SpaceAbove: '12.0', SpaceBelow: '12.0', LineSpacing: '0.08' });
     assert.deepEqual(spacingOf(doc, content, 'Defaults only'),

@@ -142,7 +142,7 @@ test('right and first-line indents, w:start and w:end included, are written as i
     const body = bodyParagraph(result, 'Gövde1');
     const [note] = noteParagraphs(result);
     assert.deepEqual(note.attributes, body);
-    assert.deepEqual(note.attributes, { ...PLAIN, LeftIndent: '28.0', RightIndent: '14.0', FirstLineIndent: '14.0' });
+    assert.deepEqual(note.attributes, { ...PLAIN, LeftIndent: '28.4', RightIndent: '14.2', FirstLineIndent: '14.2' });
 });
 
 test('space before and after and auto line spacing in a note give the same SpaceAbove, SpaceBelow and LineSpacing as in the body', async () => {
@@ -190,15 +190,15 @@ test('an exact line height in a note is lineSpacing and a bar tab tabStops, once
         { example: 'Çubuklusekme', location: at(2, 'footnote') },
         { example: 'Alt çizgi', location: at(3, 'endnote') }
     ]);
-    // Examples are the paragraph's text without its tabs, as in the body. The exact line height
-    // gets single spacing; the bar stop is left out, the other kept, and the paragraph that holds a
+    // Examples are the paragraph's text without its tabs, as in the body. The exact 12 pt
+    // line height is 0.04 over the single spacing of 10 pt text; the bar stop is left out, the other kept, and the paragraph that holds a
     // tab gets Word's default stops past it
     const defaultsPast100 = '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0';
     const notes = noteParagraphs(result);
     assert.deepEqual(notes.map(note => note.attributes), [
-        PLAIN, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
-        PLAIN, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
-        { ...PLAIN, TabSet: '150.0:0:0' }
+        { ...PLAIN, LineSpacing: '0.04' }, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
+        { ...PLAIN, LineSpacing: '0.04' }, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
+        { ...PLAIN, TabSet: '150.0:0:2' }
     ]);
 });
 
@@ -248,7 +248,7 @@ test('footnotes written before a manual page break keep their layout', async () 
     const pageBreak = elements.indexOf('page-break');
     assert.ok(pageBreak > 0);
     assert.deepEqual(noteParagraphs(result), [
-        { text: '1 İlk sayfa', attributes: { ...PLAIN, Alignment: '3', LeftIndent: '14.0' } },
+        { text: '1 İlk sayfa', attributes: { ...PLAIN, Alignment: '3', LeftIndent: '14.2' } },
         { text: '2 İkinci sayfa', attributes: { ...PLAIN, Alignment: '1' } }
     ]);
 });

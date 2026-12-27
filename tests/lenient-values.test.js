@@ -21,7 +21,7 @@ test('indents with a unit are read, in every name and layer', async () => {
         { styles: '<w:style w:type="paragraph" w:styleId="Girintili"><w:pPr><w:ind w:left="1in"/></w:pPr></w:style>' });
     assert.deepEqual(paragraphAttrs(result, 'LeftIndent').map(Number), [72, 36, 0, 0, 72, 36]);
     assert.deepEqual(paragraphAttrs(result, 'RightIndent').map(Number), [72, 0, 0, 0, 0, 0]);
-    assert.deepEqual([...result.parsed.elements].map(el => el.firstLineIndent || 0), [0, -18, 35, 36, 0, 18]);
+    assert.deepEqual([...result.parsed.elements].map(el => el.firstLineIndent || 0), [0, -18, 35.4, 36, 0, 18]);
 });
 
 test('font sizes with a unit are lengths; plain numbers are half-points', async () => {
