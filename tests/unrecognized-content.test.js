@@ -277,3 +277,15 @@ test('the written UDF is the same as without the elements that aren\'t recognise
     // Seven in the body, one in the footer
     assert.equal(unrecognized(reported.parsed).count, 8);
 });
+
+test('an element of another namespace between paragraphs, or in a table, is reported when it holds text, by its own name', async () => {
+    const foreign = inner => `<x:sarma xmlns:x="urn:ornek">${inner}</x:sarma>`;
+    const para = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
+    const { content, parsed } = await convertBody(para('Bir') + foreign(para('sarılı')) + foreign('<x:ayar/>') +
+        `<w:tbl>${foreign(`<w:tr><w:tc>${para('satır')}</w:tc></w:tr>`)}<w:tr><w:tc>${para('A')}</w:tc>` +
+        `<w:smartTag w:element="e"><w:tc>${para('hücre')}</w:tc></w:smartTag></w:tr></w:tbl>`);
+    assert.ok(content.startsWith('Bir') && content.includes('A'));
+    const found = parsed.findings.find(finding => finding.code === 'unrecognizedContent');
+    assert.equal(found.count, 3);
+    assert.deepEqual([...found.examples], ['x:sarma', 'w:smartTag']);
+});

@@ -963,6 +963,9 @@ const RUN_LEVEL_ELEMENTS = ['proofErr', 'permStart', 'permEnd', ...RANGE_MARKUP_
 // Block level (EG_BlockLevelElts) in a body, cell, text box, header, footer or note, as contentChildren
 // passes them on: with a cell's w:tcPr, the body's w:sectPr and a custom XML wrapper's w:customXmlPr
 const BLOCK_CONTENT_ELEMENTS = ['p', 'tbl', 'sdt', 'customXml', 'altChunk', 'sectPr', 'tcPr', 'customXmlPr', ...RUN_LEVEL_ELEMENTS];
+// In a table and in a row, as contentChildren passes them on
+const TABLE_CONTENT_ELEMENTS = ['tr', 'tblPr', 'tblGrid', 'customXmlPr', ...RUN_LEVEL_ELEMENTS];
+const ROW_CONTENT_ELEMENTS = ['tc', 'trPr', 'tblPrEx', 'customXmlPr', ...RUN_LEVEL_ELEMENTS];
 // Block-level elements that show nothing and don't separate two paragraphs, so a paragraph whose mark is hidden
 // is joined across them (see parseParagraphAt): range markup such as bookmarks, and custom XML's properties
 const JOIN_TRANSPARENT_ELEMENTS = [...RUN_LEVEL_ELEMENTS, 'customXmlPr'];
@@ -977,6 +980,21 @@ const RUN_CONTENT_ELEMENTS = ['rPr', 't', 'delText', 'instrText', 'delInstrText'
     'noBreakHyphen', 'softHyphen', 'fldChar', 'ruby', 'drawing', 'pict', 'object', 'footnoteReference', 'endnoteReference',
     'footnoteRef', 'endnoteRef', 'separator', 'continuationSeparator', 'annotationRef', 'commentReference',
     'lastRenderedPageBreak'];
+
+// The elements that hold block-level content, or rows or cells: what stands in one of them, or in a wrapper in one,
+// isn't in a paragraph (see blockContainer)
+const BLOCK_CONTAINER_ELEMENTS = ['body', 'tbl', 'tr', 'tc', 'txbxContent', 'hdr', 'ftr', 'footnote', 'endnote'];
+// The Track Changes wrappers, and which of them hold what Accept All removes
+const REVISION_WRAPPERS = ['ins', 'del', 'moveTo', 'moveFrom'];
+
+// What settling a part's block-level revisions (see settleBlockRevisions) leaves to be told of them:
+// how many paragraphs Word still shows on their own were joined to a paragraph, by that paragraph
+const JOINED_BY_ACCEPT = new WeakMap();
+// The 1-based positions of the cells taken out of a row, by its w:tr, and the position Word gives each cell left in it
+const REMOVED_CELLS = new WeakMap();
+const CELL_POSITIONS = new WeakMap();
+// The name, as Word stores it, of the element of another namespace a w:unrecognized stands for (see markForeignBlocks)
+const FOREIGN_NAMES = new WeakMap();
 
 // How many location hints a finding keeps, and how long each may be
 const MAX_FINDING_EXAMPLES = 3;
@@ -3958,6 +3976,377 @@ function paragraphMarkDeleted(para) {
 }
 
 /**
+ * Whether a note is one of Word's separator lines, not text: its w:type says so, or it has none and
+ * holds the line and nothing else. The ids -1 and 0 Word gives them say nothing: other programs number
+ * their own notes from 0.
+ * @param {Element} note - A w:footnote or w:endnote
+ * @returns {boolean}
+ */
+function isSeparatorNote(note) {
+    if (note.hasAttribute('w:type')) return SEPARATOR_NOTE_TYPES.includes(note.getAttribute('w:type'));
+    return ['separator', 'continuationSeparator'].some(name => note.getElementsByTagNameNS(WORD_NS, name).length > 0) && !holdsContent(note);
+}
+
+/**
+ * Children of a body, cell, row or table, looking through block-level content controls (w:sdt),
+ * custom XML wrappers and one branch of mc:AlternateContent
+ * @param {Element} container - The containing element
+ * @returns {Array<Element>} WordprocessingML children in document order
+ */
+function blockChildren(container) {
+    const children = [];
+    for (const child of container.children) {
+        if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
+            const branch = alternateContentBranch(child);
+            if (branch) append(children, blockChildren(branch));
+        } else if (child.namespaceURI !== WORD_NS) {
+            continue;
+        } else if (child.localName === 'customXml') {
+            append(children, blockChildren(child));
+        } else if (child.localName === 'sdt') {
+            const sdtContent = childElement(child, 'sdtContent');
+            if (sdtContent) append(children, blockChildren(sdtContent));
+        } else {
+            children.push(child);
+        }
+    }
+    return children;
+}
+
+/**
+ * The container an element stands in at block level (see BLOCK_CONTAINER_ELEMENTS), looking out
+ * through content controls, custom XML, revisions and mc:AlternateContent
+ * @param {Element} element
+ * @returns {?Element} null for one in a paragraph, a run, an equation or properties, or in no container
+ */
+function blockContainer(element) {
+    for (let el = element.parentElement; el; el = el.parentElement) {
+        if (el.namespaceURI === MARKUP_COMPATIBILITY_NS) continue;
+        if (el.namespaceURI !== WORD_NS) return null;
+        if (BLOCK_CONTAINER_ELEMENTS.includes(el.localName)) return el;
+        if (!['sdt', 'sdtContent', 'customXml', ...REVISION_WRAPPERS].includes(el.localName)) return null;
+    }
+    return null;
+}
+
+/**
+ * The first child of an element with this name, made and put before its other children when it has none
+ * @param {Element} parent - A w: element
+ * @param {string} name - A w: local name
+ * @returns {Element}
+ */
+function ensureChild(parent, name) {
+    const existing = childElement(parent, name);
+    if (existing) return existing;
+    const child = parent.ownerDocument.createElementNS(WORD_NS, `w:${name}`);
+    parent.insertBefore(child, parent.firstChild);
+    return child;
+}
+
+/**
+ * Bring a part's Track Changes at block level to what Accept All leaves, and its other block-level leftovers
+ * to a form the converter reads, before anything is read from it:
+ * - an equation outside any paragraph gets a paragraph of its own;
+ * - content of another namespace that holds text or a picture is marked to be reported;
+ * - block-level w:ins, w:del, w:moveTo and w:moveFrom, which some programs write around whole
+ *   paragraphs, tables, rows and cells, become the marks Word itself writes on those;
+ * - cells marked deleted are taken out of their tables;
+ * - paragraphs whose mark is deleted are joined to the next one.
+ * What it takes out or joins is kept for the findings (see JOINED_BY_ACCEPT and REMOVED_CELLS).
+ * @param {Document|Element} part - The document, the notes, or a header's or footer's root
+ */
+function settleBlockRevisions(part) {
+    wrapBlockEquations(part);
+    markForeignBlocks(part);
+    unwrapBlockRevisions(part);
+    removeDeletedCells(part);
+    joinDeletedMarks(part);
+}
+
+/**
+ * Put each equation (m:oMathPara, m:oMath) that stands between paragraphs in a paragraph of its own
+ * @param {Document|Element} part
+ */
+function wrapBlockEquations(part) {
+    for (const name of ['oMathPara', 'oMath']) {
+        for (const math of Array.from(part.getElementsByTagNameNS(MATH_NS, name))) {
+            const container = blockContainer(math);
+            if (!container || container.localName === 'tbl' || container.localName === 'tr') continue;
+            const para = math.ownerDocument.createElementNS(WORD_NS, 'w:p');
+            math.replaceWith(para);
+            para.appendChild(math);
+        }
+    }
+}
+
+/**
+ * Whether an element holds text or a picture of Word's: text, an equation's included, or a
+ * drawing, VML picture or object
+ * @param {Element} element
+ * @returns {boolean}
+ */
+function holdsContent(element) {
+    return [WORD_NS, MATH_NS].some(ns => Array.from(element.getElementsByTagNameNS(ns, 't')).some(t => (t.textContent || '').trim() !== '')) ||
+        PICTURE_ELEMENTS.some(name => element.getElementsByTagNameNS(WORD_NS, name).length > 0);
+}
+
+/**
+ * Put a w:unrecognized in the place of each block-level element of a namespace the converter doesn't
+ * know that holds text or a picture, so it is reported as any element it doesn't recognise is (see
+ * unrecognizedBlocks). One that holds neither, such as an extension's settings, shows nothing.
+ * @param {Document|Element} part
+ */
+function markForeignBlocks(part) {
+    const containers = [...BLOCK_CONTAINER_ELEMENTS, 'sdtContent', 'customXml', ...REVISION_WRAPPERS]
+        .flatMap(name => Array.from(part.getElementsByTagNameNS(WORD_NS, name)));
+    if (part.namespaceURI === WORD_NS) containers.push(part);
+    for (const container of containers) {
+        if (!BLOCK_CONTAINER_ELEMENTS.includes(container.localName) && !blockContainer(container)) continue;
+        for (const child of Array.from(container.children)) {
+            if ([WORD_NS, MARKUP_COMPATIBILITY_NS].includes(child.namespaceURI) || !holdsContent(child)) continue;
+            const stand = child.ownerDocument.createElementNS(WORD_NS, 'w:unrecognized');
+            FOREIGN_NAMES.set(stand, child.nodeName);
+            child.replaceWith(stand);
+            while (child.firstChild) stand.appendChild(child.firstChild);
+        }
+    }
+}
+
+/**
+ * Mark block-level content as inserted or deleted, as Word does: on the mark and the runs of a paragraph, on
+ * a table's rows, on a row or on a cell. Bare content that a deletion holds is taken out.
+ * @param {Element} element
+ * @param {boolean} deleted
+ */
+function markBlockRevision(element, deleted) {
+    const { localName: name, ownerDocument: doc } = element;
+    const mark = (parent, inserted, removed) => parent.appendChild(doc.createElementNS(WORD_NS, `w:${deleted ? removed : inserted}`));
+    if (element.namespaceURI === WORD_NS && name === 'p') {
+        mark(ensureChild(ensureChild(element, 'pPr'), 'rPr'), 'ins', 'del');
+        if (!deleted) return;
+        const content = Array.from(element.childNodes).filter(node => !(node.namespaceURI === WORD_NS && node.localName === 'pPr'));
+        const runs = element.appendChild(doc.createElementNS(WORD_NS, 'w:del'));
+        for (const node of content) runs.appendChild(node);
+    } else if (element.namespaceURI === WORD_NS && name === 'tr') {
+        mark(ensureChild(element, 'trPr'), 'ins', 'del');
+    } else if (element.namespaceURI === WORD_NS && name === 'tc') {
+        mark(ensureChild(element, 'tcPr'), 'cellIns', 'cellDel');
+    } else if (element.namespaceURI === MARKUP_COMPATIBILITY_NS ||
+        ['tbl', 'sdt', 'sdtContent', 'customXml', ...REVISION_WRAPPERS].includes(name)) {
+        for (const child of Array.from(element.children)) {
+            if (!child.localName.endsWith('Pr') && child.localName !== 'tblGrid') markBlockRevision(child, deleted);
+        }
+    } else if (deleted && !BLOCK_CONTENT_ELEMENTS.includes(name)) {
+        element.remove();
+    }
+}
+
+/**
+ * Take the block-level w:ins, w:del, w:moveTo and w:moveFrom away from around what they hold, which gets the mark
+ * Word writes instead (see markBlockRevision), so it is read, dropped and reported as any change is
+ * @param {Document|Element} part
+ */
+function unwrapBlockRevisions(part) {
+    const wrappers = REVISION_WRAPPERS.flatMap(name => Array.from(part.getElementsByTagNameNS(WORD_NS, name)))
+        .filter(wrapper => wrapper.children.length > 0 && blockContainer(wrapper));
+    for (const wrapper of wrappers) {
+        const deleted = DELETED_RUN_WRAPPERS.includes(wrapper.localName);
+        for (const child of Array.from(wrapper.children)) markBlockRevision(child, deleted);
+    }
+    for (const wrapper of wrappers) wrapper.replaceWith(...wrapper.childNodes);
+}
+
+/**
+ * Take the cells marked deleted (w:tcPr/w:cellDel) out of a part's tables. The next cell of a
+ * merge that began in one begins it instead; a grid column only deleted cells were in goes too; and a row
+ * with no cell left is marked deleted. Rows deleted whole are left as they are.
+ * @param {Document|Element} part
+ */
+function removeDeletedCells(part) {
+    const cellPr = (tc, name) => {
+        const tcPr = childElement(tc, 'tcPr');
+        return tcPr && childElement(tcPr, name);
+    };
+    const count = (parent, name) => {
+        const value = parent && childElement(parent, name);
+        return Math.max((value && parseInt(value.getAttribute('w:val'), 10)) || 0, 0);
+    };
+    const tables = new Set();
+    for (const mark of part.getElementsByTagNameNS(WORD_NS, 'cellDel')) {
+        let tbl = mark.parentElement;
+        while (tbl && !(tbl.namespaceURI === WORD_NS && tbl.localName === 'tbl')) tbl = tbl.parentElement;
+        if (tbl) tables.add(tbl);
+    }
+    for (const tbl of tables) {
+        const rows = blockChildren(tbl).filter(tr => tr.localName === 'tr' && !tableRowDeleted(childElement(tr, 'trPr'))).map(tr => {
+            const trPr = childElement(tr, 'trPr');
+            let column = Math.min(count(trPr, 'gridBefore'), MAX_TABLE_COLUMNS);
+            const cells = blockChildren(tr).filter(tc => tc.localName === 'tc').map((tc, i) => {
+                const start = column;
+                column = Math.min(column + Math.max(count(childElement(tc, 'tcPr'), 'gridSpan'), 1), start + MAX_TABLE_COLUMNS);
+                return { tc, position: i + 1, start, end: column, deleted: Boolean(cellPr(tc, 'cellDel')) };
+            });
+            return { tr, trPr, cells, end: column };
+        });
+
+        // The columns deleted cells were in and no cell left is
+        const gone = new Set();
+        const kept = new Set();
+        for (const { cells } of rows) {
+            for (const cell of cells) for (let c = cell.start; c < cell.end; c++) (cell.deleted ? gone : kept).add(c);
+        }
+        for (const c of kept) gone.delete(c);
+        const grid = childElement(tbl, 'tblGrid');
+        if (grid) childElements(grid, 'gridCol').forEach((col, c) => { if (gone.has(c)) col.remove(); });
+
+        // The columns where a vertical merge began in a deleted cell and nothing has continued it yet
+        const begun = new Set();
+        for (const { tr, trPr, cells, end } of rows) {
+            let joined = false;
+            for (const { tc, start, deleted } of cells) {
+                const vMerge = cellPr(tc, 'vMerge');
+                const hMerge = cellPr(tc, 'hMerge');
+                const begins = merge => merge && merge.getAttribute('w:val') === 'restart';
+                if (vMerge && !begins(vMerge) && begun.has(start) && !deleted) vMerge.setAttributeNS(WORD_NS, 'w:val', 'restart');
+                if (hMerge && !begins(hMerge) && joined && !deleted) hMerge.setAttributeNS(WORD_NS, 'w:val', 'restart');
+                if (deleted && begins(vMerge)) begun.add(start);
+                else if (!deleted || !vMerge) begun.delete(start);
+                joined = deleted && Boolean(hMerge) && (begins(hMerge) || joined);
+            }
+            const removed = cells.filter(cell => cell.deleted);
+            if (removed.length === 0 && gone.size === 0) continue;
+            if (removed.length > 0 && removed.length === cells.length) {
+                ensureChild(tr, 'trPr').appendChild(tr.ownerDocument.createElementNS(WORD_NS, 'w:del'));
+                continue;
+            }
+            for (const [name, from, to] of [['gridBefore', 0, count(trPr, 'gridBefore')], ['gridAfter', end, end + count(trPr, 'gridAfter')]]) {
+                const skipped = [...gone].filter(c => c >= from && c < to).length;
+                if (skipped > 0) childElement(trPr, name).setAttributeNS(WORD_NS, 'w:val', String(to - from - skipped));
+            }
+            if (removed.length === 0) continue;
+            REMOVED_CELLS.set(tr, removed.map(cell => cell.position));
+            for (const { tc, position, deleted } of cells) {
+                if (deleted) tc.remove();
+                else CELL_POSITIONS.set(tc, position);
+            }
+        }
+    }
+}
+
+/**
+ * Whether a paragraph whose mark is deleted has something left of its own for the next one to take:
+ * text, or anything else a run shows, that isn't deleted, in a text box or set to hidden
+ * @param {Element} para - The w:p element
+ * @returns {boolean}
+ */
+function keepsContent(para) {
+    const own = element => {
+        for (let el = element.parentElement; el && el !== para; el = el.parentElement) {
+            if (el.namespaceURI === WORD_NS && (el.localName === 'txbxContent' || DELETED_RUN_WRAPPERS.includes(el.localName))) return false;
+        }
+        return true;
+    };
+    if (Array.from(para.getElementsByTagNameNS(MATH_NS, 'oMath')).some(own)) return true;
+    return Array.from(para.getElementsByTagNameNS(WORD_NS, 'r')).some(run => {
+        const rPr = childElement(run, 'rPr');
+        const vanish = rPr && childElement(rPr, 'vanish');
+        if ((vanish && !isOffValue(vanish.getAttribute('w:val') || 'on')) || !own(run)) return false;
+        return readChildren(run).some(child => {
+            if (child.namespaceURI !== WORD_NS) return isExtendedSymbol(child);
+            if (child.localName === 't') return wordText(child).trim() !== '';
+            if (PICTURE_ELEMENTS.includes(child.localName)) return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0;
+            return child.localName === 'ruby' || HIDDEN_CONTENT_ELEMENTS.includes(child.localName);
+        });
+    });
+}
+
+/**
+ * Join each paragraph whose mark is deleted or moved away (see paragraphMarkDeleted) and that keeps
+ * something to the paragraph after it, as Accept All does: the paragraph properties are in the mark,
+ * so the joined paragraph has those of the last one, whose mark is left. The section break of a deleted
+ * mark goes with it. A paragraph that keeps nothing is left where it is, to be left out and
+ * reported as one (see parseParagraphBlocks). Nothing is joined across a table or the end of a
+ * cell or content control, nor out of a frame.
+ * @param {Document|Element} part
+ */
+function joinDeletedMarks(part) {
+    const marked = new Set();
+    for (const name of DELETED_MARK_ELEMENTS) {
+        for (const mark of part.getElementsByTagNameNS(WORD_NS, name)) {
+            const rPr = mark.parentElement;
+            const pPr = rPr && rPr.localName === 'rPr' ? rPr.parentElement : null;
+            const para = pPr && pPr.localName === 'pPr' ? pPr.parentElement : null;
+            if (para && para.localName === 'p' && paragraphMarkDeleted(para)) marked.add(para);
+        }
+    }
+    if (marked.size === 0) return;
+    dropDeletedSections(part, marked);
+
+    const framed = para => Boolean(childElement(childElement(para, 'pPr'), 'framePr'));
+    const nextParagraph = para => {
+        for (let next = para.nextElementSibling; next; next = next.nextElementSibling) {
+            if (next.namespaceURI === MARKUP_COMPATIBILITY_NS) return null;
+            if (next.namespaceURI !== WORD_NS || JOIN_TRANSPARENT_ELEMENTS.includes(next.localName)) continue;
+            return next.localName === 'p' ? next : null;
+        }
+        return null;
+    };
+    const taken = new Set();
+    for (const first of Array.from(part.getElementsByTagNameNS(WORD_NS, 'p'))) {
+        if (!marked.has(first) || taken.has(first) || framed(first) || !keepsContent(first)) continue;
+        const joined = [];
+        let last = first;
+        while (marked.has(last) && !framed(last)) {
+            const next = nextParagraph(last);
+            if (!next) break;
+            joined.push(last);
+            taken.add(last);
+            last = next;
+        }
+        if (joined.length === 0) continue;
+        const content = first.ownerDocument.createDocumentFragment();
+        for (const para of joined) {
+            for (const node of Array.from(para.childNodes)) {
+                if (!(node.namespaceURI === WORD_NS && node.localName === 'pPr')) content.appendChild(node);
+            }
+            para.remove();
+        }
+        const pPr = childElement(last, 'pPr');
+        last.insertBefore(content, pPr ? pPr.nextSibling : last.firstChild);
+        JOINED_BY_ACCEPT.set(last, joined.length);
+        // One joined to a paragraph that can't be joined on itself is written with it
+        taken.add(last);
+    }
+}
+
+/**
+ * Take the section breaks out of the paragraphs whose mark is deleted. What they end becomes part of
+ * the next section, which keeps showing the headers and footers it had from them.
+ * @param {Document|Element} part
+ * @param {Set<Element>} marked - The paragraphs whose mark is deleted
+ */
+function dropDeletedSections(part, marked) {
+    const body = part.getElementsByTagNameNS(WORD_NS, 'body')[0];
+    if (!body) return;
+    // Not the old properties a w:sectPrChange keeps
+    const sections = Array.from(body.getElementsByTagNameNS(WORD_NS, 'sectPr')).filter(({ parentElement: parent }) => parent === body || parent.localName === 'pPr');
+    const reference = element => `${element.localName} ${element.getAttribute('w:type') || 'default'}`;
+    const references = sectPr => Array.from(sectPr.children)
+        .filter(child => child.namespaceURI === WORD_NS && ['headerReference', 'footerReference'].includes(child.localName));
+    sections.forEach((sectPr, i) => {
+        if (sectPr.parentElement === body || !marked.has(sectPr.parentElement.parentElement)) return;
+        sectPr.remove();
+        // The last section exists without a w:sectPr of its own
+        if (i + 1 === sections.length) sections.push(body.appendChild(body.ownerDocument.createElementNS(WORD_NS, 'w:sectPr')));
+        const next = sections[i + 1];
+        const own = new Set(references(next).map(reference));
+        for (const element of references(sectPr).reverse()) {
+            if (!own.has(reference(element))) next.insertBefore(element, next.firstChild);
+        }
+    });
+}
+
+/**
  * Which of a table row's cells Word shows as one through the legacy horizontal merge
  * (w:tcPr/w:hMerge): a cell with w:val="restart" and the cells right after it with w:hMerge
  * whose w:val is missing or "continue". A continuation with no restart before it, and every
@@ -4740,6 +5129,7 @@ class DocxParser {
             if (!root || root.namespaceURI !== WORD_NS || root.localName !== 'document') {
                 throw parseFailure('corrupt');
             }
+            settleBlockRevisions(this.document);
             await this.prepareDrawings(this.document, this.relationships);
             this.addDisplayFieldResults(this.document);
             await this.refreshBoundControls(this.document);
@@ -5354,6 +5744,7 @@ class DocxParser {
         const root = await this.readPartRoot(file, kind === 'header' ? 'hdr' : 'ftr', { partial: 'start' });
         if (!root) return { paragraphs: null, dropped: false };
         const relationships = await this.readRelationships(file.name);
+        settleBlockRevisions(root);
         await this.prepareDrawings(root, relationships);
         await this.refreshBoundControls(root.ownerDocument);
 
@@ -5577,6 +5968,7 @@ class DocxParser {
         if (!notesDoc) return notes;
 
         try {
+            settleBlockRevisions(notesDoc);
             this.addDisplayFieldResults(notesDoc);
             await this.refreshBoundControls(notesDoc);
             // The notes' links and pictures resolve through the notes part's own relationships. Notes
@@ -5587,9 +5979,7 @@ class DocxParser {
 
             for (const note of notesDoc.getElementsByTagNameNS(WORD_NS, type)) {
                 const id = note.getAttribute('w:id');
-                // Separator and continuation separator notes are lines, not text. Word
-                // gives them ids -1 and 0, and marks them with w:type.
-                if (id === '0' || id === '-1' || SEPARATOR_NOTE_TYPES.includes(note.getAttribute('w:type'))) continue;
+                if (isSeparatorNote(note)) continue;
 
                 const findings = [];
                 // Prune the note's own XML before both passes. Removing the whole row also
@@ -5598,6 +5988,9 @@ class DocxParser {
                     if (!note.contains(row) || !tableRowDeleted(childElement(row, 'trPr'))) continue;
                     row.remove();
                     findings.push(['trackedChanges', '']);
+                }
+                for (const row of note.getElementsByTagNameNS(WORD_NS, 'tr')) {
+                    findings.push(...(REMOVED_CELLS.get(row) || []).map(() => ['trackedChanges', '']));
                 }
                 this.hideNoteTextBoxes(note);
                 // A text box's paragraphs are among the note's own (see noteParagraphElements): its
@@ -7284,6 +7677,8 @@ class DocxParser {
                 };
                 locate();
                 const { paragraph, blocks, last, props, paras, next } = this.parseParagraphAt(children, i, false, locate);
+                // The paragraphs joined to one of these over a deleted mark, which Word still counts
+                for (const child of children.slice(i, next)) this.body.paragraphs += JOINED_BY_ACCEPT.get(child) || 0;
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
@@ -7434,25 +7829,7 @@ class DocxParser {
      * @returns {Array<Element>} Word ML children in document order
      */
     contentChildren(container) {
-        const children = [];
-
-        for (const child of container.children) {
-            if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
-                const branch = this.alternateContentBranch(child);
-                if (branch) append(children, this.contentChildren(branch));
-            } else if (child.namespaceURI !== WORD_NS) {
-                continue;
-            } else if (child.localName === 'customXml') {
-                append(children, this.contentChildren(child));
-            } else if (child.localName === 'sdt') {
-                const sdtContent = childElement(child, 'sdtContent');
-                if (sdtContent) append(children, this.contentChildren(sdtContent));
-            } else {
-                children.push(child);
-            }
-        }
-
-        return children;
+        return blockChildren(container);
     }
 
     /**
@@ -7643,7 +8020,7 @@ class DocxParser {
                 // A paragraph whose mark is a tracked deletion is located as a body paragraph of its
                 // own, joined or left out (see parseBodyBlocks); the rest stay at the first paragraph
                 const location = this.location;
-                if (locate && paragraphMarkDeleted(children[next])) locate();
+                if (locate && (paragraphMarkDeleted(children[next]) || JOINED_BY_ACCEPT.has(children[next]))) locate();
                 const parsed = this.parseDropCapAt(children, next, inCell);
                 this.location = location;
                 next = parsed.next;
@@ -7972,6 +8349,7 @@ class DocxParser {
      * @returns {boolean}
      */
     hasRevisions(element) {
+        if (JOINED_BY_ACCEPT.has(element)) return true;
         for (const child of element.children) {
             if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
                 const branch = this.alternateContentBranch(child);
@@ -8098,7 +8476,7 @@ class DocxParser {
         };
         const fresh = elements.filter(element => !inReported(element));
         for (const element of fresh) this.unrecognizedElements.add(element);
-        return fresh.map(element => `w:${element.localName}`);
+        return fresh.map(element => FOREIGN_NAMES.get(element) || `w:${element.localName}`);
     }
 
     /**
@@ -10645,6 +11023,8 @@ class DocxParser {
         const cellElements = [];
         const cellPositions = [];
         const rowNumbers = [];
+        // Each kept row's cells taken out as tracked deletions (see removeDeletedCells), by position
+        const removedCells = [];
         const changedRows = [];
         // Whether each kept row has a height the converted row doesn't keep (see rowHeightLost)
         const tallRows = [];
@@ -10660,15 +11040,23 @@ class DocxParser {
         // hidden row (see hiddenRowContent) where it hides what, for a deleted one null
         const omittedRows = [[]];
         let rowNumber = 0;
+        const unrecognized = elements => {
+            for (const example of this.unrecognizedExamples(elements.filter(holdsContent))) this.addFinding('unrecognizedContent', example);
+        };
         for (const tr of this.contentChildren(tbl)) {
-            if (tr.localName !== 'tr') continue;
+            if (tr.localName !== 'tr') {
+                if (!TABLE_CONTENT_ELEMENTS.includes(tr.localName)) unrecognized([tr]);
+                continue;
+            }
             rowNumber++;
             const trPr = childElement(tr, 'trPr');
             if (tableRowDeleted(trPr)) {
                 omittedRows[omittedRows.length - 1].push({ number: rowNumber, hidden: null });
                 continue;
             }
-            const tcs = this.contentChildren(tr).filter(tc => tc.localName === 'tc');
+            const rowChildren = this.contentChildren(tr);
+            const tcs = rowChildren.filter(tc => tc.localName === 'tc');
+            unrecognized(rowChildren.filter(child => !ROW_CONTENT_ELEMENTS.includes(child.localName)));
             // A row without cells is nothing in Word, unless it skips grid columns
             if (tcs.length === 0 && !(trPr && (childElement(trPr, 'gridBefore') || childElement(trPr, 'gridAfter')))) continue;
             // Word doesn't show a row whose paragraphs are all hidden, marks included
@@ -10679,7 +11067,8 @@ class DocxParser {
             }
             const groups = horizontalMerges(tcs);
             cellElements.push(groups.map(group => group.map(position => tcs[position])));
-            cellPositions.push(groups);
+            cellPositions.push(groups.map(group => group.map(position => (CELL_POSITIONS.get(tcs[position]) || position + 1) - 1)));
+            removedCells.push(REMOVED_CELLS.get(tr) || []);
             rowNumbers.push(rowNumber);
             const tblPrEx = childElement(tr, 'tblPrEx');
             // A tracked change to the row's exceptions (w:tblPrExChange) is reported like one to its
@@ -10832,6 +11221,10 @@ class DocxParser {
                         if (enterCell) enterCell(rowNumbers[i], 1);
                         this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
                     }
+                }
+                for (const position of removedCells[i]) {
+                    if (enterCell) enterCell(rowNumbers[i], position);
+                    this.addFinding('trackedChanges');
                 }
                 // An inserted row, or a row formatting change, located at its first cell
                 if (changedRows[i]) {

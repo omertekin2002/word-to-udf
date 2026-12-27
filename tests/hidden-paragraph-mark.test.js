@@ -209,9 +209,9 @@ test('a style separator meets a deleted paragraph mark: an emptied paragraph bet
         [{ example: JOINED, location: { kind: 'paragraph', paragraph: 1 } }]);
     assert.deepEqual(codes(removed.parsed), ['trackedChanges', 'joinedParagraphs']);
 
-    // A paragraph with a deleted mark and text left is joined like any other
+    // A paragraph with a deleted mark and text left is joined like any other, and to the one after it
     const kept = await convertBody(p(r(HEADING), SEPARATOR) + p(r(' kalan'), DELETED) + p(r('Son')));
-    assert.deepEqual(paragraphs(kept), [HEADING + ' kalan', 'Son']);
+    assert.deepEqual(paragraphs(kept), [HEADING + ' kalanSon']);
 
     // A deleted, emptied paragraph with a hidden mark is removed as before
     const both = await convertBody(p(r('Önce')) + p(deletedRun('silinen'), '<w:rPr><w:vanish/><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr>') + p(r('Sonra')));
@@ -348,10 +348,10 @@ test('a paragraph whose mark is a tracked deletion still counts as a body paragr
     assert.deepEqual(occurrences(removed.parsed, 'trackedChanges'), [{ example: '', location: { kind: 'paragraph', paragraph: 2 } }]);
     assert.deepEqual(occurrences(removed.parsed, 'subscript'), [{ example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }]);
 
-    // Taken in: its text is joined, and it is paragraph 2
-    const kept = await convertBody(p(r(HEADING), SEPARATOR) + p(r(' kalan'), DELETED) + p(r('Son', SUB)));
-    assert.deepEqual(paragraphs(kept), [HEADING + ' kalan', 'Son']);
-    assert.deepEqual(occurrences(kept.parsed, 'joinedParagraphs'), [{ example: '1. OLAYLAR: kalan', location: { kind: 'paragraph', paragraph: 1 } }]);
-    assert.deepEqual(occurrences(kept.parsed, 'trackedChanges'), [{ example: 'kalan', location: { kind: 'paragraph', paragraph: 2 } }]);
-    assert.deepEqual(occurrences(kept.parsed, 'subscript'), [{ example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }]);
+    // Taken in: its text and the next paragraph's are joined, from paragraph 2 on
+    const kept = await convertBody(p(r(HEADING), SEPARATOR) + p(r(' kalan'), DELETED) + p(r(' yazı')) + p(r('Son', SUB)));
+    assert.deepEqual(paragraphs(kept), [HEADING + ' kalan yazı', 'Son']);
+    assert.deepEqual(occurrences(kept.parsed, 'joinedParagraphs'), [{ example: '1. OLAYLAR: kalan yazı', location: { kind: 'paragraph', paragraph: 1 } }]);
+    assert.deepEqual(occurrences(kept.parsed, 'trackedChanges'), [{ example: 'kalan yazı', location: { kind: 'paragraph', paragraph: 2 } }]);
+    assert.deepEqual(occurrences(kept.parsed, 'subscript'), [{ example: 'Son', location: { kind: 'paragraph', paragraph: 4 } }]);
 });
