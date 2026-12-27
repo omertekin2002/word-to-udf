@@ -167,7 +167,7 @@ test('a note paragraph\'s tab stops are its TabSet, as on a body paragraph, thro
     const body = bodyParagraph(result, 'Gövde\tsekme1');
     const [note] = noteParagraphs(result);
     assert.equal(note.text, '1. Esas\t2020/1');
-    assert.equal(note.attributes.TabSet, '100.0:0:0,450.0:2:1,468.0:0:0,504.0:0:0');
+    assert.equal(note.attributes.TabSet, '100.0:0:0,450.0:2:1');
     assert.deepEqual(note.attributes, body);
     assert.deepEqual(occurrencesOf(result.parsed, 'tabStops'), []);
 });
@@ -193,7 +193,7 @@ test('an exact line height in a note is lineSpacing and a bar tab tabStops, once
     // Examples are the paragraph's text without its tabs, as in the body. The exact line height
     // gets single spacing; the bar stop is left out, the other kept, and the paragraph that holds a
     // tab gets Word's default stops past it
-    const defaultsPast100 = '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0';
+    const defaultsPast100 = '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0';
     const notes = noteParagraphs(result);
     assert.deepEqual(notes.map(note => note.attributes), [
         PLAIN, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
@@ -311,7 +311,7 @@ test('a laid-out petition: offsets stay in bounds and the note text is unchanged
         'Bkz.', 'doktrin', 'i. ', 'Son not metni']);
     assert.deepEqual(noteParagraphs(result).map(note => note.attributes), [
         { ...PLAIN, Alignment: '3' },
-        { ...PLAIN, Alignment: '3', LeftIndent: '36.0', FirstLineIndent: '-18.0', TabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' },
+        { ...PLAIN, Alignment: '3', LeftIndent: '36.0', FirstLineIndent: '-18.0', TabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0' },
         { ...PLAIN, Alignment: '3', SpaceAbove: '6.0' }
     ]);
 });

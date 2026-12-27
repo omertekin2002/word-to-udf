@@ -932,12 +932,26 @@ const VERTICAL_TEXT_DIRECTIONS = ['tbRl', 'btLr', 'tbRlV', 'tbLrV', 'rl', 'lr', 
 const PAGE_SECTION_STARTS = ['nextPage', 'oddPage', 'evenPage'];
 const PARITY_SECTION_STARTS = ['oddPage', 'evenPage'];
 
+// About how many letters fill a page: with it the sections of a document are weighed against each other, and
+// a section that starts in the middle of a page is taken to reach the next one or not (see readSections)
+const PAGE_TEXT = 2500;
+// The page a picture is weighed against: the text area of an A4 page, in square points
+const PAGE_AREA = 450 * 700;
+
+// The page margins and header and footer distances of a document that leaves them out, in points: an
+// inch and half an inch, as LibreOffice shows such a document
+const MISSING_MARGIN = 72;
+const MISSING_OFFSET = 36;
+
+// Points kept free after a first page's header written in the body (see letterheadOf), whose end Word shows as the header's
+const LETTERHEAD_GAP = 12;
+
 // The w:pgSz and w:pgMar attributes a section's page setup is compared on (see sectionLayoutDiffers)
 const PAGE_SIZE_ATTRIBUTES = ['w:w', 'w:h'];
 const PAGE_MARGIN_ATTRIBUTES = ['w:top', 'w:right', 'w:bottom', 'w:left'];
 
 // A4 in twips, width and height (210 × 297 mm): the only paper size the UDF documents
-// (<pageFormat mediaSizeName="1">), so the only one the generator writes. A final section whose page
+// (<pageFormat mediaSizeName="1">), so the only one the generator writes. A document whose main section's page
 // differs from it, either way round, by more than PAPER_SIZE_TOLERANCE twips (about 1 mm, so other
 // writers' rounding of A4 still counts as A4) is reported (paperSize).
 const A4_TWIPS = [11906, 16838];
@@ -4823,8 +4837,13 @@ class DocxParser {
         // unsupported number format has been reported
         this.noteNumbering = { footnote: null, endnote: null };
         this.noteNumberingReported = new Set();
-        // Whether a column break (w:br w:type="column") starts a new page: when no section of the
-        // document has more than one column, as Word has no next column to move to (see parseRun)
+        // The body's sections (see readSections), the index of the one the page setup is taken from,
+        // and the paragraphs of each first page's own header by the section it opens (see letterheadOf)
+        this.sections = [];
+        this.mainSection = 0;
+        this.letterheads = new Map();
+        // Whether a column break (w:br w:type="column") starts a new page: in a section with one
+        // column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
         // Decompression limits, in bytes; tests lower them instead of building huge files
         this.limits = { part: MAX_PART_BYTES, total: MAX_TOTAL_BYTES };
@@ -4895,6 +4914,9 @@ class DocxParser {
             this.endnotesMoved = false;
             this.noteNumbering = { footnote: null, endnote: null };
             this.noteNumberingReported = new Set();
+            this.sections = [];
+            this.mainSection = 0;
+            this.letterheads = new Map();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -4934,22 +4956,25 @@ class DocxParser {
             this.addDisplayFieldResults(this.document);
             await this.refreshBoundControls(this.document);
 
-            // Column breaks start a new page in a document with no multi-column section (see parseRun)
-            this.columnBreaksPage = !this.bodySections().some(sectPr => sectPr && hasColumns(sectPr));
-
-            // The page setup is written once, from the final section; its text width places
-            // positional tabs wherever they are (see placePositionalTabs)
-            const pageSetup = await this.parsePageSetup();
+            // The UDF has one page setup, one header and one footer: the page setup is that of the
+            // section most of the document is in; its text width places positional tabs wherever they are
+            // (see placePositionalTabs)
+            this.sections = this.readSections();
+            this.mainSection = this.findMainSection();
+            const { sectPr } = this.sections[this.mainSection] || {};
+            const pageSetup = await this.parsePageSetup(sectPr);
             this.textWidth = writtenTextWidth(pageSetup);
-            this.tableSpace = { width: this.textWidth, known: 'leftMargin' in pageSetup && 'rightMargin' in pageSetup };
+            const pgMar = sectPr && childElement(sectPr, 'pgMar');
+            const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
+            this.tableSpace = { width: this.textWidth, known };
 
             // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves
             // through and the text width their positional tabs are placed by
             this.footnotes = await this.parseNotes('footnote');
             this.endnotes = await this.parseNotes('endnote');
 
-            // The final section's default header and footer are converted; other header and
-            // footer text, and comments, are not, and are noted
+            // One default header and footer and the first pages' own headers are converted; other
+            // header and footer text, and comments, are not, and are noted
             const headersFooters = await this.parseHeadersFooters();
             await this.detectComments();
 
@@ -4968,7 +4993,7 @@ class DocxParser {
             await this.extractImages();
             const elements = await this.extractElements();
             // The list groups, from the paragraphs as they are written (see assignListGroups)
-            this.assignListGroups(headersFooters, elements);
+            this.assignListGroups([headersFooters.header, headersFooters.footer, ...this.letterheads.values()], elements);
             const defaultTabStop = await this.readDefaultTabStop();
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
@@ -4980,7 +5005,8 @@ class DocxParser {
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
-            if (this.embeddedChunks > 0 && !this.flattenToParagraphs(elements).some(paragraph =>
+            const letterheads = new Set([...this.letterheads.values()].flat());
+            if (this.embeddedChunks > 0 && !this.flattenToParagraphs(elements.filter(block => !letterheads.has(block))).some(paragraph =>
                 paragraph.runs.some(showsContent))) {
                 throw parseFailure('embeddedOnly');
             }
@@ -5377,18 +5403,49 @@ class DocxParser {
     }
 
     /**
-     * Whether an XML part holds any non-whitespace text (w:t, or an equation's m:t), or a
-     * picture, text box, chart or shape (see PICTURE_ELEMENTS)
-     * @param {string} path - Part name
-     * @returns {Promise<boolean>} false for a missing or unreadable part
+     * What a header or footer part shows, to compare parts by: its text without whitespace, the part
+     * names of its pictures and a mark for any other drawing, symbol, form field or page number.
+     * Hidden and deleted content and a field's code don't count.
+     * @param {string|null} path - Part name
+     * @returns {Promise<{content: string, text: string}>} content is '' for a part that shows nothing, is
+     *   missing or can't be read; text is its text as a note names it
      */
-    async partHasContent(path) {
-        const file = this.partFile(path);
+    async partContent(path) {
+        const nothing = { content: '', text: '' };
+        const file = path && this.partFile(path);
         const doc = file && await this.readXmlDocument(file);
-        if (!doc) return false;
-        return PICTURE_ELEMENTS.some(name => doc.getElementsByTagNameNS(WORD_NS, name).length > 0) ||
-            [WORD_NS, MATH_NS].some(namespace => Array.from(doc.getElementsByTagNameNS(namespace, 't'))
-                .some(t => (t.textContent || '').trim() !== ''));
+        if (!doc) return nothing;
+        const relationships = await this.readRelationships(file.name);
+        this.addDisplayFieldResults(doc);
+        inFieldInstruction(doc.documentElement);
+        dropPageFields(doc);
+        const layers = new Map();
+        const hidden = run => {
+            let para = run.parentElement;
+            while (para && !(para.namespaceURI === WORD_NS && para.localName === 'p')) para = para.parentElement;
+            if (!layers.has(para)) layers.set(para, para ? this.paragraphStyle(childElement(para, 'pPr')).run : {});
+            return this.parseRunFormatting(run, layers.get(para)).hidden;
+        };
+        const shown = [];
+        for (const el of doc.getElementsByTagName('*')) {
+            const isMath = el.namespaceURI === MATH_NS && el.localName === 't';
+            const isPicture = el.namespaceURI === WORD_NS && PICTURE_ELEMENTS.includes(el.localName);
+            const isRun = el.namespaceURI === WORD_NS && ['t', 'sym', 'fldChar'].includes(el.localName);
+            if (!(isMath || isPicture || isRun) || inFieldInstruction(el) || !fieldCharCounts(el)) continue;
+            const run = isMath ? null : runHolding(el);
+            if (run && hidden(run)) continue;
+            if (isMath || el.localName === 't') shown.push(el.textContent || '');
+            else if (isPicture) {
+                const pictures = this.pictureSources(el).map(source => relationships[this.pictureRelationship(source, relationships)]);
+                shown.push(`\uFFFC${pictures.map(picture => (picture && picture.path) || '').join('|')}\uFFFC`);
+            } else if (el.localName === 'sym') shown.push(`\uFFFC${el.getAttribute('w:char')}\uFFFC`);
+            else if (el.getAttribute('w:fldCharType') === 'pageField') shown.push('\uFFFC#\uFFFC');
+            else if (formField(el)) shown.push(`\uFFFC${formFieldContent(el, formField(el)).text}\uFFFC`);
+        }
+        return {
+            content: shown.join('').replace(/\s+/g, ''),
+            text: shown.map(piece => (piece.startsWith('\uFFFC') ? ' ' : piece)).join('').replace(/\s+/g, ' ').trim()
+        };
     }
 
     /**
@@ -5423,107 +5480,250 @@ class DocxParser {
     }
 
     /**
-     * Parse the default header and footer of the document's final section, the section the
-     * page setup comes from. A section without its own default header or footer uses the
-     * previous section's (ECMA-376 Part 1, 17.10.5). Header and footer content that isn't
-     * converted is noted once for the document (headersFooters): text or pictures in a
-     * first-page, even-page or other section's header or footer, and fields, text boxes,
-     * watermarks and tables in the converted ones. Pictures in the converted ones are kept.
-     * A converted header or footer that Word leaves off the first page (w:titlePg) or off even
-     * pages (w:evenAndOddHeaders), because the page shows an empty first-page or even-page one
-     * or none, is noted once for the document too (headerFooterOnEveryPage): the UDF has a
-     * single header and footer, which the UYAP editor shows on every page.
+     * The body's sections as the page setup, headers and footers are chosen by: how much of the document
+     * each holds, and whether its own header can be seen
+     * @returns {Array<{sectPr: Element|null, weight: number, startsPage: boolean, reachesPage: boolean}>} In
+     *   order; the last one's sectPr is the body's own, null without one. weight is about the letters it
+     *   shows, a picture counting as those that would fill its area; startsPage says whether it starts on a new page, and
+     *   reachesPage whether a page starts in it at all: Word shows a page the header and footer of the
+     *   section it starts in, so those of a short section inside a page are never seen.
+     */
+    readSections() {
+        const body = this.document.getElementsByTagNameNS(WORD_NS, 'body')[0];
+        if (!body) return [];
+        const weightOf = block => {
+            let weight = 0;
+            for (const t of block.getElementsByTagNameNS(WORD_NS, 't')) {
+                const letters = (t.textContent || '').trim().length;
+                if (letters > 0 && fieldCharCounts(t)) weight += letters;
+            }
+            for (const extent of block.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent')) {
+                if (!fieldCharCounts(extent)) continue;
+                const { width, height } = extentPoints(extent);
+                if (width > 0 && height > 0) weight += Math.min(width * height / PAGE_AREA, 1) * PAGE_TEXT;
+            }
+            return weight;
+        };
+        const sections = [];
+        let weight = 0;
+        const end = sectPr => {
+            sections.push({ sectPr, weight });
+            weight = 0;
+        };
+        for (const child of this.contentChildren(body)) {
+            if (child.localName === 'p' || child.localName === 'tbl') weight += weightOf(child);
+            const sectPr = child.localName === 'p' && sectionBreakOf(child);
+            // A break in an emptied paragraph goes with its deleted mark, as Word's Accept All removes both
+            if (sectPr && !(paragraphMarkDeleted(child) && weightOf(child) === 0)) end(sectPr);
+        }
+        end(childElements(body, 'sectPr').pop() || null);
+
+        // How full the page is where the section starts
+        let filled = 0;
+        sections.forEach((section, i) => {
+            section.startsPage = i === 0 || this.sectionStartsPage(sections[i - 1].sectPr, section.sectPr);
+            if (section.startsPage) filled = 0;
+            section.reachesPage = section.startsPage || filled + section.weight > PAGE_TEXT;
+            filled = (filled + section.weight) % PAGE_TEXT;
+        });
+        return sections;
+    }
+
+    /**
+     * Whether a section starts on a new page after the one before it: by its w:type, or because Word can't go on on
+     * the same page, as with another page orientation, or a next-column start after a single column
+     * @param {Element|null} previous - The w:sectPr of the section before it
+     * @param {Element|null} sectPr - Its own
+     * @returns {boolean}
+     */
+    sectionStartsPage(previous, sectPr) {
+        const start = sectionStart(sectPr);
+        if (PAGE_SECTION_STARTS.includes(start)) return true;
+        if (start === 'nextColumn' && !(previous && hasColumns(previous))) return true;
+        const [before, after] = [previous, sectPr].map(section => this.isLandscape(section && childElement(section, 'pgSz')));
+        return before !== null && after !== null && before !== after;
+    }
+
+    /**
+     * Whether a page is wider than high, whatever its w:orient says, which Word only passes to the printer
+     * @param {Element|null} pgSz - A section's w:pgSz
+     * @returns {boolean|null} By w:orient when the width or height can't be read; null without a w:pgSz
+     */
+    isLandscape(pgSz) {
+        if (!pgSz) return null;
+        const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => this.measureToPoints(pgSz.getAttribute(attribute)));
+        return width > 0 && height > 0 ? width > height : pgSz.getAttribute('w:orient') === 'landscape';
+    }
+
+    /**
+     * The section the document's one page setup is taken from: of the page setups its sections have, the one most of
+     * its text is laid out in (see sectionLayoutDiffers), and there the section with the most text; the
+     * first of equal ones. A short annex on landscape paper so doesn't turn the petition before it.
+     * @returns {number} Its index in this.sections
+     */
+    findMainSection() {
+        const layouts = [];
+        this.sections.forEach((section, index) => {
+            let layout = layouts.find(({ first }) => !this.sectionLayoutDiffers(section.sectPr, first.sectPr));
+            if (!layout) layouts.push(layout = { first: section, weight: 0, main: index });
+            layout.weight += section.weight;
+            if (section.weight > this.sections[layout.main].weight) layout.main = index;
+        });
+        const heaviest = layouts.reduce((best, layout) => (!best || layout.weight > best.weight ? layout : best), null);
+        return heaviest ? heaviest.main : 0;
+    }
+
+    /**
+     * The headers and footers Word shows: each section's default ones, its first-page ones when it
+     * has a different first page (w:titlePg), and its even-page ones when the settings part turns on different
+     * odd and even pages (w:evenAndOddHeaders). A section without a reference of its own uses the nearest earlier
+     * section's (ECMA-376 Part 1, 17.10.5).
+     * @returns {Promise<Array<{section: number, kind: 'header'|'footer', type: string, path: string|null}>>}
+     *   path is null when none applies, or its relationship is missing
+     */
+    async shownHeadersFooters() {
+        const settings = await this.settingsRoot();
+        const evenAndOdd = settings && childElement(settings, 'evenAndOddHeaders');
+        const even = Boolean(evenAndOdd) && this.isOn(evenAndOdd);
+        const inherited = new Map();
+        const shown = [];
+        this.sections.forEach(({ sectPr }, section) => {
+            for (const { kind, type, path } of this.headerFooterReferences(sectPr)) inherited.set(`${kind} ${type}`, path);
+            const titlePg = sectPr && childElement(sectPr, 'titlePg');
+            const types = ['default', ...(titlePg && this.isOn(titlePg) ? ['first'] : []), ...(even ? ['even'] : [])];
+            for (const kind of ['header', 'footer']) {
+                for (const type of types) shown.push({ section, kind, type, path: inherited.get(`${kind} ${type}`) || null });
+            }
+        });
+        return shown;
+    }
+
+    /**
+     * Parse the headers and footers the document shows (see shownHeadersFooters). The UDF has one header and
+     * one footer, which the UYAP editor shows on every page: the default ones of the main section
+     * (see findMainSection), or when those show nothing, of the section with the most text whose do. A
+     * first page's own header is written at the start of that page's text instead (see letterheadOf), and its
+     * footer as the footer when there is no other. What is left out is noted once for the document
+     * (headersFooters): another first-page, even-page or section's header or footer that says something
+     * else, page numbers, watermarks and the layout of tables. So is a header or footer written on pages where Word
+     * shows none (headerFooterOnEveryPage).
      * @returns {Promise<{header: Array<Object>|null, footer: Array<Object>|null}>} Parsed
      *   paragraphs, or null when there is no text or picture to write
      */
     async parseHeadersFooters() {
-        const sections = this.bodySections();
-        const converted = { header: null, footer: null };
-        for (const kind of ['header', 'footer']) {
-            const reference = this.inheritedHeaderFooterReference(sections, kind, 'default');
-            if (reference) converted[kind] = reference.path;
+        const shown = await this.shownHeadersFooters();
+        const missing = new Set();
+        for (const { kind, path } of this.sections.flatMap(({ sectPr }) => this.headerFooterReferences(sectPr))) {
             // A reference to no part at all
-            if (reference && !reference.path) this.addFinding('damagedParts', '', { kind });
-        }
-
-        const result = { header: null, footer: null };
-        let lost = false;
-        for (const kind of ['header', 'footer']) {
-            if (!converted[kind]) continue;
-            // What the part's own paragraphs report is located in it
-            this.location = { kind };
-            try {
-                const { paragraphs, dropped } = await this.parseHeaderFooterPart(converted[kind], kind);
-                result[kind] = paragraphs;
-                lost = lost || dropped;
-            } finally {
-                this.location = { kind: 'document' };
+            if (!path && !missing.has(kind) && shown.some(part => part.kind === kind && part.type === 'default' && part.section === this.mainSection && !part.path)) {
+                this.addFinding('damagedParts', '', { kind });
+                missing.add(kind);
+            } else if (path && !this.partFile(path) && !missing.has(path)) {
+                this.reportDamagedPart(path);
+                missing.add(path);
             }
         }
+        const contents = new Map();
+        for (const { path } of shown) {
+            if (path && !contents.has(path)) contents.set(path, await this.partContent(path));
+        }
+        const contentOf = part => (part.path && contents.get(part.path).content) || '';
 
-        const checked = new Set();
-        for (const { kind, path } of sections.flatMap(sectPr => this.headerFooterReferences(sectPr))) {
-            if (!path || path === converted[kind] || checked.has(path)) continue;
-            checked.add(path);
-            // The missing ones are looked for even when lost content is known already
-            if (!this.partFile(path)) this.reportDamagedPart(path);
-            else lost = lost || await this.partHasContent(path);
+        const result = { header: null, footer: null };
+        const lostText = [];
+        let lost = false;
+        let everywhere = false;
+        const parsed = new Map();
+        const parse = async ({ kind, path }) => {
+            if (!parsed.has(path)) parsed.set(path, await this.parseLocatedPart(path, kind));
+            const { paragraphs, dropped } = parsed.get(path);
+            lost = lost || dropped;
+            return paragraphs;
+        };
+
+        const { sectPr: firstSection } = this.sections[0] || {};
+        for (const kind of ['header', 'footer']) {
+            const parts = shown.filter(part => part.kind === kind && contentOf(part) !== '');
+            const byWeight = (a, b) => (this.sections[b.section].reachesPage - this.sections[a.section].reachesPage) ||
+                ((b.section === this.mainSection) - (a.section === this.mainSection)) ||
+                (this.sections[b.section].weight - this.sections[a.section].weight);
+            // Of those that show nothing, or only a page number, just the main section's is read, for its notes
+            const says = part => /[^#\uFFFC]/.test(contentOf(part));
+            const defaults = shown.filter(part => part.kind === kind && part.type === 'default' && this.partFile(part.path || '') &&
+                (says(part) || part.section === this.mainSection)).sort(byWeight);
+            let written = null;
+            for (const part of defaults) {
+                result[kind] = await parse(part);
+                if (result[kind]) {
+                    written = contentOf(part);
+                    break;
+                }
+            }
+
+            // The first pages' own: a header opens its page's text; a footer has no place there
+            const placed = new Set();
+            for (const part of parts.filter(({ type }) => type === 'first')) {
+                if (contentOf(part) === written || !this.sections[part.section].startsPage) continue;
+                if (kind === 'header') {
+                    const paragraphs = await this.letterheadOf(part, value => { lost = lost || value; });
+                    placed.add(part);
+                    if (paragraphs) {
+                        this.letterheads.set(part.section, paragraphs);
+                        // The page shows the written header as well
+                        if (written !== null) everywhere = true;
+                    }
+                } else if (written === null && firstSection && part.section === 0) {
+                    result.footer = await parse(part);
+                    if (result.footer) {
+                        written = contentOf(part);
+                        everywhere = true;
+                    }
+                }
+            }
+
+            // One that was read and gave nothing to write has notes of its own, on a missing picture say
+            for (const part of parts) {
+                if (placed.has(part) || contentOf(part) === written || parsed.has(part.path)) continue;
+                lost = true;
+                if (part.type === 'first' && kind === 'footer') lostText.push(contents.get(part.path).text);
+            }
+            if (written !== null && shown.some(part => part.kind === kind && contentOf(part) === '' && this.sections[part.section].reachesPage)) everywhere = true;
         }
 
-        if (lost) this.addFinding('headersFooters', '', { kind: 'document' });
-        if (await this.hidesConvertedHeaderFooter(sections, converted, result)) {
-            this.addFinding('headerFooterOnEveryPage', '', { kind: 'document' });
-        }
+        if (lost) this.addFinding('headersFooters', shortExample(lostText[0] || ''), { kind: 'document' });
+        if (everywhere) this.addFinding('headerFooterOnEveryPage', '', { kind: 'document' });
         return result;
     }
 
     /**
-     * The header or footer reference of one type that applies to the final section: its own,
-     * or else the nearest earlier section's (ECMA-376 Part 1, 17.10.5)
-     * @param {Array<Element|null>} sections - The body's sections, see bodySections
-     * @param {'header'|'footer'} kind - Which reference
-     * @param {'default'|'first'|'even'} type - The reference's w:type
-     * @returns {{kind: string, type: string, path: string|null}|null} null when no section has one
+     * Parse a header or footer part with what it reports located in it
+     * @param {string} path - The part's name
+     * @param {'header'|'footer'} kind - Which part it is
+     * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean}>} See parseHeaderFooterPart
      */
-    inheritedHeaderFooterReference(sections, kind, type) {
-        for (let i = sections.length - 1; i >= 0; i--) {
-            const reference = this.headerFooterReferences(sections[i]).find(ref => ref.kind === kind && ref.type === type);
-            if (reference) return reference;
+    async parseLocatedPart(path, kind) {
+        this.location = { kind };
+        try {
+            return await this.parseHeaderFooterPart(path, kind);
+        } finally {
+            this.location = { kind: 'document' };
         }
-        return null;
     }
 
     /**
-     * Whether Word leaves a converted header or footer off some pages, where the UDF's single
-     * one is shown on every page: the final section has a different first page (w:titlePg), or
-     * the settings part turns on different odd and even pages (w:evenAndOddHeaders), and the
-     * first-page or even-page header or footer that applies to it, inherited like the default
-     * one, is missing or has no text or picture. A first-page or even-page part with content
-     * is lost content instead, reported as headersFooters.
-     * @param {Array<Element|null>} sections - The body's sections, see bodySections
-     * @param {{header: string|null, footer: string|null}} converted - The converted parts' names
-     * @param {{header: Array<Object>|null, footer: Array<Object>|null}} result - What was converted
-     * @returns {Promise<boolean>}
+     * The header of a section's first page, such as a letterhead, as the paragraphs that open the section's text
+     * (see parseBodyBlocks): the UDF's <header> would show it on every page
+     * @param {{path: string}} part - See shownHeadersFooters
+     * @param {function(boolean): void} drop - Told whether any of it was left out
+     * @returns {Promise<Array<Object>|null>} null when it shows nothing
      */
-    async hidesConvertedHeaderFooter(sections, converted, result) {
-        if (!result.header && !result.footer) return false;
-        const finalSection = sections[sections.length - 1];
-        const titlePg = finalSection && childElement(finalSection, 'titlePg');
-        const types = titlePg && this.isOn(titlePg) ? ['first'] : [];
-        const settings = await this.settingsRoot();
-        const evenAndOdd = settings && childElement(settings, 'evenAndOddHeaders');
-        if (evenAndOdd && this.isOn(evenAndOdd)) types.push('even');
-
-        for (const kind of ['header', 'footer']) {
-            if (!result[kind]) continue;
-            for (const type of types) {
-                const reference = this.inheritedHeaderFooterReference(sections, kind, type);
-                const path = reference && reference.path;
-                if (path === converted[kind]) continue;
-                if (!path || !(await this.partHasContent(path))) return true;
-            }
-        }
-        return false;
+    async letterheadOf({ path }, drop) {
+        const { paragraphs, dropped } = await this.parseLocatedPart(path, 'header');
+        drop(dropped);
+        if (!paragraphs) return null;
+        const last = paragraphs[paragraphs.length - 1];
+        last.spaceAfter = Math.max(last.spaceAfter || 0, LETTERHEAD_GAP);
+        return paragraphs;
     }
 
     /**
@@ -6565,17 +6765,18 @@ class DocxParser {
     }
 
     /**
-     * Page setup from the body's final w:sectPr, which describes the document's last
-     * section: margins and header/footer offsets in points, and the orientation. Only
-     * values the document sets, as valid numbers, are returned; the generator falls
-     * back to its defaults for the rest.
-     * @returns {Promise<{leftMargin?: number, rightMargin?: number, topMargin?: number,
-     *   bottomMargin?: number, headerOffset?: number, footerOffset?: number, landscape?: boolean}>}
+     * Page setup from a section's w:sectPr: margins and header/footer offsets in points, and the
+     * orientation. A margin or offset it doesn't set, or that isn't a valid number, is the one Word
+     * and LibreOffice give such a document (see MISSING_MARGIN); 0 stays 0.
+     * @param {Element|null} [sectPr] - The section the page setup is taken from (see findMainSection)
+     * @returns {Promise<{leftMargin: number, rightMargin: number, topMargin: number,
+     *   bottomMargin: number, headerOffset: number, footerOffset: number, landscape?: boolean}>}
      */
-    async parsePageSetup() {
-        const pageSetup = {};
-        const body = this.document.getElementsByTagNameNS(WORD_NS, 'body')[0];
-        const sectPr = body && childElements(body, 'sectPr').pop();
+    async parsePageSetup(sectPr = null) {
+        const pageSetup = {
+            topMargin: MISSING_MARGIN, bottomMargin: MISSING_MARGIN, leftMargin: MISSING_MARGIN, rightMargin: MISSING_MARGIN,
+            headerOffset: MISSING_OFFSET, footerOffset: MISSING_OFFSET
+        };
         if (!sectPr) return pageSetup;
 
         const pgMar = childElement(sectPr, 'pgMar');
@@ -6602,17 +6803,12 @@ class DocxParser {
                 const rtlGutter = childElement(sectPr, 'rtlGutter');
                 const side = await this.isGutterAtTop() ? 'topMargin'
                     : rtlGutter && this.isOn(rtlGutter) ? 'rightMargin' : 'leftMargin';
-                if (side in pageSetup) pageSetup[side] += gutter;
+                pageSetup[side] += gutter;
             }
         }
 
         const pgSz = childElement(sectPr, 'pgSz');
-        if (pgSz) {
-            const width = this.measureToPoints(pgSz.getAttribute('w:w'));
-            const height = this.measureToPoints(pgSz.getAttribute('w:h'));
-            pageSetup.landscape = pgSz.getAttribute('w:orient') === 'landscape' ||
-                (width !== null && height !== null && width > height);
-        }
+        if (pgSz) pageSetup.landscape = this.isLandscape(pgSz);
 
         return pageSetup;
     }
@@ -6621,17 +6817,16 @@ class DocxParser {
      * Whether the document lays its pages out in a way the UDF's single <pageFormat> can't
      * (pageLayout): a body section aligns its text vertically on the page (see pageTextMoved), or
      * the settings part turns on mirror margins (w:mirrorMargins), which swap the left and right
-     * margins on even pages, and the final section's left margin (with its gutter, see
+     * margins on even pages, and the written page setup's left margin (with its gutter, see
      * parsePageSetup) differs from its right one, to the twip. Mirror margins with equal margins
-     * change nothing, nor do they when the page setup leaves either margin out.
-     * @param {Object} pageSetup - The final section's page setup (see parsePageSetup)
+     * change nothing.
+     * @param {Object} pageSetup - The written page setup (see parsePageSetup)
      * @returns {Promise<boolean>}
      */
     async pageLayoutLost(pageSetup) {
         if (this.bodySections().some(sectPr => sectPr && pageTextMoved(sectPr))) return true;
         const { leftMargin, rightMargin } = pageSetup;
-        if (leftMargin === undefined || rightMargin === undefined ||
-            Math.round(leftMargin * 20) === Math.round(rightMargin * 20)) return false;
+        if (Math.round(leftMargin * 20) === Math.round(rightMargin * 20)) return false;
         const settings = await this.settingsRoot();
         const mirrorMargins = settings && childElement(settings, 'mirrorMargins');
         return Boolean(mirrorMargins) && this.isOn(mirrorMargins);
@@ -7455,12 +7650,27 @@ class DocxParser {
             return heading === null ? {} : { heading };
         };
 
-        // Each section break's w:sectPr, and the w:sectPr of the section that starts after it, whose
-        // w:type says whether that section starts on a new page
         const children = this.contentChildren(body);
-        const finalSection = childElements(body, 'sectPr').pop() || null;
-        const breaks = children.map(child => child.localName === 'p' ? sectionBreakOf(child) : null).filter(Boolean);
-        const nextSection = new Map(breaks.map((sectPr, i) => [sectPr, i + 1 < breaks.length ? breaks[i + 1] : finalSection]));
+        // The section being parsed, and its w:sectPr and the main section's, whose page setup is written
+        let section = 0;
+        const sectPrOf = index => (this.sections[index] || {}).sectPr || null;
+        const main = sectPrOf(this.mainSection);
+        // A first page's own header opens the section's text, after the page break before it (see letterheadOf)
+        const openSection = () => {
+            const letterhead = this.letterheads.get(section);
+            if (letterhead && !opened.has(section)) append(elements, letterhead);
+            opened.add(section);
+        };
+        const opened = new Set();
+        this.columnBreaksPage = !(sectPrOf(0) && hasColumns(sectPrOf(0)));
+        // Whether a section's layout can't be kept beside the one page setup
+        const layoutLost = sectPr => Boolean(sectPr) && (this.sectionLayoutDiffers(sectPr, main) || hasColumns(sectPr));
+        // The last section's first paragraph or table, which a note on its layout names
+        let lastStart = null;
+        const startSection = text => {
+            if (section !== this.sections.length - 1 || (lastStart && lastStart.text !== '')) return;
+            lastStart = { text, location: lastStart ? lastStart.location : copyLocation(this.location) };
+        };
         // The body's own paragraphs, for contextual spacing; null where a table or embedded content is.
         // Page breaks and section breaks don't separate paragraphs: Word applies it across them.
         const sequence = [];
@@ -7485,15 +7695,19 @@ class DocxParser {
                 if (paragraph && paras.some(para => this.bodyPageBreakBefore(para))) {
                     elements.push({ type: 'pageBreak' });
                 }
+                openSection();
                 append(elements, blocks);
+                if (paragraph) startSection(shortExample(paragraphText(paragraph)));
                 const sectPr = sectionBreakOf(last);
-                if (paragraph && sectPr) {
-                    const start = sectionStart(nextSection.get(sectPr));
-                    if (PAGE_SECTION_STARTS.includes(start)) elements.push({ type: 'pageBreak' });
-                    if (PARITY_SECTION_STARTS.includes(start) || this.sectionLayoutDiffers(sectPr, finalSection) ||
-                        hasColumns(sectPr)) {
+                const ended = sectPr ? this.sections.findIndex((other, index) => index >= section && other.sectPr === sectPr) : -1;
+                if (ended !== -1) {
+                    section = ended + 1;
+                    const next = this.sections[section];
+                    if (next.startsPage) elements.push({ type: 'pageBreak' });
+                    if (paragraph && (PARITY_SECTION_STARTS.includes(sectionStart(next.sectPr)) || layoutLost(sectPr))) {
                         this.addFinding('sectionLayout', shortExample(paragraphText(paragraph)));
                     }
+                    this.columnBreaksPage = !(next.sectPr && hasColumns(next.sectPr));
                 }
                 // A heading names the places after it, not its own. A paragraph left out isn't one.
                 // Joined paragraphs are a heading when the paragraph whose properties they keep is.
@@ -7508,7 +7722,9 @@ class DocxParser {
                 }, true);
                 // As before a paragraph with Page break before, when the table's first one has it
                 if (parsed && parsed.startsPage) elements.push({ type: 'pageBreak' });
+                openSection();
                 if (parsed) elements.push(parsed);
+                startSection('');
             } else if (child.localName === 'altChunk') {
                 sequence.push(null);
                 // Embedded content takes a body paragraph's place: Word shows it where its first paragraph would be
@@ -7524,10 +7740,18 @@ class DocxParser {
             }
         }
 
-        // The final section's columns: the <pageFormat> is written from its page setup, but not its columns
-        if (finalSection && hasColumns(finalSection)) this.addFinding('sectionLayout', '', { kind: 'document' });
-        // The final section's paper size: the <pageFormat> is always written as A4
-        const paperSize = this.finalPaperSize(finalSection);
+        openSection();
+        this.columnBreaksPage = false;
+
+        // The last section's layout, as the others' is reported where they end. A document in columns
+        // throughout, or one section, has no place of its own to name.
+        const last = sectPrOf(this.sections.length - 1);
+        if (layoutLost(last)) {
+            const { text, location } = this.sectionLayoutDiffers(last, main) && lastStart ? lastStart : { text: '', location: { kind: 'document' } };
+            this.addFinding('sectionLayout', text, location);
+        }
+        // The main section's paper size: the <pageFormat> is always written as A4
+        const paperSize = this.paperSizeLost(main);
         if (paperSize) this.addFinding('paperSize', paperSize, { kind: 'document' });
         // Page borders and line numbers, in any section: the UDF has neither
         if (this.bodySections().some(sectPr => sectPr && hasPageDecorations(sectPr))) this.addFinding('pageDecorations', '', { kind: 'document' });
@@ -7554,15 +7778,15 @@ class DocxParser {
     }
 
     /**
-     * The final section's paper size when it isn't A4 (see samePaperSize), as its paperSize example
+     * A section's paper size when it isn't A4 (see samePaperSize), as its paperSize example
      * (see paperSizeName). Orientation doesn't count: landscape A4 is A4. Nothing when the section
      * has no w:pgSz, or its width or height can't be read or isn't above zero: Word's default size
      * then depends on the install, so it isn't guessed.
-     * @param {Element|null} finalSection - The body's final w:sectPr
+     * @param {Element|null} sectPr - The section's w:sectPr
      * @returns {string|null}
      */
-    finalPaperSize(finalSection) {
-        const pgSz = finalSection && childElement(finalSection, 'pgSz');
+    paperSizeLost(sectPr) {
+        const pgSz = sectPr && childElement(sectPr, 'pgSz');
         if (!pgSz) return null;
         // To the twip, as sectionLayoutDiffers reads them
         const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => {
@@ -7574,16 +7798,15 @@ class DocxParser {
     }
 
     /**
-     * Whether a section's page setup differs from the final section's, which the <pageFormat> is
-     * written from: its orientation, its page width or height (w:pgSz), or its top, right, bottom
+     * Whether two sections' page setups differ: their orientation, their page width or height (w:pgSz), or their top, right, bottom
      * or left margin (w:pgMar). Values are compared as parsed, in twips, so one written in other
      * units isn't a difference. Only values both sections set are compared: one either leaves out, or that can't
      * be read, isn't a known difference. The orientation is compared when both have a w:pgSz.
-     * @param {Element} sectPr - The section's w:sectPr
-     * @param {Element|null} finalSection - The body's final w:sectPr
+     * @param {Element|null} sectPr - A section's w:sectPr
+     * @param {Element|null} other - The other section's
      * @returns {boolean}
      */
-    sectionLayoutDiffers(sectPr, finalSection) {
+    sectionLayoutDiffers(sectPr, other) {
         const setup = section => {
             const pgSz = section && childElement(section, 'pgSz');
             const pgMar = section && childElement(section, 'pgMar');
@@ -7593,13 +7816,11 @@ class DocxParser {
                 return points === null ? null : Math.round(points * 20);
             };
             const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => read(pgSz, attribute));
-            const landscape = pgSz ? pgSz.getAttribute('w:orient') === 'landscape' ||
-                (width !== null && height !== null && width > height) : null;
-            return [landscape, width, height, ...PAGE_MARGIN_ATTRIBUTES.map(attribute => read(pgMar, attribute))];
+            return [this.isLandscape(pgSz), width, height, ...PAGE_MARGIN_ATTRIBUTES.map(attribute => read(pgMar, attribute))];
         };
         const own = setup(sectPr);
-        const final = setup(finalSection);
-        return own.some((value, i) => value !== null && final[i] !== null && value !== final[i]);
+        const others = setup(other);
+        return own.some((value, i) => value !== null && others[i] !== null && value !== others[i]);
     }
 
     /**
@@ -8652,6 +8873,7 @@ class DocxParser {
      * @param {Array<Object>} elements - The body's blocks
      */
     assignListGroups(headersFooters, elements) {
+        const letterheads = new Set([...this.letterheads.values()].flat());
         const collect = (blocks, inCell, items, inBox = false) => {
             for (const block of blocks) {
                 const inTextBox = inBox || this.textBoxBlocks.has(block);
@@ -8668,7 +8890,7 @@ class DocxParser {
             }
             return items;
         };
-        for (const blocks of [headersFooters.header, headersFooters.footer, elements]) {
+        for (const blocks of [...headersFooters, elements.filter(block => !letterheads.has(block))]) {
             if (!blocks) continue;
             const items = collect(blocks, false, []);
             this.groupListItems(items.filter(item => !item.inTextBox));
@@ -9918,7 +10140,7 @@ class DocxParser {
                 // its paragraph's stops are settled once the paragraph is (see placePositionalTabs).
                 addTab({ positional: positionalTab(child) });
             } else if (localName === 'br') {
-                // A column break starts a new page when no section has more than one column (see
+                // A column break starts a new page in a section with one column (see
                 // columnBreaksPage), marked so parseParagraph can keep it a line break where the
                 // paragraph has no page of its own to end; in a note it stays a line break
                 const breakType = child.getAttribute('w:type');

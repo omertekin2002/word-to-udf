@@ -1110,10 +1110,11 @@ test('a reused parser does not carry styles into the next document', async () =>
     assert.equal(second.elements[0].runs[0].bold, false);
 });
 
-// Page setup: the body's final w:sectPr -> <pageFormat>
+// Page setup: the main section's w:sectPr -> <pageFormat>
 
-const TODAY_PAGE_FORMAT = '<pageFormat mediaSizeName="1" leftMargin="42.51968479156494" rightMargin="28.34645652770996" ' +
-    'topMargin="14.17322826385498" bottomMargin="14.17322826385498" paperOrientation="1" headerFOffset="20.0" footerFOffset="20.0" />';
+// What a document that sets nothing gets: an inch on each side, the header and footer half an inch from the edge
+const MISSING_PAGE_FORMAT = '<pageFormat mediaSizeName="1" leftMargin="72.0" rightMargin="72.0" ' +
+    'topMargin="72.0" bottomMargin="72.0" paperOrientation="1" headerFOffset="36.0" footerFOffset="36.0" />';
 const PAGE_ATTRIBUTES = ['leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'paperOrientation', 'headerFOffset', 'footerFOffset'];
 const ONE_INCH = '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>';
 
@@ -1126,10 +1127,10 @@ async function pageFormat(sectPr, options = {}) {
 const assertClose = (actual, expected, message) =>
     assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual}, expected ${expected}`);
 
-test('a document without w:sectPr keeps the previous page format exactly', async () => {
+test('a document without w:sectPr gets the margins Word documents without them are shown with', async () => {
     for (const sectPr of [undefined, '']) {
         const { xml } = await pageFormat(sectPr);
-        assert.ok(xml.includes(`<properties>${TODAY_PAGE_FORMAT}</properties>`), xml.split('\n')[3]);
+        assert.ok(xml.includes(`<properties>${MISSING_PAGE_FORMAT}</properties>`), xml.split('\n')[3]);
     }
 });
 
@@ -1190,11 +1191,11 @@ test('landscape comes from w:orient or from a page wider than it is tall', async
     assert.equal(tall.page.getAttribute('paperOrientation'), '1');
 });
 
-test('only the body\'s final w:sectPr is read, not a paragraph\'s section break', async () => {
+test('the w:sectPr of the section with the most text is read, not that of a short one before it', async () => {
     const sectionBreak = p('<w:r><w:t>First section</w:t></w:r>',
         '<w:pPr><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
         '<w:pgMar w:top="2880" w:right="2880" w:bottom="2880" w:left="2880" w:header="0" w:footer="0"/></w:sectPr></w:pPr>');
-    const { doc } = await convertBody(sectionBreak + p('<w:r><w:t>Last section</w:t></w:r>'),
+    const { doc } = await convertBody(sectionBreak + p('<w:r><w:t>Last section, the longest</w:t></w:r>'),
         { sectPr: `<w:pgSz w:w="11906" w:h="16838"/>${ONE_INCH}` });
     const page = doc.querySelector('properties > pageFormat');
     assert.equal(page.getAttribute('paperOrientation'), '1');
@@ -1212,18 +1213,18 @@ test('universal measures such as "2.5cm" are converted to points', async () => {
 });
 
 test('a missing or malformed page setup value falls back to the default for that attribute only', async () => {
-    const fallback = name => new RegExp(`${name}="([^"]*)"`).exec(TODAY_PAGE_FORMAT)[1];
+    const fallback = name => new RegExp(`${name}="([^"]*)"`).exec(MISSING_PAGE_FORMAT)[1];
 
     const { page, xml } = await pageFormat(
         '<w:pgSz w:w="wide" w:h=""/>' +
-        '<w:pgMar w:top="abc" w:right="1440" w:bottom="" w:left="-1440" w:header="12px" w:gutter="NaN"/>');
+        '<w:pgMar w:top="abc" w:right="1000" w:bottom="" w:left="-1440" w:header="12px" w:gutter="NaN"/>');
     assert.equal(page.getAttribute('topMargin'), fallback('topMargin'));
     assert.equal(page.getAttribute('bottomMargin'), fallback('bottomMargin'));
     assert.equal(page.getAttribute('leftMargin'), fallback('leftMargin'));
     assert.equal(page.getAttribute('headerFOffset'), fallback('headerFOffset'));
     assert.equal(page.getAttribute('footerFOffset'), fallback('footerFOffset'));
     assert.equal(page.getAttribute('paperOrientation'), '1');
-    assert.equal(Number(page.getAttribute('rightMargin')), 72);
+    assert.equal(Number(page.getAttribute('rightMargin')), 50);
 
     for (const name of PAGE_ATTRIBUTES) {
         const value = page.getAttribute(name);
@@ -1233,9 +1234,9 @@ test('a missing or malformed page setup value falls back to the default for that
     assert.ok(!/="\s*"/.test(xml.split('\n')[3]), 'no empty attribute in <pageFormat>');
 });
 
-test('a gutter is not added to a margin that fell back to its default', async () => {
+test('a gutter is added to a margin that fell back to its default too', async () => {
     const { page } = await pageFormat('<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:gutter="567"/>');
-    assert.equal(page.getAttribute('leftMargin'), '42.51968479156494');
+    assert.equal(page.getAttribute('leftMargin'), '100.35');
 });
 
 test('a reused parser does not carry page setup into the next document', async () => {
@@ -1248,5 +1249,6 @@ test('a reused parser does not carry page setup into the next document', async (
     assert.equal(first.pageSetup.topMargin, 72);
 
     const second = await parser.parse(await buildDocx(body));
-    assert.deepEqual({ ...second.pageSetup }, {});
+    assert.equal(second.pageSetup.landscape, undefined);
+    assert.equal(second.pageSetup.headerOffset, 36);
 });

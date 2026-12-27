@@ -74,15 +74,18 @@ test('a default header and footer with plain text are converted and give no find
     assert.deepEqual(findings, []);
 });
 
-test('first-page and even-page headers and footers with text give exactly one headersFooters finding, without a location', async () => {
+test('first-page and even-page footers with text give exactly one headersFooters finding, naming the first page\'s, without a location', async () => {
     const findings = await findingsOf(p(r('Gövde')), {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:footerReference w:type="even" r:id="rIdFooter1"/>',
+        sectPr: '<w:footerReference w:type="default" r:id="rIdFooter1"/><w:footerReference w:type="first" r:id="rIdFooter2"/>' +
+            '<w:footerReference w:type="even" r:id="rIdFooter3"/><w:titlePg/>',
+        settings: '<w:evenAndOddHeaders/>',
         parts: [
-            header('header1.xml', 'rIdHeader1', p(r('İlk sayfa üst bilgisi'))),
-            header('footer1.xml', 'rIdFooter1', p(r('Çift sayfa alt bilgisi')), 'footer')
+            header('footer1.xml', 'rIdFooter1', p(r('Alt bilgi')), 'footer'),
+            header('footer2.xml', 'rIdFooter2', p(r('İlk sayfa alt bilgisi')), 'footer'),
+            header('footer3.xml', 'rIdFooter3', p(r('Çift sayfa alt bilgisi')), 'footer')
         ]
     });
-    assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: ['İlk sayfa alt bilgisi'] }]);
 });
 
 test('an earlier section\'s footer with text gives the finding when the final section has a different one', async () => {
@@ -244,7 +247,8 @@ test('findings come in a fixed order, each code once', async () => {
     const body = tbl([[p(r('Dış')) + inTwoTables(tbl([[p(r('İç'))]]))]]) + p(r('Resim') + picture('rId_yok')) +
         p(picture('rId_image1') + picture('rId_image2'));
     const findings = await findingsOf(body, {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>',
+        sectPr: '<w:headerReference w:type="even" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>',
+        settings: '<w:evenAndOddHeaders/>',
         media: { 'image1.emf': IMAGES.emf, 'image2.gif': IMAGES.gif },
         parts: [header('header1.xml', 'rIdHeader1', p(r('Üst'))), header('footer1.xml', 'rIdFooter1', p(''), 'footer'),
             comments(['Yorum'])]
@@ -858,13 +862,13 @@ test('note text findings and moved footnotes are located at the reference, marke
 test('header and footer findings are located in them; headersFooters, comments and endnotesMoved are document-wide', async () => {
     const sym = '<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>';
     const findings = await locatedFindingsOf(sectionBreak() + p(r('Son not') + endnoteRef(1)), {
-        sectPr: headerRefs + '<w:headerReference w:type="first" r:id="rIdHeader2"/>',
+        sectPr: headerRefs + '<w:headerReference w:type="even" r:id="rIdHeader2"/>',
         endnotes: ENDNOTES,
-        settings: endnotePr(pos('sectEnd')),
+        settings: endnotePr(pos('sectEnd')) + '<w:evenAndOddHeaders/>',
         parts: [
             header('header1.xml', 'rIdHeader1', p(r('Üst') + hiddenRun('Üstte gizli'))),
             header('footer1.xml', 'rIdFooter1', p(r('Alt') + sym), 'footer'),
-            header('header2.xml', 'rIdHeader2', p(r('İlk sayfa'))),
+            header('header2.xml', 'rIdHeader2', p(r('Çift sayfa'))),
             comments(['Yorum'])
         ]
     });

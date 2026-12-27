@@ -1,12 +1,12 @@
-// Headers and footers Word leaves off some pages: the UDF has a single <header> and <footer>,
-// which the UYAP editor shows on every page. When the final section has Different First Page
-// (w:titlePg) or the settings turn on Different Odd & Even Pages (w:evenAndOddHeaders), and the
-// first-page or even-page header or footer that applies is missing or empty, the converted one
-// lands on pages where Word shows nothing: one document-level headerFooterOnEveryPage note. The
-// written UDF stays exactly as before.
+// Headers and footers of first pages, even pages and other sections: the UDF has a single <header>
+// and <footer>, which the UYAP editor shows on every page. When a section has Different First Page
+// (w:titlePg), or the settings turn on Different Odd & Even Pages (w:evenAndOddHeaders), and the
+// first-page or even-page header or footer that applies is missing or empty, or a section has none at
+// all, the converted one lands on pages where Word shows nothing: one document-level
+// headerFooterOnEveryPage note. A first page's own header, a letterhead, opens that page's text.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { convertBody, findingSummaries } = require('./helpers');
+const { convertBody, findingSummaries, textOf } = require('./helpers');
 
 const p = runs => `<w:p>${runs}</w:p>`;
 const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -83,14 +83,52 @@ test('w:titlePg turned off gives no note', async () => {
     }
 });
 
-test('a first-page header with text gives only headersFooters, not both notes', async () => {
-    const { parsed, xml } = await convertAndCompare(BODY, {
+/** The text of each paragraph of a document: the header's, the body's and the footer's */
+const written = ({ doc, content }) => Object.fromEntries(['header', 'body', 'footer'].map(place => [place,
+    [...doc.querySelectorAll(place === 'body' ? 'elements > paragraph' : `${place} > paragraph`)]
+        .map(el => [...el.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join(''))]));
+const LETTERHEAD = part('header', p(r('AV. AD SOYAD')) + p(r('Örnek Mah. No: 0')), 2);
+
+test('a first page\'s own header opens the body\'s text, on that page only, before any page break', async () => {
+    const body = '<w:p><w:pPr><w:pageBreakBefore/></w:pPr>' + r('Dilekçe metni') + '</w:p>' + p(r('Son'));
+    const result = await convertBody(body, { sectPr: reference('header', 2, 'first') + '<w:titlePg/>', parts: [LETTERHEAD] });
+    assert.deepEqual(written(result), { header: [], body: ['AV. AD SOYAD', 'Örnek Mah. No: 0', 'Dilekçe metni', 'Son'], footer: [] });
+    assert.equal(result.doc.querySelectorAll('page-break').length, 0);
+    assert.deepEqual(summaries(result.parsed), [], 'nothing is lost, and no page shows more than in Word');
+});
+
+test('beside another header it is written too, with the note that the first page shows both', async () => {
+    const result = await convertBody(BODY, {
+        sectPr: reference('header') + reference('header', 2, 'first') + '<w:titlePg/>', parts: [DEFAULT_HEADER, LETTERHEAD] });
+    assert.deepEqual(written(result), { header: ['Dosya No: 2026/0000'], body: ['AV. AD SOYAD', 'Örnek Mah. No: 0', 'Dilekçe metni'], footer: [] });
+    assert.deepEqual(summaries(result.parsed), [NOTE]);
+});
+
+test('a first-page header that says what the other one says is written once, without a note', async () => {
+    const { parsed } = await convertAndCompare(BODY, {
         sectPr: reference('header') + reference('header', 2, 'first') + '<w:titlePg/>',
-        parts: [DEFAULT_HEADER, part('header', p(r('Antet')), 2)]
+        parts: [DEFAULT_HEADER, part('header', p(r('Dosya No:')  + r(' 2026/0000')), 2)]
     });
-    assert.deepEqual(summaries(parsed), [HEADERS_FOOTERS]);
-    assert.match(xml, /Dosya No: 2026\/0000/);
-    assert.doesNotMatch(xml, /Antet/);
+    assert.deepEqual(summaries(parsed), []);
+});
+
+test('its paragraphs don\'t count in the places notes give, and its list is a list of its own', async () => {
+    const numPr = '<w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>';
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const { doc, parsed } = await convertBody(`<w:p>${numPr}${r('Madde')}<w:r><w:rPr><w:vanish/></w:rPr><w:t>Gizli</w:t></w:r></w:p>`, {
+        numbering, sectPr: reference('header', 2, 'first') + '<w:titlePg/>', parts: [part('header', `<w:p>${numPr}${r('Antet')}</w:p>`, 2)] });
+    const ids = [...doc.querySelectorAll('elements > paragraph')].map(el => el.getAttribute('ListId'));
+    assert.equal(ids.length, 2);
+    assert.notEqual(ids[0], ids[1]);
+    const hidden = JSON.parse(JSON.stringify(parsed.findings)).find(({ code }) => code === 'hiddenText');
+    assert.deepEqual(hidden.occurrences[0].location, { kind: 'paragraph', paragraph: 1 });
+});
+
+test('a first page\'s footer is the footer when there is no other, with the note that every page shows it', async () => {
+    const result = await convertBody(BODY, { sectPr: reference('footer', 2, 'first') + '<w:titlePg/>', parts: [part('footer', p(r('Örnek Mah.')), 2)] });
+    assert.deepEqual(written(result), { header: [], body: ['Dilekçe metni'], footer: ['Örnek Mah.'] });
+    assert.deepEqual(summaries(result.parsed), [NOTE]);
 });
 
 test('a first-page reference to the converted part itself shows the same header: no note', async () => {
@@ -101,31 +139,75 @@ test('a first-page reference to the converted part itself shows the same header:
     assert.deepEqual(summaries(parsed), []);
 });
 
-test('the final section inherits an earlier section\'s first-page header: no new note with text, the note when empty', async () => {
-    for (const [inner, expected] of [[p(r('Antet')), [HEADERS_FOOTERS]], [EMPTY, [NOTE]]]) {
-        const body = sectionBreak(reference('header', 2, 'first')) + BODY;
-        const { parsed } = await convertAndCompare(body, {
-            sectPr: reference('header') + '<w:titlePg/>',
-            parts: [DEFAULT_HEADER, part('header', inner, 2)]
-        });
-        assert.deepEqual(summaries(parsed), expected, inner);
-    }
-});
-
-test('the final section\'s own first-page header wins over an earlier section\'s', async () => {
-    // The final section's own empty part applies, though the earlier section's has text
+test('a later section inherits an earlier one\'s first-page header, and its own empty one wins', async () => {
     const body = sectionBreak(reference('header', 2, 'first')) + BODY;
-    const { parsed } = await convertAndCompare(body, {
-        sectPr: reference('header') + reference('header', 3, 'first') + '<w:titlePg/>',
-        parts: [DEFAULT_HEADER, part('header', p(r('Antet')), 2), part('header', EMPTY, 3)]
-    });
-    assert.deepEqual(summaries(parsed), [HEADERS_FOOTERS, NOTE]);
+    const inherited = await convertBody(body, { sectPr: reference('header') + '<w:titlePg/>', parts: [DEFAULT_HEADER, LETTERHEAD] });
+    // It opens the page it stands on in Word, after the page break
+    assert.deepEqual(written(inherited).body, ['Birinci bölüm', 'AV. AD SOYAD', 'Örnek Mah. No: 0', 'Dilekçe metni']);
+    assert.match(inherited.xml, /Birinci bölümAV\. AD SOYAD/);
+    assert.ok(inherited.xml.indexOf('<page-break') < inherited.xml.lastIndexOf('SpaceBelow="12.0"'));
+    assert.deepEqual(summaries(inherited.parsed), [NOTE]);
+
+    const own = await convertBody(body, {
+        sectPr: reference('header') + reference('header', 3, 'first') + '<w:titlePg/>', parts: [DEFAULT_HEADER, LETTERHEAD, part('header', EMPTY, 3)] });
+    assert.deepEqual(written(own).body, ['Birinci bölüm', 'Dilekçe metni']);
+    assert.deepEqual(summaries(own.parsed), [NOTE], 'the first section never shows its first-page header');
 });
 
-test('only the final section\'s w:titlePg counts', async () => {
-    const body = sectionBreak('<w:titlePg/>') + BODY;
-    const { parsed } = await convertAndCompare(body, { sectPr: reference('header'), parts: [DEFAULT_HEADER] });
+test('a section before it that Word shows without the header gives the note: none of its own, or an empty first page', async () => {
+    const setup = '<w:pgSz w:w="11906" w:h="16838"/>';
+    const cover = await convertBody(sectionBreak(setup, 'Kapak') + BODY, { sectPr: reference('header') + setup, parts: [DEFAULT_HEADER] });
+    assert.deepEqual(summaries(cover.parsed), [NOTE]);
+    const titlePage = await convertBody(sectionBreak(reference('header') + '<w:titlePg/>', 'Kapak') + BODY, { sectPr: setup, parts: [DEFAULT_HEADER] });
+    assert.deepEqual(summaries(titlePage.parsed), [NOTE]);
+});
+
+test('a part Word doesn\'t show gives no note: a first-page one without w:titlePg, an even-page one without the setting', async () => {
+    const { parsed } = await convertAndCompare(BODY, {
+        sectPr: reference('header') + reference('header', 2, 'first') + reference('header', 3, 'even'),
+        parts: [DEFAULT_HEADER, LETTERHEAD, part('header', p(r('Çift')), 3)]
+    });
     assert.deepEqual(summaries(parsed), []);
+});
+
+test('an even-page or other section\'s footer with only a page number, its result not stored, is noted as left out', async () => {
+    const page = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    const earlier = await convertBody(sectionBreak(reference('footer', 2)) + BODY, {
+        sectPr: reference('footer', 3), parts: [part('footer', p(page), 2), part('footer', EMPTY, 3)] });
+    assert.deepEqual(summaries(earlier.parsed), [HEADERS_FOOTERS]);
+    const symbol = '<w:r><w:sym w:font="Wingdings" w:char="F0FE"/></w:r>';
+    const even = await convertBody(BODY, { sectPr: reference('footer') + reference('footer', 2, 'even'), settings: '<w:evenAndOddHeaders/>',
+        parts: [DEFAULT_FOOTER, part('footer', p(symbol), 2)] });
+    assert.deepEqual(summaries(even.parsed), [HEADERS_FOOTERS]);
+});
+
+// Which section's header and footer are written
+
+const LONG = p(r('Dilekçenin uzun metni. '.repeat(20)));
+const longSection = sectPr => sectionBreak(sectPr, 'Dilekçenin uzun metni. '.repeat(20));
+
+test('the header of the section with the most text is written, not the short annex\'s; the other is noted', async () => {
+    const result = await convertBody(longSection(reference('header', 2)) + p(r('Ek')), {
+        sectPr: reference('header', 3), parts: [part('header', p(r('Dilekçe üstbilgisi')), 2), part('header', p(r('EK')), 3)] });
+    assert.deepEqual(written(result).header, ['Dilekçe üstbilgisi']);
+    assert.deepEqual(summaries(result.parsed), [HEADERS_FOOTERS]);
+});
+
+test('when its own is empty, another section\'s is written, with the note', async () => {
+    const result = await convertBody(sectionBreak(reference('header', 2)) + LONG, {
+        sectPr: reference('header', 3), parts: [part('header', p(r('Kapak üstbilgisi')), 2), part('header', EMPTY, 3)] });
+    assert.deepEqual(written(result).header, ['Kapak üstbilgisi']);
+    assert.deepEqual(summaries(result.parsed), [NOTE]);
+});
+
+test('a short section in the middle of a page doesn\'t supply the header: Word shows its page the one of the section the page starts in', async () => {
+    const parts = [part('header', p(r('Görünen')), 2), part('header', p(r('Görünmeyen')), 3)];
+    const continuous = '<w:type w:val="continuous"/>' + reference('header', 3);
+    const short = await convertBody(sectionBreak(reference('header', 2), 'Giriş') + p(r('Biraz daha uzun bir son bölüm')), { sectPr: continuous, parts });
+    assert.deepEqual(written(short).header, ['Görünen']);
+    // One that runs on over the next pages does
+    const long = await convertBody(sectionBreak(reference('header', 2), 'Giriş') + LONG.repeat(10), { sectPr: continuous, parts });
+    assert.deepEqual(written(long).header, ['Görünmeyen']);
 });
 
 test('w:evenAndOddHeaders with an empty or missing even-page footer gives the note', async () => {
@@ -181,7 +263,8 @@ test('a hidden header is checked per kind: a converted footer with its own first
         sectPr: reference('header') + reference('footer') + reference('footer', 2, 'first') + '<w:titlePg/>',
         parts: [part('header', EMPTY), DEFAULT_FOOTER, part('footer', p(r('İlk sayfa')), 2)]
     });
-    assert.deepEqual(summaries(parsed), [HEADERS_FOOTERS]);
+    // There is no place for a first page's footer beside the other one: the note names its text
+    assert.deepEqual(summaries(parsed), [{ ...HEADERS_FOOTERS, examples: ['İlk sayfa'] }]);
 });
 
 test('both a first-page and an even-page gap still give one note for the document', async () => {

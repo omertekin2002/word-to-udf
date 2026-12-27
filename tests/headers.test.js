@@ -185,8 +185,8 @@ test('header and footer paragraphs resolve styles, fonts, emphasis and alignment
     assert.equal(shape(footer.firstElementChild), bodyShape);
 
     assert.equal(body.getAttribute('Alignment'), '1');
-    // Past the right stop, Word's default stops up to the text width (no w:sectPr: the default margins)
-    assert.equal(body.getAttribute('TabSet'), '226.8:1:0,453.6:2:0,468.0:0:0,504.0:0:0');
+    // The text ends before Word's next default stop past the right one (no w:pgMar: an inch on each side)
+    assert.equal(body.getAttribute('TabSet'), '226.8:1:0,453.6:2:0');
     const runs = header.querySelectorAll('content');
     assert.equal(textOf(runs[0], content), 'Üstte');
     assert.equal(runs[0].getAttribute('family'), 'Arial');
@@ -411,25 +411,26 @@ test('the final section uses the previous section\'s default header when it has 
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
-test('the final section\'s own header wins over an earlier section\'s, which is noted', async () => {
-    const sectionBreak = p(`<w:pPr><w:sectPr>${reference('header', 2)}</w:sectPr></w:pPr>` + r('Bölüm 1'));
+test('of sections with as much text, the first one\'s header is written, and the other\'s is noted', async () => {
+    const sectionBreak = p(`<w:pPr><w:sectPr>${reference('header')}</w:sectPr></w:pPr>` + r('Bölüm 1'));
     const { doc, content, parsed } = await convertBody(sectionBreak + p(r('Bölüm 2')), {
-        sectPr: reference('header'),
-        parts: [part('header', p(r(HEADER_TEXT))), part('header', p(r('Eski bölüm başlığı')), 2)]
+        sectPr: reference('header', 2),
+        parts: [part('header', p(r(HEADER_TEXT))), part('header', p(r('Diğer bölüm başlığı')), 2)]
     });
     assert.deepEqual(texts(topLevel(doc)[0], content), [HEADER_TEXT]);
-    assert.ok(!content.includes('Eski bölüm başlığı'));
+    assert.ok(!content.includes('Diğer bölüm başlığı'));
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
 });
 
-test('first-page and even-page headers are not converted; the default one is', async () => {
+test('an even-page footer isn\'t converted, and is noted; the default header is', async () => {
     const { doc, content, parsed } = await convertBody(p(r('Gövde')), {
-        sectPr: reference('header', 1) + reference('header', 2, 'first') + reference('footer', 3, 'even') + '<w:titlePg/>',
-        parts: [part('header', p(r(HEADER_TEXT))), part('header', p(r('İlk sayfa')), 2), part('footer', p(r('Çift sayfa')), 3)]
+        sectPr: reference('header', 1) + reference('footer', 3, 'even'),
+        settings: '<w:evenAndOddHeaders/>',
+        parts: [part('header', p(r(HEADER_TEXT))), part('footer', p(r('Çift sayfa')), 3)]
     });
     assert.deepEqual(topLevel(doc).map(el => el.localName), ['header', 'paragraph']);
     assert.equal(content, HEADER_TEXT + 'Gövde');
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.deepEqual(findingSummaries(parsed.findings).filter(({ code }) => code === 'headersFooters'), [{ code: 'headersFooters', count: 1, examples: [] }]);
 });
 
 test('a missing or malformed header part writes nothing', async () => {
@@ -630,16 +631,15 @@ test('a watermark in the header is left out and noted, and its picture is not de
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
 });
 
-test('a first-page header holding only a picture is not converted, and is noted', async () => {
-    const { doc, content, parsed } = await convertBody(p(r('Gövde')), {
+test('a first-page header holding only a picture opens the body\'s text', async () => {
+    const { doc, content } = await convertBody(p(r('Gövde')), {
         sectPr: reference('header', 1) + reference('header', 2, 'first') + '<w:titlePg/>',
         parts: [part('header', p(r(HEADER_TEXT))), part('header', p(picture), 2, LOGO_RELS)],
         files: LOGO
     });
-    assert.equal(doc.querySelectorAll('image').length, 0);
-    assert.equal(content, HEADER_TEXT + 'Gövde');
-    assert.deepEqual(plain(parsed.images), {});
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.deepEqual(topLevel(doc).map(el => el.localName), ['header', 'paragraph', 'paragraph']);
+    assert.deepEqual(imagesIn(topLevel(doc)[1]), [logo(72, 36)]);
+    assert.equal(content, HEADER_TEXT + '￼Gövde');
 });
 
 test('a letterhead converts to a well-formed .udf whose header holds the logo first', async () => {

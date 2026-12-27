@@ -372,9 +372,9 @@ test('the text width follows the written margins and orientation', async () => {
     // 841.9 - 2 × 70.85 = 700.2: the last is 684
     result = await convertBody(body, { settings, sectPr: landscape });
     assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(36, 1, 19));
-    // No w:sectPr: the generator's default margins (42.5 and 28.3 pt), 524.4 pt of text
+    // No w:sectPr: an inch on each side, 451.3 pt of text
     result = await convertBody(body, { settings });
-    assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(36, 1, 14));
+    assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(36, 1, 12));
 });
 
 test('paragraphs with a tab in table cells, headers, footers and notes get default stops the same way', async () => {

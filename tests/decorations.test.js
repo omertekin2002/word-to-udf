@@ -219,16 +219,16 @@ test('a column break in a table cell is written as a page break is there', async
     assert.equal(column.xml, page.xml);
 });
 
-test('a column break in a document with a multi-column section stays a line break, and the sectionLayout note still appears', async () => {
+test('a column break in a section with several columns stays a line break, and the sectionLayout note still appears', async () => {
     const line = await convertBody(p(LINE_BREAK), { sectPr: TWO_COLUMNS });
     const final = await convertBody(p(COLUMN_BREAK), { sectPr: TWO_COLUMNS });
     assert.deepEqual(order(final), ['Önce\nSonra']);
     assert.equal(final.xml, line.xml);
     assert.deepEqual(codes(final.parsed), ['sectionLayout']);
-    // Columns in an earlier section keep the line break everywhere in the document
+    // Columns in another section don't matter
     const earlier = await convertBody(
         p(r('Sütunlu'), `<w:sectPr>${TWO_COLUMNS}</w:sectPr>`) + p(COLUMN_BREAK), { sectPr: '<w:type w:val="continuous"/>' });
-    assert.deepEqual(order(earlier), ['Sütunlu', 'Önce\nSonra']);
+    assert.deepEqual(order(earlier), ['Sütunlu', 'Önce', 'page-break', 'Sonra']);
     assert.deepEqual(codes(earlier.parsed), ['sectionLayout']);
 });
 

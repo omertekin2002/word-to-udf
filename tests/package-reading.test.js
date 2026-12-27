@@ -240,13 +240,14 @@ test('missing parts the document refers to are reported; parts nothing refers to
     assert.deepEqual(damaged(hidden.parsed), []);
 });
 
-test('a missing first-page or even-page header is reported, also beside one whose content is lost', async () => {
+test('a missing first-page or even-page header is reported, also beside one that is written', async () => {
     const parts = [headerPart(p(r('İlk sayfa'))), { name: 'header2.xml', root: 'hdr', type: 'header', id: 'rIdHeader2', inner: p(r('Çift sayfa')) }];
     const sectPr = '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:headerReference w:type="even" r:id="rIdHeader2"/><w:titlePg/>';
-    const { parsed } = await convert(await repackaged((name, data) => name === 'word/header2.xml' ? [name, null] : data,
+    const { parsed, content } = await convert(await repackaged((name, data) => name === 'word/header2.xml' ? [name, null] : data,
         p(r('Gövde')), { parts, sectPr }));
     assert.deepEqual(findingSummaries(parsed.findings), [
-        { code: 'damagedParts', count: 1, examples: ['header2.xml'] }, { code: 'headersFooters', count: 1, examples: [] }]);
+        { code: 'damagedParts', count: 1, examples: ['header2.xml'] }]);
+    assert.equal(content, 'İlk sayfaGövde');
 });
 
 test('a comment or CDATA section that is never closed ends what is read of a part', async () => {

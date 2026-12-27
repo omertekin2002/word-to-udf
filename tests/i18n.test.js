@@ -380,10 +380,10 @@ async function docxWithFindings() {
         '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     const comment = (id, text) => `<w:comment w:id="${id}" w:author="Yazar">${p(r(text))}</w:comment>`;
     return buildDocx(p(r('Dilekçe metni')) + tbl([p(r('Dış')) + tbl([tbl([tbl([p(r('&lt;img src=x&gt; iç tablo'))])])])]) + p(picture), {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:titlePg/>',
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
         media: { 'image1.gif': Buffer.from('GIF89a', 'latin1') },
         parts: [
-            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Üst bilgi')) },
+            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Üst bilgi ') + `<w:fldSimple w:instr=" PAGE ">${r('1')}</w:fldSimple>`) },
             { name: 'comments.xml', root: 'comments', type: 'comments', id: 'rIdComments', inner: comment(0, 'Bir') + comment(1, 'İki') }
         ]
     });
