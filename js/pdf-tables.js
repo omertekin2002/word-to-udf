@@ -423,13 +423,14 @@ function joinSpans(spans, gap) {
  * Where the columns of some rows part: the empty strips that run through all rows with text in two
  * places or more. Rows with one text, such as a title or a total, may lie across them.
  * @param {Array<Array<Object>>} rows - Each row's lines, see textSpans
- * @returns {?{xs: Array<number>, isCrossed: function(number, number): boolean}} The positions, and
- *   whether a row's text lies across one; null where the text isn't in columns
+ * @returns {?{xs: Array<number>, isCrossed: function(Array<Object>, number): boolean}} The positions,
+ *   and whether a row's text lies across one; null where the text isn't in columns
  */
 function textColumns(rows) {
     const filled = rows.filter(lines => lines.length > 0);
     const size = median(filled.flatMap(lines => lines.map(line => line.size)));
-    const spans = rows.map(lines => joinSpans(lines.flatMap(line => line.spans), size * 0.9));
+    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.9);
+    const spans = rows.map(spansOf);
     const parted = spans.filter(own => own.length > 1);
     if (parted.length < 2 || parted.length < filled.length * 0.6) return null;
     const columns = joinSpans(parted.flat(), size * 0.6);
@@ -446,7 +447,7 @@ function textColumns(rows) {
         if (labels > first.length * 0.4 || second.filter(({ words }) => words[0].text.startsWith(':')).length > second.length * 0.4) return null;
     }
     const xs = columns.slice(1).map((column, i) => column.from - Math.min(5, (column.from - columns[i].to) / 2));
-    return { xs, isCrossed: (row, x) => spans[row].some(span => span.from < x && span.to > x) };
+    return { xs, isCrossed: (lines, x) => spansOf(lines).some(span => span.from < x && span.to > x) };
 }
 
 /**
@@ -475,6 +476,27 @@ function textRows(lines, start, isParted) {
     return begins;
 }
 
+/**
+ * The rows some lines of text between two lines of a table are, or null if they can as well be the
+ * lines of one: each row has text in the first column and another, and no prose is cut
+ * @returns {?Array<Array<Object>>}
+ */
+function tableRows(lines, start) {
+    const begins = textRows(lines, start, false);
+    const steps = lines.slice(1).map((line, i) => line.y - lines[i].y);
+    const isEven = Math.max(...steps) <= Math.min(...steps) * 1.25;
+    if (begins.length < 3 || (isEven && begins.length < lines.length * 0.8)) return null;
+    if (!begins.every(i => lines[i].spans.length > 1 && lines[i].spans[0].from < start)) return null;
+    return begins.map((from, i) => lines.slice(from, begins[i + 1]));
+}
+
+/** The line, not drawn, between a row of text and the first line of the next */
+function rowLine(above, first, { x0, x1 }) {
+    const last = above[above.length - 1];
+    const at = (last.y + last.size * 0.25 + first.y - first.size * 0.8) / 2;
+    return { at, rules: [virtualRule(true, at, x0, x1)] };
+}
+
 /** Rules that part cells where nothing is drawn */
 const virtualRule = (horizontal, at, from, to) => ({ horizontal, at, from, to, thickness: 0, color: null, virtual: true });
 
@@ -496,10 +518,7 @@ function splitByText(table, page) {
         if (!columns) return null;
         const begins = textRows(own, down.length > 2 ? down[1].at : columns.xs[0], down.length > 2);
         rows = begins.map((from, i) => own.slice(from, begins[i + 1]));
-        const added = begins.slice(1).map(i => {
-            const at = (own[i - 1].y + own[i - 1].size * 0.25 + own[i].y - own[i].size * 0.8) / 2;
-            return { at, rules: [virtualRule(true, at, table.x0, table.x1)] };
-        });
+        const added = rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         lines = [across[0], ...added, across[1]];
         columns = columns.xs.length > 0 ? textColumns(rows) || columns : columns;
         if (columns.xs.length === 0 && added.length === 0) return null;
@@ -508,10 +527,14 @@ function splitByText(table, page) {
         if (columns) return null;
         columns = textColumns(rows);
         if (!columns) return null;
+        // Under a ruled heading, several rows can stand between two lines
+        const parts = rows.map(own => (own.length > 2 ? tableRows(own, columns.xs[0]) : null) || [own]);
+        lines = lines.flatMap((line, i) => [line, ...(parts[i] || []).slice(1).map(([first], k) => rowLine(parts[i][k], first, table))]);
+        rows = parts.flat();
     }
     const added = columns.xs.map(x => ({
         at: x,
-        rules: rows.flatMap((row, i) => (columns.isCrossed(i, x) ? [] : [virtualRule(false, x, lines[i].at, lines[i + 1].at)]))
+        rules: rows.flatMap((row, i) => (columns.isCrossed(row, x) ? [] : [virtualRule(false, x, lines[i].at, lines[i + 1].at)]))
     }));
     const result = makeTable(lines, [...down, ...added].sort((a, b) => a.at - b.at));
     result.rules = table.rules;
@@ -541,7 +564,10 @@ function openTables(rules, fills, page, letters) {
                 if (first.to - first.from > page.height * 0.6) {
                     // Rules between columns of prose, down the page, aren't a table's, but it may go
                     // on over a whole page between its outer lines
-                    if (table.down[0].rules.some(rule => !rule.virtual) && table.down[table.down.length - 1].rules.some(rule => !rule.virtual)) tables.push(table);
+                    if (table.down[0].rules.some(rule => !rule.virtual) && table.down[table.down.length - 1].rules.some(rule => !rule.virtual)) {
+                        const rows = table.across.length === 2 && tableRows(textSpans(page.lines, table), table.xs[1]);
+                        tables.push((rows && splitByText(table, page)) || table);
+                    }
                     continue;
                 }
                 const cells = table.xs.slice(1).map((x, i) => letters.inBox({ x0: table.xs[i], x1: x, y0: table.y0, y1: table.y1 }).length);
@@ -605,6 +631,9 @@ function addOpenRows(table, page, tables) {
         const at = isTop ? line.y - line.size * 1.1 : line.y + line.size * 0.35;
         const band = { x0, x1, y0: Math.min(at, edge), y1: Math.max(at, edge) };
         if (tables.some(other => other !== table && boxesTouch(other, band, -1))) continue;
+        // Text that goes on in columns further away, such as names for signatures, is no row
+        const isNext = other => isBetween(isTop ? line.y - other.y : other.y - line.y, line.size * 0.5, line.size * 2.2);
+        if (textSpans(page.lines.filter(isNext), { x0, x1, y0: -Infinity, y1: Infinity }).some(({ spans }) => spans.length > 1)) continue;
         const row = { at, rules: [] };
         const down = result.down.map(({ at: x, rules }) => ({ at: x, rules: [...rules, virtualRule(false, x, band.y0, band.y1)] }));
         const { rules } = result;
@@ -1098,13 +1127,16 @@ function innermostTable(tables, x, y) {
  */
 function fillTables(tables, pieces) {
     const taken = new Set();
+    // Where texts start that don't go on from others: the left sides of the columns' texts
+    const starts = new Set(pieces.filter(({ follows }) => !follows).map(({ chars: [first] }) => Math.round(first.x0 * 2)));
+    const isStart = ({ x0 }) => [-1, 0, 1].some(shift => starts.has(Math.round(x0 * 2) + shift));
     let before = null;
     for (const { chars, follows } of pieces) {
         const point = char => [(char.x0 + char.x1) / 2, char.y - char.size / 3];
         const [first, last] = [chars[0], chars[chars.length - 1]];
         const middle = [(first.x0 + last.x1) / 2, first.y - first.size / 3];
-        // The next words of a text that has run out of its cell
-        const isOver = follows && before && before.end > before.cell.x1 + 0.5;
+        // The next words of a text that has run out of its cell, unless the next cell's text starts there
+        const isOver = follows && before && before.end > before.cell.x1 + 0.5 && (first.x0 < before.cell.x1 || !isStart(first));
         const table = isOver ? before.table : [point(first), middle].map(at => innermostTable(tables, ...at)).find(Boolean);
         if (!table) {
             before = null;

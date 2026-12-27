@@ -445,3 +445,97 @@ test('a paragraph goes on from one column to the next, and the last page keeps t
     const text = [...Array.from({ length: 106 }, (_, i) => full(i)), 'son satır burada biter.'].join(' ');
     assert.deepEqual(outline(await convert([target, last])), [text]);
 });
+
+// ---- Rows that aren't a repeated heading, and lines that are rows ----------------------------
+
+/** Two pages, each filled by a table whose rows are `texts(page, row)` */
+const sheets = (xs, texts, { count = 38, step = 18, draw = () => {} } = {}) => [0, 1].map(k => {
+    const target = new PdfPage();
+    const ys = Array.from({ length: count + 1 }, (_, i) => 72 + i * step);
+    target.table(xs, ys, Array.from({ length: count }, (_, i) => texts(k, i)));
+    draw(target, ys, k);
+    return target;
+});
+
+test('rows of photos over two pages all stay, with the same captions too', async () => {
+    const photos = caption => sheets([72, 297, 522], () => [], {
+        count: 3, step: 228, draw: (target, ys, k) => ys.slice(0, 3).forEach((y, i) => [82, 307].forEach((x, j) => {
+            target.picture(x, y + 10, x + 200, y + 200, { columns: 4, rows: 4, gray: () => 10 + k * 60 + i * 20 + j * 7 });
+            if (caption) target.text(x, y + 218, caption);
+        }))
+    });
+    for (const caption of ['', 'Olay yeri']) {
+        const { parsed } = await convertPdf(buildPdf(photos(caption)), { drawAs: number => ['AAAA', 'BBBB'][number - 1] });
+        const texts = tablesOf(parsed).flatMap(viewOf);
+        assert.equal(texts.length, 6, caption);
+        assert.equal(texts.join().split('[image]').length - 1, 12, caption);
+    }
+});
+
+test('a row of data that is the same on both pages is kept under a repeated heading', async () => {
+    for (const font of ['B', 'T']) {
+        const pages = sheets([72, 297, 522], (k, i) => (i === 0 ? [] : i === 1 ? ['Davacı', 'Kabul'] : [`Kişi ${k * 40 + i}`, 'Red']),
+            { draw: target => target.text(77, 87, 'Taraf', { font }).text(302, 87, 'Durum', { font }) });
+        const [table] = tablesOf(await convert(pages));
+        const view = viewOf(table);
+        assert.equal(view.filter(row => row === 'Taraf · Durum').length, 1);
+        assert.equal(view.filter(row => row === 'Davacı · Kabul').length, 2);
+        assert.equal(table.rows.length, 75);
+    }
+});
+
+test('narrow columns of numbers over two pages keep their rows apart', async () => {
+    const [table] = tablesOf(await convert(sheets([72, 102, 150], (k, i) => [`${2000 + k * 38 + i}`, `${100000 + (k * 38 + i) * 7}`])));
+    assert.equal(table.rows.length, 76);
+    assert.equal(viewOf(table)[38], '2038 · 100266');
+});
+
+test('a row with an empty cell after a page break without a line is a row of its own', async () => {
+    const xs = [72, 122, 372, 522];
+    const pages = [0, 1].map(k => {
+        const target = new PdfPage();
+        const ys = Array.from({ length: 39 }, (_, i) => 72 + i * 18);
+        across(target, k === 0 ? ys.slice(0, -1) : ys.slice(1));
+        down(target, xs, [72, ys[38]]);
+        return write(target, xs, ys, Array.from({ length: 38 }, (_, i) => [`${k * 38 + i + 1}`, `Kalem ${k * 38 + i + 1}`, k === 1 && i === 0 ? '' : '7,00']));
+    });
+    const [table] = tablesOf(await convert(pages));
+    assert.equal(table.rows.length, 76);
+    assert.equal(viewOf(table)[38], '39 · Kalem 39 · ');
+});
+
+test('text beside two tables at different heights is written once', async () => {
+    const target = page();
+    target.table([200, 270, 340], [120, 160, 200, 240, 280], [['a', 'b'], ['c', 'd'], ['e', 'f'], ['g', 'h']]);
+    target.table([400, 460, 522], [180, 200, 220], [['x', 'y'], ['z', 'w']]).text(72, 265, 'Sol etiket');
+    assert.equal(outline(await convert(target)).join('\n').split('Sol etiket').length, 2);
+});
+
+test('names for signatures right under a table are no row of it', async () => {
+    const target = page().table([72, 297, 522], [120, 138, 156], [['Tarih', 'Yer'], ['01.01.2026', 'Ankara']]);
+    target.text(77, 172, 'Davacı').text(302, 172, 'Davalı').text(77, 186, 'Ad Soyad').text(302, 186, 'Unvan');
+    const parsed = await convert(target);
+    assert.deepEqual(viewOf(tablesOf(parsed)[0]), ['Tarih · Yer', '01.01.2026 · Ankara']);
+    assert.match(outline(parsed).join('\n'), /Davacı→Davalı[\s\S]*Ad Soyad→Unvan/);
+});
+
+test('rows without lines between them are parted under a ruled heading, and down a whole page', async () => {
+    const rows = [ROWS[0], ...Array.from({ length: 8 }, (_, i) => [`${i + 1}`, `Kalem ${i + 1}`, i === 2 ? '' : `${i * 7},00`])];
+    const ys = rows.map((_, i) => 120 + i * 18);
+    const framed = down(across(write(page(), XS, ys, rows), [120, 138, 282]), [72, 522], [120, 282]);
+    assert.deepEqual(viewOf(tablesOf(await convert(framed))[0]), rows.map(row => row.join(' · ')));
+
+    const long = Array.from({ length: 38 }, (_, i) => [`${i + 1}`, `Kalem ${i + 1}`, `${i * 7},00`]);
+    const sheetYs = long.map((_, i) => 72 + i * 18);
+    const [table] = tablesOf(await convert(down(write(new PdfPage(), XS, sheetYs, long), XS, [72, 756])));
+    assert.deepEqual(viewOf(table), long.map(row => row.join(' · ')));
+});
+
+test('a word a little wider than its cell leaves the next cell its text', async () => {
+    const xs = [72, 124, 224, 324];
+    const target = page().table(xs, YS, [['', 'Açıklama', 'Tutar'], ['1', 'Kira', '5,00'], ['2', 'Aidat', '6,00']]);
+    target.text(80, 133, 'Miktarla');
+    assert.ok(80 + 8 * 6 > xs[1]);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), ['Miktarla · Açıklama · Tutar', '1 · Kira · 5,00', '2 · Aidat · 6,00']);
+});

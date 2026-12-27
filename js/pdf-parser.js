@@ -2331,11 +2331,21 @@ class PdfParser {
         const cuts = tables.filter(table => !around.has(table));
         const isAfter = (line, table) => (middleOf(line) <= table.y0 ? false : middleOf(line) >= table.y1 || (line.x0 + line.x1) / 2 > table.x0);
         const blocks = [];
+        // Before the first table it isn't behind: of two level ones, it can be behind the second only
+        const groupsOf = (entries, isBehind) => {
+            const groups = Array.from({ length: cuts.length + 1 }, () => []);
+            for (const entry of entries) {
+                const place = cuts.findIndex(cut => !isBehind(entry, cut));
+                groups[place < 0 ? cuts.length : place].push(entry);
+            }
+            return groups;
+        };
+        const lineGroups = groupsOf(lines, isAfter);
+        const tableGroups = groupsOf([...around], (table, cut) => table.y0 > cut.y0);
         for (let i = 0; i <= cuts.length; i++) {
-            const isHere = isBehind => (i === 0 || isBehind(cuts[i - 1])) && (i === cuts.length || !isBehind(cuts[i]));
-            const own = lines.filter(line => isHere(table => isAfter(line, table)));
+            const own = lineGroups[i];
             // To find the columns, a table is a line that can't be crossed
-            const standing = [...around].filter(table => isHere(cut => table.y0 > cut.y0)).map(table => ({
+            const standing = tableGroups[i].map(table => ({
                 table, x0: table.x0, x1: table.x1, y: table.y0 + area.size, size: area.size, text: '', words: [{ x0: table.x0, x1: table.x1, text: '', chars: [] }]
             }));
             if (own.length + standing.length > 0) {
@@ -3157,7 +3167,9 @@ class PdfParser {
         }
         return {
             type: 'table', rows, xs, top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs),
-            isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false)
+            isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
+            // Rows with no line between them: then a page's end without one says nothing
+            hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
         };
     }
 
@@ -3346,6 +3358,7 @@ class PdfParser {
         table.rows.push(...next.rows);
         table.bottom = next.bottom;
         table.isOpenAtFoot = next.isOpenAtFoot;
+        table.hasOpenRows = next.hasOpenRows;
         return true;
     }
 
@@ -3362,7 +3375,7 @@ class PdfParser {
         if (!isAsWide) return null;
         const [few, many] = a.xs.length <= b.xs.length ? [a.xs, b.xs] : [b.xs, a.xs];
         const [first, second] = [a.rows[0], b.rows[0]].map(row => this.rowText(row));
-        const isRepeated = first.trim() !== '' && first === second;
+        const isRepeated = /[\p{L}\p{N}]/u.test(first) && first === second;
         // A frame around text has only its sides, as every table has
         if (!isRepeated && (few.length < 3 || !few.every(x => isIn(x, many)))) return null;
         return [...a.xs, ...b.xs.filter(x => !isIn(x, a.xs))].sort((x, y) => x - y);
@@ -3383,25 +3396,55 @@ class PdfParser {
         return row.cells.map(cell => this.cellText(cell)).join('\t');
     }
 
+    /** The pictures in some blocks, those in their tables too */
+    picturesIn(blocks) {
+        return blocks.flatMap(block => (block.type === 'table' ? block.rows.flatMap(row => row.cells.flatMap(cell => this.picturesIn(cell.blocks)))
+            : block.runs.filter(run => run.type === 'image').map(run => run.data)));
+    }
+
     /**
-     * How many rows at a table's start the next page repeats. After the first, a row that is the same
-     * on both pages could be data: it has to look like a heading.
+     * How many rows at a table's start the next page repeats. A row that is the same on both pages can
+     * be data, or photos: leaving it out would lose it, so it has to look like a heading, and where in
+     * doubt it is written twice.
      */
     repeatedRows(table, next) {
-        const isSame = (a, b) => a.cells.length === b.cells.length && this.rowText(a) === this.rowText(b) &&
+        const picturesOf = row => row.cells.flatMap(cell => this.picturesIn(cell.blocks)).join('\n');
+        const isSame = (a, b) => a.cells.length === b.cells.length && this.rowText(a) === this.rowText(b) && picturesOf(a) === picturesOf(b) &&
             a.cells.every((cell, i) => cell.colspan === b.cells[i].colspan && Boolean(cell.vMergeContinue) === Boolean(b.cells[i].vMergeContinue));
-        const [first] = table.rows;
-        const isBold = row => {
-            const runs = row.cells.flatMap(cell => cell.blocks.flatMap(block => block.runs || [])).filter(run => run.type === 'text' && run.text.trim() !== '');
-            return runs.length > 0 && runs.every(run => run.bold);
-        };
         const isMerged = row => row.cells.some(cell => cell.vMergeContinue);
-        const isHeading = row => isMerged(row) || !/\d/.test(this.rowText(row)) || (isBold(row) && isBold(first)) ||
-            (row.cells.every(cell => cell.bgColor) && row.cells[0].bgColor === first.cells[0].bgColor);
         const most = Math.min(table.headingRows || Infinity, table.rows.length, next.rows.length - 1);
         let count = 0;
-        while (count < most && this.rowText(table.rows[count]).trim() !== '' && isSame(table.rows[count], next.rows[count]) &&
-            (count === 0 || isHeading(table.rows[count]))) count++;
+        while (count < most && /[\p{L}\p{N}]/u.test(this.rowText(table.rows[count])) && isSame(table.rows[count], next.rows[count])) count++;
+        if (count === 0) return 0;
+
+        // How the rows under them look, and in which columns those have only numbers
+        const body = [table, next].flatMap(({ rows }) => rows.slice(count).slice(-30));
+        const lookOf = row => {
+            const paragraphs = row.cells.flatMap(cell => cell.blocks.filter(block => block.runs && block.runs.some(run => run.type === 'text' && run.text.trim() !== '')));
+            const isBold = paragraphs.every(({ runs }) => runs.every(run => run.type !== 'text' || run.text.trim() === '' || run.bold));
+            return `${isBold} ${paragraphs.every(({ alignment }) => alignment === 'center')} ${row.cells[0].bgColor} ${row.cells.every(cell => cell.bgColor)}`;
+        };
+        const columnsOf = row => {
+            let column = 0;
+            return row.cells.map(cell => ({ column: (column += cell.colspan) - cell.colspan, text: cell.colspan > 1 ? '' : this.cellText(cell) })).filter(({ text }) => text !== '');
+        };
+        const isNumber = text => /\p{N}/u.test(text) && !/\p{L}{4}/u.test(text);
+        const texts = body.flatMap(columnsOf);
+        const isNumeric = column => {
+            const own = texts.filter(entry => entry.column === column);
+            return own.length > 0 && own.filter(({ text }) => isNumber(text)).length > own.length * 0.8;
+        };
+        const [first] = table.rows;
+        const isOwnLook = body.filter(row => lookOf(row) === lookOf(first)).length < body.length * 0.2;
+        const isHeading = (row, i) => {
+            const isPlain = !/\p{N}/u.test(this.rowText(row));
+            if (i === 0 && isPlain) return true;
+            return (i > 0 && isMerged(row)) || (isOwnLook && lookOf(row) === lookOf(first)) || columnsOf(row).some(({ column, text }) => !/\p{N}/u.test(text) && isNumeric(column)) ||
+                // Under a title, the first row with all columns names them
+                (isPlain && table.rows.slice(0, i).every(({ cells }) => cells.some(cell => cell.colspan > 1)));
+        };
+        const end = table.rows.slice(0, count).findIndex((row, i) => !isHeading(row, i));
+        if (end >= 0) count = end;
         // Not in the middle of cells merged down
         while (count > 0 && next.rows[count] && isMerged(next.rows[count])) count--;
         return count;
@@ -3420,12 +3463,18 @@ class PdfParser {
             const last = cell.blocks[cell.blocks.length - 1];
             const first = other.blocks[0];
             const [end, start] = [last, first].map(block => (block.runs || []).map(run => run.text || '').join(''));
-            return this.runsOnInto(last, first) && !/[.:;!?]\s*$/.test(end) && /^[\p{Ll}\p{N}(]/u.test(start);
+            // A number under a number is the next row's
+            return this.runsOnInto(last, first) && !/[.:;!?]\s*$/.test(end) && (/^[\p{Ll}(]/u.test(start) || (/^\p{N}/u.test(start) && !/\p{N}\s*$/u.test(end)));
         };
         const written = pairs.filter(({ text }) => text !== '');
-        const isCut = written.length > 0 && written.every(carriesOn);
-        const isOpen = table.isOpenAtFoot && next.isOpenAtTop && written.length > 0 && written.every(({ cell }) => this.cellText(cell) !== '') &&
-            (written.length < pairs.filter(({ cell }) => this.cellText(cell) !== '').length || written.some(carriesOn));
+        const filled = pairs.filter(({ cell }) => this.cellText(cell) !== '');
+        // Text that fills one line of its cell on both pages can be two rows of a narrow column
+        const isLong = ({ cell, other }) => [cell, other].some(({ blocks }) => blocks.some(({ lines }) => lines && lines.length > 1));
+        const isCut = written.length > 0 && written.every(carriesOn) && written.some(isLong);
+        // Without a line at the page's end, the rows' other lines tell that a row goes on, if its
+        // first text isn't followed by another one
+        const isOpen = table.isOpenAtFoot && next.isOpenAtTop && !table.hasOpenRows && !next.hasOpenRows && written.length > 0 && written.every(pair => filled.includes(pair)) &&
+            (written.some(carriesOn) || (written.length < filled.length && !written.includes(filled[0])));
         const append = ({ cell, other }) => {
             const last = cell.blocks[cell.blocks.length - 1];
             const blocks = [...other.blocks];
