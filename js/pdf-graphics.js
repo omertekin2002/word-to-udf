@@ -19,8 +19,12 @@ const MAX_LABEL_LETTERS = 60;
 
 
 /** How bright one of a picture's pixels is and how solid, 0 to 255 each */
-function pixelReader({ data, kind, width, height }) {
-    if (!data || !width || !height) return null;
+function pixelReader({ data, kind, width, height, tone, isStencil = false }) {
+    if (!data || typeof data === 'string' || !width || !height) return null;
+    if (isStencil) {
+        const row = (width + 7) >> 3;
+        return (column, line) => [tone, (data[line * row + (column >> 3)] >> (7 - (column & 7))) & 1 ? 0 : 255];
+    }
     if (kind === 1) {
         // One bit a pixel, each row starting a new byte
         const row = (width + 7) >> 3;
@@ -29,7 +33,7 @@ function pixelReader({ data, kind, width, height }) {
     const size = kind === 3 ? 4 : 3;
     return (column, line) => {
         const at = (line * width + column) * size;
-        return [0.299 * data[at] + 0.587 * data[at + 1] + 0.114 * data[at + 2], size === 4 ? data[at + 3] : 255];
+        return [tone === undefined ? 0.299 * data[at] + 0.587 * data[at + 1] + 0.114 * data[at + 2] : tone, size === 4 ? data[at + 3] : 255];
     };
 }
 
@@ -78,38 +82,39 @@ function isUndecoded(image, page) {
 function coversPoint(cover, x, y) {
     if (x < cover.x0 || x > cover.x1 || y < cover.y0 || y > cover.y1) return false;
     if (cover.contains && !cover.contains(x, y)) return false;
-    if (cover.image && cover.image.pixels && cover.image.pixels.kind === 3) {
-        cover.sample = cover.sample || pictureSampler(cover.image);
+    if (isSeeThrough(cover)) {
+        if (cover.sample === undefined) cover.sample = pictureSampler(cover.image);
         const seen = cover.sample && cover.sample(x, y);
         if (!seen || seen[1] < 255 * OPAQUE) return false;
     }
     return cover.clips.every(({ outlines, evenOdd }) => isInside(outlines, evenOdd, x, y));
 }
 
-/**
- * Whether something that isn't a plain area hides a letter: it has to be wider than the stroke of
- * a signature, which can cover a narrow letter whole and still leave the word readable
- */
-function coversWidely(cover, char) {
-    if (!cover.contains && cover.clips.length === 0 && !(cover.image && cover.image.pixels && cover.image.pixels.kind === 3)) return true;
-    const middle = (char.x0 + char.x1) / 2;
-    const [, y] = char.body[1];
-    const count = Array.from({ length: 21 }, (_, i) => middle + (i - 10) * char.size * 0.08).filter(x => coversPoint(cover, x, y)).length;
-    return count >= 9;
+/** Whether a cover is a picture that can be transparent in places */
+const isSeeThrough = ({ image }) => Boolean(image) && (image.isMask || Boolean(image.pixels && image.pixels.kind === 3));
+
+/** Points across a letter, half way up its small letters' height, as far to each side as given */
+function pointsAcross({ body }, reach, count) {
+    const [[x0, y0], [x, y], [x1, y1]] = body;
+    const length = Math.hypot(x1 - x0, y1 - y0) || 1;
+    return Array.from({ length: count }, (_, i) => {
+        const along = reach * (2 * i / (count - 1) - 1);
+        return [x - (y1 - y0) / length * along, y + (x1 - x0) / length * along];
+    });
 }
 
+/** A letter's width, that of one that doesn't stand upright taken as usual for its size */
+const letterWidth = char => (Math.abs(char.angle) <= 2 ? char.x1 - char.x0 : char.size * 0.5);
+
+/** Whether two colors look the same to a reader */
+const isSameColor = (a, b) => [1, 3, 5].every(i => Math.abs(parseInt(a.substring(i, i + 2), 16) - parseInt(b.substring(i, i + 2), 16)) <= 24);
+
 /**
- * Take the letters hidden by something painted over them later out of a page's letters. The page
- * doesn't show them, and whoever covered them (a name blacked out, a wrong amount painted white)
- * meant them not to be read.
- * @param {PdfPageInterpreter} interpreter - Its chars are changed; letters under a picture count
- *   as invisible, like the text layer of a scan
- * @returns {Array<{char: Object, cover: Object}>} The letters taken out, without spaces
+ * What a page's covers do to its letters
+ * @param {Array<Object>} covers - See PdfPageInterpreter.addCover, in painting order
+ * @returns {function(Object): ?Object} Gives the cover that hides a letter, or null
  */
-function takeHiddenLetters(interpreter) {
-    const { chars, covers } = interpreter;
-    const hidden = [];
-    if (covers.length === 0 || chars.length === 0) return hidden;
+function coverFinder(covers) {
     // By strips of the page, so a letter is compared only with what is near it
     const strip = 24;
     const strips = new Map();
@@ -119,23 +124,71 @@ function takeHiddenLetters(interpreter) {
             strips.get(at).push(cover);
         }
     }
-    const coverAt = (char, [x, y]) => (strips.get(Math.floor(y / strip)) || []).findLast(cover => cover.order > char.order && coversPoint(cover, x, y) && coversWidely(cover, char));
-    interpreter.chars = chars.filter(char => {
+    const near = y => strips.get(Math.floor(y / strip)) || [];
+    // Several that each let some of it through hide it together
+    const coverAt = (char, [x, y]) => {
+        const candidates = near(y);
+        let [seen, top] = [1, null];
+        for (let i = candidates.length - 1; i >= 0 && candidates[i].order > char.order; i--) {
+            if (!coversPoint(candidates[i], x, y)) continue;
+            top = top || candidates[i];
+            seen *= 1 - candidates[i].opacity;
+            if (seen <= 1 - OPAQUE + 1e-6) return top;
+        }
+        return null;
+    };
+    const overIt = char => {
+        const middle = coverAt(char, char.body[1]);
+        if (!middle) return null;
         // All the way up its middle: a line through a word hides only a part. A dark bar drawn a
         // little too high or too low blacks out what is under it all the same.
-        const middle = coverAt(char, char.body[1]);
-        if (!middle) return true;
         const [[x0, y0], , [x1, y1]] = char.body;
         const found = [0, 1, 2, 3, 4, 5, 6].filter(i => coverAt(char, [x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * i / 6])).length;
-        const isDark = middle.color !== null && brightness(middle.color) <= DARK_BAR;
-        if (found < (isDark ? 5 : 7)) return true;
-        if (char.text !== ' ') {
-            hidden.push({ char, cover: middle });
-            if (middle.image) interpreter.invisible++;
-        }
-        return false;
+        const isBar = middle.color !== null && !middle.isThin && brightness(middle.color) <= DARK_BAR;
+        if (found < (isBar ? 5 : 7)) return null;
+        // And across it: a table's border can run down the middle of a letter
+        if (pointsAcross(char, letterWidth(char) * 0.4, 5).filter(point => coverAt(char, point)).length < 3) return null;
+        // What isn't a plain area has to be wider than the stroke of a signature, which can cover a
+        // narrow letter whole and still leave the word readable
+        const isPlain = !middle.contains && middle.clips.length === 0 && !isSeeThrough(middle);
+        return isPlain || pointsAcross(char, char.size * 0.8, 21).filter(point => coverAt(char, point)).length >= 9 ? middle : null;
+    };
+    // Black letters typed on a black area: as unreadable as under it
+    const underIt = char => {
+        if (!char.color || brightness(char.color) > DARK_BAR) return null;
+        const under = ([x, y]) => near(y).findLast(cover => cover.order < char.order && coversPoint(cover, x, y));
+        const cover = under(char.body[1]);
+        if (!cover || !cover.color || cover.isThin || cover.opacity < OPAQUE || !isSameColor(cover.color, char.color)) return null;
+        return [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 3)].every(point => under(point) === cover) ? cover : null;
+    };
+    return char => overIt(char) || underIt(char);
+}
+
+/**
+ * Take the letters hidden by something painted over them later out of a page's letters. The page
+ * doesn't show them, and whoever covered them (a name blacked out, a wrong amount painted white)
+ * meant them not to be read.
+ * @param {PdfPageInterpreter} interpreter - Its chars are changed; letters under a picture count
+ *   as invisible, like the text layer of a scan
+ * @returns {Array<{char: Object, cover: Object}>} The letters taken out, without spaces and without
+ *   those that show all the same, as they are painted again on top
+ */
+function takeHiddenLetters(interpreter) {
+    const { chars, covers } = interpreter;
+    if (covers.length === 0 || chars.length === 0) return [];
+    const hidden = [];
+    const coverOf = coverFinder(covers);
+    interpreter.chars = chars.filter(char => {
+        const cover = coverOf(char);
+        if (cover && char.text !== ' ') hidden.push({ char, cover });
+        return !cover;
     });
-    return hidden;
+    if (hidden.length === 0) return hidden;
+    const place = (char, dx = 0, dy = 0) => `${char.text} ${Math.round(char.x0) + dx} ${Math.round(char.y) + dy}`;
+    const shown = new Set(interpreter.chars.map(char => place(char)));
+    const away = hidden.filter(({ char }) => ![-1, 0, 1].some(dx => [-1, 0, 1].some(dy => shown.has(place(char, dx, dy)))));
+    interpreter.invisible += away.filter(({ cover }) => cover.image).length;
+    return away;
 }
 
 // ---- Text and shapes on the page ---------------------------------------------------------------
@@ -172,11 +225,12 @@ function textPieces(letters) {
  * How much of the pictures on a page is writing or drawing of their own: the share of small squares
  * that hold a dark mark on something lighter, away from the page's edges and from the page's own
  * letters. A letterhead or a pale emblem behind typed text has next to none.
- * @returns {number} 0 to 1; 1 if the pixels aren't known, so the picture is kept
+ * @returns {{dark: number, faint: number}} 0 to 1, faint with pale marks counted too; 1 if the pixels
+ *   aren't known, so the picture is kept
  */
 function ownDetail(page, images, box) {
     const samplers = images.map(image => ({ image, sample: pictureSampler(image) }));
-    if (samplers.some(({ sample }) => !sample)) return 1;
+    if (samplers.some(({ sample }) => !sample)) return { dark: 1, faint: 1 };
     const cell = Math.max(8, Math.max(page.width, page.height) / 70);
     const inner = intersectBoxes(box, { x0: page.width * 0.08, y0: page.height * 0.12, x1: page.width * 0.92, y1: page.height * 0.88 });
     const taken = new Set();
@@ -185,7 +239,7 @@ function ownDetail(page, images, box) {
             for (let y = Math.floor((char.y - char.size - 3) / cell); y <= Math.floor((char.y + char.size * 0.3 + 3) / cell); y++) taken.add(`${x} ${y}`);
         }
     }
-    let [count, marked] = [0, 0];
+    let [count, dark, faint] = [0, 0, 0];
     for (let x = Math.ceil(inner.x0 / cell); (x + 1) * cell <= inner.x1; x++) {
         for (let y = Math.ceil(inner.y0 / cell); (y + 1) * cell <= inner.y1; y++) {
             if (taken.has(`${x} ${y}`)) continue;
@@ -199,10 +253,11 @@ function ownDetail(page, images, box) {
                 const value = seen ? seen[0] * solid + 255 * (1 - solid) : 255;
                 [least, most] = [Math.min(least, value), Math.max(most, value)];
             }
-            if (least <= DARK_INK && most - least >= 60) marked++;
+            if (least <= DARK_INK && most - least >= 60) dark++;
+            if (most - least >= 30) faint++;
         }
     }
-    return count === 0 ? 0 : marked / count;
+    return { dark: dark / (count || 1), faint: faint / (count || 1) };
 }
 
 /** Whether a picture lies behind text that runs over it: painted first, with nothing dark in it */
@@ -357,6 +412,11 @@ function takeCheckBoxes(page) {
         // Part of a larger drawing
         if (page.drawings.some(drawing => !isPart(drawing) && boxesTouch(drawing, square, 2) && !edgeOutline(drawing).isAlong)) continue;
         const parts = page.shapes.filter(shape => isPart(shape));
+        // An O among the letters of a name drawn as shapes
+        const [side, middle] = [boxWidth(square), boxCenter(square)[1]];
+        if (page.shapes.some(shape => !isPart(shape) && boxHeight(shape) > side * 0.4 && boxWidth(shape) > side * 0.15 && shape.y0 < middle && shape.y1 > middle &&
+            !boxesTouch(shape, square) && boxesTouch(shape, square, side * 0.9) && brightness(shape.fill || shape.stroke) < DARK_FILL &&
+            !squares.some(other => isInBox(growBox(other, 1), ...boxCenter(shape))))) continue;
         if (!typed && parts.length > 0 && parts.every(({ fill, stroke }) => brightness(fill || stroke) > 245)) continue;
         const mark = typed ? (TICKS.test(typed) ? 'tick' : 'cross') : markIn(square, parts);
         if (mark === null) continue;

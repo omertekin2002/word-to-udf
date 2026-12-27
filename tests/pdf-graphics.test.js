@@ -390,3 +390,102 @@ test('a slanted number printed across a scan doesn\'t turn the page', async () =
     assert.equal(drawn[0].rotation, 0);
     assert.ok(drawn[0].box.x1 < drawn[0].box.y1);
 });
+
+/** Whether a page still gives away a name it hides, and the line it stood in */
+async function hiddenIn(page) {
+    const { parsed, xml, codes } = await convert(page);
+    assert.ok(!xml.includes('Gizlenen'), texts(parsed.elements).join('|'));
+    assert.ok(codes.includes('pdfCoveredText'));
+    return { lines: texts(parsed.elements), images: imagesOf(parsed.elements).length };
+}
+const witness = () => letterPage().text(72, 200, 'Tanık').text(140, 200, 'Gizlenen Ad').text(230, 200, 'dinlendi');
+
+test('text hidden in other ways than under one plain bar isn\'t given away either', async () => {
+    const isBar = ({ lines, images }) => {
+        assert.ok(lines.some(line => /^Tanık.*█+.*dinlendi$/.test(line)), lines.join('|'));
+        assert.equal(images, 0);
+        assert.ok(!lines.includes('<table>'));
+    };
+    // A marker that lets some of the text through, drawn over it again and again
+    const marker = witness();
+    for (let i = 0; i < 25; i++) marker.raw(`q /Pale gs 0 0 0 rg 138 ${marker.height - 204} 70 15 re f Q`);
+    isBar(await hiddenIn(marker));
+    // Thin lines side by side
+    const lines = witness();
+    for (let y = 189; y < 204; y += 1.5) lines.line(138, y, 208, y, 2);
+    isBar(await hiddenIn(lines));
+    // Black letters on a black area painted before them
+    const same = letterPage().fill(138, 189, 208, 204, '0 0 0').text(72, 200, 'Tanık').text(140, 200, 'Gizlenen Ad').text(230, 200, 'dinlendi');
+    isBar(await hiddenIn(same));
+    // A bar with an outline, which isn't a table of its own
+    isBar(await hiddenIn(witness().raw(`q 0 0 0 rg 0 0 0 RG 1 w 138 ${842 - 204} 70 15 re B Q`)));
+    // A bar that isn't quite a rectangle
+    isBar(await hiddenIn(shape(witness(), [[137, 190], [170, 188], [210, 190], [210, 205], [170, 206], [137, 204]], { operator: 'f' })));
+});
+
+test('a stencil painted over text hides it where it is solid', async () => {
+    const stencil = (page, x, width, bytes) => page.raw(`q 0 0 0 rg ${width} 0 0 15 ${x} ${page.height - 204} cm BI /W 8 /H 8 /IM true /BPC 1 ID ${bytes} EI Q`);
+    const { lines } = await hiddenIn(stencil(witness(), 138, 70, '\x00'.repeat(8)));
+    assert.ok(lines.some(line => line.includes('[image]')));
+    const { xml } = await convert(stencil(witness(), 138, 70, '\x7F\xBF\xDF\xEF\xF7\xFB\xFD\xFE'));
+    assert.ok(xml.includes('Gizlenen Ad'));
+});
+
+test('several blacked out lines are blocks, without a picture of the bar beside them', async () => {
+    const page = letterPage();
+    for (let i = 0; i < 4; i++) page.text(72, 200 + i * 18, 'Gizlenen bir satır daha');
+    const { lines, images } = await hiddenIn(page.fill(70, 187, 230, 260, '0 0 0'));
+    assert.equal(lines.filter(line => /^█+$/.test(line)).length, 4);
+    assert.equal(images, 0);
+});
+
+test('table borders drawn as thin areas hide no letters, nor does text painted twice get a note', async () => {
+    const page = letterPage().text(74, 200, 'Uzunca bir hücre metni taşar');
+    for (let x = 72; x < 210; x += 3.1) page.fill(x, 185, x + 0.5, 215, '0 0 0');
+    page.text(72, 300, 'Karar özeti').fill(70, 285, 200, 305, '0.9 0.9 0.9').text(72, 300, 'Karar özeti');
+    const { parsed, codes } = await convert(page);
+    assert.ok(texts(parsed.elements).some(text => text.includes('Uzunca bir hücre metni taşar')), texts(parsed.elements).join('|'));
+    assert.equal(texts(parsed.elements).filter(text => text === 'Karar özeti').length, 1);
+    assert.ok(!codes.includes('pdfCoveredText'));
+});
+
+test('a faint scan stays a picture; a pale emblem behind a short letter doesn\'t make it one', async () => {
+    const footer = 'Bu belge güvenli elektronik imza ile imzalanmıştır. Evrak doğrulama kodu ABCD-1234-EFGH, adres ornek.example';
+    const faint = await convert(scan(new PdfPage(), { gray: (column, row) => (written(column, row) === 20 ? 170 : 250) }).text(40, 815, footer, { size: 8 }));
+    assert.deepEqual(texts(faint.parsed.elements), ['[image]']);
+    assert.ok(faint.codes.includes('pdfScannedPages'));
+    const letter = scan(new PdfPage(), { gray: (column, row) => (Math.abs(Math.hypot(column - 60, row - 85) - 30) < 3 ? 210 : 255) });
+    letter.paragraph(100, BODY);
+    letter.paragraph(200, BODY);
+    const { parsed, codes } = await convert(letter);
+    assert.equal(imagesOf(parsed.elements).length, 0);
+    assert.ok(codes.includes('pdfDrawings') && !codes.includes('pdfScannedPages'));
+});
+
+test('light text on a picture that can\'t be read isn\'t written white on white', async () => {
+    const page = letterPage().picture(60, 150, 540, 400, { isBroken: true }).text(72, 200, 'Koyu zemindeki beyaz yazı', { color: '1 1 1' });
+    const { parsed, codes } = await convert(page);
+    const run = parsed.elements.flatMap(element => element.runs || []).find(({ text = '' }) => text.includes('Koyu zemindeki'));
+    assert.ok(run && !run.color, JSON.stringify(run));
+    assert.ok(codes.includes('pdfLostPictures'));
+});
+
+test('lines drawn over a part of a picture to hide it are drawn with it', async () => {
+    const page = letterPage().picture(100, 250, 300, 450, { gray: written });
+    for (let y = 300; y < 330; y += 1.5) page.line(90, y, 320, y, 2);
+    assert.equal((await convert(page)).drawn[0].written.size, 0);
+    // One line that goes on past it isn't its own
+    const { drawn } = await convert(letterPage().picture(100, 250, 300, 450, { gray: written }).line(90, 300, 320, 300, 1));
+    assert.equal(drawn[0].written.size, 1);
+});
+
+test('an O among letters drawn as shapes isn\'t a choice button', async () => {
+    const page = letterPage();
+    for (let i = 0; i < 4; i++) {
+        circle(page, 100 + i * 32, 45, 6, { operator: 'S' });
+        shape(page, [[112 + i * 32, 39], [115 + i * 32, 51], [118 + i * 32, 39], [121 + i * 32, 39], [116 + i * 32, 52], [110 + i * 32, 39]], { operator: 'f' });
+    }
+    const { xml, parsed } = await convert(page);
+    assert.ok(!/[○◉]/.test(xml), texts(parsed.elements).join('|'));
+    assert.ok(imagesOf(parsed.elements).length > 0);
+});

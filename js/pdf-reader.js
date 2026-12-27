@@ -155,6 +155,9 @@ const boxCenter = box => [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
 /** A box made larger by some room on each side */
 const growBox = (box, room) => ({ x0: box.x0 - room, y0: box.y0 - room, x1: box.x1 + room, y1: box.y1 + room });
 
+/** Whether a box lies in another */
+const isWithin = (box, outer) => box.x0 >= outer.x0 && box.x1 <= outer.x1 && box.y0 >= outer.y0 && box.y1 <= outer.y1;
+
 /** Whether a point is in a box */
 const isInBox = (box, x, y) => x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1;
 
@@ -556,28 +559,35 @@ class PdfPageInterpreter {
         return (isStroke ? this.state.strokeAlpha : this.state.alpha) * this.state.group.alpha;
     }
 
-    /** Whether what is painted now in a color hides what is under it */
-    hides(color, isStroke = false) {
+    /** How much what is painted now in a color hides what is under it: 0 to 1 */
+    hiding(color, isStroke = false) {
         const { blend, masked, group, isTiled } = this.state;
-        if (color === null && isTiled && !isStroke) return false;
-        if (masked || group.masked || this.opacity(isStroke) < OPAQUE) return false;
+        if ((color === null && isTiled && !isStroke) || masked || group.masked) return 0;
         const modes = [blend, group.blend].filter(mode => mode !== 'source-over');
-        // Multiplied with what is under it, only a near black hides it; a highlight doesn't
-        return modes.length === 0 || (color !== null && brightness(color) < 40 && modes.every(mode => mode === 'multiply' || mode === 'darken'));
+        if (modes.length === 0) return this.opacity(isStroke);
+        // Multiplied with what is under it, only a dark color hides it; a highlight doesn't
+        const isDark = color !== null && brightness(color) < 128 && modes.every(mode => mode === 'multiply' || mode === 'darken');
+        return isDark ? this.opacity(isStroke) * (1 - brightness(color) / 255) : 0;
     }
+
+    /** Whether what is painted now in a color hides what is under it by itself */
+    hides(color, isStroke = false) { return this.hiding(color, isStroke) >= OPAQUE; }
 
     /** A path's name, the same whenever the page is drawn: see renderPdfRegion */
     pathKey() { return `${this.scope}#${this.paths}`; }
 
     /**
-     * Keep what is painted now as something that hides what is under it
+     * Keep what is painted now as something that hides what is under it. One that only dims it is
+     * kept too: a marker drawn over a name again and again hides it in the end.
      * @param {Object} cover - { x0, y0, x1, y1 } with contains(x, y), for a shape that doesn't fill
-     *   its box, and image, for a picture that may be transparent in places
+     *   its box, isThin, for a line, and image, for a picture that may be transparent in places
+     * @param {number} opacity - See hiding
      */
-    addCover(cover, color) {
+    addCover(cover, color, opacity) {
+        if (opacity < 0.05) return;
         const box = intersectBoxes(cover, this.state.clip);
         if (boxWidth(box) <= 0 || boxHeight(box) <= 0) return;
-        this.covers.push({ ...cover, ...box, color, order: this.order, clips: this.state.clipShapes });
+        this.covers.push({ ...cover, ...box, color, opacity, order: this.order, clips: this.state.clipShapes });
     }
 
     /** Whether what is drawn now shows: not in a hidden layer, nor part of a transparency mask */
@@ -822,13 +832,15 @@ class PdfPageInterpreter {
         const outlines = subpaths.map(({ outline }) => outline);
         const whole = subpaths.map(({ points }) => boxAround(points)).reduce(unionBoxes);
         if (fills && this.opacity() < 1) color.fill = blendColor(color.fill, this.opacity(), this.colorUnder(whole));
-        if (fills && this.hides(color.fill)) {
+        if (fills) {
+            const hiding = this.hiding(this.state.fill);
             const isPlain = outlines.length === 1 && isUprightRectangle(outlines[0]);
-            this.addCover({ ...whole, contains: isPlain ? null : (x, y) => isInside(outlines, evenOdd, x, y) }, color.fill);
+            this.addCover({ ...whole, contains: isPlain ? null : (x, y) => isInside(outlines, evenOdd, x, y) }, color.fill, hiding);
         }
-        if (strokes && width > MAX_RULE_THICKNESS && this.hides(color.stroke, true)) {
+        if (strokes && width >= 1) {
             const reach = { x0: whole.x0 - width / 2, y0: whole.y0 - width / 2, x1: whole.x1 + width / 2, y1: whole.y1 + width / 2 };
-            this.addCover({ ...reach, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) }, color.stroke);
+            this.addCover({ ...reach, isThin: width <= MAX_RULE_THICKNESS, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) },
+                color.stroke, this.hiding(this.state.stroke, true));
         }
         this.addShapes(subpaths, { fills, strokes, evenOdd, width, color });
 
@@ -925,7 +937,7 @@ class PdfPageInterpreter {
     shadingFill() {
         if (!this.visible || this.opacity() === 0) return;
         this.addFill(this.state.clip, null);
-        if (this.hides('#808080')) this.addCover({ ...this.state.clip }, null);
+        this.addCover({ ...this.state.clip }, null, this.hiding(null));
     }
 
     /** @param {Object} shape - What readSubpaths gives, with fills, strokes and color */
@@ -956,11 +968,17 @@ class PdfPageInterpreter {
             id, pixels, isMask, matrix: ctm, alpha: this.opacity()
         };
         this.images.push(image);
-        if (!isMask && this.hides('#808080')) this.addCover({ ...shown, image }, null);
+        if (isMask) image.tone = this.state.fill === null ? 128 : brightness(this.state.fill);
+        this.addCover({ ...shown, image }, null, this.hiding(isMask ? this.state.fill : null));
     }
     paintImageXObject(id, width, height) { this.addImage(width || 1, height || 1, id); }
     paintInlineImageXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1, null, image); }
-    paintImageMaskXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1, null, null, true); }
+    paintImageMaskXObject(image) {
+        const { width = 1, height = 1, data = null } = image || {};
+        // Its pixels, or pdf.js's name for them
+        const isName = typeof data === 'string';
+        this.addImage(width || 1, height || 1, isName ? data : null, isName ? null : image, true);
+    }
     paintSolidColorImageMask() {
         // One pixel stretched over an area: a filled rectangle, or a line
         if (!this.visible || this.state.fill === null) return;
@@ -968,7 +986,7 @@ class PdfPageInterpreter {
         const thickness = Math.min(boxWidth(box), boxHeight(box));
         if (thickness <= MAX_RULE_THICKNESS) this.addRule(box, this.state.fill, thickness);
         else {
-            if (this.hides(this.state.fill)) this.addCover(box, this.state.fill);
+            this.addCover(box, this.state.fill, this.hiding(this.state.fill));
             this.addFill(intersectBoxes(box, this.state.clip), this.state.fill);
         }
     }
@@ -1061,8 +1079,13 @@ async function readPixels(page, images) {
     await Promise.all(images.filter(({ id }) => id !== null).map(async image => {
         const objects = image.id.startsWith('g_') ? page.commonObjs : page.objs;
         const pixels = await new Promise(resolve => { objects.get(image.id, resolve, () => resolve(null)); });
-        image.pixels = pixels && pixels.bitmap && !pixels.data ? copyBitmap(pixels.bitmap) : pixels;
+        image.pixels = pixels;
     }));
+    for (const image of images) {
+        if (image.pixels && image.pixels.bitmap && !image.pixels.data) image.pixels = copyBitmap(image.pixels.bitmap);
+        // A stencil: painted in one color where its bits are 0
+        if (image.isMask && image.pixels) image.pixels = { ...image.pixels, tone: image.tone, isStencil: image.pixels.kind !== 3 };
+    }
 }
 
 /**

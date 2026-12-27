@@ -57,6 +57,10 @@ const RULE_JOIN = 3;
 const MAX_SCAN_LETTERS = 60;
 // The share of a large picture that has to be writing of its own for the page to be a scan
 const MIN_SCAN_DETAIL = 0.015;
+// The same for writing too faint to be told from a watermark otherwise, and the lines of text on a
+// page from which on it is typed rather than printed over a scan
+const MIN_FAINT_DETAIL = 0.1;
+const MIN_BODY_ROWS = 6;
 // More separate small drawings than this on a page without text are its text, drawn as shapes
 const MAX_SEPARATE_DRAWINGS = 12;
 // The share of a page's letters that can't be read before the page is written as a picture
@@ -267,6 +271,7 @@ class PdfParser {
         let pictures = [];
         if (!kind) {
             page.chars = page.chars.filter(char => !char.unread);
+            this.takeBars(page);
             takeCheckBoxes(page);
             const { kept, left, text, isDrawing } = this.picturesToKeep(page);
             if (isDrawing) {
@@ -292,8 +297,10 @@ class PdfParser {
             this.placeSmallPictures(page);
         }
         // Only where they are matters from here on, not their pixels and lines
+        page.images = [...page.images, ...page.lost];
         for (const name of ['images', 'drawings']) page[name] = page[name].map(({ x0, y0, x1, y1, order }) => ({ x0, y0, x1, y1, order }));
         page.shapes = [];
+        page.detail = null;
         page.lost = false;
         source.cleanup();
         return page;
@@ -310,7 +317,19 @@ class PdfParser {
         if (!box || boxArea(box) <= page.width * page.height * 0.5) return letters.length === 0 && page.invisible > 0;
         if (letters.length <= MAX_SCAN_LETTERS || page.invisible > letters.length) return true;
         const outside = letters.length - lettersInBox(page, box).length;
-        return outside <= MAX_SCAN_LETTERS && ownDetail(page, box.parts, box) >= MIN_SCAN_DETAIL;
+        return outside <= MAX_SCAN_LETTERS && this.holdsWriting(page, box);
+    }
+
+    /**
+     * Whether a large picture under text is a page of writing, not a letterhead or a background. Faint
+     * writing counts too where only a few lines stand on it, but there has to be more of it: a pale
+     * emblem has some edges as well.
+     */
+    holdsWriting(page, box) {
+        // Asked twice of most pages, and slow to find out
+        const known = page.detail && page.detail.of === box.parts[0] ? page.detail : { of: box.parts[0], ...ownDetail(page, box.parts, box) };
+        page.detail = known;
+        return known.dark >= MIN_SCAN_DETAIL || (known.faint >= MIN_FAINT_DETAIL && rowsOf(lettersInBox(page, box)) < MIN_BODY_ROWS);
     }
 
     /**
@@ -349,14 +368,25 @@ class PdfParser {
 
     /**
      * The lines through a picture's place that aren't its own: a table's borders, and those that go
-     * on past it. Areas are never left out: one can lie behind the picture, or cover part of it.
+     * on past it. Areas are never left out: one can lie behind the picture, or cover part of it. Nor
+     * are lines side by side without a gap: they were drawn to hide what is under them.
      * @returns {Set<string>} See PdfPageInterpreter.pathKey
      */
     writtenPaths(page, box) {
         const areas = new Set(page.fills.map(fill => fill.path));
         const own = growBox(box, 3);
         const inTables = new Set(this.tablesOf(page).flatMap(table => [...table.rules]));
+        const isCrossing = rule => boxesTouch(ruleBox(rule), box);
+        const hiding = new Set();
+        for (const isAcross of [true, false]) {
+            const sorted = page.rules.filter(rule => rule.horizontal === isAcross && isCrossing(rule)).sort((a, b) => a.at - b.at);
+            sorted.forEach((rule, i) => {
+                const next = sorted[i + 1];
+                if (next && next.at - rule.at > 0.1 && next.at - rule.at <= (rule.thickness + next.thickness) / 2 + 0.2) hiding.add(rule).add(next);
+            });
+        }
         return new Set(page.rules.filter(rule => {
+            if (hiding.has(rule)) return false;
             const { x0, y0, x1, y1 } = ruleBox(rule);
             if (areas.has(rule.path) || rule.thickness > 3 || !boxesTouch({ x0, y0, x1, y1 }, own)) return false;
             return inTables.has(rule) || x0 < own.x0 || x1 > own.x1 || y0 < own.y0 || y1 > own.y1;
@@ -389,7 +419,7 @@ class PdfParser {
         for (const box of mergeTouchingBoxes(page.images, 1)) {
             if (Math.min(boxWidth(box), boxHeight(box)) < MIN_PICTURE_SIDE) continue;
             const isBackground = boxArea(box) > pageArea * 0.4 && lettersInBox(page, box).length > MAX_SCAN_LETTERS &&
-                ownDetail(page, box.parts, box) < MIN_SCAN_DETAIL;
+                !this.holdsWriting(page, box);
             if (isBackground || isBehindText(page, box)) result.left++;
             else keep(box, Math.min(PICTURE_MAX_DPI, Math.max(PICTURE_MIN_DPI, box.dpi)), false);
         }
@@ -416,7 +446,7 @@ class PdfParser {
         const isInPicture = box => result.kept.some(({ box: picture }) => boxArea(intersectBoxes(picture, box)) > boxArea(box) * 0.8);
         // Frames around text are set aside, so what else is in them isn't taken for part of them
         const frames = page.drawings.filter(drawing => drawing.y1 - drawing.y0 > 12 && isFrame(drawing) && lettersInBox(page, drawing).length > 0);
-        const loose = [...page.drawings.filter(drawing => !frames.includes(drawing)), ...this.looseAreas(page, result)];
+        const loose = [...page.drawings.filter(drawing => !frames.includes(drawing) && !page.bars.has(drawing.order)), ...this.looseAreas(page, result)];
         const drawings = mergeTouchingBoxes(loose, 3).filter(box => Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE &&
             Math.max(boxWidth(box), boxHeight(box)) >= 10 && !isInPicture(box) && !(isStrip(box) && box.parts.length > 8));
         result.left += frames.length;
@@ -460,7 +490,7 @@ class PdfParser {
         const tables = this.tablesOf(page);
         const loose = dark.filter(area => {
             const [width, height] = [boxWidth(area), boxHeight(area)];
-            if (isCellShading(tables, area) || this.isBar(page, area)) return false;
+            if (page.bars.has(area.order) || isCellShading(tables, area) || this.isBar(page, area)) return false;
             if (result.kept.some(({ box }) => boxArea(intersectBoxes(box, area)) > boxArea(area) * 0.8)) return false;
             const holdsPicture = result.kept.some(({ box }) => boxArea(intersectBoxes(box, area)) > boxArea(box) * 0.8);
             if (((width > page.width * 0.55 && height < 60) && !holdsPicture) || (height > 200 && width < 15) || width * height > page.width * page.height * 0.5) {
@@ -517,6 +547,23 @@ class PdfParser {
             }
         }
         return charts;
+    }
+
+    /**
+     * Find the dark areas that do nothing but black out text, by their order: page.bars. They are
+     * written as blocks, so their outlines aren't a table's lines, nor they a drawing.
+     */
+    takeBars(page) {
+        const covered = new Map();
+        for (const { char, cover } of page.hidden) {
+            if (cover.color === null || brightness(cover.color) > DARK_BAR || Math.abs(char.angle) > 2) continue;
+            covered.set(cover, (covered.get(cover) || 0) + (char.x1 - char.x0) * char.size);
+        }
+        const bars = [...covered].filter(([cover, area]) => area > boxArea(cover) * 0.25).map(([cover]) => cover);
+        page.bars = new Set(bars.map(({ order }) => order));
+        // Outlined in the same step, or in the one right after
+        const isOutline = rule => bars.some(bar => rule.order >= bar.order && rule.order <= bar.order + 6 && isWithin(ruleBox(rule), growBox(bar, 2)));
+        if (bars.length > 0) page.rules = page.rules.filter(rule => !isOutline(rule));
     }
 
     /** Whether a dark area is a bar in a line of text, as names are blacked out: as high as the line */
