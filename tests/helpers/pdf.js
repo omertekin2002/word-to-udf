@@ -186,7 +186,7 @@ const DRAWN = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAA
 /**
  * Parse a PDF and generate its UDF
  * @param {Buffer} pdf
- * @param {Object} [options] - PdfParser.parse's options
+ * @param {Object} [options] - PdfParser.parse's options, and drawAs(pageNumber): the data a picture is drawn as
  * @returns {Promise<Object>} { parsed, xml, doc, content, drawn, codes } - drawn: the regions drawn
  *   as pictures; codes: the findings' codes
  */
@@ -197,7 +197,7 @@ async function convertPdf(pdf, options) {
         loadLibrary,
         renderRegion: async (library, page, region) => {
             drawn.push({ page: page.pageNumber, ...region });
-            return DRAWN;
+            return options && options.drawAs ? options.drawAs(page.pageNumber) : DRAWN;
         }
     });
     const parsed = await parser.parse(pdf, options);

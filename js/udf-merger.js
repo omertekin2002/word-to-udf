@@ -284,6 +284,7 @@ ${elements.join('\n')}
         const result = [];
         for (const document of documents) {
             const renamed = new Map();
+            const defaults = [];
             for (const style of document.styles ? childrenNamed(document.styles, 'style') : []) {
                 const name = style.getAttribute('name') || '';
                 if (!kept.has(name)) {
@@ -294,7 +295,7 @@ ${elements.join('\n')}
                 if (kept.get(name) === signature(style)) continue;
                 // The page's own default can't be renamed: it is what text without a style takes
                 if (name === 'default' || name === document.elements.getAttribute('resolver')) {
-                    this.keepDefaults(document, style, documents[0]);
+                    defaults.push(style);
                     continue;
                 }
                 let next = name;
@@ -304,30 +305,40 @@ ${elements.join('\n')}
                 kept.set(next, signature(style));
                 result.push(serializer.serializeToString(style));
             }
-            if (renamed.size === 0) continue;
-            for (const element of Array.from(document.elements.getElementsByTagName('*'))) {
+            for (const element of renamed.size > 0 ? Array.from(document.elements.getElementsByTagName('*')) : []) {
                 for (const attribute of ['resolver', 'style']) {
                     if (renamed.has(element.getAttribute(attribute))) element.setAttribute(attribute, renamed.get(element.getAttribute(attribute)));
                 }
             }
+            // Once the styles and what uses them have their new names
+            for (const style of defaults) this.keepDefaults(document, style, documents[0]);
         }
         return result.join('');
     }
 
     /**
      * Text that names no font or size takes the document's default style. When this file's default
-     * differs from the one kept, write its font and size onto that text.
+     * differs from the one kept, write its font and size onto that text, unless the text, what holds
+     * it (its paragraph) or a style either names sets its own.
      */
     keepDefaults(document, style, first) {
         if (style.getAttribute('name') !== document.elements.getAttribute('resolver')) return;
         const base = (first.styles ? childrenNamed(first.styles, 'style') : [])
             .find(other => other.getAttribute('name') === style.getAttribute('name'));
+        const styles = new Map(childrenNamed(document.styles, 'style').filter(other => other !== style).map(other => [other.getAttribute('name'), other]));
+        const isSet = (run, attribute) => {
+            for (let element = run; element && element !== document.elements; element = element.parentElement) {
+                const named = ['resolver', 'style'].map(name => styles.get(element.getAttribute(name)));
+                if ([element, ...named].some(holder => holder && holder.hasAttribute(attribute))) return true;
+            }
+            return false;
+        };
         for (const attribute of ['family', 'size', 'bold', 'italic', 'foreground']) {
             const value = style.getAttribute(attribute);
             if (value === null || (base && base.getAttribute(attribute) === value)) continue;
             for (const name of ['content', 'tab', 'space', 'field']) {
                 for (const run of Array.from(document.elements.getElementsByTagName(name))) {
-                    if (!run.hasAttribute(attribute) && !run.hasAttribute('resolver')) run.setAttribute(attribute, value);
+                    if (!isSet(run, attribute)) run.setAttribute(attribute, value);
                 }
             }
         }

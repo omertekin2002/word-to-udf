@@ -573,11 +573,12 @@ class PdfParser {
             for (const line of taken) result[edge].push(this.paragraphOf([line], area, page));
             result[`${edge}Lines`] = taken;
         }
-        // A picture at the same place on most pages (a letterhead) belongs to them all
+        // The same picture at the same place on most pages (a letterhead) belongs to them all. Different
+        // ones there, such as each page's signature, are the pages' own.
         for (const edge of ['header', 'footer']) {
             for (const picture of pages.length > 1 ? pages[pages.length - 1].pictures : []) {
                 const inZone = edge === 'header' ? picture.y1 < pages[0].height * 0.25 : picture.y0 > pages[0].height * 0.8;
-                const same = pages.map(page => page.pictures.find(other => Math.abs(other.x0 - picture.x0) <= SAME_POSITION &&
+                const same = pages.map(page => page.pictures.find(other => other.data === picture.data && Math.abs(other.x0 - picture.x0) <= SAME_POSITION &&
                     Math.abs(other.y0 - picture.y0) <= SAME_POSITION && Math.abs(boxWidth(other) - boxWidth(picture)) <= SAME_POSITION));
                 if (!inZone || same.filter(Boolean).length < Math.max(2, pages.length * 0.6)) continue;
                 pages.forEach((page, i) => {

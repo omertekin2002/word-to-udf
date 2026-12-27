@@ -183,6 +183,24 @@ test('a picture is drawn from its place on the page, and one beside text is repo
     assert.equal(finding(parsed, 'pdfPicturePlacement').count, 1);
 });
 
+test('a letterhead picture is written once; different pictures in one place, such as signatures, all stay', async () => {
+    const make = (y0, y1) => buildPdf([1, 2, 3].map(number => {
+        const page = new PdfPage().text(72, 300, `Sayfa metni ${number}`);
+        page.image(100, y0, 200, y1);
+        return page;
+    }));
+    const pictures = elements => plain(elements).flatMap(({ runs = [] }) => runs.filter(run => run.type === 'image').map(run => run.data));
+
+    const same = (await convertPdf(make(40, 80))).parsed;
+    assert.equal(pictures(same.header).length, 1);
+    assert.equal(pictures(same.elements).length, 0);
+
+    const signatures = ['AAAA', 'BBBB', 'CCCC'];
+    const { parsed } = await convertPdf(make(740, 780), { drawAs: page => signatures[page - 1] });
+    assert.deepEqual(pictures(parsed.elements), signatures);
+    assert.deepEqual(pictures(parsed.footer || []), []);
+});
+
 test('columns are read one after the other', async () => {
     const page = new PdfPage();
     const column = (left, name) => {

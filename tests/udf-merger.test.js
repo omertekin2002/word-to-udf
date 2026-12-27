@@ -151,6 +151,20 @@ test('a style another file sets differently is kept under a new name, with what 
     assert.equal(result.doc.querySelector('paragraph > content').getAttribute('family'), null);
 });
 
+test('a file\'s own default font isn\'t written over what its paragraph\'s style sets', async () => {
+    const result = await merge([
+        await udfFile('a.udf', udfXml({ body: ['Bir'], styles: '<style name="hvl-default" family="Arial" size="12" /><style name="ozel" size="14" />' })),
+        await udfFile('b.udf', udfXml({
+            body: ['<paragraph resolver="ozel">{Stil}</paragraph>', '<paragraph resolver="koyu">{Koyu}</paragraph>', '<paragraph size="16">{Paragraf}</paragraph>', 'Düz'],
+            // "ozel" comes first, so it has its new name by the time the default is looked at
+            styles: '<style name="ozel" size="20" /><style name="koyu" bold="true" /><style name="hvl-default" family="Arial" size="11" />'
+        }))
+    ]);
+    const sizes = Array.from(result.doc.querySelectorAll('paragraph > content'), run => run.getAttribute('size'));
+    // "koyu" sets no size, so its text took the default's
+    assert.deepEqual(sizes, [null, null, '11', null, '11']);
+});
+
 test('the newest format version among the files is written', async () => {
     const file = (name, format) => udfFile(name, udfXml({ body: [name], format }));
     assert.equal((await merge([await file('a.udf', '1.7'), await file('b.udf', '1.8')])).doc.documentElement.getAttribute('format_id'), '1.8');
