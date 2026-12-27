@@ -91,7 +91,9 @@ test('a theme font that can\'t be resolved falls back to Times New Roman, or the
         const result = await convertBody(body, { styles: docDefaults(theme('minor')), theme: themeOption });
         assert.deepEqual(familiesOf(result, 'Metin'), ['Times New Roman'], name);
         assert.deepEqual(familiesOf(result, 'Yedek'), ['Arial'], name);
-        assert.deepEqual(findingSummaries(result.parsed.findings), [], name);
+        // A part that can't be read is reported
+        assert.deepEqual(findingSummaries(result.parsed.findings), name.startsWith('a malformed') || name.startsWith('a part')
+            ? [{ code: 'damagedParts', count: 1, examples: ['theme1.xml'] }] : [], name);
     }
 });
 

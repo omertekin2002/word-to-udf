@@ -332,3 +332,35 @@ test('a number format that is not known keeps the parenthesis after its number',
     assert.deepEqual(shown(result), ['[1)] bir', '[2)] iki']);
     assert.deepEqual(codes(result), { listMarkers: 2 });
 });
+
+test('a marker written as text counts as text of its row, and isn\'t lined up at a decimal stop', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+        '<w:lvlText w:val="MADDE %1 -"/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const row = (pPr, val) => '<w:tbl><w:tblGrid><w:gridCol w:w="1200"/></w:tblGrid>' +
+        `<w:tr><w:trPr><w:trHeight w:val="${val}"/></w:trPr><w:tc><w:p><w:pPr>${pPr}</w:pPr><w:r><w:t>Kira</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`;
+    const list = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+
+    // One line leaves space in a 1.6 cm row; the marker makes it more lines, which take some of it
+    const spaceBelow = xml => Number((/ SpaceBelow="([\d.]+)"/.exec(xml) || [0, 0])[1]);
+    const plainRow = await convertBody(row('', 900), { numbering });
+    const listRow = await convertBody(row(list, 900), { numbering });
+    assert.match(listRow.content, /^MADDE 1 -\tKira/);
+    assert.ok(spaceBelow(plainRow.xml) > spaceBelow(listRow.xml), `${spaceBelow(plainRow.xml)} > ${spaceBelow(listRow.xml)}`);
+
+    // A decimal stop lines up a cell's plain text, not a list item's
+    const stop = '<w:tabs><w:tab w:val="decimal" w:pos="700"/></w:tabs>';
+    assert.match((await convertBody(row(stop, 300), { numbering })).content, /^\tKira/);
+    assert.match((await convertBody(row(list + stop, 300), { numbering })).content, /^MADDE 1 -\tKira/);
+});
+
+test('a list level is read with the measures, colors and on/off values other programs write', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="3"/><w:isLgl w:val="False"/><w:numFmt w:val="upperRoman"/>' +
+        '<w:lvlText w:val="(%1)"/><w:pPr><w:ind w:left="36pt" w:hanging="18pt"/></w:pPr><w:rPr><w:color w:val="#ff0000"/></w:rPr></w:lvl>' +
+        '</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const { doc, content } = await convertBody('<w:p><w:pPr><w:numPr><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>Kalem</w:t></w:r></w:p>', { numbering });
+    assert.match(content, /^\(III\)\tKalem/);
+    const paragraph = doc.querySelector('paragraph');
+    assert.equal(paragraph.getAttribute('LeftIndent'), '36.0');
+    assert.equal(paragraph.getAttribute('FirstLineIndent'), '-18.0');
+    assert.ok(paragraph.querySelector('content').hasAttribute('foreground'));
+});

@@ -108,14 +108,15 @@ test('a nested table keeps its own widths, spans, merges, shading, alignment and
 
     const outerTable = doc.querySelector('elements > table');
     assert.equal(outerTable.getAttribute('columnCount'), '2');
-    assert.equal(outerTable.getAttribute('columnSpans'), '150,150');
+    assert.equal(outerTable.getAttribute('columnSpans'), '200,200');
     assert.equal(outerTable.getAttribute('border'), 'borderNone');
     const outerCell = outerTable.querySelector(':scope > row > cell');
     assert.equal(outerCell.getAttribute('fillColor'), String(0xFF00FF00 | 0));
 
     const nested = outerCell.querySelector(':scope > table');
     assert.equal(nested.getAttribute('columnCount'), '3');
-    assert.equal(nested.getAttribute('columnSpans'), '50,100,150');
+    // 1:2:3, scaled to the room in the outer cell
+    assert.equal(nested.getAttribute('columnSpans'), '32,63,95');
     assert.equal(nested.getAttribute('border'), 'borderCell');
     const [[wide, merged], [centred, plainCell, continued]] = [...nested.querySelectorAll(':scope > row')]
         .map(row => [...row.querySelectorAll(':scope > cell')]);

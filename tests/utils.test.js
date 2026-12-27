@@ -96,3 +96,11 @@ test('childElement finds the first matching child, as childElements does, withou
     Object.defineProperty(tbl, 'children', { get() { throw new Error('childElement listed every child'); } });
     assert.equal(childElement(tbl, 'tr').localName, 'tr');
 });
+
+test('cdata writes text an XML reader reads back at the same length, carriage returns included', () => {
+    for (const [text, read] of [['a\r\nb', 'a \nb'], ['a\rb\r', 'a\nb\n'], ['\r\r\n', '\n \n'], ['a]]>\rb', 'a]]>\nb']]) {
+        const written = new DOMParser().parseFromString(`<c>${context.cdata(text)}</c>`, 'text/xml').documentElement.textContent;
+        assert.equal(written, read);
+        assert.equal(written.length, text.length);
+    }
+});

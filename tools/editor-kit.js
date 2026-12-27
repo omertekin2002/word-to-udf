@@ -231,6 +231,29 @@ const SAMPLES = [
         })
     },
     {
+        id: 'table-width',
+        title: {
+            tr: 'Dar tablo kendi genişliğinde mi (columnSpans nokta olarak), yoksa sayfaya yayılarak mı gösteriliyor?',
+            en: 'Is a narrow table shown at its own width (columnSpans as points) or stretched across the page?'
+        },
+        lookFor: {
+            tr: 'Tablonun sağ kenarı, üstündeki ve altındaki "|" işaretleriyle (240 pt) aynı hizada olmalı. Öyleyse columnSpans ' +
+                'nokta olarak okunuyor. Tablo sağ kenar boşluğuna kadar uzanıyorsa columnSpans yalnızca pay olarak okunuyor. ' +
+                'Başka bir genişlik görünüyorsa sonuç belirsizdir.',
+            en: 'The table\'s right edge should be level with the "|" marks above and below it (240 pt). Then columnSpans is ' +
+                'read as points. A table that reaches the right margin: columnSpans is read only as shares. Any other width: ' +
+                'inconclusive.'
+        },
+        body: () => {
+            const mark = p(r('| ← 240 pt (başvuru / reference)'), indent(240));
+            return mark + table({
+                tblPr: tableBorders('single'),
+                grid: [twips(120), twips(120)],
+                rows: [{ cells: [['Sol / left: 120 pt'], ['Sağ / right: 120 pt']] }]
+            }) + mark;
+        }
+    },
+    {
         id: 'utf16-offsets',
         title: {
             tr: 'Biçim konumları (startOffset, length) UTF-16 birimiyle mi sayılıyor?',
