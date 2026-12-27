@@ -277,3 +277,39 @@ test('a list whose level isn\'t defined is numbered 1., 2. whatever its numId', 
         assert.deepEqual(codes(result), { listMarkers: 2 });
     }
 });
+
+test('formatting of an automatic list\'s number that its text doesn\'t have is reported', async () => {
+    const level = (rPr, format = 'decimal', text = '%1.') => list(lvl(0, format, text, { after: `<w:rPr>${rPr}</w:rPr>` }));
+    const run = (rPr, text) => `<w:r><w:rPr>${rPr}</w:rPr><w:t xml:space="preserve">${text}</w:t></w:r>`;
+    const red = '<w:color w:val="FF0000"/>';
+    for (const rPr of ['<w:b/>', '<w:i/>', '<w:u w:val="single"/>', '<w:strike/>', red, '<w:highlight w:val="yellow"/>', '<w:sz w:val="40"/>']) {
+        const result = await convertBody(item('bir') + item('iki'), level(rPr));
+        assert.deepEqual(shown(result), ['[1.] bir', '[2.] iki'], rPr);
+        assert.deepEqual(codes(result), { listMarkerFormatting: 2 }, rPr);
+        assert.equal(result.parsed.findings[0].examples[0], '1. bir');
+    }
+    // The number's formatting can come from the paragraph mark, and the level can turn off its text's
+    assert.deepEqual(codes(await convertBody(item('bir', 0, 1, `<w:rPr>${red}</w:rPr>`), level(''))), { listMarkerFormatting: 1 });
+    assert.deepEqual(codes(await convertBody(p(run('<w:b/>', 'bir'), numPr(1)), level('<w:b w:val="0"/>'))), { listMarkerFormatting: 1 });
+    // Nothing to report: the text has the same, black is what auto draws, only the text is bold, half a point of size, or a bullet is bold
+    for (const [body, options] of [
+        [p(run('<w:b/>' + red, 'bir') + r(' iki'), numPr(1)), level('<w:b/>' + red)],
+        [item('bir'), level('<w:color w:val="000000"/>')],
+        [p(run('<w:sz w:val="23"/>', 'bir'), numPr(1)), level('<w:sz w:val="24"/>')],
+        [p(run('<w:b/>', 'bir'), numPr(1)), level('')],
+        [item('bir'), level('<w:b/><w:sz w:val="20"/>', 'bullet', '•')]
+    ]) assert.deepEqual(codes(await convertBody(body, options)), {});
+    // A colored bullet, and one written as text, which keeps its formatting
+    assert.deepEqual(codes(await convertBody(item('bir'), level(red, 'bullet', '•'))), { listMarkerFormatting: 1 });
+    assert.deepEqual(codes(await convertBody(item('bir'), level(red, 'decimal', '(%1)'))), { listNumbersAsText: 1 });
+});
+
+test('letters and Roman numerals an All Caps level or paragraph mark shows in capitals are written as text', async () => {
+    const caps = '<w:rPr><w:caps/></w:rPr>';
+    for (const [format, first] of [['lowerLetter', 'A)'], ['lowerRoman', 'İ)']]) {
+        const levels = after => list(lvl(0, format, '%1)', { after }));
+        assert.deepEqual(shown(await convertBody(item('x'), levels(caps))), [`${first}\tx`]);
+        assert.deepEqual(shown(await convertBody(item('x', 0, 1, caps), levels(''))), [`${first}\tx`]);
+    }
+    assert.deepEqual(shown(await convertBody(item('x'), list(lvl(0, 'decimal', '%1)', { after: caps })))), ['[1)] x']);
+});

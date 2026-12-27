@@ -11,7 +11,7 @@
  */
 
 // The most checks a result lists
-const MAX_EDITOR_CHECKS = 8;
+const MAX_EDITOR_CHECKS = 9;
 
 /** Elements named `name` anywhere in the document */
 const elementsNamed = (doc, name) => Array.from(doc.getElementsByTagName(name));
@@ -76,6 +76,13 @@ const EDITOR_CHECKS = [
             .filter(cell => cell.hasAttribute('colspan') || cell.hasAttribute('borderSpec') ||
                 cell.getAttribute('border') === 'borderNone' || cell.hasAttribute('borderStyle') ||
                 isPlaceholderCell(cell)).length
+    },
+    {
+        // Where the editor puts a list item's marker and wrapped lines, and how it formats the marker
+        id: 'automaticLists',
+        covers: [],
+        counted: true,
+        count: doc => countWith(doc, 'paragraph', 'Numbered', 'true') + countWith(doc, 'paragraph', 'Bulleted', 'true')
     },
     {
         id: 'dashNumbering',

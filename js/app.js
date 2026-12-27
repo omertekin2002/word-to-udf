@@ -95,6 +95,7 @@ const FINDING_KEYS = {
     underlineStyles: 'notes.underlineStyles',
     listMarkers: 'notes.listMarkers',
     listNumbersAsText: 'notes.listNumbersAsText',
+    listMarkerFormatting: 'notes.listMarkerFormatting',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
     textFrames: 'notes.textFrames',
@@ -199,6 +200,7 @@ const FINDING_TIERS = {
     subscript: 'formatting',
     doubleStrikethrough: 'formatting',
     underlineStyles: 'formatting',
+    listMarkerFormatting: 'formatting',
     paragraphBorders: 'formatting',
     paragraphShading: 'formatting',
     characterSpacing: 'formatting',
@@ -251,7 +253,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 

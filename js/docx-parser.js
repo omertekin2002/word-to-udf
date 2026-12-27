@@ -373,7 +373,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'paragraphBorders', 'paragraphShading',
+    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
 
@@ -6074,7 +6074,7 @@ class DocxParser {
         const { hidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, shading, highlight, ...item } =
             { ...mark, ...levelRun };
         for (const key of REPORTED_RUN_PROPERTIES) delete item[key];
-        if (shading) item.background = shading;
+        if (highlight || shading) item.background = highlight || shading;
         if (!item.color) delete item.color;
         if (doubleStrike) item.strike = true;
         if (vertAlign === 'superscript') item.superscript = true;
@@ -6238,7 +6238,8 @@ class DocxParser {
      * An item without a marker is in no group, nor is a level without a number (numFmt none), whose
      * text is always written as text. exact says whether the UDF draws every marker of a group as Word
      * does: its number, and its form (see listNumberType and bulletType). Letters past z are
-     * doubled in Word (aa, bb), which isn't known of the editor, so they aren't exact.
+     * doubled in Word (aa, bb), which isn't known of the editor, so they aren't exact, and nor are small
+     * letters and Roman numerals that All Caps or Small Caps shows in capitals.
      * @param {Array<{paragraph: Object, numbering: Object, place: Object}>} items - In the order written
      */
     groupListItems(items) {
@@ -6268,9 +6269,10 @@ class DocxParser {
             }
             const drawn = advanceCounts(group.numbers, level, true) === marker.value && number === marker.value;
             const letters = format === 'lowerLetter' || format === 'upperLetter';
+            const capitals = place.run.caps && (format === 'lowerLetter' || format === 'lowerRoman');
             // A number format that isn't known is written as decimal
             const type = listNumberType(marker.lost ? { ...numbering, format: 'decimal' } : numbering);
-            if (!drawn || (format !== undefined && type === null) || (letters && number > LETTER_COUNT)) group.exact = false;
+            if (!drawn || (format !== undefined && type === null) || (letters && number > LETTER_COUNT) || capitals) group.exact = false;
         }
     }
 
@@ -6291,7 +6293,34 @@ class DocxParser {
         if (marker.lost) this.addFinding('listMarkers', shortExample(text), place.location);
         else if (!automatic && marker.text) {
             this.addFinding('listNumbersAsText', shortExample(`${marker.text} ${text}`), place.location);
+        } else if (automatic && this.markerFormattingLost(paragraph, numbering, place)) {
+            this.addFinding('listMarkerFormatting', shortExample(`${marker.text} ${text}`), place.location);
         }
+    }
+
+    /**
+     * Whether Word draws an automatic list item's marker in formatting its text doesn't start with, such
+     * as a bold red number before plain text. The UDF has no attribute for a marker's formatting. It
+     * is lost when the marker has formatting the text lacks, or the level turns off formatting the
+     * text has or sets a size at least a point away from the text's. A marker that is only plain before formatted text, because its paragraph mark is, isn't
+     * counted: Word leaves the mark plain whenever just the words are formatted. Of a bullet only the color and the
+     * background count: its weight and size barely show, and Word sets them on its own.
+     * @param {Object} paragraph - The parsed paragraph
+     * @param {Object} numbering - Its numbering
+     * @param {{run: {item: Object}, definition: ?Object}} place - See listPlaces
+     * @returns {boolean}
+     */
+    markerFormattingLost(paragraph, numbering, { run: { item }, definition }) {
+        const text = paragraph.runs.find(run => run.text && run.text.trim() !== '') || {};
+        const level = definition ? definition.run : {};
+        const color = run => (run.color || '#000000').toLowerCase();
+        const background = run => (run.background || '').toLowerCase();
+        if (color(item) !== color(text) && (item.color || level.color !== undefined)) return true;
+        if (background(item) !== background(text) && item.background) return true;
+        if (numbering.format === 'bullet') return false;
+        if (level.fontSize && Math.abs(level.fontSize - (text.fontSize || 12)) >= 1) return true;
+        return ['bold', 'italic', 'underline', 'strike', 'superscript'].some(name =>
+            Boolean(item[name]) !== Boolean(text[name]) && (item[name] || level[name] !== undefined));
     }
 
     /**

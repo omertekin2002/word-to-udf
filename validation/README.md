@@ -227,13 +227,13 @@ Each observation is one record: the sample id, the converter revision (the value
 
 ### `list-level-indent`
 
-**Soru:** Editör liste paragraflarını `ListLevel`'e göre kendiliğinden girintiliyor mu? Dönüştürücü bir düzeyin `numbering.xml`'deki girintisini (`w:lvl/w:pPr/w:ind`) Word'deki gibi çözer ve liste paragrafına `LeftIndent` olarak yazar. **Kontrol:** yok. **İstisna:** yok.
+**Soru:** Editör liste paragraflarını `ListLevel`'e göre kendiliğinden girintiliyor mu? Dönüştürücü bir düzeyin `numbering.xml`'deki girintisini (`w:lvl/w:pPr/w:ind`) Word'deki gibi çözer ve liste paragrafına `LeftIndent` olarak yazar. **Kontrol:** `automaticLists` (kalır; bu örnek yalnızca girintiyi yanıtlar). **İstisna:** yok.
 
 - `uses-left-indent` — ilk iki madde 36 ve 72 pt işaretlerinin altında: editör `LeftIndent`'i kullanıyor. Eşleme doğru, olduğu gibi kalır. Üçüncü madde (`LeftIndent="0.0"`) sol kenarda değilse editör girintisi 0 olan bir maddeyi düzeyine göre girintiliyor demektir; nota yazın. Liste paragraflarındaki asılı girinti `hanging-indent` örneğini bekler.
 - `additive` — ilk iki madde işaretlerin sağında: editör kendi düzey girintisini `LeftIndent`'e ekliyor. Üçüncü maddenin konumu 0. düzeyin ek girintisini gösterir. `js/udf-generator.js` içindeki `buildParagraphElement`, liste paragrafının `LeftIndent`'inden editörün o `ListLevel` için eklediğini çıkarsın ve 0'ın altına düşeni 0 yapsın. `tests/list-numbers-text.test.js`, `tests/indents.test.js`, `tests/editor-kit.test.js` içindeki `list-level-indent` testini ve README'deki "Lists" metnini güncelleyin.
 - `inconclusive` — başka bir şey görünüyor: hiçbir şeyi değiştirmeyin, yalnızca kaydedin.
 
-**Question:** Does the editor indent list paragraphs by their `ListLevel` on its own? The converter resolves a level's indent in `numbering.xml` (`w:lvl/w:pPr/w:ind`) as Word does and writes it as the list paragraph's `LeftIndent`. **Check:** none. **Exception:** none.
+**Question:** Does the editor indent list paragraphs by their `ListLevel` on its own? The converter resolves a level's indent in `numbering.xml` (`w:lvl/w:pPr/w:ind`) as Word does and writes it as the list paragraph's `LeftIndent`. **Check:** `automaticLists` (stays; this sample answers only the indent). **Exception:** none.
 
 - `uses-left-indent` — the first two items under the 36 and 72 pt marks: the editor uses `LeftIndent`. The mapping is right, keep it. If the third item (`LeftIndent="0.0"`) isn't at the margin, the editor indents an item whose indent is 0 by its level; write it in the note. Hanging indents on list paragraphs wait on the `hanging-indent` sample.
 - `additive` — the first two items right of the marks: the editor adds its own level indent to `LeftIndent`. The third item's position shows what it adds at level 0. `buildParagraphElement` in `js/udf-generator.js` subtracts what the editor adds for the paragraph's `ListLevel` from a list paragraph's `LeftIndent`, clamped at 0. Update `tests/list-numbers-text.test.js`, `tests/indents.test.js`, the `list-level-indent` test in `tests/editor-kit.test.js` and the README's "Lists" text.
