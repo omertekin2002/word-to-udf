@@ -313,14 +313,17 @@ class PdfParser {
         return outside <= MAX_SCAN_LETTERS && ownDetail(page, box.parts, box) >= MIN_SCAN_DETAIL;
     }
 
-    /** The resolution to draw a whole page at: for the size it is shown at, and no more than its picture has */
+    /**
+     * The resolution to draw a whole page at: for the size it is shown at. A photo whose page is measured
+     * in its pixels is much larger than paper, and gets no more pixels than it has.
+     */
     pageDpi(page) {
         const paper = page.width > page.height ? [A4_POINTS[1], A4_POINTS[0]] : A4_POINTS;
         const shown = Math.min(1, (paper[0] - 2 * MIN_PDF_MARGIN) / page.width, (paper[1] - 2 * MIN_PDF_MARGIN) / page.height);
         const isPicture = page.images.length > 0 && page.chars.length + page.drawings.length + page.fills.length + page.rules.length === 0;
         // A4 itself is a little larger than what fits inside its margins
         const dpi = PAGE_PICTURE_DPI * (shown > 0.9 ? 1 : shown);
-        return isPicture ? Math.min(dpi, Math.max(...page.images.map(image => image.dpi))) : dpi;
+        return isPicture && shown < 0.9 ? Math.min(dpi, Math.max(...page.images.map(image => image.dpi))) : dpi;
     }
 
     /**
