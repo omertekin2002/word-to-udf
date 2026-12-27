@@ -2816,8 +2816,8 @@ class PdfParser {
             const over = lines.filter(line => line.y < stroke.at + line.size * 0.2).pop();
             const under = lines.find(line => line.y > stroke.at);
             const free = Math.max(above, over ? over.y + over.size * 0.25 : 0);
-            const own = Math.min(size, (stroke.at - free) / 0.9);
-            if (own < Math.max(5, size * 0.6) || (under && under.y - under.size * 0.95 < stroke.at - under.size * 0.3) || isRow(stroke)) continue;
+            const own = Math.min(size, DEFAULT_PDF_FONT_SIZE, (stroke.at - free) / 0.9);
+            if (own < Math.max(5, Math.min(size, DEFAULT_PDF_FONT_SIZE) * 0.6) || (under && under.y - under.size * 0.95 < stroke.at - under.size * 0.3) || isRow(stroke)) continue;
             blanks.push(this.blankLetter(page, stroke, stroke, { y: stroke.at - own * 0.1, size: own, font }));
             stroke.used = true;
             above = stroke.at;
