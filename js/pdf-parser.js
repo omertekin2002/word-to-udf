@@ -81,6 +81,8 @@ const MAX_UNREAD_SHARE = 0.3;
 const LINE_PICTURE_DPI = 220;
 // Text of at most this size, in points, can't be seen on the page
 const MIN_TEXT_SIZE = 1;
+// Letters a word set lower than its line can have to be taken for subscript
+const MAX_SUBSCRIPT_WORD = 5;
 // The most empty lines written for one gap; a larger one is written as space above
 const MAX_EMPTY_LINES = 12;
 
@@ -112,9 +114,16 @@ function looksTurkish(word) {
  * Dark grey and navy are colors.
  */
 function isPrintedBlack(color) {
-    const channels = [1, 3, 5].map(i => parseInt(color.substring(i, i + 2), 16));
-    return color === '#2C2E35' || (Math.max(...channels) <= 0x24 && Math.max(...channels) - Math.min(...channels) <= 8);
+    // Asked for every letter, so the usual answers come first
+    if (color === '#000000' || color === '#2C2E35') return true;
+    const value = parseInt(color.substring(1), 16);
+    const [red, green, blue] = [value >> 16, (value >> 8) & 0xFF, value & 0xFF];
+    const most = Math.max(red, green, blue);
+    return most <= 0x24 && most - Math.min(red, green, blue) <= 8;
 }
+
+/** A letter's width in its font, in thousandths of its size, with the font: the same for all its digits */
+const widthInFont = char => `${char.font.id} ${Math.round((char.x1 - char.x0) / char.size * 200)}`;
 
 const sum = values => values.reduce((total, value) => total + value, 0);
 
@@ -314,7 +323,7 @@ class PdfParser {
                 if (char.unread) this.addFinding('pdfSymbols', '', number);
             }
             page.chars = page.chars.filter(char => !char.unread);
-            for (const text of page.turned) this.addFinding('pdfRotatedText', text, number);
+            for (const text of [...page.turned, ...page.repeated]) this.addFinding('pdfRotatedText', text, number);
             for (const { box, dpi, rulings } of this.picturesToKeep(page)) {
                 page.pictures.push({ ...box, data: await draw(box, dpi, { rulings }) });
             }
@@ -349,21 +358,30 @@ class PdfParser {
         // Symbols nothing identifies stand beside the words, not among their letters
         const isSymbols = word => word.chars.every(char => isUnread(char) && char.font.symbol);
         const result = { boxes: [], letters: 0, lines: 0 };
-        for (const line of this.buildLines(page.chars)) {
+        const isLetter = char => !char.unread && !char.font.symbol && /[\p{L}\p{N}]/u.test(char.text);
+        const textFonts = new Set(page.chars.filter(isLetter).map(char => char.font));
+        const digits = new Set(page.chars.filter(char => isLetter(char) && /\d/.test(char.text)).map(widthInFont));
+        // One letter can be a word, and one digit a term ("7 gün"). Only a mark that begins its line,
+        // further from the text than a space and not as wide as a digit, is taken for a bullet.
+        const isWord = ([word, next], isStart) => word.chars.length === 1 && textFonts.has(word.chars[0].font) &&
+            (!isStart || digits.has(widthInFont(word.chars[0])) || Boolean(next && next.gap < word.chars[0].size * 0.5));
+        // Lines are put together again once these are taken out, so copies are used here
+        for (const line of this.buildLines(page.chars.map(char => ({ ...char, original: char })))) {
             // A wide gap or a table's line ends the part; what is on its other side stays text
             const parts = [];
             for (const word of line.words) {
                 const last = parts.length > 0 ? parts[parts.length - 1].slice(-1)[0] : null;
-                const isApart = !last || word.x0 - last.x1 > line.size * 2 || isSymbols(word) !== isSymbols(last) || page.rules.some(rule => !rule.horizontal &&
-                    rule.at > last.x1 - 1 && rule.at < word.x0 + 1 && rule.from < line.y - line.size * 0.3 && rule.to > line.y - line.size * 0.3);
+                const isApart = !last || word.x0 - last.x1 > line.size * 2 || isSymbols(word) !== isSymbols(last) || this.isRuledApart(page, line, last, word);
                 if (isApart) parts.push([word]);
                 else parts[parts.length - 1].push(word);
             }
-            for (const words of parts) {
+            for (const [index, words] of parts.entries()) {
+                const next = parts[index + 1];
+                const isStart = words.length > 1 || Boolean(next && !this.isRuledApart(page, line, words[0], next[0]));
                 const isBroken = words.some(({ chars }, i) => chars.some(isUnread) && (chars.length > 1 ||
-                    (i > 0 && words[i - 1].chars.every(isUnread))));
+                    (i > 0 && words[i - 1].chars.every(isUnread)) || isWord(words.slice(i), i === 0 && index === 0 && isStart)));
                 if (!isBroken) continue;
-                const chars = new Set(words.flatMap(word => word.chars));
+                const chars = new Set(words.flatMap(word => word.chars.map(char => char.original)));
                 const size = Math.max(...words.flatMap(word => word.chars.map(char => char.size)));
                 const box = { x0: words[0].x0 - 1.5, x1: Math.max(...words.map(word => word.x1)) + 1.5, y0: line.y - size, y1: line.y + size * 0.28 };
                 if (!words.every(isSymbols)) {
@@ -389,6 +407,12 @@ class PdfParser {
             }
         }
         return result;
+    }
+
+    /** Whether an upright line, as a table has between its cells, stands between two words of a line */
+    isRuledApart(page, line, left, right) {
+        const middle = line.y - line.size * 0.3;
+        return page.rules.some(rule => !rule.horizontal && rule.at > left.x1 - 1 && rule.at < right.x0 + 1 && rule.from < middle && rule.to > middle);
     }
 
     /**
@@ -544,6 +568,7 @@ class PdfParser {
         const written = pages.filter(page => !page.picture && !page.lost);
         for (const page of written) {
             this.keepLightText(page);
+            page.chars = this.withoutShadows(page.chars);
             page.lines = this.buildLines(page.chars);
             page.drawsBrackets = this.drawsBrackets(page);
         }
@@ -606,6 +631,42 @@ class PdfParser {
                 char.text = fixed;
             }
         }
+    }
+
+    /**
+     * Leave out the shadow of text: the same letters drawn in one piece a little aside, further than
+     * buildLine takes for one letter, which would come out as every letter twice
+     */
+    withoutShadows(chars) {
+        // Browsers draw each letter by itself, so a piece goes on while the line and the color do
+        const pieces = [];
+        let previous = null;
+        for (const char of chars) {
+            const goesOn = previous && char.y === previous.y && char.size === previous.size && char.color === previous.color && char.x0 > previous.x0;
+            if (goesOn) pieces[pieces.length - 1].push(char);
+            else pieces.push([char]);
+            previous = char;
+        }
+        const byText = new Map();
+        const shadows = new Set();
+        for (const letters of pieces) {
+            const text = letters.map(char => char.text).join('');
+            if (text.replace(/ /g, '').length < 2) continue;
+            const [first, last] = [letters[0], letters[letters.length - 1]];
+            const others = byText.get(text) || [];
+            const copy = others.slice(-4).find(other => {
+                const [dx, dy] = [first.x0 - other[0].x0, first.y - other[0].y];
+                return other[0].size === first.size && Math.abs(dy) < first.size * 0.4 &&
+                    Math.abs(dx) < Math.min(first.size * 0.4, (last.x1 - first.x0) / 2) &&
+                    Math.max(Math.abs(dx), Math.abs(dy)) > first.size * 0.1 && Math.abs(last.x0 - other[other.length - 1].x0 - dx) < 0.5;
+            });
+            byText.set(text, [...others.slice(-4), letters]);
+            if (!copy) continue;
+            // The text itself is on top, unless that is only a light edge on paper
+            const isEdge = first.color && !first.background && brightness(first.color) > 200 && copy[0].color && brightness(copy[0].color) <= 200;
+            for (const char of isEdge ? letters : copy) shadows.add(char);
+        }
+        return shadows.size > 0 ? chars.filter(char => !shadows.has(char)) : chars;
     }
 
     // ---- Lines ---------------------------------------------------------------------------------
@@ -684,12 +745,20 @@ class PdfParser {
         const usual = spaces.length === 0 && gaps.length > 3 ? median(gaps) : 0;
         const threshold = usual > size * 0.12 ? usual * 1.6 : size * 0.18;
 
+        // Below zero where the letters overlap: set tight, or in a font whose widths the PDF has wrong
+        const ownGaps = gaps.filter((gap, i) => letters[i + 1].order === letters[i].order + 1);
+        const overlap = ownGaps.length > 3 ? Math.min(0, median(ownGaps)) : 0;
+
         const words = [];
         const byOrder = new Map(letters.map(char => [char.order, char]));
+        // Words drawn over each other's ends, by widths that aren't the font's: the space between
+        // them stands in the second one, which begins where it was drawn after the space
+        const starts = new Set(spaces.map(space => [byOrder.get(space.order - 1), byOrder.get(space.order + 1)])
+            .filter(([before, after]) => before && after && after.x0 > before.x0 && after.x0 - before.x1 < overlap - size * 0.15).map(([, after]) => after));
         let spaceAt = 0;
         letters.forEach((char, i) => {
             const previous = letters[i - 1];
-            let spaced = false;
+            let spaced = starts.has(char);
             // A space counts where it keeps the letters apart. Browsers draw one without a width for
             // a break a word could take, and some programs one that the next letter then covers.
             for (; spaceAt < spaces.length && spaces[spaceAt].x0 <= char.x0 + 0.01; spaceAt++) {
@@ -698,7 +767,7 @@ class PdfParser {
                 // Its own text's letters, where another text drawn over this one stands between them
                 let [before, after] = [byOrder.get(space.order - 1), byOrder.get(space.order + 1)];
                 if (!before || !after || after.x0 < before.x0) [before, after] = [previous, char];
-                const room = after.x0 - before.x1 - Math.min(Math.max(0, before.tracking), before.tracking + space.tracking);
+                const room = after.x0 - before.x1 - Math.min(Math.max(0, before.tracking), before.tracking + space.tracking, overlap);
                 if (room > Math.min(size, after.size, before.size) * 0.03) spaced = true;
             }
             const drawn = [char, ...(marks.get(char) || [])];
@@ -1685,7 +1754,8 @@ class PdfParser {
                 // aren't. A word of its own goes by the end of the word before it.
                 const before = isLow.every(Boolean) ? line.words.slice(Math.max(0, w - 1), w).flatMap(word => word.chars.slice(-1))
                     .filter(char => char.subscript || char.size >= line.size * 0.85) : [];
-                if (isLow.every(Boolean) && before.length === 0) return;
+                // Longer words are other text in a smaller size, such as what a form is filled in with
+                if (isLow.every(Boolean) && (before.length === 0 || chars.length > MAX_SUBSCRIPT_WORD)) return;
                 const orders = [...before, ...chars].map(char => char.order);
                 if (Math.max(...orders) - Math.min(...orders) > orders.length + 2) return;
                 const text = chars.map(char => char.text).join('');

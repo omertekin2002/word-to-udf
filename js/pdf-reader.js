@@ -73,7 +73,9 @@ const TEX_FONTS = [
 // Names a producer makes up when it doesn't keep the font's own (CIDFont+F1, F12, TT0, T3_1, TTE1A2B3C0t00...)
 const ANONYMOUS_FONT = /^(?:(?:cid)?font\+?)?(?:f|tt|t3[_-]|t1[_-]|c\d[_-]|r)?\d+$|^tte[0-9a-f]+t\d+$|^cidfont|^type3|^unknown|^g_d\d/i;
 // Fonts whose letters are drawings: symbols this converter has no table for, and icons
-const OTHER_SYMBOL_FONTS = /^webdings|^wingdings3|^marlett|^mtextra|awesome|glyphicon|icomoon|icons?(?:regular|solid|outlined|round|sharp)?$/;
+const OTHER_SYMBOL_FONTS = /^webdings|^wingdings3|^marlett|^mtextra|fontawesome|glyphicon|icomoon|flaticon/;
+// "Icons" as a word of a font's name, as in MaterialIcons-Regular; Lexicon and Rubicon are text fonts
+const ICON_FONT = /(?:^|[\s_-])[Ii]cons?(?![a-z])|[a-z\d]Icons?(?![a-z])/;
 // Fonts that draw barcodes
 const BARCODE_FONT = /barcode|idautomation|code(?:39|93|128)|c(?:39|128)(?:hr|tt)|3of9|ean(?:8|13)$|^upca/;
 // Parts of font names whose small and capital letters belong to one word
@@ -269,7 +271,7 @@ function describePdfFont(font) {
     result.italic = style.italic || Boolean(font && font.italic) || Boolean(tex && /^(?:cm|sf)(?:bx)?(?:ti|sl)|^cmmi/.test(compact));
 
     if (/^wingdings2/.test(compact)) result.symbol = 'wingdings 2';
-    else if (OTHER_SYMBOL_FONTS.test(compact)) result.symbol = 'other';
+    else if (OTHER_SYMBOL_FONTS.test(compact) || ICON_FONT.test(source)) result.symbol = 'other';
     else if (/^wingdings/.test(compact)) result.symbol = 'wingdings';
     else if (/^symbol/.test(compact)) result.symbol = 'symbol';
     else if (/^(?:itc)?zapfdingbats|^dingbats|^d050000l/.test(compact)) result.symbol = 'dingbats';
@@ -486,8 +488,7 @@ function unidentifiedCodes(font, words) {
     // Codes that would be common characters if they were Unicode, but stand for others
     const renumbered = entries.filter(entry => !entry.raw && entry.code < 0x250 && !/^[\s\0-\x1F\xAD-]*$/.test(entry.text)).length;
     if (renumbered <= (font.composite ? raw.length / 2 : raw.length)) {
-        // A font of single bytes says which letters they are by its encoding, map or no map
-        if (!font.composite || renumbered > 0 && raw.length < 3 || isUnicodeCoded(font, raw, words)) return none;
+        if (font.composite ? renumbered > 0 && raw.length < 3 || isUnicodeCoded(font, raw, words) : !isGarbled(font, raw, words)) return none;
         return new Set(raw.map(entry => entry.code));
     }
 
@@ -503,7 +504,7 @@ function unidentifiedCodes(font, words) {
     // Now and then a letter's number is its own code: such a letter fits its words
     return new Set(raw.filter(({ code, text, width }) => code >= 0x80 || code <= 0x20 || mapped.has(text) || width === 0 ||
         (/\d/.test(text) && digitWidth !== undefined && Math.abs(digitWidth - width) > 0.005) ||
-        seen.get(code).bad > seen.get(code).good).map(entry => entry.code));
+        (seen.get(code).bad > 0 && seen.get(code).bad >= seen.get(code).good)).map(entry => entry.code));
 }
 
 /** Whether an ASCII character can't be what stands where it does in a word: "sa2ın", "taNık", "%edel" */
@@ -526,6 +527,25 @@ function isUnicodeCoded(font, entries, words) {
     if (entries.some(({ code, width }) => code === 0x20 && isSpaceWide(width))) return true;
     const digits = entries.filter(({ text }) => /^\d$/.test(text)).map(({ width }) => width);
     if (digits.length > 1 && Math.max(...digits) - Math.min(...digits) > 0.005) return false;
+    const { letters, readable } = readableLetters(font, words);
+    return readable > letters * 0.6;
+}
+
+/**
+ * Whether a font of single bytes numbers its letters as it likes and doesn't say so. Such a font
+ * should give an encoding, and those that don't mostly use the usual one, so only a good deal of
+ * text without a space or a word in it, and full of signs (the codes from 0x21 on), is taken for one.
+ */
+function isGarbled(font, entries, words) {
+    if (font.symbol || font.isType3 || entries.some(({ code }) => code === 0x20)) return false;
+    const { letters, readable } = readableLetters(font, words);
+    if (entries.length <= 12 || letters <= 30 || readable >= letters * 0.1) return false;
+    const signs = words.filter(([first]) => first.font === font).flatMap(word => word.filter(({ text }) => /^["#$%&*+<=>@\\^_`{|}~]$/.test(text)));
+    return signs.length > letters * 0.2;
+}
+
+/** How many letters a font's words have, and how many of them are in words that can be read */
+function readableLetters(font, words) {
     let [letters, readable] = [0, 0];
     for (const word of words) {
         if (word[0].font !== font) continue;
@@ -533,9 +553,9 @@ function isUnicodeCoded(font, entries, words) {
         letters += text.length;
         const isWord = /^["'(\u2018\u201C]*(?:\p{Lu}?\p{Ll}+|\p{Lu}+)(?:['\u2019-]\p{L}+)?["'):;.,!?\u2019\u201D]*$/u.test(text) &&
             (/[aeıioöuüâîûAEIİOÖUÜÂÎÛ]/.test(text) || /[^\0-\u024F]/.test(text));
-        if (isWord || /^[\d.,:/()-]+$/.test(text)) readable += text.length;
+        if (isWord || /^[\d.,:/()-]+$|^(?:\p{Lu}\.)+$/u.test(text)) readable += text.length;
     }
-    return readable > letters * 0.6;
+    return { letters, readable };
 }
 
 /**
@@ -601,6 +621,7 @@ class PdfPageInterpreter {
         this.drawings = []; // Curves' and slanted lines' boxes
         this.shows = 0;     // How many pieces of text were drawn, for `show`
         this.drawn = 0;     // How many letters were drawn, for `order`
+        this.repeated = []; // Text repeated all over an area, once each
         this.missing = 0;   // Pieces of text that show on the page but can't be read or drawn at all
 
         this.stack = [];
@@ -769,7 +790,7 @@ class PdfPageInterpreter {
             }
             const description = describePdfFont(font);
             this.fonts.set(id, {
-                id, ...description, matrix, height, vertical: Boolean(font && font.vertical), composite: Boolean(font && font.composite),
+                id, ...description, matrix, height, vertical: Boolean(font && font.vertical), composite: Boolean(font && font.composite), isType3: Boolean(font && font.isType3Font),
                 // pdf.js gives a message instead of a font it can't use, and no letters for its text
                 embedded: Boolean(font && font.data),
                 failed: !font || typeof font !== 'object',
@@ -832,7 +853,7 @@ class PdfPageInterpreter {
             const code = glyph.originalCharCode;
             if (!font.codes.has(code)) {
                 font.codes.set(code, {
-                    text: glyph.unicode || '', raw: glyph.unicode === String.fromCodePoint(code || 0),
+                    text: glyph.unicode || '', raw: glyph.unicode === String.fromCharCode(code), // As pdf.js makes it
                     width: glyph.width * font.matrix[0], unread: string === null
                 });
             }
@@ -883,9 +904,10 @@ class PdfPageInterpreter {
         return letters.length > 0;
     }
 
-    /** Read the text of a pattern an area is filled with, once however often it repeats */
+    /** Read the text of a pattern an area is filled with; one that repeats is only noted, see `repeated` */
     showPattern(box) {
         const [, color, operators, matrix, bbox, xStep, yStep] = this.state.pattern;
+        let repeats = false;
         const { stack, state } = this;
         const counts = [this.rules, this.fills, this.backdrops, this.images, this.drawings].map(list => [list, list.length]);
         const letters = this.chars.length;
@@ -900,6 +922,8 @@ class PdfPageInterpreter {
             const [x, y] = [(box.x0 + box.x1) / 2 - e, (box.y0 + box.y1) / 2 - f];
             this.transform(1, 0, 0, 1, Math.floor(((d * x - c * y) / determinant - bbox[0]) / xStep) * xStep,
                 Math.floor(((a * y - b * x) / determinant - bbox[1]) / yStep) * yStep);
+            const step = mapBox([a, b, c, d, 0, 0], 0, 0, Math.abs(xStep), Math.abs(yStep));
+            repeats = boxWidth(box) > boxWidth(step) * 1.5 || boxHeight(box) > boxHeight(step) * 1.5;
         }
         this.state.clip = intersectBoxes(clip, box);
         this.state.groupAlpha = groupAlpha * state.alpha;
@@ -909,6 +933,12 @@ class PdfPageInterpreter {
         this.state = state;
         for (const [list, count] of counts) list.length = count;
         if (this.chars.length === letters) this.missing++;
+        // Text all over an area is its background, such as a watermark: in the lines over it, it
+        // would stand between their letters
+        if (repeats) {
+            const text = drawnWords(this.chars.splice(letters)).map(word => word.map(char => char.text).join('')).join(' ');
+            if (text !== '' && !this.repeated.includes(text)) this.repeated.push(text);
+        }
     }
 
     clip() { this.pendingClip = true; }
@@ -1086,7 +1116,7 @@ const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObject
  * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
  * @param {?Object} layers - The document's optional content, or null
  * @returns {Promise<Object>} chars, invisible, missing, rules, fills, images, drawings (see PdfPageInterpreter);
- *   turned: text that doesn't run left to right, one string per line; width, height, rotation;
+ *   turned: text that doesn't run left to right, one string per line; repeated: text of a pattern; width, height, rotation;
  *   annotations: see readPdfAnnotations
  */
 async function readPdfPage(library, page, fonts, layers) {
@@ -1121,6 +1151,7 @@ async function readPdfPage(library, page, fonts, layers) {
     return {
         chars: upright,
         turned: [...turned.values()].map(text => text.replace(/\s+/g, ' ').trim()).filter(Boolean),
+        repeated: interpreter.repeated,
         invisible: interpreter.invisible,
         missing: interpreter.missing,
         rules: interpreter.rules,
