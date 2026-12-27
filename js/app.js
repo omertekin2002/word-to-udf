@@ -62,6 +62,7 @@ const FINDING_KEYS = {
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
+    damagedImage: 'notes.damagedImage',
     croppedImages: 'notes.croppedImages',
     rotatedImages: 'notes.rotatedImages',
     pictureEffects: 'notes.pictureEffects',
@@ -145,6 +146,7 @@ const FINDING_TIERS = {
     hiddenText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',
+    damagedImage: 'content',
     croppedImages: 'content',
     unconvertedDrawing: 'content',
     // A group's lines and shapes are left out, and its pictures no longer sit together
@@ -246,7 +248,7 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
@@ -630,7 +632,8 @@ class WordToUdfApp {
             // A conversion of a file that is gone has nothing to report
             if (isStale()) return;
             console.error('Conversion error:', error);
-            // Damaged, password-protected, .doc, Strict Open XML and too-large files get a message saying what to do
+            // Damaged, password-protected, .doc, Strict Open XML and too-large files get a message saying
+            // what to do. The generator only finds a document too large (see js/udf-generator.js).
             let failureKey = isParsing ? SOURCE_TYPE_KEYS[type] : 'error.generic';
             if (error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
                 failureKey = PARSE_FAILURE_KEYS[!isParsing && type === 'pdf' && error.code === 'tooLarge' ? 'pdfTooLarge' : error.code];

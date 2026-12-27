@@ -661,6 +661,73 @@ test('a picture cropped in Word is embedded as only its visible part, PNG as PNG
     assertClean(problems);
 });
 
+test('crops padding outward, turns by any angle and photos with an EXIF orientation are drawn as in Word', async t => {
+    const { page, problems } = await openPage(t);
+
+    // A 200x100 pixel picture red on its left half and blue on its right, encoded by the page's own canvas
+    const source = async type => Buffer.from(await page.evaluate(async mime => {
+        const canvas = new OffscreenCanvas(200, 100);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ff0000';
+        context.fillRect(0, 0, 100, 100);
+        context.fillStyle = '#0000ff';
+        context.fillRect(100, 0, 100, 100);
+        const blob = await canvas.convertToBlob({ type: mime, quality: 1 });
+        return [...new Uint8Array(await blob.arrayBuffer())];
+    }, type));
+    const png = await source('image/png');
+    const jpeg = await source('image/jpeg');
+    // The JPEG with an EXIF orientation of 6 (turn a quarter right to show), which Word ignores
+    const exif = Buffer.from([0xFF, 0xE1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1,
+        1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+    const photo = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+
+    const picture = (rId, { srcRect = '', xfrm = '' }) => '<w:p><w:r><w:t>Ek</w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="952500"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/>${srcRect}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+        `<pic:spPr><a:xfrm${xfrm}><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm></pic:spPr></pic:pic>` +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const docx = await buildDocx(
+        picture('rId_logo', { srcRect: '<a:srcRect l="-50000" r="50000"/>' }) +
+        picture('rId_scan', { srcRect: '<a:srcRect l="-50000" r="50000"/>' }) +
+        picture('rId_logo', { xfrm: ' rot="2700000"' }) +
+        picture('rId_scan', { xfrm: ' rot="2700000"' }) +
+        picture('rId_photo', { srcRect: '<a:srcRect r="50000"/>' }),
+        { media: { 'logo.png': png, 'scan.jpg': jpeg, 'photo.jpg': photo } });
+    await convertFile(page, 'resimler.docx', docx);
+    assert.equal(await page.locator('#conversionNotes').isVisible(), false);
+
+    // Each embedded picture's size, and its colour at the centre of its left and right quarters and in its corner
+    const pictures = await page.evaluate(async () => {
+        const udf = await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer());
+        const doc = new DOMParser().parseFromString(await udf.file('content.xml').async('string'), 'application/xml');
+        return Promise.all([...doc.querySelectorAll('image')].map(async image => {
+            const bytes = Uint8Array.from(atob(image.getAttribute('imageData')), c => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes]));
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const colour = (x, y) => {
+                const [r, g, b, a] = context.getImageData(Math.floor(x * bitmap.width), Math.floor(y * bitmap.height), 1, 1).data;
+                if (a === 0) return 'clear';
+                if (r > 200 && g > 200 && b > 200) return 'white';
+                return r > 200 && b < 60 ? 'red' : b > 200 && r < 60 ? 'blue' : 'other';
+            };
+            return [image.getAttribute('width'), image.getAttribute('height'), bitmap.width, bitmap.height,
+                colour(0.25, 0.5), colour(0.75, 0.5), colour(0.02, 0.02)];
+        }));
+    });
+    // A picture turned by 45 degrees: 150 by 75 points reach 159 by 159, its red end up and to the left
+    assert.deepEqual(pictures, [
+        ['150', '75', 200, 100, 'clear', 'red', 'clear'],
+        ['150', '75', 200, 100, 'white', 'red', 'white'],
+        ['159', '159', 212, 212, 'red', 'blue', 'clear'],
+        ['159', '159', 212, 212, 'red', 'blue', 'white'],
+        ['150', '75', 100, 100, 'red', 'red', 'red']
+    ]);
+    assertClean(problems);
+});
+
 test('a picture turned or mirrored in Word is embedded turned: the flip first, then the turn, with no note', async t => {
     const { page, problems } = await openPage(t);
 

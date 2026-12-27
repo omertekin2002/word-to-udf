@@ -62,6 +62,10 @@ const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 
 // VML w:pict and w:object (an OLE object, shown by its preview picture)
 const PICTURE_ELEMENTS = ['drawing', 'pict', 'object'];
 
+// What the drawings with objects hidden in Word had in them (see hideObjects), by their w:drawing,
+// w:pict or w:object: the hidden objects' text, and whether nothing else is left in the drawing
+const HIDDEN_OBJECTS = new WeakMap();
+
 // Run children that show something, so a hidden run (w:vanish) holding one leaves content out.
 // w:t counts only when it has text; a picture may also be wrapped in mc:AlternateContent.
 const HIDDEN_CONTENT_ELEMENTS = ['tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'sym', 'footnoteReference', 'endnoteReference',
@@ -75,10 +79,39 @@ const DEFAULT_IMAGE_SIZE = 100;
 const WORDPROCESSING_GROUP_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
 const WORDPROCESSING_CANVAS_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas';
 
-// Elements of a DrawingML group or canvas that are a shape of their own (a picture is pic:pic or a
-// shape filled with one): a shape, line or text box (wps:wsp), a chart or SmartArt diagram
-// (graphicFrame) and ink (contentPart)
-const GROUP_SHAPE_ELEMENTS = ['wsp', 'graphicFrame', 'contentPart'];
+// What pasting a group from PowerPoint or Excel leaves: a locked canvas (lc:lockedCanvas), whose
+// pictures, shapes and text are plain DrawingML (a:pic, a:sp, a:txBody)
+const LOCKED_CANVAS_NS = 'http://schemas.openxmlformats.org/drawingml/2006/lockedCanvas';
+
+// Elements of a DrawingML group or canvas that are a shape of their own (a picture is pic:pic, a:pic
+// or a shape filled with one): a shape, line or text box (wps:wsp, a:sp, a:cxnSp), a chart or
+// SmartArt diagram (graphicFrame) and ink (contentPart)
+const GROUP_SHAPE_ELEMENTS = ['wsp', 'sp', 'cxnSp', 'graphicFrame', 'contentPart'];
+
+// What a cNvPr inside a DrawingML group can belong to: a shape, a picture or a nested group
+const GROUP_MEMBER_ELEMENTS = [...GROUP_SHAPE_ELEMENTS, 'pic', 'grpSp'];
+
+const WORDPROCESSING_SHAPE_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+const OFFICE_NS = 'urn:schemas-microsoft-com:office:office';
+const DIAGRAM_NS = 'http://schemas.openxmlformats.org/drawingml/2006/diagram';
+const SVG_BLIP_NS = 'http://schemas.microsoft.com/office/drawing/2016/SVG/main';
+
+// Points of a SmartArt diagram's data (dgm:pt type) that hold no words of the document's own: its
+// root, its layout and the arrows between its shapes
+const DIAGRAM_SKIPPED_POINTS = ['doc', 'pres', 'parTrans', 'sibTrans'];
+
+// Font sizes, in points, a VML WordArt's style may give its text and be believed: Word stretches the
+// text to the shape, so it often writes 1pt
+const WORDART_FONT_SIZES = { min: 6, max: 72 };
+
+// The longest side a picture may state, in points; a longer one is a damaged number (Word's own
+// limit is 22 inches, 1584 points)
+const MAX_PICTURE_SIDE = 14400;
+
+const EMUS_PER_POINT = 12700;
+
+// Points per pixel of a picture shown at its own size, at 96 pixels per inch
+const POINTS_PER_PIXEL = 72 / 96;
 
 // VML elements that are a shape of their own inside a v:group
 const VML_SHAPE_ELEMENTS = ['shape', 'rect', 'roundrect', 'oval', 'line', 'polyline', 'curve', 'arc', 'image'];
@@ -361,7 +394,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
+    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -581,8 +614,11 @@ const IMAGE_SIGNATURES = [
 ];
 const SUPPORTED_IMAGE_FORMATS = ['PNG', 'JPEG'];
 // Formats UDF doesn't define but every supported browser decodes: such a picture is written as
-// PNG by the canvas pass (see transformPictures), keeping its transparency
-const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP'];
+// PNG by the canvas pass (see transformPictures), keeping its transparency, or as JPEG (CMYK_JPEG)
+const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP', 'JPEG (CMYK)'];
+// A JPEG in four print colors, as logos made for print are: browsers draw it, but Java's Swing image
+// loader doesn't, so the canvas pass writes it as an ordinary JPEG
+const CMYK_JPEG = 'JPEG (CMYK)';
 
 // The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
 // either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
@@ -590,13 +626,24 @@ const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP'];
 const CROP_EDGES = [['left', 'l'], ['top', 't'], ['right', 'r'], ['bottom', 'b']];
 const CROP_UNITS = 100000;
 
-// The crop attributes of a VML picture's v:imagedata, which are reported rather than applied
-const VML_CROP_ATTRIBUTES = ['cropleft', 'croptop', 'cropright', 'cropbottom'];
+// The crop attributes of a VML picture's v:imagedata
+const VML_CROP_EDGES = [['left', 'cropleft'], ['top', 'croptop'], ['right', 'cropright'], ['bottom', 'cropbottom']];
 
 // The MIME type a picture is decoded from in the canvas pass, by format (a PNG or JPEG is also
 // written back as it), and the quality such a JPEG is written at
-const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg', GIF: 'image/gif', BMP: 'image/bmp', WebP: 'image/webp' };
+const CROP_MIME_TYPES = { PNG: 'image/png', JPEG: 'image/jpeg', GIF: 'image/gif', BMP: 'image/bmp', WebP: 'image/webp',
+    [CMYK_JPEG]: 'image/jpeg' };
 const CROPPED_JPEG_QUALITY = 0.92;
+
+// The most pixels a canvas may have when it has to be larger than the picture (a crop padded outward,
+// a turn by any angle): beyond it the picture is drawn smaller
+const MAX_CANVAS_PIXELS = 40 * 1000 * 1000;
+
+// Bytes; no PNG or JPEG is shorter
+const SMALLEST_PICTURE = 57;
+
+// The EXIF tag (TIFF IFD0) that says how a camera was held
+const ORIENTATION_TAG = 0x0112;
 
 // A DrawingML angle's units (ST_Angle, 60000ths of a degree), a full turn and a quarter turn in them
 const ANGLE_UNITS = 60000;
@@ -629,13 +676,13 @@ function pictureCrop(blip) {
 }
 
 /**
- * Whether a crop can be applied by cutting the picture: no edge pads outward (negative, which
- * Word shows as blank space around the picture) and some of the picture is left
+ * Whether a crop can be applied: it leaves something. An edge may be negative, which pads the
+ * picture outward with blank space.
  * @param {{left: number, top: number, right: number, bottom: number}} crop - See pictureCrop
  * @returns {boolean}
  */
 function isApplicableCrop(crop) {
-    return CROP_EDGES.every(([edge]) => crop[edge] >= 0) && crop.left + crop.right < 1 && crop.top + crop.bottom < 1;
+    return crop.left + crop.right < 1 && crop.top + crop.bottom < 1;
 }
 
 /**
@@ -670,7 +717,49 @@ function drawingExtent(extent) {
 }
 
 /**
- * The group (wpg:wgp) or drawing canvas (wpc:wpc) a w:drawing shows, if its graphic is one: a
+ * A picture's size in points, whole and at least 1, from what the document says. A stated side is
+ * used when it is a positive number within MAX_PICTURE_SIDE. When either isn't, both come from the
+ * picture's own shape properties, if they are usable; else a side stated as 0 is 1 point, and any
+ * other takes the picture's proportions, or its own size at 96 pixels per inch.
+ * @param {{width: number, height: number}} stated - Points; NaN for a missing or unreadable side
+ * @param {{width: number, height: number}|null} own - The size in the picture's a:xfrm, in points
+ * @param {{width: number, height: number}|null} pixels - The bitmap's size, when it is known
+ * @returns {{width: number, height: number, guessed: boolean}} guessed: whether the document
+ *   doesn't really give the size, so it may differ from what Word shows
+ */
+function pictureSize(stated, own, pixels) {
+    const usable = side => Number.isFinite(side) && side > 0 && side <= MAX_PICTURE_SIDE;
+    const whole = side => Math.max(1, Math.round(Math.min(side, MAX_PICTURE_SIDE)));
+    if (usable(stated.width) && usable(stated.height)) {
+        return { width: whole(stated.width), height: whole(stated.height), guessed: false };
+    }
+    if (own && usable(own.width) && usable(own.height)) {
+        return { width: whole(own.width), height: whole(own.height), guessed: stated.width === 0 || stated.height === 0 };
+    }
+    const side = (name, other) => {
+        if (usable(stated[name])) return whole(stated[name]);
+        if (stated[name] === 0) return 1;
+        if (!pixels) return DEFAULT_IMAGE_SIZE;
+        return whole(usable(stated[other]) ? stated[other] * pixels[name] / pixels[other] : pixels[name] * POINTS_PER_PIXEL);
+    };
+    return { width: side('width', 'height'), height: side('height', 'width'), guessed: true };
+}
+
+/**
+ * A DrawingML extent's cx and cy (wp:extent, a:ext) in points
+ * @param {Element|null|undefined} extent
+ * @returns {{width: number, height: number}} NaN for a side that is missing or not a number
+ */
+function extentPoints(extent) {
+    const read = name => {
+        const value = ((extent && extent.getAttribute(name)) || '').trim();
+        return /^[+-]?\d+(?:\.\d+)?$/.test(value) ? Number(value) / EMUS_PER_POINT : NaN;
+    };
+    return { width: read('cx'), height: read('cy') };
+}
+
+/**
+ * The group (wpg:wgp), drawing canvas (wpc:wpc) or locked canvas (lc:lockedCanvas) a w:drawing shows, if its graphic is one: a
  * child of its a:graphicData, or of the branch alternateContentBranch picks of an
  * mc:AlternateContent there
  * @param {Element} drawing - The w:drawing
@@ -685,11 +774,12 @@ function drawingGroup(drawing) {
     };
     return (graphicData && Array.from(graphicData.children).flatMap(payload).find(el =>
         (el.namespaceURI === WORDPROCESSING_GROUP_NS && el.localName === 'wgp') ||
-        (el.namespaceURI === WORDPROCESSING_CANVAS_NS && el.localName === 'wpc'))) || null;
+        (el.namespaceURI === WORDPROCESSING_CANVAS_NS && el.localName === 'wpc') ||
+        (el.namespaceURI === LOCKED_CANVAS_NS && el.localName === 'lockedCanvas'))) || null;
 }
 
 /**
- * Whether an a:blip is the picture of a picture (pic:pic) or of a shape filled with one (its
+ * Whether an a:blip is the picture of a picture (pic:pic, or a:pic in a locked canvas) or of a shape filled with one (its
  * spPr's a:blipFill), not a canvas's or group's background, a fill overlay effect or another
  * bitmap used in a picture's formatting
  * @param {Element} blip
@@ -698,7 +788,7 @@ function drawingGroup(drawing) {
 function isPrimaryPicture(blip) {
     const blipFill = blip.parentElement;
     const holder = blipFill && blipFill.localName === 'blipFill' ? blipFill.parentElement : null;
-    return Boolean(holder) && ((holder.namespaceURI === PICTURE_NS && holder.localName === 'pic') || holder.localName === 'spPr');
+    return Boolean(holder) && (([PICTURE_NS, DRAWING_NS].includes(holder.namespaceURI) && holder.localName === 'pic') || holder.localName === 'spPr');
 }
 
 /**
@@ -742,10 +832,10 @@ function isVmlCanvasBackground(shape) {
  * The size a picture in a DrawingML group or drawing canvas is shown at: its own a:xfrm/a:ext,
  * scaled through each group holding it (its wpg:grpSpPr/a:xfrm's a:ext over a:chExt, which maps
  * the group's child coordinates onto its box in its parent's). A drawing canvas's children are
- * in EMUs already. A picture turned sideways (90 or 270 degrees) shows its a:ext's width along
- * the group's vertical axis, so each side takes the other axis's scale; its width and height are
- * swapped once the turn is applied, as for a lone picture (see transformPictures). The group's
- * own rotation and flips aren't applied (see groupedDrawings).
+ * in EMUs already. A picture turned sideways (90 or 270 degrees), itself or by a group inside the one
+ * scaling it, shows its a:ext's width along that group's vertical axis, so each side takes the other
+ * axis's scale; its width and height are swapped once the turn is applied, as for a lone picture (see
+ * transformPictures).
  * @param {Element} blip - The picture's a:blip
  * @param {Element} drawing - The w:drawing holding the group, where to stop looking
  * @returns {{width: number, height: number}|null} Rounded points, at least 1; null when the
@@ -757,79 +847,173 @@ function groupedPictureSize(blip, drawing) {
     if (!own) return null;
     let scaleX = 1;
     let scaleY = 1;
-    for (let el = blip.parentElement; el && el !== drawing; el = el.parentElement) {
-        const groupProperties = Array.from(el.children).find(child => child.localName === 'grpSpPr');
-        const groupXfrm = groupProperties && childElement(groupProperties, 'xfrm', DRAWING_NS);
-        if (!groupXfrm) continue;
+    let turn = xfrmTurn(xfrm);
+    for (const groupXfrm of groupTransforms(blip, drawing)) {
+        const sideways = isSideways(turn.units);
+        turn = turnWithin(turn, xfrmTurn(groupXfrm));
         const outer = drawingExtent(childElement(groupXfrm, 'ext', DRAWING_NS));
         const inner = drawingExtent(childElement(groupXfrm, 'chExt', DRAWING_NS));
         if (!outer || !inner) continue;
-        scaleX *= outer.cx / inner.cx;
-        scaleY *= outer.cy / inner.cy;
+        const horizontal = outer.cx / inner.cx;
+        const vertical = outer.cy / inner.cy;
+        scaleX *= sideways ? vertical : horizontal;
+        scaleY *= sideways ? horizontal : vertical;
     }
-    const turn = pictureTurn(blip);
-    const sideways = Boolean(turn) && turn.quarter && turn.rotation % 180 !== 0;
-    const cx = own.cx * (sideways ? scaleY : scaleX);
-    const cy = own.cy * (sideways ? scaleX : scaleY);
     // A side under half a point is written 1 point long, not left to the drawing's extent
-    const width = Math.max(1, Math.round(cx / 914400 * 72));
-    const height = Math.max(1, Math.round(cy / 914400 * 72));
-    return Number.isFinite(width) && Number.isFinite(height) ? { width, height } : null;
+    const width = Math.max(1, Math.round(own.cx * scaleX / EMUS_PER_POINT));
+    const height = Math.max(1, Math.round(own.cy * scaleY / EMUS_PER_POINT));
+    return width <= MAX_PICTURE_SIDE && height <= MAX_PICTURE_SIDE ? { width, height } : null;
+}
+
+/**
+ * The a:xfrm of each DrawingML group holding a picture, innermost first
+ * @param {Element} blip - The picture's a:blip
+ * @param {Element} drawing - The w:drawing, where to stop looking
+ * @returns {Array<Element>}
+ */
+function groupTransforms(blip, drawing) {
+    const transforms = [];
+    for (let el = blip.parentElement; el && el !== drawing; el = el.parentElement) {
+        const properties = Array.from(el.children).find(child => child.localName === 'grpSpPr');
+        const xfrm = properties && childElement(properties, 'xfrm', DRAWING_NS);
+        if (xfrm) transforms.push(xfrm);
+    }
+    return transforms;
+}
+
+/**
+ * Whether a turn puts a picture's width along the vertical axis, or nearer to it than to the
+ * horizontal one
+ * @param {number} units - 60000ths of a degree, 0 up to a full turn
+ * @returns {boolean}
+ */
+function isSideways(units) {
+    return Math.round(units / QUARTER_TURN) % 2 === 1;
+}
+
+/**
+ * A rotation brought into one full turn
+ * @param {number} units - 60000ths of a degree
+ * @returns {number} 0 up to, not including, FULL_TURN
+ */
+function normalTurn(units) {
+    return ((units % FULL_TURN) + FULL_TURN) % FULL_TURN;
+}
+
+/**
+ * The rotation and flips an a:xfrm gives. An unreadable rot counts as 0.
+ * @param {Element|null} xfrm
+ * @returns {{units: number, flipH: boolean, flipV: boolean}} units: clockwise 60000ths of a degree
+ */
+function xfrmTurn(xfrm) {
+    const read = name => ((xfrm && xfrm.getAttribute(name)) || '').trim();
+    const isOn = name => ['1', 'true', 'on'].includes(read(name).toLowerCase());
+    return { units: /^[+-]?\d+$/.test(read('rot')) ? normalTurn(Number(read('rot'))) : 0, flipH: isOn('flipH'), flipV: isOn('flipV') };
+}
+
+/**
+ * How something turned and flipped looks once the group holding it is turned and flipped too, as one
+ * turn: flips first, then the rotation. A group flipped along one axis mirrors what is inside it, so
+ * the rotation in it runs the other way.
+ * @param {{units: number, flipH: boolean, flipV: boolean}} inner - See xfrmTurn
+ * @param {{units: number, flipH: boolean, flipV: boolean}} group
+ * @returns {{units: number, flipH: boolean, flipV: boolean}}
+ */
+function turnWithin(inner, group) {
+    const mirrored = group.flipH !== group.flipV;
+    return {
+        units: normalTurn(group.units + (mirrored ? -inner.units : inner.units)),
+        flipH: inner.flipH !== group.flipH,
+        flipV: inner.flipV !== group.flipV
+    };
+}
+
+/**
+ * A turn as queueTransform takes it
+ * @param {{units: number, flipH: boolean, flipV: boolean}} turn - See xfrmTurn
+ * @returns {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} rotation in
+ *   degrees clockwise, 0 up to 360; quarter when it is 0, 90, 180 or 270; null when nothing is
+ *   turned or flipped
+ */
+function shownTurn({ units, flipH, flipV }) {
+    return units || flipH || flipV ? { rotation: units / ANGLE_UNITS, quarter: units % QUARTER_TURN === 0, flipH, flipV } : null;
 }
 
 /**
  * How a DrawingML picture is turned and mirrored: the a:xfrm of the shape properties that hold
  * its a:blipFill (pic:pic/pic:spPr/a:xfrm), whose rot is clockwise in 60000ths of a degree and
- * whose flipH and flipV mirror it within its box. DrawingML flips the picture first, then
- * turns it about its centre (ECMA-376 Part 1, 20.1.7.6).
+ * whose flipH and flipV mirror it within its box, together with the turns and flips of the groups
+ * holding it. DrawingML flips the picture first, then turns it about its centre (ECMA-376 Part 1,
+ * 20.1.7.6).
  * @param {Element} blip - The picture's a:blip
- * @returns {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} rotation
- *   in degrees clockwise, normalised to [0, 360); quarter when it is 0, 90, 180 or 270. null
- *   when the picture isn't turned or flipped. An unreadable rot counts as 0.
+ * @param {Element} drawing - The w:drawing holding it
+ * @returns {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} See shownTurn
  */
-function pictureTurn(blip) {
-    const xfrm = pictureTransform(blip);
-    if (!xfrm) return null;
-    const rot = (xfrm.getAttribute('rot') || '').trim();
-    const units = /^[+-]?\d+$/.test(rot) ? ((Number(rot) % FULL_TURN) + FULL_TURN) % FULL_TURN : 0;
-    const isOn = name => ['1', 'true', 'on'].includes((xfrm.getAttribute(name) || '').trim().toLowerCase());
-    const turn = { rotation: units / ANGLE_UNITS, quarter: units % QUARTER_TURN === 0, flipH: isOn('flipH'), flipV: isOn('flipV') };
-    return turn.rotation || turn.flipH || turn.flipV ? turn : null;
+function pictureTurn(blip, drawing) {
+    return shownTurn(groupTransforms(blip, drawing).reduce((turn, xfrm) => turnWithin(turn, xfrmTurn(xfrm)),
+        xfrmTurn(pictureTransform(blip))));
 }
 
 /**
- * Whether a VML picture's shape is turned or mirrored: a non-zero rotation (degrees, or
- * 65536ths of one with an fd suffix, modulo 360) or a flip in its style. These are reported,
- * not applied.
- * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
- * @returns {boolean}
+ * The value of a property in a VML element's style attribute
+ * @param {Element|null} element
+ * @param {string} name - The property's lower-case name
+ * @returns {string|null} Trimmed; null when the style doesn't have it
  */
-function isVmlTurned(shape) {
-    for (const declaration of ((shape && shape.getAttribute('style')) || '').split(';')) {
+function vmlStyleValue(element, name) {
+    for (const declaration of ((element && element.getAttribute('style')) || '').split(';')) {
         const colon = declaration.indexOf(':');
-        if (colon < 0) continue;
-        const name = declaration.slice(0, colon).trim().toLowerCase();
-        const value = declaration.slice(colon + 1).trim().toLowerCase();
-        if (name === 'flip' && /[xy]/.test(value)) return true;
-        if (name === 'rotation') {
-            const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(fd)?$/.exec(value);
-            const degrees = match ? Number(match[1]) / (match[2] ? 65536 : 1) : 0;
-            if (degrees % 360 !== 0) return true;
-        }
+        if (colon >= 0 && declaration.slice(0, colon).trim().toLowerCase() === name) return declaration.slice(colon + 1).trim();
     }
-    return false;
+    return null;
 }
 
 /**
- * Whether a VML picture is cropped: a v:imagedata crop attribute with a non-zero value
- * @param {Element} imageData - The v:imagedata
- * @returns {boolean}
+ * The rotation (clockwise degrees, or 65536ths of one with an fd suffix) and flip (x, y or both) of
+ * a VML element's style
+ * @param {Element} element
+ * @returns {{units: number, flipH: boolean, flipV: boolean}} See xfrmTurn; units is NaN for a
+ *   rotation that can't be read
  */
-function isVmlCropped(imageData) {
-    return VML_CROP_ATTRIBUTES.some(name => {
-        const value = (imageData.getAttribute(name) || '').trim();
-        return value !== '' && parseFloat(value) !== 0;
-    });
+function vmlStyleTurn(element) {
+    const flip = (vmlStyleValue(element, 'flip') || '').toLowerCase();
+    const rotation = (vmlStyleValue(element, 'rotation') || '0').toLowerCase();
+    const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(fd|deg)?$/.exec(rotation);
+    const degrees = match ? Number(match[1]) / (match[2] === 'fd' ? 65536 : 1) : NaN;
+    return { units: normalTurn(Math.round(degrees * ANGLE_UNITS)), flipH: flip.includes('x'), flipV: flip.includes('y') };
+}
+
+/**
+ * How a VML picture is turned and mirrored: its shape's style, and those of the v:groups holding it.
+ * Word gives a shape the same rotation and flips in VML as in DrawingML, so they combine the same way.
+ * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
+ * @param {Element} container - The w:pict or w:object holding it, where to stop looking
+ * @returns {{turn: Object|null, readable: boolean}} turn: see shownTurn
+ */
+function vmlTurn(shape, container) {
+    let turn = vmlStyleTurn(shape);
+    for (let el = shape.parentElement; el && el !== container; el = el.parentElement) {
+        if (el.namespaceURI === VML_NS && el.localName === 'group') turn = turnWithin(turn, vmlStyleTurn(el));
+    }
+    return Number.isFinite(turn.units) ? { turn: shownTurn(turn), readable: true } : { turn: null, readable: false };
+}
+
+/**
+ * The crop of a VML picture: v:imagedata's cropleft, croptop, cropright and cropbottom, each a
+ * fraction of the picture, 65536ths of one with an f suffix, or a percentage
+ * @param {Element} imageData - The v:imagedata
+ * @returns {{crop: {left: number, top: number, right: number, bottom: number}|null, readable: boolean}}
+ *   crop is null when no edge is cropped, or when one can't be read
+ */
+function vmlCrop(imageData) {
+    const crop = {};
+    for (const [edge, attribute] of VML_CROP_EDGES) {
+        const value = (imageData.getAttribute(attribute) || '').trim().toLowerCase();
+        const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))([f%]?)$/.exec(value || '0');
+        if (!match) return { crop: null, readable: false };
+        crop[edge] = (Number(match[1]) / ({ f: 65536, '%': 100 }[match[2]] || 1)) || 0;
+    }
+    return { crop: VML_CROP_EDGES.some(([edge]) => crop[edge] !== 0) ? crop : null, readable: true };
 }
 
 /**
@@ -986,62 +1170,280 @@ function hasVmlPictureEffects(imageData) {
 
 /**
  * The format a picture is embedded in after the canvas pass: a PNG or JPEG keeps its own, and a
- * GIF, BMP or WebP becomes PNG, which UDF defines
+ * GIF, BMP or WebP becomes PNG, which UDF defines, and a CMYK JPEG an ordinary one
  * @param {string} format - See imageFormat
  * @returns {string}
  */
 function canvasOutputFormat(format) {
+    if (format === CMYK_JPEG) return 'JPEG';
     return CONVERTIBLE_IMAGE_FORMATS.includes(format) ? 'PNG' : format;
 }
 
 /**
- * Cut a PNG or JPEG down to its visible part, then mirror and turn it in quarter turns, then
- * recolor it, with the browser's canvas, in one pass, keeping its format. A GIF, BMP or WebP
+ * The segments of a JPEG up to its picture data: each marker with the range of its contents
+ * @param {Uint8Array} bytes
+ * @returns {Array<{marker: number, start: number, end: number}>} The last is the start of scan
+ *   (0xDA) when the file reaches it; end may lie past the end of a file that is cut short
+ */
+function jpegSegments(bytes) {
+    const segments = [];
+    let at = 2;
+    while (at + 4 <= bytes.length && bytes[at] === 0xFF) {
+        const marker = bytes[at + 1];
+        // Fill bytes before a marker, and markers without contents
+        if (marker === 0xFF) { at++; continue; }
+        if (marker === 0x01 || (marker >= 0xD0 && marker <= 0xD7)) { at += 2; continue; }
+        if (marker === 0xD9) break;
+        const end = at + 2 + (bytes[at + 2] << 8 | bytes[at + 3]);
+        segments.push({ marker, start: at + 4, end });
+        if (marker === 0xDA) break;
+        at = end;
+    }
+    return segments;
+}
+
+/**
+ * The frame header of a JPEG
+ * @param {Uint8Array} bytes
+ * @returns {{width: number, height: number, components: number}|null} null when it has none
+ *   that can be read
+ */
+function jpegFrame(bytes) {
+    const frame = jpegSegments(bytes).find(({ marker }) => marker >= 0xC0 && marker <= 0xCF && ![0xC4, 0xC8, 0xCC].includes(marker));
+    if (!frame || frame.start + 6 > bytes.length) return null;
+    const at = frame.start;
+    return { height: bytes[at + 1] << 8 | bytes[at + 2], width: bytes[at + 3] << 8 | bytes[at + 4], components: bytes[at + 5] };
+}
+
+/**
+ * The chunks of a PNG
+ * @param {Uint8Array} bytes
+ * @returns {Array<{type: string, start: number, end: number}>} start: where the chunk begins; end:
+ *   after its checksum, which may lie past the end of a file that is cut short
+ */
+function pngChunks(bytes) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const chunks = [];
+    let at = 8;
+    while (at + 8 <= bytes.length) {
+        const type = String.fromCharCode(...bytes.subarray(at + 4, at + 8));
+        const end = at + 12 + view.getUint32(at);
+        chunks.push({ type, start: at, end });
+        if (type === 'IEND') break;
+        at = end;
+    }
+    return chunks;
+}
+
+/**
+ * A picture's size in pixels as its header gives it, before any EXIF turn
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {{width: number, height: number}|null} null when it can't be read, or for a format whose
+ *   header isn't read
+ */
+function pixelSize(bytes, format) {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let size = null;
+    if (format === 'PNG' && bytes.length >= 24) size = { width: view.getUint32(16), height: view.getUint32(20) };
+    else if (format === 'GIF' && bytes.length >= 10) size = { width: view.getUint16(6, true), height: view.getUint16(8, true) };
+    else if (format === 'BMP' && bytes.length >= 26 && view.getUint32(14, true) >= 40) {
+        // A negative height is a picture stored from the top down
+        size = { width: view.getInt32(18, true), height: Math.abs(view.getInt32(22, true)) };
+    } else if (format === 'JPEG' || format === CMYK_JPEG) size = jpegFrame(bytes);
+    return size && size.width > 0 && size.height > 0 ? { width: size.width, height: size.height } : null;
+}
+
+/**
+ * Whether a PNG or JPEG is cut short: it has at least one readable chunk or segment header, but
+ * not its end. Bytes after the end are fine. A file too short to be a picture isn't judged.
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {boolean}
+ */
+function isCutShort(bytes, format) {
+    if (bytes.length < SMALLEST_PICTURE) return false;
+    if (format === 'PNG') {
+        const chunks = pngChunks(bytes);
+        const last = chunks[chunks.length - 1];
+        return Boolean(last) && (last.type !== 'IEND' || !chunks.some(({ type }) => type === 'IDAT'));
+    }
+    if (format !== 'JPEG' && format !== CMYK_JPEG) return false;
+    const segments = jpegSegments(bytes);
+    const last = segments[segments.length - 1];
+    if (!last) return false;
+    // Before the picture data, a file that ends in a segment or right after one is cut short
+    if (last.marker !== 0xDA) return last.end + 4 > bytes.length;
+    // The end of image marker, from the back: only bytes a program added can follow it
+    for (let at = bytes.length - 2; at >= last.start; at--) {
+        if (bytes[at] === 0xFF && bytes[at + 1] === 0xD9) return false;
+    }
+    return true;
+}
+
+/**
+ * Where the EXIF data in a range says how the camera was held, if it says other than upright
+ * @param {Uint8Array} bytes
+ * @param {number} start - Where its TIFF header is
+ * @param {number} end
+ * @returns {{at: number, littleEndian: boolean}|null} at: the tag's 16-bit value
+ */
+function exifOrientation(bytes, start, end) {
+    if (end > bytes.length || end - start < 8) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset + start, end - start);
+    const littleEndian = view.getUint16(0) === 0x4949;
+    if ((!littleEndian && view.getUint16(0) !== 0x4D4D) || view.getUint16(2, littleEndian) !== 42) return null;
+    const directory = view.getUint32(4, littleEndian);
+    if (directory + 2 > view.byteLength) return null;
+    const entries = view.getUint16(directory, littleEndian);
+    for (let i = 0; i < entries; i++) {
+        const at = directory + 2 + i * 12;
+        if (at + 12 > view.byteLength) return null;
+        if (view.getUint16(at, littleEndian) !== ORIENTATION_TAG) continue;
+        return view.getUint16(at + 8, littleEndian) !== 1 ? { at: start + at + 8, littleEndian } : null;
+    }
+    return null;
+}
+
+/**
+ * A picture's bytes without the EXIF orientation a browser would turn it by when it decodes it.
+ * Word shows the pixels as they are stored: its crop, flips and turn refer to them. (The
+ * imageOrientation option of createImageBitmap isn't followed by every browser.)
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {Uint8Array} The same array when there is nothing to change, else a copy
+ */
+function withoutOrientation(bytes, format) {
+    if (format === 'PNG') {
+        const exif = pngChunks(bytes).find(({ type, end }) => type === 'eXIf' && end <= bytes.length);
+        if (!exif) return bytes;
+        const copy = new Uint8Array(bytes.length - (exif.end - exif.start));
+        copy.set(bytes.subarray(0, exif.start));
+        copy.set(bytes.subarray(exif.end), exif.start);
+        return copy;
+    }
+    // "Exif" and two zero bytes come before the TIFF header in a JPEG, and in some WebP files
+    const tiffStart = start => ([0x45, 0x78, 0x69, 0x66, 0, 0].every((byte, i) => bytes[start + i] === byte) ? start + 6 : null);
+    const ranges = [];
+    if (format === 'JPEG' || format === CMYK_JPEG) {
+        for (const { marker, start, end } of jpegSegments(bytes)) {
+            if (marker === 0xE1 && tiffStart(start) !== null) ranges.push([tiffStart(start), end]);
+        }
+    } else if (format === 'WebP') {
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let at = 12; at + 8 <= bytes.length;) {
+            const length = view.getUint32(at + 4, true);
+            if (String.fromCharCode(...bytes.subarray(at, at + 4)) === 'EXIF') {
+                ranges.push([tiffStart(at + 8) ?? at + 8, at + 8 + length]);
+            }
+            at += 8 + length + length % 2;
+        }
+    }
+    let copy = null;
+    for (const [start, end] of ranges) {
+        const orientation = exifOrientation(bytes, start, end);
+        if (!orientation) continue;
+        copy = copy || bytes.slice();
+        copy[orientation.at] = orientation.littleEndian ? 1 : 0;
+        copy[orientation.at + 1] = orientation.littleEndian ? 0 : 1;
+    }
+    return copy || bytes;
+}
+
+/**
+ * The upright box around a picture turned by any angle
+ * @param {number} width
+ * @param {number} height
+ * @param {number} rotation - Degrees
+ * @returns {{width: number, height: number}}
+ */
+function turnedBox(width, height, rotation) {
+    const cos = Math.abs(Math.cos(rotation * Math.PI / 180));
+    const sin = Math.abs(Math.sin(rotation * Math.PI / 180));
+    return { width: width * cos + height * sin, height: width * sin + height * cos };
+}
+
+/**
+ * Cut a PNG or JPEG down to its visible part, then mirror and turn it, then recolor it, with the
+ * browser's canvas, in one pass, keeping its format. A GIF, BMP or WebP
  * goes through the same pass and is written as PNG (see canvasOutputFormat): an animated GIF's
  * first frame, as Word prints it, with its transparency. The crop comes first,
  * as a:srcRect is in the source picture's coordinates; then the flips, within the picture's box;
  * then the turn, clockwise about its centre, as DrawingML draws it (see pictureTurn); then the
  * color change, pixel by pixel (see recolorPixels).
- * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to.
+ * A negative crop edge pads the picture outward, and a turn by other than a quarter turn leaves the
+ * corners of the canvas empty: both are transparent, or white in a JPEG. Such a turn is drawn at the
+ * picture's shown proportions, as they decide its shape, at its own resolution.
+ * The picture is decoded with createImageBitmap, which the page's img-src policy doesn't apply to,
+ * and without its EXIF orientation (see withoutOrientation).
  * @param {Uint8Array} bytes - The picture
- * @param {string} format - 'PNG', 'JPEG', 'GIF', 'BMP' or 'WebP'
+ * @param {string} format - 'PNG', 'JPEG', 'JPEG (CMYK)', 'GIF', 'BMP' or 'WebP'
  * @param {{left: number, top: number, right: number, bottom: number}} crop - Fractions of the
  *   picture to cut off each edge (see pictureCrop); all 0 to keep it whole
- * @param {{rotation: number, flipH: boolean, flipV: boolean}} [turn] - rotation 0, 90, 180 or
- *   270 degrees clockwise; no turn by default
+ * @param {{rotation: number, flipH: boolean, flipV: boolean, box?: {width: number, height: number}}} [turn] -
+ *   rotation in degrees clockwise; box, for other than a quarter turn, is the size the unturned
+ *   picture is shown at. No turn by default
  * @param {{color: string, threshold?: number}|null} [color] - Grayscale or Black and White (see
  *   pictureColor); none by default
  * @returns {Promise<Uint8Array>} The visible part, turned and recolored, in the same format, or
  *   as PNG for a GIF, BMP or WebP
- * @throws When the picture can't be decoded or encoded, the crop leaves no whole pixel, the
- *   rotation isn't a quarter turn or the color change isn't one of those
+ * @throws When the picture can't be decoded or encoded, the crop leaves none of its pixels, a turn
+ *   has no box it needs or the color change isn't one of those
  */
 async function canvasCropImage(bytes, format, crop, turn = NO_TURN, color = null) {
     const type = CROP_MIME_TYPES[format];
     if (!type) throw new Error(`Can't crop a ${format} picture`);
     const outputType = CROP_MIME_TYPES[canvasOutputFormat(format)];
-    const turnCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
-    if (!turnCosSin) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
+    const quarterCosSin = QUARTER_TURN_COS_SIN[turn.rotation];
+    if (!quarterCosSin && !turn.box) throw new Error(`Can't turn a picture by ${turn.rotation} degrees`);
     if (color && !['grayscale', 'biLevel'].includes(color.color)) throw new Error(`Can't apply a ${color.color} color change`);
-    const bitmap = await createImageBitmap(new Blob([bytes], { type }));
+    const bitmap = await createImageBitmap(new Blob([withoutOrientation(bytes, format)], { type }));
     try {
         const x = Math.round(crop.left * bitmap.width);
         const y = Math.round(crop.top * bitmap.height);
         const width = Math.round((1 - crop.right) * bitmap.width) - x;
         const height = Math.round((1 - crop.bottom) * bitmap.height) - y;
-        if (width <= 0 || height <= 0) throw new Error('The crop leaves no whole pixel');
+        // The part of the picture inside the crop, which reaches past it where it pads outward
+        const left = Math.max(x, 0);
+        const top = Math.max(y, 0);
+        const visibleWidth = Math.min(x + width, bitmap.width) - left;
+        const visibleHeight = Math.min(y + height, bitmap.height) - top;
+        if (width <= 0 || height <= 0 || visibleWidth <= 0 || visibleHeight <= 0) throw new Error('The crop leaves no whole pixel');
+        const padded = visibleWidth !== width || visibleHeight !== height;
 
-        // A quarter or three-quarter turn swaps the sides
-        const sideways = turn.rotation % 180 !== 0;
-        const canvasWidth = sideways ? height : width;
-        const canvasHeight = sideways ? width : height;
-        const [cos, sin] = turnCosSin;
+        // The size the picture is drawn at, unturned, and the canvas around it. A quarter or
+        // three-quarter turn swaps the sides.
+        let [drawnWidth, drawnHeight] = [width, height];
+        let canvasSize = turn.rotation % 180 !== 0 ? { width: height, height: width } : { width, height };
+        if (!quarterCosSin) {
+            const density = Math.max(width / turn.box.width, height / turn.box.height);
+            [drawnWidth, drawnHeight] = [turn.box.width * density, turn.box.height * density];
+            canvasSize = turnedBox(drawnWidth, drawnHeight, turn.rotation);
+        }
+        if (padded || !quarterCosSin) {
+            const shrink = Math.min(1, Math.sqrt(MAX_CANVAS_PIXELS / (canvasSize.width * canvasSize.height)));
+            drawnWidth *= shrink;
+            drawnHeight *= shrink;
+            canvasSize = { width: canvasSize.width * shrink, height: canvasSize.height * shrink };
+        }
+        const canvasWidth = Math.max(1, Math.round(canvasSize.width));
+        const canvasHeight = Math.max(1, Math.round(canvasSize.height));
+        const angle = turn.rotation * Math.PI / 180;
+        const [cos, sin] = quarterCosSin || [Math.cos(angle), Math.sin(angle)];
         const scaleX = turn.flipH ? -1 : 1;
         const scaleY = turn.flipV ? -1 : 1;
         // translate(centre) · rotate · scale(flips): the flips act on the picture first, then the turn
         const draw = context => {
+            if (outputType === 'image/jpeg' && (padded || !quarterCosSin)) {
+                context.fillStyle = '#ffffff';
+                context.fillRect(0, 0, canvasWidth, canvasHeight);
+            }
+            context.imageSmoothingQuality = 'high';
             context.setTransform(cos * scaleX, sin * scaleX, -sin * scaleY, cos * scaleY, canvasWidth / 2, canvasHeight / 2);
-            context.drawImage(bitmap, x, y, width, height, -width / 2, -height / 2, width, height);
+            const across = drawnWidth / width;
+            const down = drawnHeight / height;
+            context.drawImage(bitmap, left, top, visibleWidth, visibleHeight, -drawnWidth / 2 + (left - x) * across,
+                -drawnHeight / 2 + (top - y) * down, visibleWidth * across, visibleHeight * down);
             if (color) {
                 // getImageData and putImageData ignore the transform: they address the whole canvas
                 const pixels = context.getImageData(0, 0, canvasWidth, canvasHeight);
@@ -1092,13 +1494,17 @@ function recolorPixels(data, color) {
 /**
  * Name of a picture's format from its leading bytes
  * @param {Uint8Array} bytes - The picture part
- * @returns {string} 'PNG', 'JPEG', 'EMF', 'WMF', 'GIF', 'BMP', 'WebP', 'TIFF', 'SVG' or 'unknown'
+ * @returns {string} 'PNG', 'JPEG', 'JPEG (CMYK)', 'EMF', 'WMF', 'GIF', 'BMP', 'WebP', 'TIFF', 'SVG' or 'unknown'
  */
 function imageFormat(bytes) {
     const startsWith = (signature, offset = 0) => signature.every((byte, i) => bytes[offset + i] === byte);
     if (startsWith([0x01, 0x00, 0x00, 0x00]) && startsWith([0x20, 0x45, 0x4D, 0x46], 40)) return 'EMF';
     if (startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8)) return 'WebP';
     const match = IMAGE_SIGNATURES.find(([, signature]) => startsWith(signature));
+    if (match && match[0] === 'JPEG') {
+        const frame = jpegFrame(bytes);
+        return frame && frame.components === 4 ? CMYK_JPEG : 'JPEG';
+    }
     if (match) return match[0];
     // SVG is XML text: look for its root element near the start, past any prolog or comment
     const head = new TextDecoder('utf-8').decode(bytes.subarray(0, 1024));
@@ -1468,7 +1874,8 @@ function pageTextMoved(sectPr) {
 /**
  * What a hidden run (w:vanish) would show: its text, and whether it holds anything Word would
  * show, text or one of HIDDEN_CONTENT_ELEMENTS, a drawing included. Content in a field's
- * instruction (see inFieldInstruction) adds nothing.
+ * instruction (see inFieldInstruction) adds nothing. The text of a text box anchored in the run is
+ * part of it: Word hides what is anchored in hidden text too.
  * @param {Element} run - The w:r element
  * @returns {{shows: boolean, text: string}}
  */
@@ -1480,7 +1887,8 @@ function hiddenRunContent(run) {
     // its glyph, a drop-down its entry, a text field the text of its own result runs
     const fields = named('fldChar').map(formField).filter(Boolean);
     const text = named('t').map(wordText).join('') +
-        fields.map(field => field.value || '').join('');
+        fields.map(field => field.value || '').join('') +
+        children.filter(child => child.localName !== 'rPr').map(drawnText).join('');
     const shows = text !== '' || fields.length > 0 || children.some(child =>
         HIDDEN_CONTENT_ELEMENTS.includes(child.localName) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
@@ -1583,6 +1991,27 @@ function fieldResults(doc) {
     return results;
 }
 
+// Whether each mc:Choice holds ink and nothing else that is converted (see isInkOnly)
+const INK_CHOICES = new WeakMap();
+
+/**
+ * Whether an mc:Choice shows only digital ink (a contentPart, such as a signature drawn with a pen),
+ * which isn't converted, while its mc:AlternateContent's fallback holds the picture Word stores of it
+ * @param {Element} choice
+ * @returns {boolean}
+ */
+function isInkOnly(choice) {
+    if (!INK_CHOICES.has(choice)) {
+        const holds = (element, namespace, names) => names.some(name => element.getElementsByTagNameNS(namespace, name).length > 0);
+        const fallback = childElement(choice.parentElement, 'Fallback', MARKUP_COMPATIBILITY_NS);
+        INK_CHOICES.set(choice, Boolean(fallback) && holds(choice, '*', ['contentPart']) &&
+            !holds(choice, WORD_NS, ['t', 'txbxContent']) &&
+            !holds(choice, '*', ['blip', 'imagedata', ...GROUP_SHAPE_ELEMENTS.filter(name => name !== 'contentPart')]) &&
+            (holds(fallback, DRAWING_NS, ['blip']) || holds(fallback, VML_NS, ['imagedata'])));
+    }
+    return INK_CHOICES.get(choice);
+}
+
 /**
  * The one branch of mc:AlternateContent to read (see DocxParser.alternateContentBranch)
  * @param {Element} alternateContent - The mc:AlternateContent element
@@ -1592,7 +2021,7 @@ function alternateContentBranch(alternateContent) {
     const choices = childElements(alternateContent, 'Choice', MARKUP_COMPATIBILITY_NS);
     const supported = choices.find(choice =>
         (choice.getAttribute('Requires') || '').split(/\s+/).filter(Boolean)
-            .every(prefix => SUPPORTED_CHOICE_NAMESPACES.includes(choice.lookupNamespaceURI(prefix))));
+            .every(prefix => SUPPORTED_CHOICE_NAMESPACES.includes(choice.lookupNamespaceURI(prefix))) && !isInkOnly(choice));
 
     // With no usable choice and no fallback, a choice is still better than nothing
     return supported || childElement(alternateContent, 'Fallback', MARKUP_COMPATIBILITY_NS) || choices[0] || null;
@@ -1879,13 +2308,8 @@ function addDisplayFieldResults(doc) {
  *   bare number), or null when the style doesn't give the length or gives it unreadably
  */
 function vmlStyleLength(element, name) {
-    for (const declaration of ((element && element.getAttribute('style')) || '').split(';')) {
-        const colon = declaration.indexOf(':');
-        if (colon < 0 || declaration.slice(0, colon).trim().toLowerCase() !== name) continue;
-        const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)([a-z]*)$/i.exec(declaration.slice(colon + 1).trim());
-        return match ? { value: parseFloat(match[1]), unit: match[2].toLowerCase() } : null;
-    }
-    return null;
+    const match = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?)([a-z]*)$/i.exec(vmlStyleValue(element, name) || '');
+    return match ? { value: parseFloat(match[1]), unit: match[2].toLowerCase() } : null;
 }
 
 /**
@@ -1898,11 +2322,7 @@ function vmlStyleLength(element, name) {
 function isVmlAbsolute(shape, container) {
     for (let el = shape; el && el !== container; el = el.parentElement) {
         if (el.namespaceURI !== VML_NS) continue;
-        for (const declaration of (el.getAttribute('style') || '').split(';')) {
-            const colon = declaration.indexOf(':');
-            if (colon < 0 || declaration.slice(0, colon).trim().toLowerCase() !== 'position') continue;
-            if (declaration.slice(colon + 1).trim().toLowerCase() === 'absolute') return true;
-        }
+        if ((vmlStyleValue(el, 'position') || '').toLowerCase() === 'absolute') return true;
     }
     return false;
 }
@@ -1910,7 +2330,7 @@ function isVmlAbsolute(shape, container) {
 /**
  * Points of a VML length. A bare number in a shape inside a v:group is in the group's
  * coordinate system (coordsize, 1000 by default), which the group's own width or height
- * spans; elsewhere it is in pixels.
+ * spans; elsewhere it is in pixels. An element turned sideways lies along the group's other side.
  * @param {Element} element - The VML element the length belongs to
  * @param {string} name - 'width' or 'height'
  * @param {{value: number, unit: string}} length
@@ -1919,12 +2339,13 @@ function isVmlAbsolute(shape, container) {
 function vmlLengthToPoints(element, name, { value, unit }) {
     const group = element.parentElement;
     if (!unit && group && group.namespaceURI === VML_NS && group.localName === 'group') {
-        const groupLength = vmlStyleLength(group, name);
+        const axis = !isSideways(vmlStyleTurn(element).units) ? name : name === 'width' ? 'height' : 'width';
+        const groupLength = vmlStyleLength(group, axis);
         const coordinates = (group.getAttribute('coordsize') || '').split(',').map(part => parseFloat(part));
-        const span = coordinates[name === 'width' ? 0 : 1];
+        const span = coordinates[axis === 'width' ? 0 : 1];
         const coordinateSize = Number.isFinite(span) ? span : 1000;
         if (!groupLength || !(coordinateSize > 0)) return null;
-        return vmlLengthToPoints(group, name, { value: value * groupLength.value / coordinateSize, unit: groupLength.unit });
+        return vmlLengthToPoints(group, axis, { value: value * groupLength.value / coordinateSize, unit: groupLength.unit });
     }
     const key = unit || 'px';
     return Object.prototype.hasOwnProperty.call(VML_POINTS_PER_UNIT, key) ? value * VML_POINTS_PER_UNIT[key] : null;
@@ -1932,20 +2353,343 @@ function vmlLengthToPoints(element, name, { value, unit }) {
 
 /**
  * Size of a VML shape from the width and height in its style attribute, scaled through any
- * v:group holding it
+ * v:group holding it (see pictureSize)
  * @param {Element} shape - The v:shape (or other VML element) that owns a v:imagedata
- * @returns {{width: number, height: number}} Rounded points; DEFAULT_IMAGE_SIZE for a side
- *   that is missing, unreadable, non-finite or not positive
+ * @param {{width: number, height: number}|null} [pixels] - The bitmap's size, when it is known
+ * @returns {{width: number, height: number, guessed: boolean}} See pictureSize. A side that is 0
+ *   counts as missing, as Word writes none it doesn't mean.
  */
-function vmlShapeSize(shape) {
-    const size = { width: DEFAULT_IMAGE_SIZE, height: DEFAULT_IMAGE_SIZE };
-    for (const name of ['width', 'height']) {
+function vmlShapeSize(shape, pixels = null) {
+    const side = name => {
         const length = vmlStyleLength(shape, name);
         const points = length && vmlLengthToPoints(shape, name, length);
-        const rounded = points === null ? NaN : Math.round(points);
-        if (Number.isFinite(rounded) && rounded > 0) size[name] = rounded;
+        return points > 0 ? points : NaN;
+    };
+    return pictureSize({ width: side('width'), height: side('height') }, null, pixels);
+}
+
+/**
+ * Whether a VML element is a shape filled with a picture stretched to it (v:fill type="frame"), which
+ * shows it as a v:imagedata would. One in a shape that has a v:imagedata isn't.
+ * @param {Element} fill - A v:fill
+ * @returns {boolean}
+ */
+function isPictureFill(fill) {
+    const shape = fill.parentElement;
+    return isVmlPaint(fill) && (fill.getAttribute('type') || '').trim().toLowerCase() === 'frame' &&
+        !Array.from(shape.children).some(el => el.namespaceURI === VML_NS && el.localName === 'imagedata');
+}
+
+/**
+ * Whether a v:fill paints a shape with a bitmap: a picture (see isPictureFill), or a texture or
+ * pattern repeated over it
+ * @param {Element} fill - A v:fill
+ * @returns {boolean}
+ */
+function isVmlPaint(fill) {
+    const shape = fill.parentElement;
+    return Boolean(fill.getAttributeNS(RELATIONSHIPS_NS, 'id')) && Boolean(shape) && VML_SHAPE_ELEMENTS.includes(shape.localName) &&
+        vmlBoolean(fill, 'on') !== false && vmlBoolean(shape, 'filled') !== false;
+}
+
+/**
+ * Whether a shape Word shows with nothing in it can be seen: it has an outline, or a fill other
+ * than white. A DrawingML shape's own properties come before its style's.
+ * @param {Element} shape - A wps:wsp, a:sp or a VML shape
+ * @returns {boolean}
+ */
+function isShapeVisible(shape) {
+    const isWhite = color => /^(?:#?fff(?:fff)?|white|window)$/i.test((color || '').trim().split(' ')[0]);
+    if (shape.namespaceURI === VML_NS) {
+        const child = name => Array.from(shape.children).find(el => el.namespaceURI === VML_NS && el.localName === name);
+        const on = (attribute, element) => {
+            const own = vmlBoolean(element, 'on');
+            return own !== null ? own : vmlBoolean(shape, attribute) !== false;
+        };
+        return on('stroked', child('stroke')) || (on('filled', child('fill')) && !isWhite(shape.getAttribute('fillcolor') || 'white'));
     }
-    return size;
+    const named = name => Array.from(shape.children).find(el => el.localName === name);
+    const properties = named('spPr');
+    const style = named('style');
+    const paint = element => Array.from(element ? element.children : [])
+        .find(el => el.namespaceURI === DRAWING_NS && (el.localName === 'noFill' || el.localName.endsWith('Fill')));
+    const styled = name => {
+        const reference = style && childElement(style, name, DRAWING_NS);
+        return Boolean(reference) && !['', '0', '1000'].includes((reference.getAttribute('idx') || '').trim());
+    };
+    const line = paint(properties && childElement(properties, 'ln', DRAWING_NS));
+    if (line ? line.localName !== 'noFill' : styled('lnRef')) return true;
+    const fill = paint(properties);
+    if (!fill) return styled('fillRef');
+    if (fill.localName === 'noFill') return false;
+    const color = fill.localName === 'solidFill' ? fill.children[0] : null;
+    return !(color && color.children.length === 0 && (isWhite(color.getAttribute('val')) || isWhite(color.getAttribute('lastClr')) ||
+        ['bg1', 'lt1'].includes(color.getAttribute('val'))));
+}
+
+/**
+ * The text drawn in an element: that of its text boxes, a locked canvas's shapes and VML WordArt,
+ * and of the objects hidden in it, without deleted text or the branch of mc:AlternateContent that
+ * isn't read. A run's own w:t isn't in a drawing, so it adds nothing.
+ * @param {Element} element - A run child
+ * @returns {string} One space between paragraphs
+ */
+function drawnText(element) {
+    const paragraphs = [];
+    const walk = (el, drawn) => {
+        if (el.namespaceURI === MARKUP_COMPATIBILITY_NS && el.localName === 'AlternateContent') {
+            const branch = alternateContentBranch(el);
+            if (branch) walk(branch, drawn);
+            return;
+        }
+        if (el.namespaceURI === WORD_NS && DELETED_RUN_WRAPPERS.includes(el.localName)) return;
+        if (HIDDEN_OBJECTS.has(el)) paragraphs.push(HIDDEN_OBJECTS.get(el).text);
+        // Text already copied into a text box beside it (see addTextBox)
+        const copied = ['textpath', 'txBody'].includes(el.localName) && childElement(el.parentElement, 'txbxContent');
+        if (copied) return;
+        if (el.localName === 'p' && (el.namespaceURI === WORD_NS || el.namespaceURI === DRAWING_NS)) paragraphs.push('');
+        if (el.localName === 't' && drawn && paragraphs.length > 0) paragraphs[paragraphs.length - 1] += el.textContent || '';
+        if (el.namespaceURI === VML_NS && el.localName === 'textpath' && el.getAttribute('string')) paragraphs.push(el.getAttribute('string'));
+        const inside = drawn || (el.namespaceURI === WORD_NS && el.localName === 'txbxContent') ||
+            (el.namespaceURI === DRAWING_NS && el.localName === 'txBody');
+        for (const child of el.children) walk(child, inside);
+    };
+    walk(element, false);
+    return paragraphs.filter(text => text.trim() !== '').join(' ');
+}
+
+/**
+ * Take the objects hidden in Word (the eye in the Selection Pane) out of a part, keeping their text
+ * for the hiddenText finding (see HIDDEN_OBJECTS): a drawing whose wp:docPr is hidden, a member of a
+ * DrawingML group whose cNvPr is, and a VML shape or group with visibility:hidden, whatever is
+ * inside it. Done before the part is parsed, so their pictures aren't decoded and their text boxes'
+ * lists don't count. wp:anchor has a hidden attribute too, which Word ignores.
+ * @param {Document|Element} part
+ */
+function hideObjects(part) {
+    const isHidden = el => ['1', 'true', 'on'].includes((el.getAttribute('hidden') || '').trim().toLowerCase());
+    const holder = (element, matches) => {
+        let el = element;
+        while (el && !matches(el)) el = el.parentElement;
+        return el;
+    };
+    const drawingOf = element => holder(element, el => el.namespaceURI === WORD_NS && PICTURE_ELEMENTS.includes(el.localName));
+    const hide = (object, isLeft) => {
+        const drawing = object && drawingOf(object);
+        if (!drawing || !part.contains(object)) return;
+        const before = object !== drawing && HIDDEN_OBJECTS.get(drawing);
+        const text = [before && before.text, drawnText(object)].filter(Boolean).join(' ');
+        if (object === drawing) while (drawing.firstChild) drawing.firstChild.remove();
+        else object.remove();
+        HIDDEN_OBJECTS.set(drawing, { text, whole: !Array.from(drawing.getElementsByTagName('*')).some(isLeft) });
+    };
+    for (const docPr of Array.from(part.getElementsByTagNameNS(WORDML_DRAWING_NS, 'docPr'))) {
+        if (isHidden(docPr)) hide(drawingOf(docPr), () => true);
+    }
+    for (const properties of Array.from(part.getElementsByTagNameNS('*', 'cNvPr')).filter(isHidden)) {
+        const member = holder(properties, el => GROUP_MEMBER_ELEMENTS.includes(el.localName));
+        const group = member && holder(member.parentElement, el => ['wgp', 'wpc', 'lockedCanvas', 'grpSp'].includes(el.localName));
+        if (group) hide(member, el => el.localName === 'pic' || GROUP_SHAPE_ELEMENTS.includes(el.localName));
+    }
+    for (const shape of Array.from(part.getElementsByTagNameNS(VML_NS, '*'))) {
+        if (shape.localName !== 'group' && !VML_SHAPE_ELEMENTS.includes(shape.localName)) continue;
+        if ((vmlStyleValue(shape, 'visibility') || '').toLowerCase() !== 'hidden') continue;
+        hide(shape, el => el.namespaceURI === VML_NS && VML_SHAPE_ELEMENTS.includes(el.localName));
+    }
+}
+
+/**
+ * Give an element a text box (w:txbxContent) holding text Word stores elsewhere, so it is parsed,
+ * written and reported like a text box's: a locked canvas's text, VML WordArt, a SmartArt diagram's
+ * words and a signature line's signer
+ * @param {Element} holder - What the text box is added to
+ * @param {Array<{align?: ?string, runs: Array<{text: string, bold?: boolean, italic?: boolean,
+ *   underline?: boolean, font?: ?string, size?: ?number}>}>} paragraphs - align is a w:jc value, size in
+ *   points; a line feed in a run's text is a line break
+ */
+function addTextBox(holder, paragraphs) {
+    const element = (name, parent, value) => {
+        const el = holder.ownerDocument.createElementNS(WORD_NS, `w:${name}`);
+        if (value !== undefined) el.setAttributeNS(WORD_NS, 'w:val', String(value));
+        parent.appendChild(el);
+        return el;
+    };
+    const box = element('txbxContent', holder);
+    for (const { align, runs } of paragraphs) {
+        const para = element('p', box);
+        if (align) element('jc', element('pPr', para), align);
+        for (const { text, bold, italic, underline, font, size } of runs) {
+            const run = element('r', para);
+            const properties = element('rPr', run);
+            if (font) {
+                const fonts = element('rFonts', properties);
+                fonts.setAttributeNS(WORD_NS, 'w:ascii', font);
+                fonts.setAttributeNS(WORD_NS, 'w:hAnsi', font);
+            }
+            if (bold) element('b', properties);
+            if (italic) element('i', properties);
+            if (underline) element('u', properties, 'single');
+            if (size) element('sz', properties, Math.round(size * 2));
+            text.split('\n').forEach((line, i) => {
+                if (i > 0) element('br', run);
+                if (!line) return;
+                const t = element('t', run);
+                t.setAttribute('xml:space', 'preserve');
+                t.textContent = line;
+            });
+        }
+    }
+}
+
+/**
+ * The paragraphs of a DrawingML text body (a:p), as addTextBox takes them. Colors aren't kept: text
+ * drawn white on its shape's fill would be invisible without it.
+ * @param {Element} body - An a:txBody, or a diagram point's dgm:t
+ * @param {boolean} [formatted] - Whether to keep the runs' size, font, bold, italic and underline
+ * @returns {Array<Object>} Empty when it shows no text
+ */
+function drawingParagraphs(body, formatted = true) {
+    const paragraphs = childElements(body, 'p', DRAWING_NS).map(para => {
+        const properties = childElement(para, 'pPr', DRAWING_NS);
+        const align = { ctr: 'center', r: 'right', just: 'both' }[properties && properties.getAttribute('algn')];
+        const runs = [];
+        for (const child of para.children) {
+            if (child.namespaceURI !== DRAWING_NS) continue;
+            if (child.localName === 'br') runs.push({ text: '\n' });
+            if (child.localName !== 'r' && child.localName !== 'fld') continue;
+            const t = childElement(child, 't', DRAWING_NS);
+            const run = { text: (t && t.textContent || '').replace(/\r\n?|\v/g, '\n') };
+            const format = formatted && childElement(child, 'rPr', DRAWING_NS);
+            if (format) {
+                const isOn = name => ['1', 'true', 'on'].includes((format.getAttribute(name) || '').trim().toLowerCase());
+                const size = Number(format.getAttribute('sz')) / 100;
+                const latin = childElement(format, 'latin', DRAWING_NS);
+                const font = latin && (latin.getAttribute('typeface') || '').trim();
+                run.bold = isOn('b');
+                run.italic = isOn('i');
+                run.underline = !['none', null].includes(format.getAttribute('u'));
+                run.size = size >= 1 ? size : null;
+                // A name beginning with + is the theme's
+                run.font = font && !font.startsWith('+') ? font : null;
+            }
+            runs.push(run);
+        }
+        return { align, runs };
+    });
+    return paragraphs.some(({ runs }) => runs.some(({ text }) => text.trim() !== '')) ? paragraphs : [];
+}
+
+/**
+ * Put the text of a part's locked canvases (a:sp with an a:txBody, in an lc:lockedCanvas) and VML
+ * WordArt (v:textpath string) in text boxes (see addTextBox). A header's watermark isn't text of the
+ * document's own, nor is a text path that is turned off or a shape type's.
+ * @param {Document|Element} part
+ */
+function addDrawnText(part) {
+    for (const canvas of part.getElementsByTagNameNS(LOCKED_CANVAS_NS, 'lockedCanvas')) {
+        for (const body of Array.from(canvas.getElementsByTagNameNS(DRAWING_NS, 'txBody'))) {
+            // In a graphic frame it belongs to a table or chart, which is left out
+            const inFrame = isInDrawingElement(body, canvas, 'graphicFrame');
+            const paragraphs = inFrame ? [] : drawingParagraphs(body);
+            if (paragraphs.length > 0) addTextBox(body.parentElement, paragraphs);
+        }
+    }
+    for (const path of Array.from(part.getElementsByTagNameNS(VML_NS, 'textpath'))) {
+        const shape = path.parentElement;
+        const text = (path.getAttribute('string') || '').replace(/\r\n?/g, '\n');
+        if (text.trim() === '' || !shape || !VML_SHAPE_ELEMENTS.includes(shape.localName) || vmlBoolean(path, 'on') === false ||
+            WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || '')) continue;
+        const size = vmlStyleLength(path, 'font-size');
+        const points = size && (VML_POINTS_PER_UNIT[size.unit || 'px'] || NaN) * size.value;
+        const format = {
+            bold: /^(?:bold|bolder|[6-9]00)$/i.test(vmlStyleValue(path, 'font-weight') || ''),
+            italic: /^(?:italic|oblique)$/i.test(vmlStyleValue(path, 'font-style') || ''),
+            font: (vmlStyleValue(path, 'font-family') || '').split(',')[0].replace(/["']/g, '').trim() || null,
+            size: points >= WORDART_FONT_SIZES.min && points <= WORDART_FONT_SIZES.max ? points : null
+        };
+        addTextBox(shape, text.split('\n').map(line => ({ runs: [{ text: line, ...format }] })));
+    }
+}
+
+/**
+ * Whether an element is inside a DrawingML element of a name, below an ancestor
+ * @param {Element} element
+ * @param {Element} ancestor - Where to stop looking
+ * @param {string} localName
+ * @returns {boolean}
+ */
+function isInDrawingElement(element, ancestor, localName) {
+    for (let el = element.parentElement; el && el !== ancestor; el = el.parentElement) {
+        if (el.namespaceURI === DRAWING_NS && el.localName === localName) return true;
+    }
+    return false;
+}
+
+/**
+ * The words of a SmartArt diagram, in reading order: the points of its data model, each followed by
+ * those under it as their connections (dgm:cxn, parOf) order them, then any that aren't connected.
+ * Layout points and placeholder text ("[Text]") are left out.
+ * @param {Document} data - The diagram's data part
+ * @returns {Array<Object>} Paragraphs, as addTextBox takes them
+ */
+function diagramParagraphs(data) {
+    const points = new Map(Array.from(data.getElementsByTagNameNS(DIAGRAM_NS, 'pt')).map(point => [point.getAttribute('modelId'), point]));
+    const under = new Map();
+    for (const connection of data.getElementsByTagNameNS(DIAGRAM_NS, 'cxn')) {
+        if ((connection.getAttribute('type') || 'parOf') !== 'parOf') continue;
+        const from = connection.getAttribute('srcId');
+        if (!under.has(from)) under.set(from, []);
+        under.get(from).push({ id: connection.getAttribute('destId'), order: Number(connection.getAttribute('srcOrd')) || 0 });
+    }
+    for (const connections of under.values()) connections.sort((a, b) => a.order - b.order);
+
+    const roots = Array.from(points.keys()).filter(id => points.get(id).getAttribute('type') === 'doc');
+    const seen = new Set();
+    const paragraphs = [];
+    // A stack rather than recursion, whose depth the document would decide
+    for (const start of [...roots, ...points.keys()]) {
+        const waiting = [start];
+        while (waiting.length > 0) {
+            const id = waiting.pop();
+            const point = points.get(id);
+            if (!point || seen.has(id)) continue;
+            seen.add(id);
+            for (const { id: next } of [...(under.get(id) || [])].reverse()) waiting.push(next);
+            const properties = childElement(point, 'prSet', DIAGRAM_NS);
+            const placeholder = properties && ['1', 'true'].includes(properties.getAttribute('phldr'));
+            const text = childElement(point, 't', DIAGRAM_NS);
+            if (text && !placeholder && !DIAGRAM_SKIPPED_POINTS.includes(point.getAttribute('type'))) {
+                paragraphs.push(...drawingParagraphs(text, false));
+            }
+        }
+    }
+    return paragraphs;
+}
+
+// The text boxes of each part that Word continues in another box (see isLinkedBox), by document
+const LINKED_BOXES = new WeakMap();
+
+/**
+ * Whether a shape is a further box of a chain of linked text boxes (Shape Format › Create Link),
+ * whose text is all in the chain's first box: a wps:wsp with a wps:linkedTxbx, whose first box is in
+ * the same part, or a VML shape another's mso-next-textbox names
+ * @param {Element} shape - A wps:wsp or VML shape
+ * @returns {boolean}
+ */
+function isLinkedBox(shape) {
+    const doc = shape.ownerDocument;
+    if (!LINKED_BOXES.has(doc)) {
+        LINKED_BOXES.set(doc, {
+            // A first box Word didn't number can only be told by there being one
+            first: new Set(Array.from(doc.getElementsByTagNameNS(WORDPROCESSING_SHAPE_NS, 'txbx')).map(box => box.getAttribute('id') || '')),
+            next: new Set(Array.from(doc.getElementsByTagNameNS(VML_NS, 'textbox'))
+                .map(box => (vmlStyleValue(box, 'mso-next-textbox') || '').replace(/^#/, '')).filter(Boolean))
+        });
+    }
+    const { first, next } = LINKED_BOXES.get(doc);
+    if (shape.namespaceURI === VML_NS) return next.has(shape.getAttribute('id') || '');
+    const link = childElement(shape, 'linkedTxbx', WORDPROCESSING_SHAPE_NS);
+    return Boolean(link) && (first.has(link.getAttribute('id') || '') || first.has(''));
 }
 
 /**
@@ -2516,6 +3260,10 @@ class DocxParser {
         this.partRelationships = null;
         this.images = {};
         this.imageFormats = {};
+        // Their pixel sizes, where the header gives one (see pixelSize), and which are cut short
+        // (see isCutShort), by part name
+        this.imageSizes = {};
+        this.damagedImages = new Set();
         // The cropped, turned, flipped or recolored pictures found while parsing, in document order (see
         // applyTransforms)
         this.transformedPictures = [];
@@ -2626,6 +3374,8 @@ class DocxParser {
             this.partRelationships = null;
             this.images = {};
             this.imageFormats = {};
+            this.imageSizes = {};
+            this.damagedImages = new Set();
             this.transformedPictures = [];
             this.footnotes = {};
             this.endnotes = {};
@@ -2702,6 +3452,7 @@ class DocxParser {
             if (!root || this.document.getElementsByTagName('parsererror').length > 0) {
                 throw parseFailure('corrupt');
             }
+            await this.prepareDrawings(this.document, this.relationships);
             this.addDisplayFieldResults(this.document);
             // A well-formed Strict Open XML document is not damaged, just in a namespace not read here
             if (root.namespaceURI === STRICT_WORD_NS && root.localName === 'document') {
@@ -2894,7 +3645,8 @@ class DocxParser {
 
     /**
      * Decode the images a part shows, keyed by part name: those an a:blip embeds or a VML
-     * v:imagedata shows (legacy pictures and OLE object previews). An image part nothing
+     * v:imagedata or picture fill shows (legacy pictures and OLE object previews; see
+     * pictureSources). An image part nothing
      * shows (left over from a deleted picture, or in the mc:AlternateContent branch that
      * isn't read) is never decompressed. An image already decoded isn't read again.
      * @param {Array<Element>} [containers] - Where the pictures are: the main document by
@@ -2906,12 +3658,8 @@ class DocxParser {
      *   note, whose text boxes' paragraphs are containers of their own (see noteShownRuns)
      */
     async extractImages(containers = [this.document], relationships = this.relationships, skipTextBoxes = false) {
-        const references = containers.flatMap(container => [
-            ...Array.from(container.getElementsByTagNameNS(DRAWING_NS, 'blip'))
-                .map(blip => [blip, blip.getAttributeNS(RELATIONSHIPS_NS, 'embed'), container]),
-            ...Array.from(container.getElementsByTagNameNS(VML_NS, 'imagedata'))
-                .map(imageData => [imageData, imageData.getAttributeNS(RELATIONSHIPS_NS, 'id'), container])
-        ]);
+        const references = containers.flatMap(container => this.pictureSources(container)
+            .map(element => [element, this.pictureRelationship(element, relationships), container]));
         const embeds = new Set(references
             .filter(([element, id, container]) => id && this.isInReadBranch(element) &&
                 !(skipTextBoxes && this.isInTextBox(element, container)))
@@ -2926,6 +3674,100 @@ class DocxParser {
             const data = await this.readPart(file);
             this.images[path] = arrayBufferToBase64(data);
             this.imageFormats[path] = imageFormat(data);
+            this.imageSizes[path] = pixelSize(data, this.imageFormats[path]);
+            if (isCutShort(data, this.imageFormats[path])) this.damagedImages.add(path);
+        }
+    }
+
+    /**
+     * The elements inside another that show a picture part: each a:blip, v:imagedata and shape filled
+     * with a picture in VML (see isPictureFill)
+     * @param {Element|Document} container
+     * @returns {Array<Element>}
+     */
+    pictureSources(container) {
+        return [
+            ...container.getElementsByTagNameNS(DRAWING_NS, 'blip'),
+            ...container.getElementsByTagNameNS(VML_NS, 'imagedata'),
+            ...Array.from(container.getElementsByTagNameNS(VML_NS, 'fill')).filter(isPictureFill)
+        ];
+    }
+
+    /**
+     * The relationship id of the picture part an element shows: an a:blip's r:embed, or, when that
+     * names no part, the SVG some programs store alone (asvg:svgBlip in its a:extLst); or a VML
+     * element's r:id
+     * @param {Element} element - See pictureSources
+     * @param {Object} relationships - Those of the part it is in (see readRelationships)
+     * @returns {string|null}
+     */
+    pictureRelationship(element, relationships) {
+        if (element.namespaceURI === VML_NS) return element.getAttributeNS(RELATIONSHIPS_NS, 'id');
+        const hasPart = id => Boolean(id) && Object.prototype.hasOwnProperty.call(relationships, id) &&
+            Boolean(relationships[id].path) && Boolean(this.zip.file(relationships[id].path));
+        const embed = element.getAttributeNS(RELATIONSHIPS_NS, 'embed');
+        if (hasPart(embed)) return embed;
+        const svg = element.getElementsByTagNameNS(SVG_BLIP_NS, 'svgBlip')[0];
+        const id = svg && svg.getAttributeNS(RELATIONSHIPS_NS, 'embed');
+        return hasPart(id) ? id : embed;
+    }
+
+    /**
+     * Get a part's drawings ready to be read: objects hidden in Word are taken out (see hideObjects),
+     * and text Word keeps outside a text box is put in one (see addDrawnText, addDiagramText and
+     * addSignerText)
+     * @param {Document|Element} part - The document, the notes or a header's or footer's root
+     * @param {Object} relationships - The part's relationships (see readRelationships)
+     */
+    async prepareDrawings(part, relationships) {
+        hideObjects(part);
+        addDrawnText(part);
+        await this.addDiagramText(part, relationships);
+        await this.addSignerText(part, relationships);
+    }
+
+    /**
+     * Put the words of a part's SmartArt diagrams, which are in a data part of their own, in text boxes
+     * (see addTextBox). The diagram itself is still left out and reported (see parseDrawing).
+     * @param {Document|Element} part
+     * @param {Object} relationships - See prepareDrawings
+     */
+    async addDiagramText(part, relationships) {
+        for (const ids of Array.from(part.getElementsByTagNameNS(DIAGRAM_NS, 'relIds'))) {
+            const id = ids.getAttributeNS(RELATIONSHIPS_NS, 'dm');
+            const path = id && Object.prototype.hasOwnProperty.call(relationships, id) && relationships[id].path;
+            const file = path && this.zip.file(path);
+            if (!file || !this.isInReadBranch(ids)) continue;
+            try {
+                const paragraphs = diagramParagraphs(parseXml(await this.readXmlPart(file)));
+                if (paragraphs.length > 0) addTextBox(ids.parentElement, paragraphs);
+            } catch (error) {
+                rethrowFatal(error);
+                console.warn(`Could not read ${path}:`, error);
+            }
+        }
+    }
+
+    /**
+     * Put the suggested signer's name and title of a part's signature lines (Insert › Signature Line,
+     * o:signatureline) in text boxes (see addTextBox) when their preview, which shows them, is missing
+     * or in a format that may not show in UYAP: Word usually writes an EMF
+     * @param {Document|Element} part
+     * @param {Object} relationships - See prepareDrawings
+     */
+    async addSignerText(part, relationships) {
+        for (const line of Array.from(part.getElementsByTagNameNS(OFFICE_NS, 'signatureline'))) {
+            const signer = ['suggestedsigner', 'suggestedsigner2']
+                .map(name => (line.getAttributeNS(OFFICE_NS, name) || '').trim()).filter(Boolean);
+            const shape = line.parentElement;
+            if (signer.length === 0 || !shape || !this.isInReadBranch(line)) continue;
+            const preview = this.pictureSources(shape)[0];
+            const id = preview && this.pictureRelationship(preview, relationships);
+            const path = id && Object.prototype.hasOwnProperty.call(relationships, id) && relationships[id].path;
+            const file = path && this.zip.file(path);
+            const format = file ? imageFormat(await this.readPart(file)) : null;
+            if (SUPPORTED_IMAGE_FORMATS.includes(format) || CONVERTIBLE_IMAGE_FORMATS.includes(format)) continue;
+            addTextBox(shape, signer.map(text => ({ runs: [{ text }] })));
         }
     }
 
@@ -3149,6 +3991,8 @@ class DocxParser {
         if (!root || root.namespaceURI !== WORD_NS || root.localName !== (kind === 'header' ? 'hdr' : 'ftr')) {
             return { paragraphs: null, dropped: false };
         }
+        const relationships = await this.readRelationships(path);
+        await this.prepareDrawings(root, relationships);
 
         let dropped = false;
         const blocks = this.contentChildren(root);
@@ -3208,7 +4052,7 @@ class DocxParser {
         const shownRuns = paragraphs.flatMap(para => {
             const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
             return this.paragraphRuns(para)
-                .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden);
+                .filter(run => run.namespaceURI === MATH_NS || !this.parseRunFormatting(run, styleRun).hidden);
         });
         const hasPicture = shownRuns.some(run => PICTURE_ELEMENTS.some(name => Array.from(run.getElementsByTagNameNS(WORD_NS, name))
             .some(element => this.isInReadBranch(element) && !this.isInTextBox(element, run))));
@@ -3222,7 +4066,7 @@ class DocxParser {
 
         // The pictures those runs show, through the part's own relationships: a header's r:embed
         // ids name entries of its _rels/header1.xml.rels, not of the document's
-        this.partRelationships = await this.readRelationships(path);
+        this.partRelationships = relationships;
         await this.extractImages(shownRuns, this.partRelationships, true);
 
         // Every paragraph is written, as in a table cell (see paragraphIsWritten), except one
@@ -3380,6 +4224,7 @@ class DocxParser {
                 rethrowFatal(error);
                 console.warn(`Could not read the ${type}s' relationships:`, error);
             }
+            await this.prepareDrawings(notesDoc, relationships);
 
             for (const note of notesDoc.getElementsByTagNameNS(WORD_NS, type)) {
                 const id = note.getAttribute('w:id');
@@ -3395,6 +4240,7 @@ class DocxParser {
                     row.remove();
                     findings.push(['trackedChanges', '']);
                 }
+                this.hideNoteTextBoxes(note);
                 // A text box's paragraphs are among the note's own (see noteParagraphElements): its
                 // pictures are decoded from its own shown runs, not from the run anchoring it.
                 // Decoded first, so noteText knows which pictures a text box shows.
@@ -3510,10 +4356,41 @@ class DocxParser {
     }
 
     /**
-     * The runs a footnote or endnote shows: those of its paragraphs (see noteParagraphElements and
-     * paragraphRuns) that aren't hidden. Its pictures are decoded from these, as a header's are.
+     * Take the text boxes anchored in a note's hidden runs out of it, keeping their text for its
+     * hiddenText finding (see HIDDEN_OBJECTS), as the body leaves them out (see parseParagraphBlocks)
      * @param {Element} note - The w:footnote or w:endnote element
-     * @returns {Array<Element>} w:r elements
+     */
+    hideNoteTextBoxes(note) {
+        if (note.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) return;
+        const tableRun = this.tableRun;
+        try {
+            for (const para of this.noteParagraphElements(note)) {
+                // One in a text box taken out with an earlier run
+                if (!note.contains(para)) continue;
+                this.tableRun = this.noteTableRun(para, note);
+                const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+                for (const run of this.paragraphRuns(para)) {
+                    if (run.namespaceURI !== WORD_NS || this.findTextBoxes(run).length === 0 ||
+                        !this.parseRunFormatting(run, styleRun).hidden) continue;
+                    for (const drawing of PICTURE_ELEMENTS.flatMap(name => Array.from(run.getElementsByTagNameNS(WORD_NS, name)))) {
+                        if (!run.contains(drawing)) continue;
+                        const text = drawnText(drawing);
+                        while (drawing.firstChild) drawing.firstChild.remove();
+                        HIDDEN_OBJECTS.set(drawing, { text, whole: true });
+                    }
+                }
+            }
+        } finally {
+            this.tableRun = tableRun;
+        }
+    }
+
+    /**
+     * The runs a footnote or endnote shows: those of its paragraphs (see noteParagraphElements and
+     * paragraphRuns) that aren't hidden, and its equations. Its pictures are decoded from these, as a
+     * header's are.
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {Array<Element>} w:r and m:oMath elements
      */
     noteShownRuns(note) {
         const tableRun = this.tableRun;
@@ -3522,7 +4399,7 @@ class DocxParser {
                 this.tableRun = this.noteTableRun(para, note);
                 const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
                 return this.paragraphRuns(para)
-                    .filter(run => run.namespaceURI === WORD_NS && !this.parseRunFormatting(run, styleRun).hidden);
+                    .filter(run => run.namespaceURI === MATH_NS || !this.parseRunFormatting(run, styleRun).hidden);
             });
         } finally {
             this.tableRun = tableRun;
@@ -3677,8 +4554,7 @@ class DocxParser {
                     const example = child.localName === 'ruby' ? this.phoneticGuideExample(child, style.run) : null;
                     if (example !== null) findings.push(['phoneticGuides', example]);
                 }
-                // Its text boxes' paragraphs are read on their own, as the note's paragraphs, whether
-                // or not the run is hidden, as in the body
+                // Its text boxes' paragraphs are read on their own, as the note's paragraphs
                 textBoxes.push(...this.findTextBoxes(run));
                 if (formatting.hidden) {
                     const { shows, text: hiddenText } = hiddenRunContent(run);
@@ -3692,9 +4568,12 @@ class DocxParser {
                     }
                     return;
                 }
-                for (const element of [...run.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...run.getElementsByTagNameNS(VML_NS, 'imagedata')]) {
+                for (const drawing of PICTURE_ELEMENTS.flatMap(name => Array.from(run.getElementsByTagNameNS(WORD_NS, name)))) {
+                    if (!this.isInTextBox(drawing, run) && this.isInReadBranch(drawing)) this.meetHiddenObject(drawing, hidden);
+                }
+                for (const element of this.pictureSources(run)) {
                     if (this.isInTextBox(element, run) || !this.isInReadBranch(element)) continue;
-                    const relationshipId = element.getAttributeNS(RELATIONSHIPS_NS, element.localName === 'blip' ? 'embed' : 'id');
+                    const relationshipId = this.pictureRelationship(element, relationships);
                     const relationship = relationshipId && Object.prototype.hasOwnProperty.call(relationships, relationshipId)
                         ? relationships[relationshipId] : null;
                     if (relationship && relationship.path && this.images[relationship.path]) shownPictures.add(element);
@@ -3803,7 +4682,7 @@ class DocxParser {
         for (const box of textBoxes) {
             const own = element => !this.isInTextBox(element, box) && this.isInReadBranch(element);
             const example = firstText(box, own);
-            const picture = [...box.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...box.getElementsByTagNameNS(VML_NS, 'imagedata')]
+            const picture = this.pictureSources(box)
                 .some(element => own(element) && shownPictures.has(element));
             if (example || picture) findings.push(['textBoxes', example]);
         }
@@ -5502,7 +6381,14 @@ class DocxParser {
      */
     parseParagraphBlocks(para, inCell = false) {
         const runs = this.paragraphRuns(para);
-        const unrecognized = this.unrecognizedInline(para, this.paragraphStyle(childElement(para, 'pPr')).run);
+        const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+        const unrecognized = this.unrecognizedInline(para, styleRun);
+        // The text boxes, but not those anchored in a hidden run: Word hides them with it, and their
+        // text is part of the hidden text reported (see hiddenRunContent)
+        const textBoxes = runs.flatMap(run => {
+            const boxes = this.findTextBoxes(run);
+            return boxes.length > 0 && this.parseRunFormatting(run, styleRun).hidden ? [] : boxes;
+        });
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
@@ -5512,14 +6398,15 @@ class DocxParser {
         this.tableParagraph = {};
         this.tableRun = {};
         try {
-            for (const run of runs) {
-                for (const textBox of this.findTextBoxes(run)) {
-                    const boxBlocks = this.parseBlocks(textBox, inCell);
-                    const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
-                    if (shown) this.addFinding('textBoxes', shortExample(text));
-                    for (const block of boxBlocks) this.textBoxBlocks.add(block);
-                    blocks.push(...boxBlocks);
-                }
+            for (const textBox of textBoxes) {
+                const boxBlocks = this.parseBlocks(textBox, inCell);
+                const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
+                if (shown) this.addFinding('textBoxes', shortExample(text));
+                // A box with nothing in it adds no empty line; a box nested in it is its own
+                const written = shown ? boxBlocks : boxBlocks.filter(block => this.textBoxBlocks.has(block) ||
+                    block.type !== 'paragraph' || block.numbering || !nothingLeft(block.runs));
+                for (const block of boxBlocks) this.textBoxBlocks.add(block);
+                blocks.push(...written);
             }
         } finally {
             this.tableParagraph = tableParagraph;
@@ -5675,7 +6562,8 @@ class DocxParser {
 
     /**
      * Pick the one branch of mc:AlternateContent to read: the first mc:Choice whose
-     * required namespaces this parser understands, else mc:Fallback. Reading both
+     * required namespaces this parser understands, else mc:Fallback, which is also read when
+     * the choice is only ink Word stores a picture of there (see isInkOnly). Reading both
      * would duplicate content.
      * @param {Element} alternateContent - The mc:AlternateContent element
      * @returns {Element|null} The branch to read
@@ -6850,7 +7738,7 @@ class DocxParser {
                     for (const [code, example] of this.noteFindings[kind][id] || []) this.addFinding(code, example, inNote);
                 }
             } else if (localName !== 'rPr') {
-                items.push(...this.parsePictures(child));
+                items.push(...this.parsePictures(child, hidden));
             }
         }
 
@@ -6869,11 +7757,15 @@ class DocxParser {
      * @param {{found: boolean, text: string}} [hidden] - See parseRun; set by the equation's hidden runs
      * @param {Object} [lost] - See parseRun; set by the equation's double strikethrough, styled
      *   underline, character spacing, border and text effects
-     * @returns {Array<Object>} Empty for an equation with no text, or one all hidden
+     * @returns {Array<Object>} The text and any pictures; empty for an equation with neither, or one
+     *   all hidden
      */
     parseEquation(oMath, paragraphRun = {}, hidden = null, lost = null) {
-        const text = this.equationText(oMath, paragraphRun, hidden);
-        if (text.trim() === '') return [];
+        const drawings = [];
+        const text = this.equationText(oMath, paragraphRun, hidden, drawings);
+        // Linear text can't hold a picture: it follows the equation's
+        const pictures = drawings.flatMap(drawing => this.parsePictures(drawing, hidden));
+        if (text.trim() === '') return pictures;
         const resolved = this.parseRunFormatting(oMath, paragraphRun);
         // hidden, caps, smallCaps, lang and vertAlign don't apply to the equation's text as a whole;
         // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a
@@ -6890,7 +7782,7 @@ class DocxParser {
             childElements(parent, 'oMath', MATH_NS)[0] !== oMath) {
             items.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
         }
-        items.push({ ...formatting, text });
+        items.push({ ...formatting, text }, ...pictures);
         return items;
     }
 
@@ -6901,12 +7793,13 @@ class DocxParser {
      * @param {Element} oMath - The m:oMath element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when a hidden run has text, which is appended
+     * @param {Array<Element>} [drawings] - Receives the drawings its shown runs hold (see mathText)
      * @returns {string}
      */
-    equationText(oMath, paragraphRun = {}, hidden = null) {
+    equationText(oMath, paragraphRun = {}, hidden = null, drawings = []) {
         const hiddenRuns = { found: false, text: '' };
         const visible = { found: false };
-        const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible });
+        const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings });
         if (hiddenRuns.found && hidden) {
             hidden.found = true;
             hidden.text += hiddenRuns.text;
@@ -6928,9 +7821,10 @@ class DocxParser {
      * on, see parseRunFormatting) adds nothing.
      * @param {Element} element - An m:oMath, or an element inside one
      * @param {{paragraphRun?: Object, hidden?: {found: boolean, text: string}|null,
-     *   visible?: {found: boolean}|null}} [context] - paragraphRun: run properties from the paragraph's
+     *   visible?: {found: boolean}|null, drawings?: Array<Element>|null}} [context] - paragraphRun: run properties from the paragraph's
      *   style; hidden: set when a hidden run has text, which is appended to hidden.text; visible:
-     *   set when a run that isn't hidden has text other than whitespace
+     *   set when a run that isn't hidden has text other than whitespace; drawings: receives each
+     *   w:drawing, w:pict and w:object of a run that isn't hidden, which adds no text
      * @returns {string}
      */
     mathText(element, context = {}) {
@@ -6943,7 +7837,7 @@ class DocxParser {
         }
         if ((ns === MATH_NS || ns === WORD_NS) && name === 'r') {
             const isHidden = this.parseRunFormatting(element, context.paragraphRun || {}).hidden;
-            const text = this.mathChildrenText(element, { ...context, hidden: null, visible: null });
+            const text = this.mathChildrenText(element, { ...context, hidden: null, visible: null, drawings: isHidden ? null : context.drawings });
             if (isHidden) {
                 if (context.hidden && text !== '') {
                     context.hidden.found = true;
@@ -6958,6 +7852,10 @@ class DocxParser {
             if (name === 't') return wordText(element);
             if (name === 'sym') return symbolText(element).text;
             if (MATH_SKIPPED_WORD_ELEMENTS.includes(name)) return '';
+            if (PICTURE_ELEMENTS.includes(name)) {
+                if (context.drawings) context.drawings.push(element);
+                return '';
+            }
             return children(element);
         }
         if (ns !== MATH_NS) return children(element);
@@ -7076,22 +7974,40 @@ class DocxParser {
      * mc:AlternateContent, of which only the branch alternateContentBranch picks is read, so
      * a picture written both as DrawingML and as a VML fallback appears once
      * @param {Element} element - A run child
+     * @param {{found: boolean, text: string}|null} [hidden] - See parseRun; set by objects hidden in Word
      * @returns {Array<Object>} Parsed images (see parseDrawing), in document order
      */
-    parsePictures(element) {
+    parsePictures(element, hidden = null) {
         if (element.namespaceURI === MARKUP_COMPATIBILITY_NS && element.localName === 'AlternateContent') {
             const branch = this.alternateContentBranch(element);
-            return branch ? Array.from(branch.children).flatMap(child => this.parsePictures(child)) : [];
+            return branch ? Array.from(branch.children).flatMap(child => this.parsePictures(child, hidden)) : [];
         }
+        if (element.namespaceURI === WORD_NS && PICTURE_ELEMENTS.includes(element.localName) && this.meetHiddenObject(element, hidden)) return [];
         if (element.namespaceURI === WORD_NS && element.localName === 'drawing') {
             return this.parseDrawing(element);
         }
         if (element.namespaceURI === WORD_NS && (element.localName === 'pict' || element.localName === 'object')) {
-            return this.parseVmlPicture(element);
+            return this.parseVmlPicture(element, hidden);
         }
         // Any other element: a drawing somewhere inside it
         const drawing = element.getElementsByTagNameNS(WORD_NS, 'drawing')[0];
-        return drawing ? this.parseDrawing(drawing) : [];
+        return drawing ? this.parsePictures(drawing, hidden) : [];
+    }
+
+    /**
+     * Note the objects hidden in Word a drawing had (see hideObjects) as its paragraph's hidden content
+     * @param {Element} drawing - A w:drawing, w:pict or w:object
+     * @param {{found: boolean, text: string}|null} hidden - See parseRun
+     * @returns {boolean} Whether the drawing shows nothing else
+     */
+    meetHiddenObject(drawing, hidden) {
+        const objects = HIDDEN_OBJECTS.get(drawing);
+        if (!objects) return false;
+        if (hidden) {
+            hidden.found = true;
+            hidden.text += (hidden.text && objects.text ? ' ' : '') + objects.text;
+        }
+        return objects.whole;
     }
 
     /**
@@ -7181,43 +8097,45 @@ class DocxParser {
      * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture
      */
     parseDrawing(drawing) {
-        const extent = { width: DEFAULT_IMAGE_SIZE, height: DEFAULT_IMAGE_SIZE };
-        const extents = drawing.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent');
-        if (extents.length > 0) {
-            const ext = extents[0];
-            // EMUs to points (914400 EMUs = 1 inch = 72 points)
-            const cx = parseInt(ext.getAttribute('cx') || '0');
-            const cy = parseInt(ext.getAttribute('cy') || '0');
-            extent.width = Math.round(cx / 914400 * 72);
-            extent.height = Math.round(cy / 914400 * 72);
-        }
-
+        const extent = extentPoints(drawing.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent')[0]);
         const blips = Array.from(drawing.getElementsByTagNameNS(DRAWING_NS, 'blip'))
             .filter(blip => !this.isInTextBox(blip, drawing) && this.isInReadBranch(blip));
         const group = drawingGroup(drawing);
-        const bareShape = Boolean(group) && this.groupHasBareShape(group);
+        const shapes = this.drawingShapes(drawing);
+        const leftOut = shapes.some(shape => this.isLeftOut(shape));
         if (blips.length === 0) {
-            if (drawing.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
-                // A chart, SmartArt diagram or shape with no picture and no text box to keep
+            const boxes = this.findTextBoxes(drawing);
+            const isDiagram = drawing.getElementsByTagNameNS(DIAGRAM_NS, 'relIds').length > 0;
+            if (isDiagram || (boxes.length === 0 && shapes.length === 0)) {
+                // A chart or SmartArt diagram; a diagram's words are kept (see addDiagramText)
                 this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(drawing));
-            } else if (bareShape) {
-                // A text box grouped with a line or shape: the text box's paragraphs are kept
-                this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
+            } else if (leftOut) {
+                // Shapes with no picture and no text to keep; a text box grouped with them is kept
+                this.pictureFinding(boxes.some(box => this.textBoxShows(box)) ? 'groupedDrawings' : 'unconvertedDrawing',
+                    this.nearestParagraphText(drawing));
             }
-            return [{ type: 'image', ...extent, data: null }];
+            return [{ type: 'image', ...pictureSize(extent, null, null), data: null }]
+                .map(({ guessed, ...image }) => image);
         }
 
         // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box. A
-        // group's background or a fill overlay effect isn't a picture of its own.
-        const grouped = group ? blips.filter(isPrimaryPicture) : [];
+        // group's background or a fill overlay effect isn't a picture of its own. Several pictures
+        // are written as a group's are, whatever holds them.
+        const primary = blips.filter(isPrimaryPicture);
+        const grouped = group || primary.length > 1 ? primary : [];
         const pictures = grouped.length > 0 ? grouped : [blips[0]];
         let embedded = false;
         const images = pictures.map(blip => {
-            const image = { type: 'image', ...((grouped.length > 0 && groupedPictureSize(blip, drawing)) || extent), data: null };
-            const path = this.embedPicture(image, blip.getAttributeNS(RELATIONSHIPS_NS, 'embed'), drawing);
+            const image = { type: 'image', width: 0, height: 0, data: null };
+            const xfrm = pictureTransform(blip);
+            const path = this.embedPicture(image, blip, drawing, pixels => {
+                const own = grouped.length > 0 && groupedPictureSize(blip, drawing);
+                return own ? { ...own, guessed: false }
+                    : pictureSize(extent, extentPoints(xfrm && childElement(xfrm, 'ext', DRAWING_NS)), pixels);
+            });
             if (path) embedded = true;
-            const crop = path ? pictureCrop(blip) : null;
-            const turn = path ? pictureTurn(blip) : null;
+            const crop = path ? this.visibleCrop(pictureCrop(blip), path) : null;
+            const turn = path ? pictureTurn(blip, drawing) : null;
             // Grayscale and Black and White are applied with the crop and turn; other color
             // changes, transparency and frames are only reported
             const color = path ? pictureColor(blip) : null;
@@ -7232,104 +8150,162 @@ class DocxParser {
         if (embedded && childElement(drawing, 'anchor', WORDML_DRAWING_NS)) {
             this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
         }
-        if (group && (grouped.length > 1 || bareShape)) {
+        if (grouped.length > 1 || (group && leftOut)) {
             this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
         }
         return images;
     }
 
     /**
-     * Whether a DrawingML group or drawing canvas holds a shape that shows neither a picture nor
-     * a text box (see GROUP_SHAPE_ELEMENTS): a line, rectangle, arrow, chart or the like, which
-     * isn't converted. Shapes inside a text box, or in an mc:AlternateContent branch that isn't
-     * read, don't count.
-     * @param {Element} group - The wpg:wgp or wpc:wpc (see drawingGroup)
-     * @returns {boolean}
+     * A picture's crop, unless it is only a rounding error: every edge less than half a pixel of the
+     * picture, which would cut or pad nothing
+     * @param {{left: number, top: number, right: number, bottom: number}|null} crop - See pictureCrop
+     * @param {string} path - The picture's part name
+     * @returns {Object|null}
      */
-    groupHasBareShape(group) {
-        const shown = elements => Array.from(elements).some(element => this.isInReadBranch(element));
-        return Array.from(group.getElementsByTagName('*')).some(el => GROUP_SHAPE_ELEMENTS.includes(el.localName) &&
-            !this.isInTextBox(el, group) && this.isInReadBranch(el) &&
-            !shown(el.getElementsByTagNameNS(DRAWING_NS, 'blip')) &&
-            !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
+    visibleCrop(crop, path) {
+        const size = crop && this.imageSizes[path];
+        if (!size) return crop;
+        const cuts = (first, last, pixels) => Math.round(first * pixels) !== 0 || Math.round((1 - last) * pixels) !== pixels;
+        return cuts(crop.left, crop.right, size.width) || cuts(crop.top, crop.bottom, size.height) ? crop : null;
     }
 
     /**
-     * Parse a VML picture (w:pict) or OLE object (w:object): the first v:imagedata outside a
-     * text box is embedded, sized by its shape's style; in a v:group, every one is, in document
-     * order, each sized through the group (see vmlShapeSize). An OLE object is shown by that
-     * preview picture, as in Word; one written with a DrawingML w:drawing instead is parsed as a
-     * drawing. A v:group with more than one picture, or with a shape that shows neither a
-     * picture nor a text box (a v:line, say), which is left out, is reported once as
-     * groupedDrawings; a floating one once as floatingImages, as for a DrawingML group.
+     * The shapes of a w:drawing (see GROUP_SHAPE_ELEMENTS), in a group or alone. Those inside a text
+     * box, or in an mc:AlternateContent branch that isn't read, don't count.
+     * @param {Element} drawing - The w:drawing
+     * @returns {Array<Element>}
+     */
+    drawingShapes(drawing) {
+        return Array.from(drawing.getElementsByTagName('*')).filter(el => GROUP_SHAPE_ELEMENTS.includes(el.localName) &&
+            !this.isInTextBox(el, drawing) && this.isInReadBranch(el));
+    }
+
+    /**
+     * Whether a DrawingML or VML shape shows neither a picture nor text, so the UDF has nothing of it.
+     * One with an empty text box, such as a tick box drawn beside a word, counts only when it can be
+     * seen, and a further box of a chain of linked text boxes doesn't: its text is in the first.
+     * @param {Element} shape
+     * @returns {boolean}
+     */
+    isLeftOut(shape) {
+        if (this.pictureSources(shape).some(source => this.isInReadBranch(source))) return false;
+        if (['graphicFrame', 'contentPart'].includes(shape.localName)) return true;
+        const boxes = this.findTextBoxes(shape);
+        if (boxes.some(box => this.textBoxShows(box)) || isLinkedBox(shape)) return false;
+        return boxes.length === 0 || isShapeVisible(shape);
+    }
+
+    /**
+     * Whether a text box has text or a picture that shows, its nested text boxes' included: not
+     * hidden, deleted or only whitespace
+     * @param {Element} box - A w:txbxContent
+     * @returns {boolean}
+     */
+    textBoxShows(box) {
+        const tableRun = this.tableRun;
+        this.tableRun = {};
+        try {
+            return Array.from(box.getElementsByTagNameNS(WORD_NS, 'p')).some(para => {
+                if (!this.isInReadBranch(para)) return false;
+                const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
+                return this.paragraphRuns(para).some(run => {
+                    if (run.namespaceURI === MATH_NS) return this.mathText(run).trim() !== '';
+                    const { shows, text } = hiddenRunContent(run);
+                    // Whitespace alone shows nothing, and neither does a tab or a line break
+                    return shows && (text.trim() !== '' || childElements(run, 'sym').length > 0 ||
+                        PICTURE_ELEMENTS.some(name => run.getElementsByTagNameNS(WORD_NS, name).length > 0)) &&
+                        !this.parseRunFormatting(run, styleRun).hidden;
+                });
+            });
+        } finally {
+            this.tableRun = tableRun;
+        }
+    }
+
+    /**
+     * Parse a VML picture (w:pict) or OLE object (w:object): the v:imagedata, or picture fill (see
+     * isPictureFill), of each shape outside a text box is embedded, in document order, sized by its
+     * shape's style through any v:group holding it (see vmlShapeSize). An OLE object is shown by its
+     * first preview picture, as in Word; one written with a DrawingML w:drawing instead is parsed as a
+     * drawing. A v:group with more than one picture, or with a shape that is left out (see isLeftOut;
+     * a v:line, say), is reported once as groupedDrawings; a shape left out beside a picture without a
+     * group as unconvertedDrawing; a floating picture once as floatingImages, as for a DrawingML group.
      * @param {Element} element - The w:pict or w:object element
+     * @param {{found: boolean, text: string}|null} [hidden] - See parsePictures
      * @returns {Array<Object>} Parsed images (see parseDrawing); none when it shows no picture
      */
-    parseVmlPicture(element) {
-        const imageData = Array.from(element.getElementsByTagNameNS(VML_NS, 'imagedata'))
-            .filter(el => el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
-        const grouped = imageData.some(el => isInVmlGroup(el, element));
-        const bareShape = this.vmlGroupHasBareShape(element);
-        if (imageData.length > 0) {
-            const pictures = grouped ? imageData : [imageData[0]];
+    parseVmlPicture(element, hidden = null) {
+        const sources = this.pictureSources(element).filter(el => el.namespaceURI === VML_NS &&
+            el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
+        const grouped = sources.some(el => isInVmlGroup(el, element));
+        const shapes = Array.from(element.getElementsByTagNameNS(VML_NS, '*')).filter(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
+            !isVmlCanvasBackground(el) && !this.isInTextBox(el, element) && this.isInReadBranch(el));
+        const leftOut = shapes.filter(shape => this.isLeftOut(shape));
+        if (sources.length > 0) {
+            // One picture a shape; an OLE object's further shapes are alternatives to its preview
+            const own = [...new Map([...sources].reverse().map(source => [source.parentElement, source])).values()].reverse();
+            const pictures = grouped || element.localName !== 'object' ? own : [own[0]];
             let floating = false;
             const images = pictures.map(picture => {
                 const shape = picture.parentElement;
-                const image = { type: 'image', ...vmlShapeSize(shape), data: null };
-                const path = this.embedPicture(image, picture.getAttributeNS(RELATIONSHIPS_NS, 'id'), element);
+                const image = { type: 'image', width: 0, height: 0, data: null };
+                const path = this.embedPicture(image, picture, element, pixels => vmlShapeSize(shape, pixels));
                 // An absolutely positioned shape floats like a wp:anchor picture (see parseDrawing). In
                 // a v:group, Word positions every shape absolutely within the group, so only the
                 // outermost group's own style says whether the picture floats.
                 if (path && isVmlAbsolute(outermostVmlGroup(picture, element) || shape, element)) floating = true;
-                // A VML crop, rotation, flip, other color change or frame isn't applied: it is only
-                // reported. Grayscale and black and white are applied, as for a DrawingML picture.
+                // Its crop, turn, grayscale and black and white are applied, as for a DrawingML
+                // picture; a crop or turn that can't be read, another color change or a frame is reported
+                const cropped = vmlCrop(picture);
+                const turned = vmlTurn(shape, element);
                 const transform = {
+                    crop: path ? this.visibleCrop(cropped.crop, path) : null,
+                    turn: path ? turned.turn : null,
                     color: path ? vmlPictureColor(picture) : null,
-                    cropReported: Boolean(path) && isVmlCropped(picture),
-                    turnReported: Boolean(path) && isVmlTurned(shape),
+                    cropReported: Boolean(path) && !cropped.readable,
+                    turnReported: Boolean(path) && !turned.readable,
                     effects: Boolean(path) && hasVmlPictureEffects(picture)
                 };
-                if (transform.color || transform.cropReported || transform.turnReported || transform.effects ||
-                    this.needsConversion(path)) {
+                if (Object.values(transform).some(Boolean) || this.needsConversion(path)) {
                     this.queueTransform(image, path, transform, element);
                 }
                 return image;
             });
             if (floating) this.pictureFinding('floatingImages', this.nearestParagraphText(element));
-            if (grouped && (pictures.length > 1 || bareShape)) {
+            if (grouped && (pictures.length > 1 || leftOut.some(shape => isInVmlGroup(shape, element)))) {
                 this.pictureFinding('groupedDrawings', this.nearestParagraphText(element));
+            }
+            if ((element.localName === 'pict' && leftOut.some(shape => !isInVmlGroup(shape, element) &&
+                !WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || ''))) || this.hasTexture(shapes)) {
+                this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(element));
             }
             return images;
         }
 
         const drawing = Array.from(element.getElementsByTagNameNS(WORD_NS, 'drawing'))
             .find(el => !this.isInTextBox(el, element) && this.isInReadBranch(el));
-        if (drawing) return this.parseDrawing(drawing);
+        if (drawing) return this.parsePictures(drawing, hidden);
 
         // A shape, line or object with no picture; a text box's paragraphs are kept on their own
-        if (element.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0) {
-            this.pictureFinding('unconvertedDrawing', this.nearestParagraphText(element));
-        } else if (bareShape) {
-            this.pictureFinding('groupedDrawings', this.nearestParagraphText(element));
+        const boxes = this.findTextBoxes(element);
+        if (boxes.length === 0 ? !shapes.some(isLinkedBox) : leftOut.length > 0 || this.hasTexture(shapes)) {
+            const grouping = leftOut.length > 0 && boxes.some(box => this.textBoxShows(box));
+            this.pictureFinding(grouping ? 'groupedDrawings' : 'unconvertedDrawing', this.nearestParagraphText(element));
         }
         return [];
     }
 
     /**
-     * Whether a w:pict or w:object holds a v:group with a shape that shows neither a picture nor a
-     * text box (see VML_SHAPE_ELEMENTS), such as a v:line, which isn't converted. Shapes inside a
-     * text box, or in an mc:AlternateContent branch that isn't read, and a VML drawing canvas's
-     * background (see isVmlCanvasBackground) don't count.
-     * @param {Element} element - The w:pict or w:object element
+     * Whether a VML shape that isn't left out is painted with a texture or pattern from a picture part
+     * (a v:fill that is repeated rather than shown as a picture, see isPictureFill), which is only
+     * reported: it is a background, not a picture of the document's own
+     * @param {Array<Element>} shapes - The shapes of a w:pict or w:object
      * @returns {boolean}
      */
-    vmlGroupHasBareShape(element) {
-        const shown = elements => Array.from(elements).some(child => this.isInReadBranch(child));
-        return Array.from(element.getElementsByTagNameNS(VML_NS, '*')).some(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
-            el.parentElement && el.parentElement.namespaceURI === VML_NS && el.parentElement.localName === 'group' &&
-            !isVmlCanvasBackground(el) && !this.isInTextBox(el, element) && this.isInReadBranch(el) &&
-            !shown(el.getElementsByTagNameNS(VML_NS, 'imagedata')) &&
-            !shown(el.getElementsByTagNameNS(WORD_NS, 'txbxContent')));
+    hasTexture(shapes) {
+        return shapes.some(shape => Array.from(shape.children).some(el => el.namespaceURI === VML_NS && el.localName === 'fill' &&
+            isVmlPaint(el) && !isPictureFill(el)));
     }
 
     /**
@@ -7352,21 +8328,28 @@ class DocxParser {
      * is left to the canvas pass, which writes it as PNG (see needsConversion and
      * transformPictures); another picture that isn't PNG or JPEG is embedded as-is, though UDF
      * documents only those, and reported as unsupportedImage. One with no relationship or media
-     * part is reported as missingImage and keeps no data, so the generator skips it.
-     * @param {Object} image - The parsed image
-     * @param {string} relationshipId - r:embed of an a:blip, or r:id of a v:imagedata
+     * part is reported as missingImage and keeps no data, so the generator skips it. One whose data is
+     * cut short, or whose size the document doesn't give, is embedded and reported as damagedImage.
+     * @param {Object} image - The parsed image, given the size sizeOf gives
+     * @param {Element} source - The element that shows it (see pictureSources)
      * @param {Element} element - The picture's element, for the location hint
+     * @param {function({width: number, height: number}|null): {width: number, height: number, guessed: boolean}} sizeOf -
+     *   The picture's size, from its bitmap's when that is known (see pictureSize)
      * @returns {string|null} The embedded picture's part name; null when it is missing
      */
-    embedPicture(image, relationshipId, element) {
+    embedPicture(image, source, element, sizeOf) {
         // A header's, footer's or note's pictures resolve through that part's relationships
         const relationships = this.partRelationships || this.relationships;
+        const relationshipId = this.pictureRelationship(source, relationships);
         const relationship = relationshipId && Object.prototype.hasOwnProperty.call(relationships, relationshipId)
             ? relationships[relationshipId] : null;
         const path = relationship && relationship.path;
+        const { width, height, guessed } = sizeOf((path && this.imageSizes[path]) || null);
+        Object.assign(image, { width, height });
         if (path && this.images[path]) {
             image.data = this.images[path];
             const format = this.imageFormats[path];
+            if (guessed || this.damagedImages.has(path)) this.pictureFinding('damagedImage', this.nearestParagraphText(element));
             if (!SUPPORTED_IMAGE_FORMATS.includes(format) && !CONVERTIBLE_IMAGE_FORMATS.includes(format)) {
                 this.pictureFinding('unsupportedImage', format);
             }
@@ -7377,7 +8360,8 @@ class DocxParser {
     }
 
     /**
-     * Whether an embedded picture is in a format the canvas pass writes as PNG (GIF, BMP, WebP)
+     * Whether an embedded picture is in a format the canvas pass writes as PNG (GIF, BMP, WebP), or a
+     * CMYK JPEG, which it writes as an ordinary one
      * @param {string|null} path - Its part name, as embedPicture gives it
      * @returns {boolean}
      */
@@ -7412,10 +8396,11 @@ class DocxParser {
         if (this.parsingNote && !this.notePictures) return;
         (this.parsingNote ? this.notePictures.transforms : this.transformedPictures).push({
             image, path,
-            // What can be applied: a crop that cuts inward and leaves something, and quarter
-            // turns with any flips. A rotation by another angle isn't applied at all, flips included.
+            // What can be applied: a crop that leaves something, and any turn. One by other than a
+            // quarter turn is drawn at the size the picture is shown at.
             crop: crop && isApplicableCrop(crop) ? crop : null,
-            turn: turn && turn.quarter ? { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV } : null,
+            turn: turn && { rotation: turn.rotation, flipH: turn.flipH, flipV: turn.flipV,
+                ...(turn.quarter ? {} : { box: { width: image.width, height: image.height } }) },
             color,
             cropped: Boolean(crop) || cropReported,
             turned: Boolean(turn) || turnReported,
@@ -7473,13 +8458,27 @@ class DocxParser {
             }
             if (data) {
                 image.data = data;
-                if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
+                if (turn && turn.box) Object.assign(image, this.turnedSize(turn));
+                else if (turn && turn.rotation % 180 !== 0) [image.width, image.height] = [image.height, image.width];
             }
             if (convert && !data) report('unsupportedImage', format, location);
             if (cropped && !(data && crop)) report('croppedImages', example, location);
             if (turned && !(data && turn)) report('rotatedImages', example, location);
             if (effects || (color && !data)) report('pictureEffects', example, location);
         }
+    }
+
+    /**
+     * The size of a picture drawn turned by other than a quarter turn: the box around it. A picture
+     * that fits the text's width is kept within it, as a scan straightened by a degree or two would
+     * otherwise reach past it by its empty corners.
+     * @param {{rotation: number, box: {width: number, height: number}}} turn - See queueTransform
+     * @returns {{width: number, height: number}}
+     */
+    turnedSize({ rotation, box }) {
+        const { width, height } = turnedBox(box.width, box.height, rotation);
+        const scale = box.width <= this.textWidth ? Math.min(1, this.textWidth / width) : 1;
+        return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) };
     }
 
     /**

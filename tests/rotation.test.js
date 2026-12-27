@@ -46,7 +46,7 @@ const NO_CROP = { left: 0, top: 0, right: 0, bottom: 0 };
 function fakeTransformer() {
     const calls = [];
     const cropImage = async (bytes, format, crop, turn) => {
-        calls.push({ data: Buffer.from(bytes).toString('base64'), format, crop: { ...crop }, turn: { ...turn } });
+        calls.push({ data: Buffer.from(bytes).toString('base64'), format, crop: { ...crop }, turn: JSON.parse(JSON.stringify(turn)) });
         return transformed(format, crop, turn);
     };
     return { calls, cropImage };
@@ -54,7 +54,7 @@ function fakeTransformer() {
 const transformed = (format, crop, turn) => Buffer.from([...SIGNATURES[format === 'JPEG' ? 'JPEG' : 'PNG'],
     ...['left', 'top', 'right', 'bottom'].map(edge => Math.round(crop[edge] * 100)),
     turn.rotation / 90, turn.flipH ? 1 : 0, turn.flipV ? 1 : 0]);
-const turn = (rotation, flipH = false, flipV = false) => ({ rotation, flipH, flipV });
+const turn = (rotation, flipH = false, flipV = false, box = null) => ({ rotation, flipH, flipV, ...(box ? { box } : {}) });
 const base64 = bytes => bytes.toString('base64');
 
 /**
@@ -140,23 +140,38 @@ test('a cropped and turned picture is transformed in one pass, crop then turn, w
     assert.deepEqual(parsed.findings, []);
 });
 
-test('a rotation that is not a quarter turn is reported and not applied, flips included; the crop still is', async () => {
+test('a rotation that is not a quarter turn is applied, with its flips and crop, and written with the box around it', async () => {
     const { calls, cropImage } = fakeTransformer();
     const crop = { left: 0.1, top: 0, right: 0, bottom: 0 };
+    const box = { width: 150, height: 75 };
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Kaşe') + picture('rId_stamp', { spPr: xfrm({ rot: 180000 }) })) +
         p(r('Eğik tarama') + picture('rId_stamp', { srcRect: '<a:srcRect l="10000"/>', spPr: xfrm({ rot: 180000, flipH: 1 }) })),
         { media: { 'stamp.png': PNG } });
-    assert.deepEqual(calls, [{ data: base64(PNG), format: 'PNG', crop, turn: turn(0) }]);
+    assert.deepEqual(calls.map(call => [call.crop, call.turn]),
+        [[NO_CROP, turn(3, false, false, box)], [crop, turn(3, true, false, box)]]);
+    // 150·cos 3° + 75·sin 3° by 150·sin 3° + 75·cos 3°
     assert.deepEqual(images(doc), [
-        { data: base64(PNG), width: '150', height: '75' },
-        { data: base64(transformed('PNG', crop, turn(0))), width: '150', height: '75' }
+        { data: base64(transformed('PNG', NO_CROP, turn(3))), width: '154', height: '83' },
+        { data: base64(transformed('PNG', crop, turn(3, true))), width: '154', height: '83' }
     ]);
-    assert.deepEqual(codes(parsed), ['rotatedImages']);
-    assert.deepEqual(notes(parsed, 'rotatedImages')[0].occurrences, [
-        { example: 'Kaşe', location: { kind: 'paragraph', paragraph: 1 } },
-        { example: 'Eğik tarama', location: { kind: 'paragraph', paragraph: 2 } }
-    ]);
+    assert.deepEqual(parsed.findings, []);
+
+    // Where it can't be drawn it keeps its size, and is reported
+    const plain = await convertWith(null, p(r('Kaşe') + picture('rId_stamp', { spPr: xfrm({ rot: 180000 }) })), { media: { 'stamp.png': PNG } });
+    assert.deepEqual(images(plain.doc), [{ data: base64(PNG), width: '150', height: '75' }]);
+    assert.deepEqual(where(plain.parsed, 'rotatedImages'), [['Kaşe', 1]]);
+});
+
+test('a scan as wide as the text, straightened by a degree, stays within the text\'s width', async () => {
+    const { cropImage } = fakeTransformer();
+    const { doc, parsed } = await convertWith(cropImage,
+        p(picture('rId_scan', { spPr: xfrm({ rot: 60000 }) }).replace(/<wp:extent[^>]*>/, `<wp:extent cx="${450 * 12700}" cy="${600 * 12700}"/>`)),
+        { media: { 'scan.png': PNG }, sectPr: '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417"/>' });
+    const [image] = images(doc);
+    // 453.6 points of text; the box around the turned scan is 460.4 by 607.8
+    assert.deepEqual([image.width, image.height], ['454', '599']);
+    assert.deepEqual(parsed.findings, []);
 });
 
 test('with no transformer, as outside a browser, a turned picture is embedded as stored at its extent and reported', async () => {
@@ -183,14 +198,15 @@ test('a picture both cropped and turned that can\'t be transformed gets both not
     assert.deepEqual(codes(parsed), ['croppedImages', 'rotatedImages']);
 });
 
-test('a crop that pads outward is reported while the turn is still applied', async () => {
+test('a crop that pads outward is applied with the turn', async () => {
     const { calls, cropImage } = fakeTransformer();
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Dolgu') + picture('rId_photo', { srcRect: '<a:srcRect l="-10000"/>', spPr: xfrm({ rot: 5400000 }) })),
         { media: { 'photo.png': PNG } });
-    assert.deepEqual(calls.map(call => [call.crop, call.turn]), [[NO_CROP, turn(90)]]);
-    assert.deepEqual(images(doc), [{ data: base64(transformed('PNG', NO_CROP, turn(90))), width: '75', height: '150' }]);
-    assert.deepEqual(codes(parsed), ['croppedImages']);
+    const crop = { left: -0.1, top: 0, right: 0, bottom: 0 };
+    assert.deepEqual(calls.map(call => [call.crop, call.turn]), [[crop, turn(90)]]);
+    assert.deepEqual(images(doc), [{ data: base64(transformed('PNG', crop, turn(90))), width: '75', height: '150' }]);
+    assert.deepEqual(parsed.findings, []);
 });
 
 for (const [name, cropImage] of [
@@ -233,20 +249,24 @@ test('a GIF turned a quarter turn and flipped is turned and written as PNG, with
     assert.deepEqual(parsed.findings, []);
 });
 
-test('a VML picture rotated or flipped in its style is reported, not transformed; one at rotation 0 or 360 is not', async () => {
+test('a VML picture rotated or flipped in its style is turned; one at rotation 0 or 360 is kept, one that can\'t be read reported', async () => {
     const { calls, cropImage } = fakeTransformer();
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Döndürülmüş') + vmlPicture('rId_photo', 'rotation:90')) +
         p(r('Aynalı') + vmlPicture('rId_photo', 'flip:x')) +
         p(r('Düz') + vmlPicture('rId_photo', 'rotation:0;flip:')) +
         p(r('Tam tur') + vmlPicture('rId_photo', 'rotation:360')) +
-        p(r('Sabit nokta') + vmlPicture('rId_photo', 'rotation:5898240fd')),
+        p(r('Sabit nokta') + vmlPicture('rId_photo', 'rotation:5898240fd')) +
+        p(r('Okunamayan') + vmlPicture('rId_photo', 'rotation:yan')),
         { media: { 'photo.png': PNG } });
-    assert.deepEqual(calls, []);
+    // The same turn is made once
+    assert.deepEqual(calls.map(call => call.turn), [turn(90), turn(0, true)]);
+    const turned = [base64(transformed('PNG', NO_CROP, turn(90))), '40', '120'];
+    const plain = [base64(PNG), '120', '40'];
     assert.deepEqual(images(doc).map(image => [image.data, image.width, image.height]),
-        Array(5).fill([base64(PNG), '120', '40']));
+        [turned, [base64(transformed('PNG', NO_CROP, turn(0, true))), '120', '40'], plain, plain, turned, plain]);
     assert.deepEqual(codes(parsed), ['rotatedImages']);
-    assert.deepEqual(where(parsed, 'rotatedImages'), [['Döndürülmüş', 1], ['Aynalı', 2], ['Sabit nokta', 5]]);
+    assert.deepEqual(where(parsed, 'rotatedImages'), [['Okunamayan', 6]]);
 });
 
 test('an unturned picture (a:xfrm without rot or flips, rot="0", flips "0", or an unreadable rot) is embedded byte for byte', async () => {
@@ -265,7 +285,7 @@ test('an unturned picture (a:xfrm without rot or flips, rot="0", flips "0", or a
 
 test('only the picture\'s own a:xfrm turns it, not the anchor\'s or another shape\'s', async () => {
     const { calls, cropImage } = fakeTransformer();
-    // A floating picture: wp:anchor has no rot of its own; a group's a:xfrm in wpg:grpSpPr isn't read
+    // A floating picture: wp:anchor has no rot of its own; wp:docPr's id isn't one
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Yüzen') + picture('rId_photo', { anchor: true, spPr: xfrm({ rot: 10800000 }) })),
         { media: { 'photo.png': PNG } });
