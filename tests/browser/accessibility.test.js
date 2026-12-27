@@ -12,6 +12,7 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const JSZip = require('jszip');
 const { chromium } = require('playwright');
 const { buildDocx } = require('../helpers');
 const { petitions } = require('../fixtures/petitions');
@@ -150,4 +151,35 @@ test('axe-core finds no violations on a 375px-wide screen after a conversion', a
     const { page } = await openPage(t, { width: 375, height: 812 });
     await convertWithNotesAndChecks(page);
     await assertNoViolations(page, '375px converted');
+});
+
+test('axe-core finds no violations in the merge section: files listed, merged with a note, and refused, on wide and narrow screens', async t => {
+    /** A .udf with its own header, so merging two leaves one out */
+    const udf = async name => {
+        const pool = `Büro ${name}\nMetin ${name}\n`;
+        const header = `Büro ${name}`.length;
+        const zip = new JSZip();
+        zip.file('content.xml', `<template format_id="1.8"><content><![CDATA[${pool}]]></content><properties />` +
+            `<elements resolver="hvl-default"><header><paragraph><content startOffset="0" length="${header}" /></paragraph></header>` +
+            `<paragraph><content startOffset="${header + 1}" length="${`Metin ${name}`.length}" /></paragraph></elements><styles /></template>`);
+        return { name: `${name}.udf`, mimeType: 'application/octet-stream', buffer: await zip.generateAsync({ type: 'nodebuffer' }) };
+    };
+    const files = [await udf('dava'), await udf('uzun-adli-bir-ek-dosyasi-'.repeat(4))];
+    for (const viewport of [undefined, { width: 375, height: 812 }]) {
+        const { page } = await openPage(t, viewport);
+        const size = viewport ? 'narrow' : 'wide';
+        await page.locator('#mergeInput').setInputFiles(files);
+        await assertNoViolations(page, `${size}, files listed`);
+        await page.locator('#mergeBtn').click();
+        await page.locator('#mergeResult').waitFor({ state: 'visible' });
+        assert.ok(await page.locator('#mergeNotes').isVisible(), 'the note is shown');
+        await assertNoViolations(page, `${size}, merged`);
+        await assertHeadingOutline(page);
+        const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+        assert.equal(overflow, 0, `${size}: the page doesn't scroll sideways`);
+
+        await page.locator('#mergeInput').setInputFiles({ name: 'dilekce.docx', mimeType: DOCX_TYPE, buffer: Buffer.from('x') });
+        await page.locator('#mergeError').waitFor({ state: 'visible' });
+        await assertNoViolations(page, `${size}, file refused`);
+    }
 });

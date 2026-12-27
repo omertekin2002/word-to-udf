@@ -176,7 +176,7 @@ test('a picture is drawn from its place on the page, and one beside text is repo
     page.text(72, 200, 'Av. Ad Soyad');
     page.image(300, 190, 360, 220);
     const { parsed, drawn } = await convertPdf(buildPdf([page]));
-    assert.equal(drawn.length, 2);
+    assert.deepEqual(drawn.map(({ whole, rulings }) => [whole, rulings]), [[false, false], [false, false]]);
     assert.deepEqual(drawn.map(({ box }) => [box.x0, box.y0, box.x1, box.y1].map(Math.round)), [[72, 100, 172, 150], [300, 190, 360, 220]]);
     const pictures = plain(parsed.elements).filter(element => element.runs && element.runs.some(run => run.type === 'image'));
     assert.deepEqual(pictures.map(element => [Math.round(element.runs[0].width), Math.round(element.runs[0].height)]), [[100, 50], [60, 30]]);
@@ -239,10 +239,25 @@ test('a bar chart drawn as plain rectangles is kept as a picture', async () => {
     const page = new PdfPage();
     page.text(72, 80, 'Yıllara göre dağılım:');
     [30, 55, 80, 45].forEach((height, i) => page.fill(100 + i * 50, 300 - height, 140 + i * 50, 300, '0.2 0.4 0.7'));
-    page.line(90, 300, 320, 300);
+    page.line(90, 300, 320, 300).line(90, 200, 90, 300);
     const { drawn } = await convertPdf(buildPdf([page]));
     assert.equal(drawn.length, 1);
-    assert.ok(drawn[0].box.x0 <= 100 && drawn[0].box.x1 >= 290 && drawn[0].box.y0 <= 220);
+    assert.equal(drawn[0].rulings, true, 'the bars themselves are drawn');
+    assert.ok(drawn[0].box.x0 <= 90 && drawn[0].box.x1 >= 320 && drawn[0].box.y0 <= 200, 'with both axes');
+});
+
+test('a drawing keeps its own straight lines; a table border running through its place isn\'t drawn twice', async () => {
+    const circle = (page, x, y) => page.operators.push(`${x} ${841.89 - y} m ${x} ${841.89 - y + 40} ${x + 60} ${841.89 - y + 40} ${x + 60} ${841.89 - y} c S`);
+    const logo = new PdfPage();
+    logo.text(72, 80, 'Metin');
+    circle(logo, 100, 200);
+    logo.line(110, 185, 150, 185);
+    const seal = new PdfPage();
+    seal.text(72, 80, 'Metin');
+    circle(seal, 100, 200);
+    seal.line(72, 185, 500, 185);
+    const { drawn } = await convertPdf(buildPdf([logo, seal]));
+    assert.deepEqual(drawn.map(({ page, rulings }) => [page, rulings]), [[1, true], [2, false]]);
 });
 
 test('a page turned by /Rotate is read the way it is shown', async () => {

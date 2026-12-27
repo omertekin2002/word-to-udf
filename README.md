@@ -1,11 +1,13 @@
 # Word to UDF Converter
 
-Convert Word documents (.docx) to UYAP UDF format - a proprietary document format used by Turkey's National Judiciary Informatics System.
+Convert Word documents (.docx) and PDFs to UYAP UDF format, and merge UDF files into one. UDF is a proprietary document format used by Turkey's National Judiciary Informatics System.
 
 ## Features
 
 - 🔒 **100% Client-Side**: Files never leave your browser
 - 📄 **DOCX Support**: Converts standard Word documents
+- 📑 **PDF Support**: Rebuilds paragraphs, tables, lists, headers and footers from where the text sits on the page, keeps pictures, and writes scanned pages as pictures (there is no text recognition). See [PDF files](#pdf-files)
+- 🧩 **Merging**: Joins several `.udf` files into one, in the order you set, without converting or rebuilding what is in them. See [Merging UDF files](#merging-udf-files)
 - 📋 **Formatting**: Preserves bold, italic, superscript (such as `m²` or an ordinal `1ᵉʳ`), fonts (including the theme fonts of Word's default template, such as Calibri or Aptos), and alignment. Subscript text and paragraph borders are listed in the conversion notes
 - 📊 **Tables**: Handles table structure with cells and borders, and keeps a table style's fonts, emphasis, colors and cell shading
 - 🖼️ **Images**: Embeds images as base64, including legacy VML pictures (`w:pict`, sized from the shape's style and any `v:group` holding it) and the preview pictures of embedded OLE objects (`w:object`), such as an Excel table or an Equation Editor formula. A picture cropped in Word (Picture Format › Crop, `a:srcRect`) is embedded as only its visible part, so what was cropped away doesn't reach the court, and one turned or mirrored in Word (Picture Format › Rotate: Rotate Right or Left 90°, Flip Horizontal or Vertical, `a:xfrm` `rot`, `flipH`, `flipV`) is embedded turned and mirrored the same way, so a page scanned sideways and turned upright in Word is filed upright. A picture set to Grayscale or Black and White in Word (Picture Format › Color › Recolor, `a:grayscl`, `a:biLevel`), such as a gray letterhead logo or a scanned signature cleaned up in black and white, is embedded gray or black and white in the same pass. A GIF, BMP or WebP picture, such as a bar association logo, a stamp or a signature image inserted as a `.gif`, is written as PNG in the same pass (an animated GIF's first frame, as Word prints it, keeping transparency), since UDF defines only PNG and JPEG. Charts, SmartArt and shapes without a text box aren't converted; they are listed in the conversion notes. The pictures of a group (Insert › Shapes, then Group), such as a letterhead logo grouped with a rule line or a signature grouped with a stamp, or of a drawing canvas are each written at their own size, one after another, without the group's lines and shapes, and listed in the conversion notes (`groupedDrawings`). A floating picture (Wrap Text other than "In Line with Text", such as a logo or a stamp placed over the signature line) is written inline where it is anchored, as the UDF can't position or wrap a picture, and listed in the conversion notes. A picture recolored otherwise, made transparent, framed or cut to a shape in Word (Picture Format › Color, Corrections, Transparency, Picture Border, Picture Effects, Crop to Shape) is embedded in its original colors, without its border, shadow or shape, and listed in the conversion notes (`pictureEffects`)
@@ -23,21 +25,25 @@ Convert Word documents (.docx) to UYAP UDF format - a proprietary document forma
 ## Usage
 
 1. Open `index.html` in a web browser
-2. Drag and drop a `.docx` file (or click to browse)
+2. Drag and drop a `.docx` or `.pdf` file (or click to browse)
 3. Click "UDF’YE DÖNÜŞTÜR" ("Convert to UDF" in English)
 4. Download the converted `.udf` file
 
-While a conversion runs, the page says which step it is on (reading the Word document, then building the UDF) and announces it to screen readers; when it finishes, focus moves to the download button. Removing the file (KALDIR / REMOVE) during a conversion cancels it: its result is discarded and the page goes back to the empty upload state.
+To merge UDF files, go to the BİRLEŞTİR / MERGE section below, add two or more `.udf` files, put them in order with the arrows, and click "UDF’LERİ BİRLEŞTİR" ("Merge UDF files").
+
+PDFs need the page to be served over `http(s)`: opened straight from the disk (`file://`), browsers don't load the PDF reader, and the page says so. Word files and merging work either way (see [Local Development](#local-development)).
+
+While a conversion runs, the page says which step it is on (reading the document, page by page for a PDF, then building the UDF) and announces it to screen readers; when it finishes, focus moves to the download button. Removing the file (KALDIR / REMOVE) during a conversion cancels it: its result is discarded and the page goes back to the empty upload state.
 
 After a successful conversion, the page lists any [conversion notes](#conversion-notes): parts of the document the converter dropped or simplified, with what to change in Word. They are ranked: content left out or changed first, then structure and layout, then approximated formatting. Below them, under "UYAP editöründe kontrol edin" / "Check in the UYAP editor", it lists what to look at in the UYAP Document Editor before signing: the [constructs this conversion's `.udf` contains](#checks-in-the-uyap-editor) whose look in the official editor hasn't been verified yet. That list is shown whenever there is something on it, also when there are no notes, so "no notes" doesn't read as "all clear". Above the download button it names the source the result came from: the file's name, size and last-modified time, when the conversion finished, and the `.udf` name the download will use (times in the page language).
 
 Under the download button, NOTLARI KAYDET (.TXT) / SAVE NOTES (.TXT) saves the notes as a plain-text receipt, `<source name>-donusum-notlari.txt` (`<source name>-conversion-notes.txt` in English), to keep with the file or hand from whoever converts to whoever signs. It is written in the page's current language and holds, in order: a line saying it was made by this converter in the browser and has **not** been checked in the UYAP Document Editor (open the `.udf` there and check it before signing); the source's name, size and last-modified time, as the result shows them, and the SHA-256 of the `.docx`; the `.udf`'s name and its SHA-256; when the conversion finished; then the notes, ranked and worded as on the page, with their counts and locations, or a line saying there were none; then, when there are any, the checks for the UYAP editor under their own heading, as the page lists them. The text and the hashes (`crypto.subtle`) are made in the browser and nothing leaves the page; where `crypto.subtle` isn't available (a page served over plain HTTP from another machine) the hash lines are left out. The file has Windows line endings and a UTF-8 byte order mark, so Notepad shows the Turkish letters. NOTLARI YAZDIR / PRINT NOTES prints the same receipt: the print stylesheet leaves out everything but the result, in black on white, with the not-checked line, the source lines and hashes, the notes and the checks. The receipt goes with the rest of the result when the source is replaced or another file is converted.
 
-After fixing something in Word, press KAYNAĞI DEĞİŞTİR (REPLACE SOURCE) and choose the new revision, even under the same name: the old download, source line and notes go at once, and the new file converts straight away. Closing the file dialog without a choice keeps the current result, and so does choosing a file that isn't a `.docx` (the page says why). "Başka bir dosya dönüştür" (Convert another file) still clears everything and goes back to the empty upload state.
+After fixing something in Word, press KAYNAĞI DEĞİŞTİR (REPLACE SOURCE) and choose the new revision, even under the same name: the old download, source line and notes go at once, and the new file converts straight away. Closing the file dialog without a choice keeps the current result, and so does choosing a file that isn't a `.docx` or `.pdf` (the page says why). "Başka bir dosya dönüştür" (Convert another file) still clears everything and goes back to the empty upload state.
 
 **Keyboard and screen readers.** The whole loop works without a mouse, and focus never drops back to the top of the page. After a file is chosen (with the file input or by dropping it), focus moves to the convert button. While the conversion runs it is on KALDIR / REMOVE, which cancels it; removing the file, before or during a conversion, puts focus back on the file input. On success focus moves to the download button, and a status line says once, in the page language, that the conversion is complete and how many conversion notes follow ("Dönüştürme tamamlandı. Bu dönüşümle ilgili 3 not var." / "Conversion complete. 3 notes on this conversion."; with no notes, just the first sentence). The notes are a labelled region to read at your own pace, not announced on their own. On failure the error is announced and focus returns to the convert button. "Başka bir dosya dönüştür" (Convert another file) puts focus back on the file input. Focus only moves when the control that had it disappears: if you move it elsewhere during a conversion, for example to the language toggle, it stays there. The upload zone shows the page's dotted focus outline while its file input has keyboard focus. The page has one level-one heading (the WORD TO UDF wordmark) and no heading level is skipped, and its text and controls meet WCAG 2.2 AA contrast (white on the catalog red is 4.54:1).
 
-Only `.docx` files are converted. A file of another type is refused before it is read, and the formats people most often pick by mistake get a message saying what to do: a Word 97–2003 `.doc` (save it as `.docx` in Word), a Word template or macro-enabled document (`.dot`, `.dotx`, `.dotm`, `.docm`: save it as "Word Document (.docx)" in Word), an `.odt` or `.rtf` (save it as `.docx` in Word or LibreOffice), a `.pdf` (choose the Word document it was made from) and a `.udf` (it is already a UDF: open it in the UYAP Document Editor). Any other file gets the generic "select a .docx" message. The same goes for a file chosen with KAYNAĞI DEĞİŞTİR / REPLACE SOURCE.
+Only `.docx` and `.pdf` files are converted. A file of another type is refused before it is read, and the formats people most often pick by mistake get a message saying what to do: a Word 97–2003 `.doc` (save it as `.docx` in Word), a Word template or macro-enabled document (`.dot`, `.dotx`, `.dotm`, `.docm`: save it as "Word Document (.docx)" in Word), an `.odt` or `.rtf` (save it as `.docx` in Word or LibreOffice) and a `.udf` (it is already a UDF: open it in the UYAP Document Editor). Any other file gets the generic message naming the types that can be converted. The same goes for a file chosen with KAYNAĞI DEĞİŞTİR / REPLACE SOURCE.
 
 Password-protected `.docx` files and Word 97–2003 `.doc` files (even renamed to `.docx`) are refused with a message saying how to fix them, and so is a `.docx` whose main document part is damaged: none of them is turned into an empty `.udf`. A `.docx` whose body has content embedded by another program (`w:altChunk`) and nothing else, apart from empty paragraphs, is refused too (`embeddedOnly`), with a message to open it in Word, save it again and convert the saved file: Word turns embedded content into ordinary text.
 
@@ -62,14 +68,14 @@ Then open `http://localhost:8000` in your browser.
 
 ## Running tests
 
-The tests load the browser scripts into Node with [jsdom](https://github.com/jsdom/jsdom) and run whole conversions on small `.docx` files built in memory. They need Node 22+ and [bun](https://bun.sh):
+The tests load the browser scripts into Node with [jsdom](https://github.com/jsdom/jsdom) and run whole conversions on small `.docx`, `.pdf` and `.udf` files built in memory. They need Node 22+ and [bun](https://bun.sh):
 
 ```bash
 bun install
 bun run test
 ```
 
-`bun run test` runs `tests/*.test.js` and needs no browser. A separate smoke test, `tests/browser/smoke.test.js`, serves the site on `127.0.0.1` and drives a whole conversion through the real page in headless Chromium with [Playwright](https://playwright.dev): the page loading with no CSP violations or failed requests, choosing a file, converting, downloading the `.udf`, the conversion notes, a damaged file, the TR | EN toggle and "convert another". Next to it, `tests/browser/accessibility.test.js` runs [axe-core](https://github.com/dequelabs/axe-core) (a pinned dev dependency, evaluated into the page by the test, never loaded by the site) against the real page for WCAG 2.0, 2.1 and 2.2 A and AA and axe's best practices, in Turkish and English, with a file chosen, after a conversion with notes and checks for the UYAP editor, with a refused file and on a 375 px screen, and checks that the page has one `h1` and no heading level skipped. A failure names each rule, its impact and the elements. Download Chromium once, then run it:
+`bun run test` runs `tests/*.test.js` and needs no browser. A separate smoke test, `tests/browser/smoke.test.js`, serves the site on `127.0.0.1` and drives a whole conversion through the real page in headless Chromium with [Playwright](https://playwright.dev): the page loading with no CSP violations or failed requests, choosing a file, converting, downloading the `.udf`, the conversion notes, a damaged file, the TR | EN toggle, "convert another", a PDF with a chart and a scanned page, and merging two converted files. Next to it, `tests/browser/accessibility.test.js` runs [axe-core](https://github.com/dequelabs/axe-core) (a pinned dev dependency, evaluated into the page by the test, never loaded by the site) against the real page for WCAG 2.0, 2.1 and 2.2 A and AA and axe's best practices, in Turkish and English, with a file chosen, after a conversion with notes and checks for the UYAP editor, with a refused file, on a 375 px screen and through a merge, and checks that the page has one `h1` and no heading level skipped. A failure names each rule, its impact and the elements. Download Chromium once, then run it:
 
 ```bash
 bunx playwright install chromium
@@ -81,6 +87,8 @@ The site itself still has no build step; `package.json` holds only the tests and
 `tests/petitions.test.js` converts whole synthetic petitions built in `tests/fixtures/petitions.js`. Known conversion gaps show up as `todo` tests: they are listed in the output but don't fail the run. The fixtures use invented placeholder content only (`Ad Soyad`, `00000000000`, `2026/0000`); never add real names, ID numbers, case numbers or addresses to them.
 
 `tests/libreoffice.test.js` converts `tests/fixtures/libreoffice/dava-dilekcesi.docx`, the same `dava dilekçesi` saved by LibreOffice (DOCX → ODT → DOCX; the commands are in that folder's README), and checks it converts to the same text as the Word-built one, with no content in a symbol font.
+
+`tests/pdf.test.js` converts PDFs written by `tests/helpers/pdf.js`, which puts text, lines and pictures at given positions, and reads them with the page's own copy of pdf.js. Node has no canvas, so these tests check which part of a page is drawn as a picture; the browser smoke test checks the pixels.
 
 ### Editor validation kit
 
@@ -97,6 +105,11 @@ It writes `<id>.docx` (the source) and `<id>.udf` for each sample into `editor-k
 ## Privacy and dependencies
 
 The page loads nothing from another site. [JSZip](https://stuk.github.io/jszip/) is vendored as `js/vendor/jszip.min.js`, a copy of `dist/jszip.min.js` from the `jszip` devDependency, which is pinned to an exact version. To update it, change that version, run `bun install`, and copy `node_modules/jszip/dist/jszip.min.js` over the vendored file; `tests/security.test.js` fails if the two differ.
+
+[pdf.js](https://mozilla.github.io/pdf.js/) reads PDFs. It is vendored in `js/vendor/pdfjs/` from the `pdfjs-dist` devDependency, also pinned to an exact version, and loaded (about 2 MB, from the same origin) only when a PDF is converted. The page's policy allows neither workers nor WebAssembly, so it runs in the page itself and decodes JPEG 2000 and JBIG2 pictures with the JavaScript decoders in `wasm/`. To update it, change the version, run `bun install`, and copy these over the vendored files; `tests/security.test.js` lists them and fails if any differs:
+
+- `legacy/build/pdf.min.mjs` and `legacy/build/pdf.worker.min.mjs`, and `LICENSE`
+- the two `*_nowasm_fallback.js` files and the four `LICENSE_*` files for JBIG2 and OpenJPEG, from `wasm/`
 
 A Content-Security-Policy `<meta>` tag in `index.html` restricts scripts, styles and images to the same origin, blocking cross-origin resource loads, script connection APIs such as `fetch`, XMLHttpRequest and WebSocket (`connect-src 'none'`), and form submissions. Same-origin image requests remain permitted, so the policy alone does not guarantee that document contents stay local; the converter's client-side code processes documents without uploading them. Inline scripts, inline `style` attributes and `on*=` handlers would be blocked by it; the same test file checks that the page has none.
 
@@ -352,6 +365,7 @@ Each occurrence says where it is, so the user can find it in Word. `location` is
 - `{ kind: 'paragraph', paragraph: 12, heading: 'AÇIKLAMALAR' }`: the 12th paragraph of the body. Body paragraphs are counted from 1 in document order, empty ones included, so the number matches the ¶ marks Word shows; content controls (`w:sdt`), custom XML and `mc:AlternateContent` are looked through. Paragraphs in table cells and text boxes are not counted: what a text box reports takes the place of the body paragraph that anchors it. A paragraph left out because its tracked deletion is accepted (see [Tracked changes](#tracked-changes)) still counts, as Word shows its ¶ mark while the change is unaccepted. An embedded chunk (`w:altChunk`) in the body counts as one paragraph, where its content would start. A drop cap and the paragraph it is joined to, and paragraphs joined by a hidden paragraph mark (see [Run text](#run-text)), count as one paragraph, as they are written as one; a paragraph whose mark is a tracked deletion still counts on its own, joined or left out.
 - `{ kind: 'cell', table: 2, row: 3, cell: 1, heading: 'DELİLLER' }`: the 2nd table of the body, its 3rd row (`w:tr`) and the 1st cell (`w:tc`) of that row, all counted from 1. A row left out because it is marked deleted still counts, and so does a table left out because all its rows are (see [Tracked changes](#tracked-changes)). What a nested table reports, at any depth, takes the place of the outermost table's cell.
 - `{ kind: 'header' }` or `{ kind: 'footer' }`: the converted header or footer.
+- `{ kind: 'page', page: 3 }`: the 3rd page of a PDF, for the `pdf…` notes.
 - `{ kind: 'document' }`: the whole document. `headersFooters`, `headerFooterOnEveryPage`, `comments`, `endnotesMoved`, `noteNumbering`, `paperSize`, `pageDecorations` and `pageLayout` have no single place and always use it; `trackedChanges` uses it for a change to the final section's properties, and `sectionLayout` for the final section's columns.
 
 What a footnote's or endnote's text reports (`symbols`, `equations`, `hiddenText`, `joinedParagraphs`, `hyperlinks`, `formFields`, `placeholderText`, `mergeFields`, `fieldResults`, `fieldNumbering`, `phoneticGuides`, `textBoxes`, `noteTables`, `unrecognizedContent`), and its pictures (`missingImage`, `unsupportedImage`, `croppedImages`, `rotatedImages`, `pictureEffects`, `unconvertedDrawing`, `groupedDrawings`, `floatingImages`), and `notesMoved`, takes the place of the note's reference, plus `note: { kind: 'footnote' }` or `note: { kind: 'endnote' }`, once per reference. A picture's `missingImage`, `unconvertedDrawing`, `groupedDrawings` or `floatingImages` takes the place of the paragraph, cell, header, footer or note holding it, and keeps the nearest paragraph's text (in that header, footer or note, for one there) as its example.
@@ -376,8 +390,56 @@ The notes say what the parser changed; they don't say what the generator wrote t
 
 The list comes from the output, not from the generator's own judgement, and has at most 8 entries. A document of plain paragraphs gets none, and the list is hidden. Each attribute or value the vocabulary test allows beyond Docs.md (`tests/helpers/vocabulary-exceptions.js`) must be covered by one of these checks: `tests/editor-checks.test.js` fails otherwise. The checks only point at what to look at; they aren't findings, and the converted `.udf` is the same with or without them.
 
+### PDF files
+A PDF records letters, lines and pictures at positions on a page, not paragraphs, tables or lists. `js/pdf-reader.js` reads those positions with pdf.js, and `js/pdf-parser.js` works out the document from them, in the same form `DocxParser` returns, so `UdfGenerator` writes both alike:
+
+- **Paragraphs**: lines are joined into paragraphs by their spacing, ends and indents, also across pages. Alignment, indents, line spacing, space between paragraphs, tab columns (`DAVACI : Ad Soyad`) and list markers come from where the text starts and ends. A word split by a hyphen at the end of a line is joined.
+- **Tables**: built from ruled lines, with merged cells, shading and column widths. A table that goes on over the page is one table. A table without lines is written as lines with tabs.
+- **Headers and footers**: lines and pictures repeated at the top or bottom of the pages are written once. Page numbers are left out.
+- **Footnotes**: small text under a rule at the foot of the page is written at the end of the document.
+- **Columns**: read one after the other.
+- **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
+- **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`...) are put right.
+
+How far this matches the original depends on the PDF: when there is a Word file, converting that is more accurate, and every PDF conversion says so (`pdfLayout`). The other notes, each naming its pages, are:
+
+| Code | Reported when |
+| --- | --- |
+| `pdfLostPages` | A damaged page couldn't be read and is missing |
+| `pdfScannedPages` | A scanned page was written as a picture |
+| `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of |
+| `pdfSymbols` | A few characters the PDF doesn't identify were left out |
+| `pdfTurkishLetters` | Wrongly named Turkish letters were corrected |
+| `pdfSignature` | The PDF carries an electronic signature, which isn't kept |
+| `pdfPageNumbers` | Page numbers were left out |
+| `pdfRotatedText` | Turned text, such as a watermark, was left out |
+| `pdfDrawings` | A drawing or picture around or behind text was left out |
+| `pdfComments` | Remarks added to the PDF were left out |
+| `pdfAttachments` | Files attached in the PDF were left out |
+| `pdfLinks` | A link's address was left out |
+| `pdfHyphenation` | A word split at the end of a line was joined |
+| `pdfLayout` | Always: the structure was worked out, not read |
+| `pdfHeadersFooters` | Repeated lines were written as the header or footer |
+| `pdfFootnotes` | Footnotes were moved to the end |
+| `pdfColumns` | A page's columns were written one after the other |
+| `pdfPageSetup` | A page isn't A4, or is turned differently from the others |
+| `pdfPicturePlacement` | A picture beside text was written on its own line |
+| `pdfFonts` | A font was replaced with a similar one |
+
+A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`) or is over 200 MiB, or whose pictures come to more than that (`pdfTooLarge`), is refused with a message saying what to do.
+
+### Merging UDF files
+`js/udf-merger.js` joins `.udf` files without converting them. A UDF keeps all its text in one pool, and each element points at its part of it, so the pools are put one after another and each file's offsets are moved along by what comes before it. Elements and attributes the converter doesn't know are kept as they are.
+
+- Each file starts on a new page, unless "Her dosyayı yeni bir sayfada başlat" / "Start each file on a new page" is unticked.
+- A UDF has one page setup, one header, one footer and one background: the first file's are used for the whole document.
+- `ListId`s are renumbered, so one file's numbering doesn't go on from another's. A style that two files define differently is kept under a new name.
+- Electronic signatures aren't carried over, as a signature is valid only for the file that was signed. Keep the signed originals.
+
+What the merged file doesn't keep is listed after the merge with the files it was in: `mergeSignatures`, `mergeHeaders`, `mergeParts` (data outside the text), `mergePageSetup`, `mergeBackground`, and `mergeOffsets` for characters outside the BMP, such as emoji, whose offsets haven't been checked in the official editor. A file that isn't a UDF or is damaged stops the merge and is named; the size limits are the ones for `.docx` files (see [Usage](#usage)). How the official editor opens a merged file hasn't been checked.
+
 ### Conversion Pipeline
-1. **Parse DOCX**: Extract and parse `word/document.xml`
+1. **Parse**: Extract and parse a `.docx` file's `word/document.xml`, or work out a PDF's structure from its pages (see [PDF files](#pdf-files))
 2. **Extract Elements**: Paragraphs, tables, images
 3. **Build Content**: Concatenate all text with offset tracking
 4. **Generate XML**: Create UDF-compatible XML structure
@@ -385,6 +447,8 @@ The list comes from the output, not from the generator's own judgement, and has 
 
 ## Limitations
 
+- A PDF's paragraphs, tables and lists are worked out from its layout, so they can differ from the original's. Scanned pages aren't turned into text, tables without lines become lines with tabs, and columns with almost no gap between them can be mixed (see [PDF files](#pdf-files))
+- A merged UDF has the first file's page setup, header and footer, and no signatures (see [Merging UDF files](#merging-udf-files))
 - Nested tables are written as tables up to 3 levels of tables deep; a table nested deeper is flattened into its cell, in reading order, and listed in the conversion notes. How the UYAP editor lays out nested tables, including their column widths, hasn't been checked in the official editor
 - Embedded OLE objects are written as their preview picture (often EMF or WMF, which UDF doesn't define, so they are reported as `unsupportedImage`); charts, SmartArt diagrams and shapes without a text box are left out and listed in the conversion notes. The pictures of a group or drawing canvas are written inline one after another, each at its own size, without the group's lines and shapes, its arrangement or its own rotation (`groupedDrawings`). A text box's text is kept, but written as ordinary paragraphs after the paragraph it is anchored in, at the left margin and full width, not where Word places the box, and is listed as `textBoxes`. VML pictures are written inline where their run is, without cropping, wrapping or position (a cropped one is listed as `croppedImages`). A floating picture, DrawingML (`wp:anchor`) or VML (`position:absolute`), such as a logo beside the court heading or a stamp over the signature line, is written inline at the start of the run that anchors it, at its size, without its position, wrapping or "behind text" layering, and is listed as `floatingImages`. A cropped DrawingML picture is cut to its visible part, and a turned or mirrored one turned in quarter turns and mirrored, but it isn't turned by other angles (`rotatedImages`) or offset (`a:fillRect`), and a cropped, turned, mirrored, grayed or black-and-white JPEG is re-encoded, losing a little quality. VML pictures aren't turned or mirrored (`rotatedImages`). A picture's Grayscale and Black and White are applied, DrawingML or VML (the gray's luma weights may differ slightly from Word's); its other color changes (Washout, Brightness/Contrast, Recolor), transparency, border, shadow and shape (Crop to Shape) aren't: it is embedded in its original colors, rectangular and unframed (`pictureEffects`)
 - Documents whose parts decompress to more than 100 MiB each, or 300 MiB together, are refused (see [Usage](#usage))

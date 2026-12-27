@@ -245,31 +245,35 @@ class PdfParser {
         const isScan = (pictureArea > 0.5 && (letters.length <= MAX_SCAN_LETTERS || page.invisible > letters.length)) ||
             (letters.length === 0 && page.invisible > 0);
         const isUnreadable = unread > 0 && unread / letters.length > MAX_UNREAD_SHARE;
-        const draw = (box, dpi, whole) => this.drawPicture(library, source, page, box, dpi, whole);
+        const draw = (box, dpi, parts) => this.drawPicture(library, source, page, box, dpi, parts);
 
         if (isScan || isUnreadable) {
             this.addFinding(isScan ? 'pdfScannedPages' : 'pdfUnreadableText', '', number);
-            page.picture = { ...pageBox, data: await draw(pageBox, PAGE_PICTURE_DPI, true) };
+            page.picture = { ...pageBox, data: await draw(pageBox, PAGE_PICTURE_DPI, { whole: true }) };
         } else {
             for (const char of letters) {
                 if (char.unread) this.addFinding('pdfSymbols', '', number);
             }
             page.chars = page.chars.filter(char => !char.unread);
             for (const text of page.turned) this.addFinding('pdfRotatedText', text, number);
-            for (const { box, dpi } of this.picturesToKeep(page)) {
-                page.pictures.push({ ...box, data: await draw(box, dpi, false) });
+            for (const { box, dpi, rulings } of this.picturesToKeep(page)) {
+                page.pictures.push({ ...box, data: await draw(box, dpi, { rulings }) });
             }
         }
         source.cleanup();
         return page;
     }
 
-    /** A picture's data, counted against the most a document may hold */
-    async drawPicture(library, source, page, box, dpi, whole) {
+    /**
+     * A picture's data, counted against the most a document may hold
+     * @param {{whole: boolean, rulings: boolean}} parts - Whether to draw everything in the box, or
+     *   its straight lines and rectangles along with its pictures and curves
+     */
+    async drawPicture(library, source, page, box, dpi, { whole = false, rulings = false }) {
         const pixels = Math.max(boxWidth(box), boxHeight(box)) / 72;
         const limited = whole ? dpi : Math.min(dpi, PICTURE_MAX_PIXELS / pixels);
         const data = await this.renderRegion(library, source, {
-            box, dpi: limited, whole, rotation: page.rotation, unprinted: page.annotations.unprinted
+            box, dpi: limited, whole, rulings, rotation: page.rotation, unprinted: page.annotations.unprinted
         });
         this.pictureBytes += data.length;
         if (this.pictureBytes > MAX_PDF_PICTURE_BYTES) throw pdfFailure('pdfTooLarge');
@@ -280,7 +284,7 @@ class PdfParser {
      * The pictures and drawings of a page with text that are worth keeping, strips and strokes
      * joined into one. A drawing around or behind text (a rounded frame, a background) is left out:
      * the text is written on its own, and a picture of an empty frame would only push it aside.
-     * @returns {Array<{box: Object, dpi: number}>}
+     * @returns {Array<{box: Object, dpi: number, rulings: boolean}>} See drawPicture
      */
     picturesToKeep(page) {
         const kept = [];
@@ -294,8 +298,13 @@ class PdfParser {
                 this.addFinding('pdfDrawings', '', page.number);
                 continue;
             }
-            kept.push({ box, dpi: Math.min(PICTURE_MAX_DPI, Math.max(PICTURE_MIN_DPI, box.dpi)) });
+            kept.push({ box, dpi: Math.min(PICTURE_MAX_DPI, Math.max(PICTURE_MIN_DPI, box.dpi)), rulings: false });
         }
+        // A drawing's own straight lines and rectangles stay within it. Any that go on past it are a
+        // table's borders or an underline, which the document writes itself.
+        const ruled = [...page.fills, ...page.rules.map(ruleBox)];
+        const ownsRulings = box => ruled.every(rule => !boxesTouch(rule, box) ||
+            (rule.x0 >= box.x0 - 3 && rule.x1 <= box.x1 + 3 && rule.y0 >= box.y0 - 3 && rule.y1 <= box.y1 + 3));
         // Tens of thousands of strokes (a map, a plan) are taken as one drawing without comparing them all
         const drawings = page.drawings.length > 5000 ? [page.drawings.reduce(unionBoxes)] : mergeTouchingBoxes(page.drawings, 3);
         for (const box of drawings) {
@@ -305,11 +314,11 @@ class PdfParser {
                 this.addFinding('pdfDrawings', '', page.number);
                 continue;
             }
-            kept.push({ box, dpi: 220 });
+            kept.push({ box, dpi: 220, rulings: ownsRulings(box) });
         }
         for (const box of this.barCharts(page, lettersIn)) {
             if (lettersIn(box) > 0) this.addFinding('pdfDrawings', '', page.number);
-            else kept.push({ box, dpi: 220 });
+            else kept.push({ box, dpi: 220, rulings: true });
         }
         return kept;
     }
@@ -327,12 +336,15 @@ class PdfParser {
                 const group = bars.filter(bar => Math.abs(base(bar) - position) <= 1);
                 if (group.length < 3 || new Set(group.map(bar => Math.round(length(bar) / 2))).size < 3) continue;
                 const box = group.reduce(unionBoxes);
-                const axes = page.rules.map(({ horizontal, at, from, to }) => (horizontal
-                    ? { x0: from, x1: to, y0: at, y1: at } : { x0: at, x1: at, y0: from, y1: to }))
-                    .filter(rule => boxesTouch(rule, box, 3) && Math.max(boxWidth(rule), boxHeight(rule)) < Math.max(boxWidth(box), boxHeight(box)) * 2);
-                const chart = [box, ...axes].reduce(unionBoxes);
+                const isAxis = rule => boxesTouch(rule, chart, 3) &&
+                    Math.max(boxWidth(rule), boxHeight(rule)) < Math.max(boxWidth(box), boxHeight(box)) * 2;
+                let chart = box;
+                // Twice: an axis can stand clear of the bars and touch only the other axis
+                for (let pass = 0; pass < 2; pass++) chart = [chart, ...page.rules.map(ruleBox).filter(isAxis)].reduce(unionBoxes);
                 if (Math.min(boxWidth(chart), boxHeight(chart)) < 10 || charts.some(other => boxesTouch(other, chart, 0))) continue;
-                charts.push(chart);
+                // With room for half the width of the axes
+                charts.push(intersectBoxes({ x0: 0, y0: 0, x1: page.width, y1: page.height },
+                    { x0: chart.x0 - 1, y0: chart.y0 - 1, x1: chart.x1 + 1, y1: chart.y1 + 1 }));
             }
         }
         return charts;

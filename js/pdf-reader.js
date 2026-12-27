@@ -144,6 +144,11 @@ function boxesTouch(a, b, gap = 0) {
     return a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap;
 }
 
+/** The box of a horizontal or vertical line */
+function ruleBox({ horizontal, at, from, to }) {
+    return horizontal ? { x0: from, x1: to, y0: at, y1: at } : { x0: at, x1: at, y0: from, y1: to };
+}
+
 /** Merge boxes that touch, until none do: strips of one picture, strokes of one drawing */
 function mergeTouchingBoxes(items, gap) {
     let boxes = [...items].sort((a, b) => a.y0 - b.y0);
@@ -767,7 +772,7 @@ async function readPdfAnnotations(page) {
  * @param {boolean} options.unprinted - Whether the page has annotations that show but don't print
  * @returns {Promise<string>} A PNG or JPEG, whichever suits it, in Base64
  */
-async function renderPdfRegion(library, page, { box, rotation, dpi, whole, unprinted }) {
+async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulings, unprinted }) {
     const scale = dpi / 72;
     const { OPS } = library;
     const viewport = page.getViewport({ scale, rotation, offsetX: -box.x0 * scale, offsetY: -box.y0 * scale });
@@ -785,7 +790,7 @@ async function renderPdfRegion(library, page, { box, rotation, dpi, whole, unpri
             annotationMode: library.AnnotationMode.ENABLE,
             operationsFilter: whole ? null : (i, { fnArray, argsArray }) => {
                 if (fnArray[i] === OPS.showText) return false;
-                return fnArray[i] !== OPS.constructPath || !isRuling(library, argsArray[i]);
+                return rulings || fnArray[i] !== OPS.constructPath || !isRuling(library, argsArray[i]);
             }
         }).promise;
 
