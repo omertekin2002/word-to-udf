@@ -2069,7 +2069,8 @@ class PdfParser {
      * @returns {?{from: number, to: number, isFlush: boolean}} The edge is from `from` to below `to`
      */
     edgeAt(line, below) {
-        if (this.isStretched(line) && below && this.goesOn(line, below)) return { from: line.x1, to: line.x1 + SAME_POSITION, isFlush: true };
+        const isAlike = other => Math.abs(line.x0 - other.x0) <= 0.6 && Math.abs(line.x1 - other.x1) <= 1;
+        if (this.isStretched(line) && below && (this.goesOn(line, below) || isAlike(below))) return { from: line.x1, to: line.x1 + SAME_POSITION, isFlush: true };
         if (!below || Math.abs(line.size - below.size) > 1 || below.y <= line.y || below.y - line.y > line.size * MAX_PITCH) return null;
         if (!this.goesOn(line, below) || line.words.length < 2) return null;
         // Lines centered on each other, and a last column at a tab, don't end at the edge
@@ -2183,7 +2184,8 @@ class PdfParser {
             lines.filter(line => line.x1 > edge.to).length <= Math.max(1, lines.length * 0.1)) {
             // Anywhere up to where the next words would have fitted; equal margins are the likeliest
             const reached = Math.max(edge.from, ...lines.map(line => line.x1).filter(x => x < edge.to));
-            right = mirrored >= reached - 1 && mirrored < edge.to ? mirrored : reached;
+            const agreeing = edges.filter(({ from, to }) => from <= mirrored + 1 && mirrored < to).length;
+            right = (mirrored >= reached - 1 && mirrored < edge.to) || (mirrored >= reached && agreeing >= edge.count * 0.8) ? mirrored : reached;
             isSure = true;
         } else {
             const trimmed = [...long.map(line => line.x1)].sort((a, b) => b - a)[Math.floor(long.length * 0.05)] || 0;
@@ -2788,7 +2790,9 @@ class PdfParser {
                 pieces.push({ from: before ? from + space : from, to: after ? word.x0 - space : stroke.to, before, after });
                 if (word) from = Math.max(from, word.x1);
             }
-            for (const piece of pieces) {
+            // An amount over a line that ends with it, as above a total, isn't written on a blank: only underlined
+            const isSum = over.length > 0 && pieces[pieces.length - 1].to - pieces[pieces.length - 1].from < line.size * 0.3 && /\d/.test(over.map(word => word.text).join(''));
+            for (const piece of isSum ? [] : pieces) {
                 const width = piece.to - piece.from;
                 // Between two words of an underlined text, or typed as spaces: see styleWords
                 const spaces = page.chars.filter(char => char.text === ' ' && Math.abs(char.y - line.y) < line.size * 0.3 && char.x0 > piece.from - 1 && char.x1 < piece.to + 1);
@@ -2828,16 +2832,17 @@ class PdfParser {
             return equal.length > 2 && apart.length >= (equal.length - 1) / 2;
         };
         const blanks = [];
-        let above = -Infinity;
+        let [above, before] = [-Infinity, -Infinity];
         for (const stroke of alone.filter(stroke => stroke.to - stroke.from >= 20)) {
             const over = lines.filter(line => line.y < stroke.at + line.size * 0.2).pop();
             const under = lines.find(line => line.y > stroke.at);
-            const free = Math.max(above, over ? over.y + over.size * 0.25 : 0);
+            // Two next to each other, to sign on, share their room
+            if (stroke.at - above > 2) [before, above] = [above, stroke.at];
+            const free = Math.max(before, over ? over.y + over.size * 0.25 : 0);
             const own = Math.min(size, DEFAULT_PDF_FONT_SIZE, (stroke.at - free) / 0.9);
             if (own < Math.max(5, Math.min(size, DEFAULT_PDF_FONT_SIZE) * 0.6) || (under && under.y - under.size * 0.95 < stroke.at - under.size * 0.3) || isRow(stroke)) continue;
             blanks.push(this.blankLetter(page, stroke, stroke, { y: stroke.at - own * 0.1, size: own, font }));
             stroke.used = true;
-            above = stroke.at;
         }
         return blanks;
     }
@@ -3055,15 +3060,16 @@ class PdfParser {
                 block.count++;
                 block.isFlush ||= edge.isFlush;
             } else if (isOwn) {
-                block = { first: i, last: i, start, from: edge.from, to: edge.to, count: 1, isFlush: edge.isFlush };
+                block = { first: i, last: i, start, from: edge.from, to: edge.to, count: 1, isFlush: edge.isFlush, isIndented: start > area.left + 8 && Math.abs(line.x0 - start) <= 1 };
                 inset.push(block);
             } else {
                 block = null;
             }
         });
         const width = area.right - area.left;
-        // One line that stops early in a sentence is no proof: a poem, an address
-        const isProven = ({ start, from, count, isFlush }) => count >= (isFlush ? 1 : from - start < width * 0.45 ? 3 : 2);
+        // One line that stops early in a sentence is no proof: a poem, an address. A long one that starts
+        // as far in as the next is: a short quotation.
+        const isProven = ({ start, from, count, isFlush, isIndented }) => count >= (isFlush || (isIndented && from - start >= width * 0.6) ? 1 : from - start < width * 0.45 ? 3 : 2);
         for (const block of inset) {
             const { first, last, start, from, to, isFlush } = block;
             // It is one where it agrees with a block that starts there and has more lines
@@ -3073,8 +3079,16 @@ class PdfParser {
             // As far from the right as from the left, if that agrees with the lines
             const mirrored = area.right - (start - area.left);
             const right = isFlush ? from : (mirrored >= from - 1 && mirrored < to ? mirrored : from + Math.min(4, (to - from) * 0.3));
+            // Its other lines start there too and had no room for the next word
+            const isWrapped = (above, below) => Math.abs(above.x0 - below.x0) <= SAME_POSITION && Math.max(above.x1, below.x1) <= right + SAME_POSITION &&
+                below.y > above.y && below.y - above.y <= above.size * MAX_PITCH && above.x1 + this.neededRoom(above, below) >= right - 1.5;
+            let [top, bottom] = [first, Math.min(last + 1, lines.length - 1)];
+            if (right <= area.right) {
+                while (top > 0 && isWrapped(lines[top - 1], lines[top])) top--;
+                while (bottom + 1 < lines.length && isWrapped(lines[bottom], lines[bottom + 1])) bottom++;
+            }
             // A line that runs past the area's edge says nothing about the one after the block
-            for (const line of lines.slice(first, last + (right > area.right ? 1 : 2))) {
+            for (const line of lines.slice(top, right > area.right ? last + 1 : bottom + 1)) {
                 if (line.x1 <= right + SAME_POSITION) Object.assign(line, { right, isInset: true });
             }
         }
@@ -3106,7 +3120,9 @@ class PdfParser {
             let from = chars.length;
             while (/[\p{L}\d]/u.test(chars[from - 1].text)) from--;
             let dots = from;
-            while (/^[.…·‥]+$/.test(chars[dots - 1].text)) dots--;
+            // Not the point of "5." or "vb.", a word before them
+            const starts = new Set(line.words.filter(word => /[\p{L}\d]/u.test(word.text)).map(word => word.chars[word.chars.length - 1]));
+            while (/^[.…·‥]+$/.test(chars[dots - 1].text) && !(dots < from && starts.has(chars[dots - 1]))) dots--;
             const number = chars.slice(from);
             const gone = new Set(chars.slice(dots, from));
             const words = line.words.map(word => ({ ...word, chars: word.chars.filter(char => !gone.has(char) && !number.includes(char)) }))
@@ -3131,7 +3147,7 @@ class PdfParser {
         lines.forEach((line, at) => {
             const gaps = line.words.slice(1).map(word => word.gap);
             // Without the gap after a list marker, which is often wider
-            const between = gaps.length > 1 && LIST_MARKER.test(line.words[0].text) ? gaps.slice(1) : gaps;
+            const between = LIST_MARKER.test(line.words[0].text) ? gaps.slice(1) : gaps;
             line.usualGap = median(between.filter(gap => gap < line.size * 1.2)) || line.size * 0.25;
             const isAtEdge = Math.abs(line.x1 - line.right) <= SAME_POSITION;
             // A justified line of few words stretches its spaces, all alike. Between two words it does so
@@ -3310,7 +3326,9 @@ class PdfParser {
         const last = group[group.length - 1];
         const first = group[0];
         if (line.startsNote || TYPED_RULE.test(last.text) || TYPED_RULE.test(line.text)) return false;
-        const { right = area.right } = last;
+        // The last line of a page shows no edge of its own, but the paragraph's next one may
+        const isSameBlock = acrossPages && line.isInset && !last.isInset && Math.abs(line.x0 - last.x0) <= SAME_POSITION;
+        const { right = area.right } = isSameBlock ? line : last;
         const goesOn = this.goesOn(last, line);
         // A blank drawn at the end of a line is filled in there, unless the sentence goes on after it
         if (!goesOn && last.words[last.words.length - 1].chars.some(char => char.isBlank)) return false;
@@ -3338,7 +3356,9 @@ class PdfParser {
         if (side && !isSplit) return needed >= last.x0 - area.left + (side === 'center' ? area.right - last.x1 : 0) - 3;
         if (side) return true;
         if (!isSplit && !isFull) return false;
-        if (!isSplit && !goesOn && this.endsParagraph(group, line, area)) return false;
+        // A heading in the middle that nearly fills the width, over a line at the margin
+        if (!isSplit && !goesOn && line.x0 < last.x0 - 1 && (this.fillsMiddle(last, area) || (group.length === 1 && this.isMiddle(last, area) && this.isHeading(last, line) && (this.isUpper(last) || this.isUpper(line))))) return false;
+        if (!isSplit && !goesOn && this.endsParagraph(group, line, area, ahead)) return false;
         if (this.startsItem(group, line)) return false;
 
         if (group.length > 1) return Math.abs(line.x0 - group[1].x0) <= SAME_POSITION * 1.5;
@@ -3406,7 +3426,10 @@ class PdfParser {
         // The last cell of a borderless table ends a little before the edge
         const isAtEdge = last.right - last.x1 <= (column.gap > last.size * 4 ? last.size * 0.6 : SAME_POSITION);
         if (isAtEdge && column.x0 > start + (last.right - start) * 0.5) return true;
-        return Math.abs(line.x0 - first.x0) <= SAME_POSITION && tabs(line).some(word => own.some(other => Math.abs(other.x0 - word.x0) <= SAME_POSITION));
+        // Amounts of another length start elsewhere, but end level
+        const next = tabs(line);
+        return Math.abs(line.x0 - first.x0) <= SAME_POSITION && next.length > 0 && (Math.abs(line.x1 - last.x1) <= SAME_POSITION ||
+            next.some(word => own.some(other => Math.abs(other.x0 - word.x0) <= SAME_POSITION)));
     }
 
     /** Whether a paragraph's last line and the next are centered on each other ('center') or end level ('right') */
@@ -3437,7 +3460,7 @@ class PdfParser {
      * Whether a line without room for the next word ends its paragraph all the same: it stops short
      * of the edge the paragraph's other lines reach, or the whole of it is a heading in bold
      */
-    endsParagraph(group, line, area) {
+    endsParagraph(group, line, area, ahead) {
         const last = group[group.length - 1];
         if (last.words.some(word => word.tab)) return false;
         // A blank of dots goes on over the line's end
@@ -3448,10 +3471,29 @@ class PdfParser {
             const isAlmost = last.right - last.x1 > 1 && !this.isStretched(last) && SENTENCE_END.test(last.text) && flush.some(other => this.isStretched(other));
             return isAlmost || this.isLooseEnd(last, line);
         }
-        if ((area.justified && flush.length > 1) || flush.some(other => (area.justified && other.isStretched) || this.isStretched(other)) || last.isFlushBlock) return true;
-        if (group.length === 1 && area.justified && !this.isHeading(last, line)) return true;
+        // Some programs justify lines only to within a few points, so one so near the edge may be such a line
+        const isNear = !SENTENCE_END.test(last.text) && last.right - last.x1 <= last.size * 0.6 && (flush.length > 1 || this.isStretched(last));
+        // Where one of its lines before the last stops short as well, the paragraph isn't justified
+        if (!isNear && flush.length === group.length - 1) {
+            if ((area.justified && flush.length > 1) || flush.some(other => this.isStretched(other)) || last.isFlushBlock) return true;
+            // One line that reaches the edge can do so by chance, but hardly right before a finished sentence
+            const isFinished = flush.length > 0 && SENTENCE_END.test(last.text) && !/^\p{Ll}/u.test(line.text);
+            if (area.justified && !this.isHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
+        }
         const [above, below] = [last, line].map(own => this.weightOf(own));
         return above !== below && above !== 'mixed' && below !== 'mixed';
+    }
+
+    /**
+     * Whether a line that stops short in a justified document belongs to a paragraph that isn't
+     * justified: the line under it stops short in the middle of a sentence too, or the sentence isn't
+     * finished and no label ("KONU :") follows
+     */
+    isRagged(last, line, ahead) {
+        if (/^\p{Ll}/u.test(line.text)) return true;
+        if (line.right - line.x1 <= 3) return false;
+        if (ahead && (this.goesOn(line, ahead) || !SENTENCE_END.test(line.text)) && line.x1 + this.neededRoom(line, ahead) >= line.right - 1.5) return true;
+        return !SENTENCE_END.test(last.text) && !/^\p{Lu}[\p{L} .]{2,30}:/u.test(line.text);
     }
 
     /**
@@ -3469,11 +3511,15 @@ class PdfParser {
         return letters.every(char => char.bold) ? 'bold' : (letters.some(char => char.bold) ? 'mixed' : 'regular');
     }
 
+    /** Whether a line is written in capitals */
+    isUpper({ text }) {
+        return /\p{Lu}{3}/u.test(text) && !/\p{Ll}/u.test(text);
+    }
+
     /** Whether two lines look like those of one heading, which isn't justified: both bold, or both in capitals */
     isHeading(last, line) {
         if (SENTENCE_END.test(last.text)) return false;
-        const isUpper = ({ text }) => /\p{Lu}{3}/u.test(text) && !/\p{Ll}/u.test(text);
-        return (isUpper(last) && isUpper(line)) || (this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold');
+        return (this.isUpper(last) && this.isUpper(line)) || (this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold');
     }
 
     /** Whether a line was stretched to the edge though the next word had ample room on it: a line break */
@@ -3508,9 +3554,15 @@ class PdfParser {
         return isAt((left + right) / 2) || (middle !== null && isAt(middle));
     }
 
+    /** Whether a line stands exactly in the middle and leaves only a few points on both sides, less than an indent */
+    fillsMiddle(line, { left, right }) {
+        const [before, after] = [line.x0 - left, right - line.x1];
+        return before > 1 && before <= 8 && Math.abs(before - after) <= 1 && !this.isStretched(line);
+    }
+
     /** Whether a line sits in the middle between an area's edges, or of the page, with room on both sides */
     isCenteredIn(line, area) {
-        return this.isMiddle(line, area) && line.x0 > area.left + 8 && line.x1 < area.right - 8;
+        return this.fillsMiddle(line, area) || (this.isMiddle(line, area) && line.x0 > area.left + 8 && line.x1 < area.right - 8);
     }
 
     /**
@@ -3542,7 +3594,8 @@ class PdfParser {
             (lines.length === 1 || lines.every(line => line.x0 > left + width * 0.3) || lines.slice(1).some(line => line.x0 > first.x0 + SAME_POSITION));
         const rest = lines.slice(1);
         // Two lines alone can end level, or one be the document's longest, without being justified
-        const isJustified = lines.length > 1 && lines.slice(0, -1).every(isFlush) &&
+        const isNearlyFlush = line => isFlush(line) || (lines.length > 3 && this.isStretched(line) && line.x1 < edgeOf(line) && edgeOf(line) - line.x1 <= line.size * 0.6);
+        const isJustified = lines.length > 1 && lines.slice(0, -1).every(isNearlyFlush) &&
             (area.justified || lines.length > 3 || lines.slice(0, -1).some(line => this.isStretched(line)));
         const isWideSingle = lines.length === 1 && !hasTabs && area.justified && first.x0 < left + width * 0.2 && first.x1 - first.x0 > width * 0.5;
 
