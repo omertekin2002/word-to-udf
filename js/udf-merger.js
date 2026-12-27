@@ -44,6 +44,13 @@ function mergeFailure(code, file) {
     return error;
 }
 
+/** Decode content.xml, or refuse a file with bytes that stand for no character: its letters would be lost unseen */
+function decodeUdfXml(bytes, file) {
+    const { text, damaged } = decodeXml(bytes);
+    if (damaged) throw mergeFailure('damaged', file);
+    return text;
+}
+
 /** An element's direct children with a tag name, or all of them */
 const childrenNamed = (element, name = null) => Array.from(element.children).filter(child => name === null || child.tagName === name);
 
@@ -95,7 +102,7 @@ class UdfMerger {
             text = await this.readZip(buffer, document);
         } else {
             if (bytes.length > MAX_PART_BYTES) throw mergeFailure('tooLarge', name);
-            text = decodeXmlPart(bytes);
+            text = decodeUdfXml(bytes, name);
             if (!/^\uFEFF?\s*</.test(text)) throw mergeFailure('notUdf', name);
         }
 
@@ -137,11 +144,13 @@ class UdfMerger {
 
         const declared = declaredSize(part);
         if (declared !== null && declared > MAX_PART_BYTES) throw mergeFailure('tooLarge', name);
+        let bytes;
         try {
-            return decodeXmlPart(await inflatePart(part, MAX_PART_BYTES, declared));
+            bytes = await inflatePart(part, MAX_PART_BYTES, declared);
         } catch (error) {
             throw mergeFailure(error && error.code === 'tooLarge' ? 'tooLarge' : 'damaged', name);
         }
+        return decodeUdfXml(bytes, name);
     }
 
     /**

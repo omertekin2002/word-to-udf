@@ -275,3 +275,21 @@ test('this converter\'s own output merges, with headers, footers, notes and tabl
     assert.deepEqual(words(result), expected);
     assert.equal(result.doc.querySelectorAll('table').length, 2);
 });
+
+test('a content.xml that isn\'t UTF-8 is read in the encoding it declares, or refused', async () => {
+    const turkish = { ğ: 0xF0, ı: 0xFD, ş: 0xFE, Ğ: 0xD0, İ: 0xDD, Ş: 0xDE };
+    const inEncoding = (xml, encoding) => Buffer.from([...xml.replace('UTF-8', encoding)].map(char => turkish[char] || char.charCodeAt(0)));
+    const xml = udfXml({ body: ['Üçüncü kişiye ığdır İŞ'] });
+    const first = await udfFile('a.udf', udfXml({ body: ['Bir'] }));
+    for (const encoding of ['windows-1254', 'ISO-8859-9']) {
+        const bare = Object.assign(inEncoding(xml, encoding), { name: 'b.udf' });
+        for (const file of [await udfFile('b.udf', inEncoding(xml, encoding)), bare]) {
+            assert.deepEqual(runs(await merge([first, file])), ['Bir', 'Üçüncü kişiye ığdır İŞ'], encoding);
+        }
+    }
+    // UTF-8 text is UTF-8, whatever the declaration says
+    const misnamed = await udfFile('b.udf', xml.replace('UTF-8', 'windows-1254'));
+    assert.deepEqual(runs(await merge([first, misnamed])), ['Bir', 'Üçüncü kişiye ığdır İŞ']);
+    // Bytes that stand for no character would be lost letters
+    await assert.rejects(merge([first, await udfFile('c.udf', inEncoding(xml, 'UTF-8'))]), { code: 'damaged', file: 'c.udf' });
+});
