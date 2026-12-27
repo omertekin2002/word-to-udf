@@ -194,6 +194,26 @@ test('Turkish letters a PDF names wrongly are put right, and reported', async ()
     assert.ok(finding(parsed, 'pdfTurkishLetters').examples.includes('þ → ş'));
 });
 
+test('letters that belong to another language aren\'t taken for Turkish ones', async () => {
+    const icelandic = await convertPdf(buildPdf([new PdfPage().text(72, 80, 'Þetta er bréf frá Sigurður Þórðarson, það var sent í gær.')], { misread: true }));
+    assert.ok(icelandic.content.includes('Þetta er bréf frá Sigurður Þórðarson, það var sent í gær.'), icelandic.content);
+    assert.ok(!icelandic.codes.includes('pdfTurkishLetters'));
+    // A foreign name in a Turkish document whose own letters are named wrongly
+    const mixed = await convertPdf(buildPdf([new PdfPage().text(72, 80, 'Davacı Þórður ile davalı şirket ve vekili')], { misread: true }));
+    assert.ok(mixed.content.includes('Davacı Þórður ile davalı şirket ve vekili'), mixed.content);
+});
+
+test('outlined letters take the color of their outline, so none turn white on white', async () => {
+    const page = new PdfPage();
+    // Black outlines (RG) around white (rg)
+    page.text(72, 80, 'Yalnız çizgi', { mode: 1, color: '0 0 0 RG 1 1 1' });
+    page.text(72, 140, 'Çizgi ve dolgu', { mode: 2, color: '0 0 0 RG 1 1 1' });
+    page.text(72, 200, 'Kırmızı dolgu', { mode: 0, color: '0 0 1 RG 1 0 0' });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const colors = ['Yalnız', 'Çizgi', 'Kırmızı'].map(start => find(parsed, start).runs[0].color || '#000000');
+    assert.deepEqual(colors, ['#000000', '#000000', '#FF0000']);
+});
+
 test('a scanned page is written as a picture of the whole page, and reported', async () => {
     const scan = new PdfPage();
     scan.image(0, 0, 595.28, 841.89);

@@ -33,6 +33,12 @@ const PDF_FINDING_CODES = ['pdfLostPages', 'pdfScannedPages', 'pdfUnreadableText
 // Turkish letters as they come out of a font that names them by their Windows-1254 codes but is
 // read as Windows-1252: the six letters the two code pages differ in
 const MISREAD_TURKISH = { 'Ð': 'Ğ', 'Ý': 'İ', 'Þ': 'Ş', 'ð': 'ğ', 'ý': 'ı', 'þ': 'ş' };
+// Words that show a document is in Turkish, once those letters are put right
+const TURKISH_WORDS = new Set(['ve', 'bir', 'bu', 'ile', 'için', 'olan', 'olarak', 'şirket', 'şirketi', 'tarihli', 'tarihinde', 'sayılı',
+    'davacı', 'davalı', 'vekili', 'müvekkil', 'dava', 'davanın', 'karar', 'mahkemesi', 'hukuk', 'kanunu', 'kanun', 'madde', 'maddesi', 'dilekçe',
+    'dilekçesi', 'adres', 'adresi', 'sözleşme', 'sözleşmesi', 'sayın', 'müdürlüğü', 'türk', 'türkiye', 'açıklamalar', 'sonuç', 'talep', 'nedeniyle']);
+// Letters with accents Turkish doesn't use (it has â, î and û in a few words)
+const FOREIGN_LETTER = /[áéíóúæœøåäëïñãõàèìòùêôßÁÉÍÓÚÆŒØÅÄËÏÑÃÕÀÈÌÒÙÊÔ]/;
 
 // A single line's height, as a multiple of the font size: Times New Roman's and Arial's
 const SINGLE_LINE = 1.15;
@@ -387,30 +393,48 @@ class PdfParser {
     }
 
     /**
-     * Put back the Turkish letters of fonts that give them as Ý, Þ or ð. A font is fixed only when it
-     * has none of the six letters written rightly: a font with both means what it says.
+     * Put back the Turkish letters of fonts that give them as Ý, Þ or ð. Those are Icelandic letters
+     * too, so a font is fixed only when it has none of the six letters written rightly (a font with
+     * both means what it says) and the document reads as Turkish; and never a word with an accent
+     * Turkish doesn't use, such as Þórður.
      */
     fixTurkishLetters(pages) {
-        const fonts = new Map();
-        const right = Object.values(MISREAD_TURKISH);
-        for (const page of pages) {
-            for (const { text, font } of page.chars) {
-                const seen = fonts.get(font.id) || { misread: false, right: false };
-                if (Object.prototype.hasOwnProperty.call(MISREAD_TURKISH, text)) seen.misread = true;
-                if (right.includes(text)) seen.right = true;
-                fonts.set(font.id, seen);
-            }
-        }
-        for (const page of pages) {
-            if (page.picture) continue;
-            for (const char of page.chars) {
-                const { misread, right: hasRight } = fonts.get(char.font.id);
-                if (!misread || hasRight || !Object.prototype.hasOwnProperty.call(MISREAD_TURKISH, char.text)) continue;
+        const isMisread = text => Object.prototype.hasOwnProperty.call(MISREAD_TURKISH, text);
+        const right = new Set(Object.values(MISREAD_TURKISH));
+        const written = pages.filter(page => !page.picture);
+        const rightFonts = new Set(pages.flatMap(page => page.chars.filter(char => right.has(char.text)).map(char => char.font.id)));
+        const words = written.flatMap(page => this.drawnWords(page.chars));
+        const fixedText = word => word.map(({ text }) => (isMisread(text) ? MISREAD_TURKISH[text] : text)).join('');
+
+        const known = words.map(word => fixedText(word).toLocaleLowerCase('tr').replace(/[^\p{L}]/gu, '')).filter(text => TURKISH_WORDS.has(text));
+        if (known.length < 2 && !known.some(text => text.length > 4)) return;
+        for (const word of words) {
+            if (word.some(({ text }) => FOREIGN_LETTER.test(text))) continue;
+            for (const char of word) {
+                if (!isMisread(char.text) || rightFonts.has(char.font.id)) continue;
                 const fixed = MISREAD_TURKISH[char.text];
                 this.addFinding('pdfTurkishLetters', `${char.text} → ${fixed}`);
                 char.text = fixed;
             }
         }
+    }
+
+    /** Letters as words, in the order they were drawn, before there are lines to go by */
+    drawnWords(chars) {
+        const words = [];
+        let previous = null;
+        for (const char of chars) {
+            if (char.text === ' ') {
+                previous = null;
+                continue;
+            }
+            const goesOn = previous && Math.abs(char.y - previous.y) < previous.size * 0.5 &&
+                Math.abs(char.x0 - previous.x1 - previous.spaced) < previous.size * 0.18;
+            if (goesOn) words[words.length - 1].push(char);
+            else words.push([char]);
+            previous = char;
+        }
+        return words;
     }
 
     // ---- Lines ---------------------------------------------------------------------------------

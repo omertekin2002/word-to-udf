@@ -535,7 +535,11 @@ class PdfPageInterpreter {
         // Letters slanted by the matrix rather than by the font
         const slant = Math.abs(text[0] * text[2] + text[1] * text[3]) /
             ((Math.hypot(text[0], text[1]) * Math.hypot(text[2], text[3])) || 1);
-        const hidden = !this.visible || state.alpha === 0;
+        // Outlined only, or outlined around white: the outline is what is seen
+        const isOutline = state.mode === 1 || state.mode === 5;
+        const isWhite = color => color !== null && brightness(color) > 250;
+        const color = isOutline || ((state.mode === 2 || state.mode === 6) && isWhite(state.fill)) ? state.stroke : state.fill;
+        const hidden = !this.visible || (state.alpha === 0 && !isOutline);
         const invisible = state.mode === 3 || state.mode === 7;
         // Filled and outlined: how word processors draw bold in a font without one
         const outlined = state.mode === 2 && state.lineWidth > 0;
@@ -567,7 +571,7 @@ class PdfPageInterpreter {
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, angle, show, font,
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * Math.hypot(text[0], text[1]) * Math.abs(hScale)),
-                color: state.fill, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+                color, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             });
         }
         if (font.vertical) state.y -= x;
