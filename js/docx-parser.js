@@ -2567,7 +2567,8 @@ class DocxParser {
         // and last heading so far (see parseBodyBlocks)
         this.location = { kind: 'document' };
         this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
-        this.documentParagraphs = null;
+        // The paragraphs of each part or note a finding's place was looked up in (see nearestParagraphText)
+        this.paragraphHints = new WeakMap();
         // The parsed blocks of each text box, so a text box holding another reports only its own (see parseParagraphBlocks)
         this.textBoxBlocks = new WeakSet();
         // The reported fields of each part (see partFields), whether each run parseRun parsed
@@ -2648,7 +2649,7 @@ class DocxParser {
             this.notePictures = null;
             this.location = { kind: 'document' };
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
-            this.documentParagraphs = null;
+            this.paragraphHints = new WeakMap();
             this.textBoxBlocks = new WeakSet();
             this.fieldsByPart = new WeakMap();
             this.promptFields = new Set();
@@ -3304,34 +3305,51 @@ class DocxParser {
         if (!para) return '';
         // The paragraphs of the part the element is in: the main document, a header or footer, or
         // the footnote or endnote holding it
-        let paragraphs;
-        let note = para;
-        while (note && !(note.namespaceURI === WORD_NS && (note.localName === 'footnote' || note.localName === 'endnote'))) {
-            note = note.parentElement;
+        let story = para;
+        while (story.parentElement && !(story.namespaceURI === WORD_NS && (story.localName === 'footnote' || story.localName === 'endnote'))) {
+            story = story.parentElement;
         }
-        if (note) {
-            paragraphs = Array.from(note.getElementsByTagNameNS(WORD_NS, 'p'));
-        } else if (para.ownerDocument === this.document) {
-            if (!this.documentParagraphs) {
-                this.documentParagraphs = Array.from(this.document.getElementsByTagNameNS(WORD_NS, 'p'));
-            }
-            paragraphs = this.documentParagraphs;
-        } else {
-            paragraphs = Array.from(para.ownerDocument.getElementsByTagNameNS(WORD_NS, 'p'));
+        if (!this.paragraphHints.has(story)) {
+            const paragraphs = Array.from(story.getElementsByTagNameNS(WORD_NS, 'p'));
+            this.paragraphHints.set(story, {
+                paragraphs,
+                places: new Map(paragraphs.map((paragraph, i) => [paragraph, i])),
+                // The text of each paragraph read so far, and for each paragraph passed on the way to
+                // one with text, where that is, before it (-1) and after it (1): with it, a document of
+                // many findings and little text is still walked once
+                texts: [],
+                nearest: { '-1': [], 1: [] }
+            });
         }
-        const index = paragraphs.indexOf(para);
-        for (let distance = 0; distance < paragraphs.length; distance++) {
-            for (const i of distance === 0 ? [index] : [index - distance, index + distance]) {
-                if (i < 0 || i >= paragraphs.length) continue;
-                const text = shortExample(this.paragraphRuns(paragraphs[i])
+        const { paragraphs, places, texts, nearest } = this.paragraphHints.get(story);
+        const textAt = i => {
+            if (texts[i] === undefined) {
+                texts[i] = shortExample(this.paragraphRuns(paragraphs[i])
                     .flatMap(run => this.runContent(run))
                     .filter(({ child }) => child.localName === 't' && !inFieldInstruction(child))
                     .map(({ child }) => wordText(child))
                     .join(''));
-                if (text) return text;
             }
-        }
-        return '';
+            return texts[i];
+        };
+        const nearestText = (from, step) => {
+            const passed = [];
+            let i = from;
+            while (i >= 0 && i < paragraphs.length && nearest[step][i] === undefined && !textAt(i)) {
+                passed.push(i);
+                i += step;
+            }
+            const found = nearest[step][i] !== undefined ? nearest[step][i] : i;
+            for (const index of passed) nearest[step][index] = found;
+            return found;
+        };
+        const index = places.get(para);
+        if (index === undefined) return '';
+        const before = nearestText(index, -1);
+        const after = nearestText(index, 1);
+        // The nearer of the two, and the one before when they are as near
+        const closest = before >= 0 && (after >= paragraphs.length || index - before <= after - index) ? before : after;
+        return closest < paragraphs.length ? textAt(closest) : '';
     }
 
     /**

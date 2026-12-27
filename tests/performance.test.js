@@ -100,3 +100,27 @@ test('conversion time grows about linearly with a table\'s rows and a paragraph\
             `(${smallTime.toFixed(0)} ms, then ${largeTime.toFixed(0)} ms)`);
     }
 });
+
+test('a finding\'s place is the nearest text, the one before when as near, found without reading the document again for each', async () => {
+    const { DocxParser } = loadConverter();
+    const text = value => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
+    const missing = '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic><pic:blipFill><a:blip r:embed="rIdYok"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const parsed = await new DocxParser().parse(await buildDocx(
+        missing + text('Bir') + text('İki') + missing.repeat(3) + text('Üç') + missing));
+    assert.deepEqual(JSON.parse(JSON.stringify(parsed.findings))[0].occurrences.map(({ example }) => example), ['Bir', 'İki', 'İki', 'Üç', 'Üç']);
+
+    let calls = 0;
+    const { paragraphRuns } = DocxParser.prototype;
+    DocxParser.prototype.paragraphRuns = function (...args) {
+        calls++;
+        return paragraphRuns.apply(this, args);
+    };
+    const count = async pictures => {
+        calls = 0;
+        await new DocxParser().parse(await buildDocx(text('Bir') + missing.repeat(pictures)));
+        return calls;
+    };
+    const [few, many] = [await count(50), await count(200)];
+    assert.ok(many < few * 5, `${few} calls for 50 pictures, ${many} for 200`);
+});
