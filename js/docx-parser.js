@@ -628,8 +628,20 @@ const POSITIONAL_TAB_BASES = ['margin', 'indent'];
 // Decimal places of a point that tell two tab stop positions apart (see tabStopKey)
 const TAB_POSITION_PRECISION = 6;
 
-// Line rules (w:spacing w:lineRule) lineSpacing() can't express, so their paragraphs get single spacing
-const LOST_LINE_RULES = ['exact', 'atLeast'];
+// Line rules (w:spacing w:lineRule) that give a line's height in points. The UDF only has a multiple of
+// single spacing, so the height is worked out from the paragraph's font (see fixedLineHeight).
+const FIXED_LINE_RULES = ['exact', 'atLeast'];
+
+// The height of a single-spaced line as a share of the font size, by font: its ascent, descent and line
+// gap. Times New Roman's and Arial's for any other.
+const SINGLE_LINE_SHARES = {
+    calibri: 1.22, candara: 1.22, constantia: 1.22, corbel: 1.22, consolas: 1.17, cambria: 1.17, 'courier new': 1.13,
+    georgia: 1.14, 'segoe ui': 1.33, tahoma: 1.21, 'trebuchet ms': 1.16, verdana: 1.22
+};
+const USUAL_SINGLE_LINE_SHARE = 1.15;
+
+// How far, as a share, a line may be from the height its paragraph is set to and still look the same
+const LINE_HEIGHT_TOLERANCE = 0.03;
 
 // Run items a header or footer paragraph keeps: page breaks and note references have no place there
 const HEADER_FOOTER_RUN_TYPES = ['text', 'tab', 'break', 'image'];
@@ -3785,6 +3797,49 @@ function copyLocation(location) {
 }
 
 /**
+ * The height of a single-spaced line as a share of its font size (see SINGLE_LINE_SHARES)
+ * @param {?string} fontFamily
+ * @returns {number}
+ */
+function singleLineShare(fontFamily) {
+    const name = String(fontFamily || '').toLowerCase();
+    return Object.hasOwn(SINGLE_LINE_SHARES, name) ? SINGLE_LINE_SHARES[name] : USUAL_SINGLE_LINE_SHARE;
+}
+
+/**
+ * How an exact or at-least line height is written: as the multiple of single spacing that gives the
+ * line of the paragraph's largest text that height. An exact height below single spacing can't be:
+ * those lines are single-spaced, but an empty line, which has nothing to cut off, gets letters
+ * small enough for it. A paragraph with a picture is single-spaced, as a multiple would count the picture's height.
+ * @param {{line: number, lineRule: string}} height - line in twentieths of a point
+ * @param {Array<Object>} items - The paragraph's parsed items
+ * @param {{fontFamily: ?string, fontSize: ?number}} mark - Its mark's font, which an empty line has
+ * @param {boolean} [numbered] - Whether it shows a list marker, so it isn't empty
+ * @returns {{spacing: number, changed: boolean, emptySize: ?number}} spacing: 1 for single; changed:
+ *   the height isn't that of the text itself, so the lines are only about as in Word; emptySize:
+ *   the largest font size an empty line may have
+ */
+function fixedLineHeight({ line, lineRule }, items, mark, numbered = false) {
+    const points = line / 20;
+    const heightOf = ({ fontFamily, fontSize }) => (fontSize || 12) * singleLineShare(fontFamily);
+    const empty = !numbered && nothingLeft(items) && !items.some(item => item.underline || item.strike || item.background);
+    const letters = items.filter(item => item.type === 'tab' || item.type === 'break' || (item.type === 'text' && item.text !== ''));
+    const heights = letters.length > 0 ? letters.map(heightOf) : [heightOf(mark || {})];
+    const largest = heights.reduce((most, height) => Math.max(most, height), 0);
+    const spacing = Math.max(1, points / largest);
+    if (empty) {
+        const tooHigh = lineRule === 'exact' && points < largest;
+        return { spacing, changed: false, emptySize: tooHigh ? Math.max(1, Math.round(points / singleLineShare((letters[0] || mark || {}).fontFamily))) : null };
+    }
+    const words = letters.filter(item => item.type === 'text' && item.text.trim() !== '');
+    const smallest = (words.length > 0 ? words.map(heightOf) : heights).reduce((least, height) => Math.min(least, height), Infinity);
+    const picture = items.some(item => item.type === 'image');
+    const taller = points > smallest * (1 + LINE_HEIGHT_TOLERANCE);
+    const changed = lineRule === 'exact' ? picture || taller || points < largest * (1 - LINE_HEIGHT_TOLERANCE) : taller;
+    return { spacing: picture ? 1 : spacing, changed, emptySize: null };
+}
+
+/**
  * What a paragraph's space before adds to the space after of the paragraph before it, when the larger
  * of the two counts (see DocxParser.collapseSpacing)
  * @param {number} before - Points to a tenth, as after is
@@ -4655,6 +4710,8 @@ class DocxParser {
         // Each parsed paragraph holding a positional tab, with where it is, settled once the
         // paragraph is known as written, joins included (see settlePositionalTabs)
         this.positionalTabPlaces = new WeakMap();
+        // The exact or at-least line height of each parsed paragraph that has one, until it is settled (see settleLineHeight)
+        this.lineHeights = new WeakMap();
         // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
         this.textWidth = writtenTextWidth({});
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
@@ -4733,6 +4790,7 @@ class DocxParser {
             this.autoSpacing = new WeakMap();
             this.marginIndentNotes = new WeakMap();
             this.positionalTabPlaces = new WeakMap();
+            this.lineHeights = new WeakMap();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -5484,6 +5542,7 @@ class DocxParser {
             if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
             this.reportMarginIndents(paragraph);
             this.settlePositionalTabs(paragraph);
+            this.settleLineHeight(paragraph);
             carried = null;
             joined = false;
             parsed.push(paragraph);
@@ -5713,8 +5772,8 @@ class DocxParser {
      * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
      * @param {?Object} list - The list it is an item of (see listItem)
      * @param {Object} styleRun - The run properties its runs start from, for its list marker
-     * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean, marginIndents: boolean}} layout as
-     *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height,
+     * @returns {{layout: Object, lineHeight: ?Object, lostTabStops: boolean, marginIndents: boolean}} layout as
+     *   buildParagraphElement reads it; lineHeight an exact or at-least line height (see fixedLineHeight),
      *   lostTabStops for a stop the conversion loses (see hasLostTabStops) and marginIndents for an
      *   indent brought back from the page margin (see clampMarginIndents), as the body reports them
      */
@@ -5737,7 +5796,7 @@ class DocxParser {
         return {
             layout,
             place: list && { layout: this.textMarkerLayout(layers), run: this.markerRun(pPr || para, styleRun, list.definition), definition: list.definition },
-            lostLineSpacing: LOST_LINE_RULES.includes(merged.lineRule),
+            lineHeight: merged.line > 0 && FIXED_LINE_RULES.includes(merged.lineRule) ? { line: merged.line, lineRule: merged.lineRule } : null,
             lostTabStops: this.hasLostTabStops(tabOperations),
             marginIndents: inMargin
         };
@@ -6109,7 +6168,7 @@ class DocxParser {
      * NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
-     * queueTransform), and the layout the conversion loses (lineSpacing, tabStops, marginIndents) into layoutFindings,
+     * queueTransform), and the layout the conversion loses or approximates (lineSpacing, tabStops, marginIndents) into layoutFindings,
      * once per written paragraph. Other findings are left to noteText, which records them for each
      * reference to the note.
      * A paragraph joined to the next one (a hidden mark, or a mark Accept All removes) keeps its own
@@ -6175,9 +6234,13 @@ class DocxParser {
                 const layout = { ...shape.layout };
                 if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
                 else layout.spaceAfter = resolved.layout.spaceAfter;
-                const { lostLineSpacing, lostTabStops, marginIndents, measurable, numbering, place } = shape;
+                const { lineHeight, lostTabStops, marginIndents, measurable, numbering, place } = shape;
                 const example = () => shortExample(paragraphText({ runs: items }));
-                if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
+                if (lineHeight) {
+                    const { spacing, changed } = fixedLineHeight(lineHeight, items, { fontSize: NOTE_FONT_SIZE }, Boolean(numbering));
+                    layout.lineSpacing = spacing;
+                    if (changed) layoutFindings.push(['lineSpacing', example()]);
+                }
                 // A paragraph holding a positional tab reports its stops once they are settled, below
                 const positional = items.some(item => item.type === 'tab' && item.positional);
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
@@ -7241,8 +7304,8 @@ class DocxParser {
 
     /**
      * The line spacing multiplier of resolved paragraph properties. w:line counts 240ths
-     * of a line when the rule is auto (or absent). Exact and at-least line heights have
-     * no UDF equivalent, so they give single spacing.
+     * of a line when the rule is auto (or absent). Exact and at-least line heights depend on
+     * the paragraph's text (see fixedLineHeight): until that is known they are single.
      * @param {{line?: number, lineRule?: string}} props
      * @returns {number} 1 for single spacing
      */
@@ -7726,6 +7789,7 @@ class DocxParser {
         if (current.paragraph) {
             this.reportMarginIndents(current.paragraph);
             this.settlePositionalTabs(current.paragraph);
+            this.settleLineHeight(current.paragraph);
         }
         return current;
     }
@@ -7742,6 +7806,27 @@ class DocxParser {
         if (!location) return;
         this.marginIndentNotes.delete(paragraph);
         this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
+    }
+
+    /**
+     * Settle the exact or at-least line height of a written paragraph (see fixedLineHeight), with the
+     * text it is written with (a join's or a drop cap's included), and report it (lineSpacing) at the
+     * place recorded when it was parsed, unless its text has that height anyway
+     * @param {Object} paragraph - The parsed paragraph as written
+     */
+    settleLineHeight(paragraph) {
+        const height = this.lineHeights.get(paragraph);
+        if (!height) return;
+        this.lineHeights.delete(paragraph);
+        const numbered = Boolean(paragraph.numbering && listMarkerShown(paragraph.numbering));
+        const { spacing, changed, emptySize } = fixedLineHeight(height, paragraph.runs, paragraph.markRun, numbered);
+        paragraph.lineSpacing = spacing;
+        if (emptySize) {
+            const fitted = size => Math.min(size || 12, emptySize);
+            paragraph.markRun = { ...paragraph.markRun, fontSize: fitted(paragraph.markRun.fontSize) };
+            for (const run of paragraph.runs) run.fontSize = fitted(run.fontSize);
+        }
+        if (changed && height.report) this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)), height.location);
     }
 
     /**
@@ -8368,6 +8453,11 @@ class DocxParser {
         // Positional tabs are placed once the paragraph is known as written, joins included (see
         // settlePositionalTabs): only where the text width is the line's, not in a table cell or text box
         let positional = null;
+        let lineHeight = null;
+        if (paragraph.line > 0 && FIXED_LINE_RULES.includes(paragraph.lineRule) && frame !== 'dropCap') {
+            lineHeight = { line: paragraph.line, lineRule: paragraph.lineRule, location: copyLocation(this.location), report: false };
+            this.lineHeights.set(paragraph, lineHeight);
+        }
         if (paragraph.runs.some(item => item.type === 'tab' && item.positional)) {
             positional = {
                 location: copyLocation(this.location),
@@ -8378,7 +8468,7 @@ class DocxParser {
             this.positionalTabPlaces.set(paragraph, positional);
         }
 
-        // Line heights, tab stops, borders and shading the conversion loses, with the paragraph's text as
+        // Tab stops, borders and shading the conversion loses, and line heights it approximates, with the paragraph's text as
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
@@ -8390,9 +8480,8 @@ class DocxParser {
                 this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
             }
             if (frame === 'frame') this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
-            if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
-                this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)));
-            }
+            // Reported once the paragraph's text is known, a join's included (see settleLineHeight)
+            if (lineHeight) lineHeight.report = true;
             // A paragraph holding a positional tab reports its stops once they are settled (see settlePositionalTabs)
             if (positional) {
                 positional.report = true;

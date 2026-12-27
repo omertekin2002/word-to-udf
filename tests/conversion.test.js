@@ -995,7 +995,7 @@ test('auto line spacing becomes the fraction over single spacing', async () => {
     assert.deepEqual(spacingOf(doc, content, 'Tighter'), NO_SPACING);
 });
 
-test('exact and at-least line spacing write no LineSpacing, even over a style\'s auto spacing', async () => {
+test('exact and at-least line spacing give the height of the text as LineSpacing, even over a style\'s auto spacing', async () => {
     const { doc, content } = await convertBody(
         styled('OneHalf', run('Exact'), '<w:spacing w:line="360" w:lineRule="exact"/>') +
         styled('OneHalf', run('At least'), '<w:spacing w:line="480" w:lineRule="atLeast"/>') +
@@ -1003,8 +1003,9 @@ test('exact and at-least line spacing write no LineSpacing, even over a style\'s
             styles: paragraphStyle('OneHalf', { pPr: '<w:spacing w:line="360" w:lineRule="auto"/>' })
         });
 
-    assert.deepEqual(spacingOf(doc, content, 'Exact'), NO_SPACING);
-    assert.deepEqual(spacingOf(doc, content, 'At least'), NO_SPACING);
+    // 18 and 24 pt over the 11.5 pt of a line of 10 pt text (see tests/line-heights.test.js)
+    assert.deepEqual(spacingOf(doc, content, 'Exact'), { ...NO_SPACING, LineSpacing: '0.57' });
+    assert.deepEqual(spacingOf(doc, content, 'At least'), { ...NO_SPACING, LineSpacing: '1.09' });
     assert.equal(spacingOf(doc, content, 'From style').LineSpacing, '0.5');
 });
 
@@ -1017,8 +1018,8 @@ test('the line height and its rule are inherited separately', async () => {
                 paragraphStyle('Exact', { pPr: '<w:spacing w:line="360" w:lineRule="exact"/>' })
         });
 
-    assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), NO_SPACING);
-    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), NO_SPACING);
+    assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), { ...NO_SPACING, LineSpacing: '0.57' });
+    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), { ...NO_SPACING, LineSpacing: '1.09' });
     assert.equal(spacingOf(doc, content, 'Direct auto rule').LineSpacing, '0.5');
 });
 
