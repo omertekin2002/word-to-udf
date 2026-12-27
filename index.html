@@ -118,6 +118,8 @@
                 </div>
                 <button type="button" class="remove-file" id="removeFile" aria-label="Dosyayı kaldır" data-i18n="file.remove" data-i18n-attr="aria-label:file.removeLabel">Kaldır</button>
               </div>
+              <!-- Says that the other files of a drop weren't taken: filled by app.js -->
+              <p class="file-note" id="fileNote" role="status"></p>
 
               <div class="progress-container hidden" id="progressContainer">
                 <div class="progress-bar" id="progressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
@@ -277,6 +279,7 @@
   <script src="js/vendor/jszip.min.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/docx-parser.js"></script>
+  <script src="js/pdf-file.js"></script>
   <script src="js/pdf-reader.js"></script>
   <script src="js/pdf-graphics.js"></script>
   <script src="js/pdf-parser.js"></script>

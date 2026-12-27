@@ -120,6 +120,21 @@ test('a drop cap with no paragraph after it in its container stays its own parag
     assert.deepEqual(examples(section.parsed, 'dropCaps'), ['B']);
 });
 
+test('a bookmark or comment range between a drop cap and its paragraph doesn\'t keep them apart', async () => {
+    const { doc, content, parsed } = await convertBody(
+        p(r('D', CAP_RUN), DROP_CAP) +
+        '<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:commentRangeStart w:id="1"/>' +
+        p(r('avacı vekili')) + p(r('Sonraki')));
+    assert.deepEqual(paragraphs(doc, content), ['Davacı vekili', 'Sonraki']);
+    assert.equal(attrs(doc, content, 'D').size, '12');
+    assert.deepEqual(occurrences(parsed, 'dropCaps'),
+        [{ example: 'Davacı vekili', location: { kind: 'paragraph', paragraph: 1 } }]);
+
+    // Past the bookmark the same things still keep them apart
+    const table = await convertBody(p(r('T', CAP_RUN), DROP_CAP) + '<w:bookmarkStart w:id="0" w:name="a"/>' + tbl([p(r('hücre'))]));
+    assert.deepEqual(paragraphs(table.doc, table.content).slice(0, 2), ['T', 'hücre']);
+});
+
 test('a drop cap inside a table cell joins the next paragraph in that cell', async () => {
     const { doc, content, parsed } = await convertBody(
         tbl([p(r('D', CAP_RUN), DROP_CAP) + p(r('elil listesi')), p(r('ikinci hücre'))]));
@@ -145,12 +160,14 @@ test('a joined drop cap starts a new page when the paragraph after it has Page b
 
 test('later findings count the joined paragraph once, so they point at the right paragraph', async () => {
     const { parsed } = await convertBody(
-        p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY));
+        p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY) + p(r('Düz')) + p(r('Kutu'), GREY));
+    // The paragraphs beside the table are reported once the body's boxes are written
     assert.deepEqual(occurrences(parsed, 'paragraphShading'), [
-        { example: 'Gri', location: { kind: 'paragraph', paragraph: 2 } },
         { example: 'Gri hücre', location: { kind: 'cell', table: 1, row: 1, cell: 1 } },
+        { example: 'Gri', location: { kind: 'paragraph', paragraph: 2 } },
         { example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }
     ]);
+    assert.deepEqual(occurrences(parsed, 'paragraphBoxes'), [{ example: 'Kutu', location: { kind: 'paragraph', paragraph: 5 } }]);
 });
 
 test('a positioned frame gives one textFrames note and is written exactly as without the frame', async () => {

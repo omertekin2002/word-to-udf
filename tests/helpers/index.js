@@ -11,21 +11,21 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
+const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-file.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
 const { DOMParser, XMLSerializer } = new JSDOM('').window;
 
 /**
  * Load the site's scripts, unmodified, the way the page's <script> tags do.
- * @returns {{DocxParser: Function, PdfParser: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number, equationFieldText: Function}}
+ * @returns {{DocxParser: Function, PdfParser: Function, PdfFile: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number, equationFieldText: Function}}
  */
 function loadConverter() {
-    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL });
+    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL, DecompressionStream });
     for (const file of SCRIPTS) {
         const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
         vm.runInContext(code, context, { filename: file });
     }
     // Top-level class declarations live in the shared script scope, not on the global object
-    return vm.runInContext('({ DocxParser, PdfParser, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText, recolorPixels })', context);
+    return vm.runInContext('({ DocxParser, PdfParser, PdfFile, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText, recolorPixels })', context);
 }
 
 const NAMESPACES = [

@@ -655,7 +655,7 @@ const RUN_ITEMS = {
     endnote: [endnoteRef(1), true]
 };
 
-test('lineSpacing and tabStops are recorded for exactly the paragraphs the generator writes', async () => {
+test('lineSpacing and tabStops are recorded for exactly the paragraphs the generator writes, an empty one\'s line height aside', async () => {
     const cases = [[], ['pageBreak'], ['pageBreak', 'pageBreak']];
     for (const name of Object.keys(RUN_ITEMS)) {
         cases.push([name], [name, 'pageBreak'], ['pageBreak', name], ['pageBreak', name, 'pageBreak']);
@@ -676,7 +676,9 @@ test('lineSpacing and tabStops are recorded for exactly the paragraphs the gener
 
             // The parser's findings follow it
             const counts = Object.fromEntries(findingSummaries(parsed.findings).map(finding => [finding.code, finding.count]));
-            assert.equal(counts.lineSpacing || 0, written ? 1 : 0, `${label} lineSpacing`);
+            // An empty line's height is kept, so there is nothing to report
+            const empty = names.every(name => name === 'emptyText');
+            assert.equal(counts.lineSpacing || 0, written && !empty ? 1 : 0, `${label} lineSpacing`);
             assert.equal(counts.tabStops || 0, written ? 1 : 0, `${label} tabStops`);
         }
     }

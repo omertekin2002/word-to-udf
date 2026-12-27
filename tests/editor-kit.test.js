@@ -197,7 +197,7 @@ test('superscript-strike: a superscript 2 in m², a superscript footnote mark an
         [['Dipnot işareti', null], ['1', 'true'], [' — düz başvuru: Dipnot işareti1', null]]);
     assert.deepEqual(runsOf(struck.el, content).map(([text, attrs]) => [text, attrs.strikethrough || null]),
         [['Üstü çizili: ', null], ['iptal edilen metin', 'true'], [' — düz başvuru: iptal edilen metin', null]]);
-    assert.ok(content.includes('1. Örnek dipnot metni.'));
+    assert.ok(content.includes('1 Örnek dipnot metni.'));
 });
 
 test('dash-numbering: a "%1-" list written as NUMBER_TYPE_NUMBER_TRE, labelled with what is expected', () => {

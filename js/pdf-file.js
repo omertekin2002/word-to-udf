@@ -1,0 +1,355 @@
+/**
+ * PDF File Module
+ * Reads just enough of a PDF's own objects to tell what pdf.js passes over in a damaged file: pages
+ * whose content isn't in the file any more, and places in the page tree with no page in them, which
+ * stop pdf.js from finding the pages after them. js/pdf-reader.js reads what the pages draw.
+ *
+ * An object is `12 0 obj ... endobj`. Its value is read as a Map for a dictionary, an array, a
+ * { number, generation } for a reference to another object, a number, null, or the text it is
+ * written as ('/Name', '(text)', 'true').
+ */
+
+// The most pages one gap in a page tree is taken for: a damaged count can say anything
+const MAX_LOST_PAGES = 5000;
+// The most of an object read to find its value, in bytes
+const MAX_PDF_VALUE = 4 * 1024 * 1024;
+// The most the packed objects of a file are unpacked to, in bytes
+const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
+
+const isPdfSpace = code => code === 32 || code === 10 || code === 13 || code === 9 || code === 12 || code === 0;
+const isPdfDigit = code => code >= 48 && code <= 57;
+const isPdfReference = value => Boolean(value) && value.number !== undefined;
+
+/** Bytes as text, one character each */
+function bytesAsText(bytes) {
+    let text = '';
+    for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
+    return text;
+}
+
+const textAsBytes = text => Uint8Array.from(text, char => char.charCodeAt(0));
+
+/** Bytes a PDF stream packs with /FlateDecode, or as many of them as can be read */
+async function inflatePdfStream(bytes) {
+    if (typeof DecompressionStream === 'undefined') return new Uint8Array(0);
+    const { readable, writable } = new DecompressionStream('deflate');
+    const writer = writable.getWriter();
+    // What is wrong with the data is told by the reading side as well
+    writer.write(bytes).catch(() => {});
+    writer.close().catch(() => {});
+    const reader = readable.getReader();
+    const chunks = [];
+    let length = 0;
+    try {
+        for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            length += value.length;
+            if (length > MAX_UNPACKED_BYTES) break;
+        }
+    } catch (error) {
+        // Damaged, or followed by something else: what came before it stands
+    }
+    reader.cancel().catch(() => {});
+    const result = new Uint8Array(length);
+    let at = 0;
+    for (const chunk of chunks) {
+        result.set(chunk, at);
+        at += chunk.length;
+    }
+    return result;
+}
+
+/** The end of a string in brackets that starts at `at`: brackets in it come in pairs, or after a \ */
+function pdfStringEnd(text, at) {
+    let depth = 0;
+    for (let i = at; i < text.length; i++) {
+        if (text[i] === '\\') i++;
+        else if (text[i] === '(') depth++;
+        else if (text[i] === ')' && --depth === 0) return i + 1;
+    }
+    return text.length;
+}
+
+/** The value a text starts with, see the top of this file; undefined if there is none */
+function parsePdfValue(source) {
+    const text = source.replace(/\0/g, ' '); // Space, in a PDF
+    const token = /\s*(?:%[^\r\n]*\s*)*(<<|>>|\[|\]|\(|<[^<>]*>|\/[^\s<>[\](){}/%]*|[^\s<>[\](){}/%]+|[^])/y;
+    let at = 0;
+    const next = () => {
+        token.lastIndex = at;
+        const match = token.exec(text);
+        if (!match) return undefined;
+        at = token.lastIndex;
+        if (match[1] !== '(') return match[1];
+        const start = at - 1;
+        at = pdfStringEnd(text, start);
+        return text.slice(start, at);
+    };
+    // Kept on a list rather than nested calls: a damaged file can open brackets without end
+    const open = [];
+    for (;;) {
+        const word = next();
+        if (word === undefined) return undefined;
+        let value;
+        if (word === '<<' || word === '[') {
+            open.push({ isDictionary: word === '<<', items: [] });
+            continue;
+        } else if (word === '>>' || word === ']') {
+            const closed = open.pop();
+            if (!closed) return undefined;
+            value = closed.items;
+            if (closed.isDictionary) {
+                value = new Map();
+                for (let i = 0; i + 1 < closed.items.length; i += 2) value.set(closed.items[i], closed.items[i + 1]);
+            }
+        } else if (word === 'null') {
+            value = null;
+        } else if (word === 'R' && open.length > 0) {
+            const { items } = open[open.length - 1];
+            const [number, generation] = items.slice(-2);
+            if (!Number.isInteger(number) || !Number.isInteger(generation)) continue;
+            items.splice(-2);
+            value = { number, generation };
+        } else {
+            value = /^[+-]?(?:\d+\.?\d*|\.\d+)$/.test(word) ? Number(word) : word;
+        }
+        if (open.length === 0) return value;
+        open[open.length - 1].items.push(value);
+    }
+}
+
+/** A value as it is written in a PDF */
+function writePdfValue(value) {
+    if (value === null) return 'null';
+    if (value instanceof Map) return `<< ${[...value].map(([key, entry]) => `${key} ${writePdfValue(entry)}`).join(' ')} >>`;
+    if (Array.isArray(value)) return `[${value.map(writePdfValue).join(' ')}]`;
+    return isPdfReference(value) ? `${value.number} ${value.generation} R` : String(value);
+}
+
+class PdfFile {
+    /**
+     * @param {Uint8Array} bytes - The file
+     * @returns {Promise<PdfFile>}
+     */
+    static async read(bytes) {
+        const file = new PdfFile(bytes);
+        await file.unpackObjects();
+        return file;
+    }
+
+    /** Finds every object in the file: a later one with the same number takes an earlier one's place */
+    constructor(bytes) {
+        this.bytes = bytes;
+        this.objects = new Map(); // By number: { at, start, generation }, or { at, text } for a packed one
+        for (let at = bytes.indexOf(111); at >= 0; at = bytes.indexOf(111, at + 1)) {
+            if (bytes[at + 1] !== 98 || bytes[at + 2] !== 106 || !isPdfSpace(bytes[at - 1])) continue; // "obj"
+            const generation = this.numberBefore(at);
+            const number = generation && this.numberBefore(generation.at);
+            if (number) this.objects.set(number.value, { at: number.at, start: at + 3, generation: generation.value });
+        }
+    }
+
+    /** The whole number that ends, with space after it, before a place in the file */
+    numberBefore(end) {
+        let at = end - 1;
+        while (at >= 0 && isPdfSpace(this.bytes[at])) at--;
+        const last = at;
+        while (at >= 0 && isPdfDigit(this.bytes[at])) at--;
+        if (at === last || last === end - 1 || last - at > 10) return null;
+        return { value: Number(bytesAsText(this.bytes.subarray(at + 1, last + 1))), at: at + 1 };
+    }
+
+    /** An object's text up to the end of its value; a stream's data isn't part of it */
+    textOf({ start, text }) {
+        if (text !== undefined) return text;
+        for (let length = 1024; ; length *= 8) {
+            const part = bytesAsText(this.bytes.subarray(start, start + length));
+            const end = part.search(/endobj|stream[\r\n]/);
+            if (end >= 0) return part.slice(0, end);
+            if (start + length >= this.bytes.length || length > MAX_PDF_VALUE) return part;
+        }
+    }
+
+    /** An object's value; undefined when the file doesn't have the object */
+    valueOf(reference) {
+        const object = this.objects.get(reference.number);
+        return object && parsePdfValue(this.textOf(object));
+    }
+
+    /** Whether an object is a stream: a dictionary with data after it */
+    isStream(reference) {
+        const object = this.objects.get(reference.number);
+        const end = object.start + this.textOf(object).length;
+        return object.text === undefined && bytesAsText(this.bytes.subarray(end, end + 6)) === 'stream';
+    }
+
+    /** Find the objects packed together in streams (/ObjStm), as PDF 1.5 and later can hold them */
+    async unpackObjects() {
+        this.isReadable = true; // Whether every one of them could be unpacked
+        const packed = [...this.objects.values()].filter(object => {
+            const head = bytesAsText(this.bytes.subarray(object.start, object.start + 300));
+            return head.includes('/ObjStm') && /\/Type\s*\/ObjStm\b/.test(this.textOf(object));
+        });
+        let unpacked = 0;
+        for (const object of packed) {
+            const dictionary = parsePdfValue(this.textOf(object)) || new Map();
+            let [count, first, length] = ['/N', '/First', '/Length'].map(key => dictionary.get(key));
+            if (isPdfReference(length)) length = this.valueOf(length);
+            let start = object.start + this.textOf(object).length + 'stream'.length;
+            if (this.bytes[start] === 13) start++;
+            if (this.bytes[start] === 10) start++;
+            if (!Number.isInteger(count) || !Number.isInteger(first) || !Number.isInteger(length) || unpacked > MAX_UNPACKED_BYTES) {
+                this.isReadable = false;
+                continue;
+            }
+            const data = this.bytes.subarray(start, start + length);
+            const text = bytesAsText(dictionary.has('/Filter') ? await inflatePdfStream(data) : data);
+            unpacked += text.length;
+            const numbers = text.slice(0, first).split(/\s+/).filter(Boolean).map(Number);
+            if (numbers.length < count * 2) this.isReadable = false;
+            for (let i = 0; i < count && i * 2 + 1 < numbers.length; i++) {
+                const [number, from, to] = [numbers[i * 2], numbers[i * 2 + 1], numbers[i * 2 + 3]];
+                if (!Number.isInteger(number) || !Number.isInteger(from)) {
+                    this.isReadable = false; // Locked, or packed in a way not known here
+                    break;
+                }
+                const known = this.objects.get(number);
+                if (known && known.at > object.at) continue;
+                this.objects.set(number, { at: object.at, generation: 0, text: text.slice(first + from, to >= from ? first + to : undefined) });
+            }
+        }
+    }
+
+    /**
+     * The pages with content the file doesn't hold, all of it or a part. pdf.js reads them as blank.
+     * @returns {Set<number>} Their object numbers
+     */
+    pagesWithLostContent() {
+        const lost = new Set();
+        // What isn't found may be in what couldn't be unpacked
+        if (!this.isReadable) return lost;
+        const isMissing = value => (isPdfReference(value) ? !this.objects.has(value.number) : value !== null && typeof value !== 'object');
+        for (const [number, object] of this.objects) {
+            // Most objects aren't pages: only what looks like one is read
+            const text = this.textOf(object);
+            if (!text.includes('/Contents') || !/\/Type\s*\/Page(?![A-Za-z])/.test(text)) continue;
+            const page = parsePdfValue(text);
+            if (!(page instanceof Map) || page.get('/Type') !== '/Page' || !page.has('/Contents')) continue;
+            let content = page.get('/Contents');
+            const target = isPdfReference(content) ? this.valueOf(content) : null;
+            if (Array.isArray(target)) content = target;
+            if (Array.isArray(content) ? content.some(isMissing) : isMissing(content)) lost.add(number);
+        }
+        return lost;
+    }
+
+    /**
+     * A copy of the file with an empty page in each place of its page tree that holds none, so the pages
+     * after it can be read. The change is appended, as PDF programs save one, and nothing else is touched.
+     * @returns {?{bytes: Uint8Array, added: Set<number>}} added: the empty pages' object numbers; null
+     *   when no such place is found, or the file is locked or holds another PDF, whose objects can't
+     *   be told from its own
+     */
+    withPagesFilled() {
+        const tables = [...bytesAsText(this.bytes.subarray(-2048)).matchAll(/startxref\s+(\d+)/g)];
+        const trailers = this.trailers();
+        const root = trailers.map(trailer => trailer.get('/Root')).filter(isPdfReference).pop();
+        const header = this.find('%PDF-', 0);
+        if (!root || trailers.some(trailer => trailer.has('/Encrypt')) || (header >= 0 && this.find('%PDF-', header + 1) >= 0)) return null;
+        const catalog = this.valueOf(root);
+        const pages = catalog instanceof Map && catalog.get('/Pages');
+        if (!isPdfReference(pages)) return null;
+
+        const written = new Map(); // The objects to append, by number
+        const added = new Set();
+        let highest = 0;
+        for (const number of this.objects.keys()) highest = Math.max(highest, number);
+        const visited = new Set();
+        const childrenOf = node => {
+            const kids = node.get('/Kids');
+            return isPdfReference(kids) ? this.valueOf(kids) : kids;
+        };
+        // The nodes to look into, each with the page tree's node it was found in
+        const nodes = [pages];
+        for (let i = 0; i < nodes.length; i++) {
+            const node = this.valueOf(nodes[i]);
+            const kids = node instanceof Map && childrenOf(node);
+            if (!Array.isArray(kids) || visited.has(nodes[i].number)) continue;
+            visited.add(nodes[i].number);
+            let known = 0;
+            const checked = kids.map(kid => {
+                const value = isPdfReference(kid) && !visited.has(kid.number) ? this.valueOf(kid) : null;
+                if (!(value instanceof Map) || this.isStream(kid)) return null;
+                if (value.has('/Kids')) nodes.push(kid);
+                known += value.has('/Kids') ? Math.max(0, Number(value.get('/Count')) || 0) : 1;
+                return kid;
+            });
+            const holes = checked.filter(kid => kid === null).length;
+            if (holes === 0) continue;
+            // One hole can be a whole branch of the tree: the count says how many pages it had
+            const missing = holes === 1 ? Number(node.get('/Count')) - known : holes;
+            const size = missing > 1 && missing <= MAX_LOST_PAGES ? missing : 1;
+            const filled = checked.flatMap(kid => {
+                if (kid !== null) return [kid];
+                return Array.from({ length: holes === 1 ? size : 1 }, () => {
+                    written.set(++highest, writePdfValue(new Map([['/Type', '/Page'], ['/Parent', nodes[i]], ['/MediaBox', [0, 0, 595, 842]], ['/Resources', new Map()]])));
+                    added.add(highest);
+                    return { number: highest, generation: 0 };
+                });
+            });
+            written.set(nodes[i].number, writePdfValue(new Map([...node, ['/Kids', filled], ['/Count', known + filled.length - (kids.length - holes)]])));
+        }
+        if (added.size === 0) return null;
+        return { bytes: this.append(written, root, tables.length > 0 ? Number(tables[tables.length - 1][1]) : null, Math.max(0, header)), added };
+    }
+
+    /** The file's trailers, from the first to the last: dictionaries after `trailer`, or of xref streams */
+    trailers() {
+        const found = [];
+        for (let at = this.find('trailer', 0); at >= 0; at = this.find('trailer', at + 1)) {
+            found.push({ at, value: parsePdfValue(this.textOf({ start: at + 'trailer'.length })) });
+        }
+        for (const object of this.objects.values()) {
+            if (object.text !== undefined) continue;
+            const head = bytesAsText(this.bytes.subarray(object.start, object.start + 1024));
+            if (/\/Type\s*\/XRef\b/.test(head)) found.push({ at: object.at, value: parsePdfValue(this.textOf(object)) });
+        }
+        return found.sort((a, b) => a.at - b.at).map(({ value }) => value).filter(value => value instanceof Map);
+    }
+
+    /** Where a word next stands in the file, or -1 */
+    find(word, from) {
+        const codes = textAsBytes(word);
+        for (let at = this.bytes.indexOf(codes[0], from); at >= 0; at = this.bytes.indexOf(codes[0], at + 1)) {
+            if (codes.every((code, i) => this.bytes[at + i] === code)) return at;
+        }
+        return -1;
+    }
+
+    /**
+     * The file with more objects after its end, and a table that says where they are
+     * @param {Map<number, string>} written - The objects, by number
+     * @param {?number} previous - Where the file's own table is, if it says
+     * @param {number} start - Where the PDF begins in the file, from which such places are counted
+     */
+    append(written, root, previous, start) {
+        const numbers = [...written.keys()].sort((a, b) => a - b);
+        let text = '\n';
+        const place = () => this.bytes.length - start + text.length;
+        const rows = numbers.map(number => {
+            const generation = this.objects.has(number) ? this.objects.get(number).generation : 0;
+            const row = `${number} 1\n${String(place()).padStart(10, '0')} ${String(generation).padStart(5, '0')} n \n`;
+            text += `${number} ${generation} obj\n${written.get(number)}\nendobj\n`;
+            return row;
+        });
+        const table = place();
+        const more = previous === null ? '' : ` /Prev ${previous}`;
+        text += `xref\n${rows.join('')}trailer\n<< /Size ${numbers[numbers.length - 1] + 1} /Root ${writePdfValue(root)}${more} >>\nstartxref\n${table}\n%%EOF\n`;
+        const result = new Uint8Array(this.bytes.length + text.length);
+        result.set(this.bytes);
+        result.set(textAsBytes(text), this.bytes.length);
+        return result;
+    }
+}

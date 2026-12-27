@@ -156,8 +156,8 @@ test('the footer text comes after appended footnotes and endnotes', async () => 
     assert.equal(children.at(-1).localName, 'footer');
     assert.ok(children.slice(1, -1).every(el => el.localName === 'paragraph'));
     assert.ok(content.startsWith(HEADER_TEXT + 'Dipnotlu metin'));
-    assert.ok(content.endsWith('i. Son not metni' + FOOTER_TEXT), JSON.stringify(content));
-    assert.ok(content.indexOf('1. Dipnot metni') < content.indexOf('i. Son not metni'));
+    assert.ok(content.endsWith('i Son not metni' + FOOTER_TEXT), JSON.stringify(content));
+    assert.ok(content.indexOf('1 Dipnot metni') < content.indexOf('i Son not metni'));
     assert.deepEqual(texts(children.at(-1), content), [FOOTER_TEXT]);
 });
 
