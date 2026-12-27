@@ -1,0 +1,527 @@
+/**
+ * PDF Graphics Module
+ * Works out what a PDF page's pictures and shapes are, from what js/pdf-reader.js read: which
+ * letters something painted later hides, whether a picture has writing of its own or lies behind
+ * the text, which small squares are check boxes, and which shapes make up a drawing, a chart or a
+ * bar code. js/pdf-parser.js decides from that what is written as text and what as a picture.
+ *
+ * Positions are in points from the page's top left corner, with y down.
+ */
+
+// Darker than this (0 to 255), a mark in a picture counts as writing or drawing
+const DARK_INK = 140;
+// Darker than this, a filled area is a mark of its own; paler ones are shading and form fields
+const DARK_FILL = 200;
+// A bar this dark, painted over text, blacks it out; under a paler one the place just looks empty
+const DARK_BAR = 160;
+// The most letters a chart or a stamp may hold and still be drawn with them, as one picture
+const MAX_LABEL_LETTERS = 60;
+
+
+/** How bright one of a picture's pixels is and how solid, 0 to 255 each */
+function pixelReader({ data, kind, width, height }) {
+    if (!data || !width || !height) return null;
+    if (kind === 1) {
+        // One bit a pixel, each row starting a new byte
+        const row = (width + 7) >> 3;
+        return (column, line) => [(data[line * row + (column >> 3)] >> (7 - (column & 7))) & 1 ? 255 : 0, 255];
+    }
+    const size = kind === 3 ? 4 : 3;
+    return (column, line) => {
+        const at = (line * width + column) * size;
+        return [0.299 * data[at] + 0.587 * data[at + 1] + 0.114 * data[at + 2], size === 4 ? data[at + 3] : 255];
+    };
+}
+
+/**
+ * How a picture looks at a point of the page
+ * @param {Object} image - See PdfPageInterpreter.addImage
+ * @returns {?function(number, number): ?Array<number>} Gives [brightness, opacity], 0 to 255, or
+ *   null outside the picture; null if its pixels aren't known
+ */
+function pictureSampler(image) {
+    const { pixels, matrix: m } = image;
+    const read = pixels ? pixelReader(pixels) : null;
+    const determinant = m[0] * m[3] - m[1] * m[2];
+    if (!read || !determinant) return null;
+    return (x, y) => {
+        const [dx, dy] = [x - m[4], y - m[5]];
+        const across = (dx * m[3] - dy * m[2]) / determinant;
+        const up = (dy * m[0] - dx * m[1]) / determinant;
+        if (across < 0 || across >= 1 || up <= 0 || up > 1) return null;
+        return read(Math.floor(across * pixels.width), Math.min(pixels.height - 1, Math.floor((1 - up) * pixels.height)));
+    };
+}
+
+/** Whether nothing of a picture shows: all of it is transparent */
+function isTransparent({ pixels }) {
+    if (!pixels || !pixels.data || pixels.kind !== 3) return false;
+    for (let at = 3; at < pixels.data.length; at += 4) {
+        if (pixels.data[at] > 8) return false;
+    }
+    return true;
+}
+
+/** Whether a picture the size of the page came out black all over: a scan that couldn't be decoded */
+function isUndecoded(image, page) {
+    if (boxArea(image) < page.width * page.height * 0.5) return false;
+    const sample = pictureSampler(image);
+    if (!sample) return false;
+    for (let step = 0; step < 10000; step++) {
+        const seen = sample(image.x0 + (step % 100 + 0.5) / 100 * boxWidth(image), image.y0 + (Math.floor(step / 100) + 0.5) / 100 * boxHeight(image));
+        if (seen && (seen[0] > 2 || seen[1] < 255)) return false;
+    }
+    return true;
+}
+
+/** Whether something painted (see PdfPageInterpreter.addCover) hides a point of the page */
+function coversPoint(cover, x, y) {
+    if (x < cover.x0 || x > cover.x1 || y < cover.y0 || y > cover.y1) return false;
+    if (cover.contains && !cover.contains(x, y)) return false;
+    if (cover.image && cover.image.pixels && cover.image.pixels.kind === 3) {
+        cover.sample = cover.sample || pictureSampler(cover.image);
+        const seen = cover.sample && cover.sample(x, y);
+        if (!seen || seen[1] < 255 * OPAQUE) return false;
+    }
+    return cover.clips.every(({ outlines, evenOdd }) => isInside(outlines, evenOdd, x, y));
+}
+
+/**
+ * Whether something that isn't a plain area hides a letter: it has to be wider than the stroke of
+ * a signature, which can cover a narrow letter whole and still leave the word readable
+ */
+function coversWidely(cover, char) {
+    if (!cover.contains && cover.clips.length === 0 && !(cover.image && cover.image.pixels && cover.image.pixels.kind === 3)) return true;
+    const middle = (char.x0 + char.x1) / 2;
+    const [, y] = char.body[1];
+    const count = Array.from({ length: 21 }, (_, i) => middle + (i - 10) * char.size * 0.08).filter(x => coversPoint(cover, x, y)).length;
+    return count >= 9;
+}
+
+/**
+ * Take the letters hidden by something painted over them later out of a page's letters. The page
+ * doesn't show them, and whoever covered them (a name blacked out, a wrong amount painted white)
+ * meant them not to be read.
+ * @param {PdfPageInterpreter} interpreter - Its chars are changed; letters under a picture count
+ *   as invisible, like the text layer of a scan
+ * @returns {Array<{char: Object, cover: Object}>} The letters taken out, without spaces
+ */
+function takeHiddenLetters(interpreter) {
+    const { chars, covers } = interpreter;
+    const hidden = [];
+    if (covers.length === 0 || chars.length === 0) return hidden;
+    // By strips of the page, so a letter is compared only with what is near it
+    const strip = 24;
+    const strips = new Map();
+    for (const cover of covers) {
+        for (let at = Math.floor(cover.y0 / strip); at <= Math.floor(cover.y1 / strip); at++) {
+            if (!strips.has(at)) strips.set(at, []);
+            strips.get(at).push(cover);
+        }
+    }
+    const coverAt = (char, [x, y]) => (strips.get(Math.floor(y / strip)) || []).findLast(cover => cover.order > char.order && coversPoint(cover, x, y) && coversWidely(cover, char));
+    interpreter.chars = chars.filter(char => {
+        // All the way up its middle: a line through a word, however thick, hides only a part
+        const found = char.body.map(point => coverAt(char, point));
+        if (!found.every(Boolean)) return true;
+        if (char.text !== ' ') {
+            hidden.push({ char, cover: found[1] });
+            if (found[1].image) interpreter.invisible++;
+        }
+        return false;
+    });
+    return hidden;
+}
+
+// ---- Text and shapes on the page ---------------------------------------------------------------
+
+/** Where a letter counts as standing: the middle of it, a little above its baseline */
+const letterPoint = char => [(char.x0 + char.x1) / 2, char.y - char.size / 3];
+
+/** A page's letters whose middle is in a box, without spaces */
+function lettersInBox(page, box) {
+    return page.chars.filter(char => char.text !== ' ' && isInBox(box, ...letterPoint(char)));
+}
+
+/** The baselines some letters stand on, those nearly level taken as one */
+const rowsOf = letters => clusterPositions(letters.map(char => char.y), 3).length;
+
+/** Letters near each other on one baseline, as pieces of text: { chars, x0, x1, y0, y1 } */
+function textPieces(letters) {
+    const pieces = [];
+    for (const char of [...letters].sort((a, b) => Math.round(a.y / 2) - Math.round(b.y / 2) || a.x0 - b.x0)) {
+        const piece = pieces[pieces.length - 1];
+        const box = { x0: char.x0, y0: char.y - char.size * 0.75, x1: char.x1, y1: char.y + char.size * 0.2 };
+        const last = piece && piece.chars[piece.chars.length - 1];
+        if (last && Math.abs(last.y - char.y) < char.size * 0.3 && char.x0 - last.x1 < char.size) {
+            piece.chars.push(char);
+            Object.assign(piece, unionBoxes(piece, box));
+        } else {
+            pieces.push({ ...box, chars: [char] });
+        }
+    }
+    return pieces;
+}
+
+/**
+ * How much of the pictures on a page is writing or drawing of their own: the share of small squares
+ * that hold a dark mark on something lighter, away from the page's edges and from the page's own
+ * letters. A letterhead or a pale emblem behind typed text has next to none.
+ * @returns {number} 0 to 1; 1 if the pixels aren't known, so the picture is kept
+ */
+function ownDetail(page, images, box) {
+    const samplers = images.map(image => ({ image, sample: pictureSampler(image) }));
+    if (samplers.some(({ sample }) => !sample)) return 1;
+    const cell = Math.max(8, Math.max(page.width, page.height) / 70);
+    const inner = intersectBoxes(box, { x0: page.width * 0.08, y0: page.height * 0.12, x1: page.width * 0.92, y1: page.height * 0.88 });
+    const taken = new Set();
+    for (const char of page.chars) {
+        for (let x = Math.floor((char.x0 - 3) / cell); x <= Math.floor((char.x1 + 3) / cell); x++) {
+            for (let y = Math.floor((char.y - char.size - 3) / cell); y <= Math.floor((char.y + char.size * 0.3 + 3) / cell); y++) taken.add(`${x} ${y}`);
+        }
+    }
+    let [count, marked] = [0, 0];
+    for (let x = Math.ceil(inner.x0 / cell); (x + 1) * cell <= inner.x1; x++) {
+        for (let y = Math.ceil(inner.y0 / cell); (y + 1) * cell <= inner.y1; y++) {
+            if (taken.has(`${x} ${y}`)) continue;
+            count++;
+            let [least, most] = [255, 0];
+            for (let step = 0; step < 100; step++) {
+                const [px, py] = [(x + (step % 10 + 0.5) / 10) * cell, (y + (Math.floor(step / 10) + 0.5) / 10) * cell];
+                const { image, sample } = samplers.findLast(({ image }) => isInBox(image, px, py)) || {};
+                const seen = sample ? sample(px, py) : null;
+                const solid = seen ? seen[1] / 255 * image.alpha : 0;
+                const value = seen ? seen[0] * solid + 255 * (1 - solid) : 255;
+                [least, most] = [Math.min(least, value), Math.max(most, value)];
+            }
+            if (least <= DARK_INK && most - least >= 60) marked++;
+        }
+    }
+    return count === 0 ? 0 : marked / count;
+}
+
+/** Whether a picture lies behind text that runs over it: painted first, with nothing dark in it */
+function isBehindText(page, box) {
+    const first = Math.min(...box.parts.map(part => part.order));
+    const letters = lettersInBox(page, box).filter(char => char.order > first);
+    if (letters.length <= MAX_LABEL_LETTERS || rowsOf(letters) < 3) return false;
+    // Lines of text that run through it, not labels written on it
+    const across = textPieces(letters).filter(piece => piece.x1 - piece.x0 > boxWidth(box) * 0.5);
+    return across.length >= 3 && box.parts.every(image => isPale(image));
+}
+
+/** Whether a picture has no dark mark to speak of, so text over it can be read */
+function isPale(image) {
+    const sample = pictureSampler(image);
+    if (!sample) return false;
+    let [count, dark] = [0, 0];
+    for (let step = 0; step < 2500; step++) {
+        const seen = sample(image.x0 + (step % 50 + 0.5) / 50 * boxWidth(image), image.y0 + (Math.floor(step / 50) + 0.5) / 50 * boxHeight(image));
+        if (!seen) continue;
+        count++;
+        const solid = seen[1] / 255 * image.alpha;
+        if (seen[0] * solid + 255 * (1 - solid) <= DARK_INK) dark++;
+    }
+    return count > 0 && dark / count < 0.01;
+}
+
+// ---- Check boxes -------------------------------------------------------------------------------
+
+// Characters that are the mark in a check box, where one is typed into it
+const TICKS = /^[✓✔√☑]$/;
+const CROSSES = /^[xX×✕✖✗✘☒■●•*]$/;
+
+/** Whether an outline goes around near the edges of its box, and whether it is round */
+function edgeOutline({ outline }) {
+    const box = boxAround(outline);
+    const side = Math.min(boxWidth(box), boxHeight(box));
+    // Between its points too: a zigzag has all its points at the edges
+    const between = outline.flatMap(([ax, ay], i) => {
+        const [bx, by] = outline[(i + 1) % outline.length];
+        return [0, 0.25, 0.5, 0.75].map(part => [ax + (bx - ax) * part, ay + (by - ay) * part]);
+    });
+    const isAlong = between.every(([x, y]) => Math.min(x - box.x0, box.x1 - x, y - box.y0, box.y1 - y) <= side * 0.16);
+    const reaches = [([x]) => x - box.x0, ([x]) => box.x1 - x, ([, y]) => y - box.y0, ([, y]) => box.y1 - y]
+        .every(distance => outline.filter(point => distance(point) <= side * 0.06 + 0.3).length > 0);
+    // How far it stays from the corners: a circle by 0.29 of the way to the middle
+    const corner = Math.min(...outline.map(([x, y]) => Math.hypot(x - box.x0, y - box.y0))) / (Math.hypot(boxWidth(box), boxHeight(box)) / 2 || 1);
+    return { isAlong: isAlong && reaches && outline.length > 3, isRound: corner > 0.24 };
+}
+
+/** Squares of a check box's size that four of a page's lines close */
+function ruledSquares(rules) {
+    const short = rules.filter(rule => rule.to - rule.from >= 4.5 && rule.to - rule.from <= MAX_CHECK_BOX);
+    const across = short.filter(rule => rule.horizontal).sort((a, b) => a.at - b.at);
+    const down = short.filter(rule => !rule.horizontal).sort((a, b) => a.at - b.at);
+    const isNear = (a, b) => Math.abs(a - b) <= 1.6;
+    const squares = [];
+    across.forEach((top, i) => {
+        for (let k = i + 1; k < across.length && across[k].at - top.at <= MAX_CHECK_BOX; k++) {
+            const bottom = across[k];
+            const [width, height] = [top.to - top.from, bottom.at - top.at];
+            if (!isNear(top.from, bottom.from) || !isNear(top.to, bottom.to) || height < 4.5 || height < width * 0.5 || height > width * 1.33) continue;
+            const sides = [top.from, top.to].map(x => down.find(rule => isNear(rule.at, x) && isNear(rule.from, top.at) && isNear(rule.to, bottom.at)));
+            if (sides.every(Boolean)) squares.push({ x0: sides[0].at, y0: top.at, x1: sides[1].at, y1: bottom.at, isRound: false });
+        }
+    });
+    return squares;
+}
+
+/**
+ * What is painted at a point by some shapes, the latest first, allowing for thin lines
+ * @returns {?string} A color, or null for bare paper
+ */
+function paintAt(shapes, x, y) {
+    for (let i = shapes.length - 1; i >= 0; i--) {
+        const { subpaths, evenOdd, width, fill, stroke } = shapes[i];
+        if (!isInBox(growBox(shapes[i], width + 1), x, y)) continue;
+        if (stroke && isOnOutline(subpaths, Math.max(width / 2, 0.45), x, y)) return stroke;
+        if (fill && isInside(subpaths.map(({ outline }) => outline), evenOdd, x, y)) return fill;
+    }
+    return null;
+}
+
+/**
+ * The mark inside a check box, seen on a grid of points
+ * @returns {?string} 'empty', 'tick' or 'cross', or null for a box filled all over, which is no
+ *   check box but a bullet
+ */
+function markIn(square, shapes) {
+    const side = Math.max(boxWidth(square), boxHeight(square));
+    const at = (across, down) => {
+        const color = paintAt(shapes, square.x0 + boxWidth(square) * across, square.y0 + boxHeight(square) * down);
+        return color !== null && brightness(color) < DARK_FILL;
+    };
+    // Clear of the outline, however thick: as far in as a line along the side is dark all along
+    const isLine = distance => [0.3, 0.4, 0.5, 0.6, 0.7].every(along => at(...distance(along)));
+    const border = toPoint => {
+        let depth = 0;
+        for (let step = 0; step <= 0.3; step += 0.25 / side) if (isLine(along => toPoint(step, along))) depth = step;
+        return Math.max(square.isRound ? 0.26 : 0.12, 1.6 / side, depth + 0.8 / side);
+    };
+    const [left, right, top, bottom] = [(step, along) => [step, along], (step, along) => [1 - step, along],
+        (step, along) => [along, step], (step, along) => [along, 1 - step]].map(border);
+    const count = 14;
+    const steps = Array.from({ length: count }, (_, i) => i / (count - 1));
+    const dark = steps.map(down => steps.map(across => at(left + (1 - left - right) * across, top + (1 - top - bottom) * down)));
+    const share = sum(dark.map(row => row.filter(Boolean).length)) / (count * count);
+    if (share > 0.97) {
+        // Filled to its edges, or a smaller square inside it
+        const gap = [0.1, 0.13, 0.16].some(near => [[near, 0.5], [1 - near, 0.5], [0.5, near], [0.5, 1 - near]].filter(point => !at(...point)).length >= 3);
+        return gap ? 'cross' : null;
+    }
+    if (share < 0.03) return 'empty';
+    // White on a dark square, as browsers draw theirs
+    const isMark = share > 0.55 ? (x, y) => !dark[y][x] : (x, y) => dark[y][x];
+    const third = Math.floor(count / 3);
+    const has = (fromX, fromY) => {
+        for (let x = fromX; x < fromX + third; x++) for (let y = fromY; y < fromY + third; y++) if (isMark(x, y)) return true;
+        return false;
+    };
+    const far = count - third;
+    return [[0, 0], [far, 0], [0, far], [far, far]].every(([x, y]) => has(x, y)) ? 'cross' : 'tick';
+}
+
+/**
+ * Take the check boxes and round choice buttons drawn as shapes off a page, and put characters for
+ * them among its letters: ☐, ☑ or ☒, ○ or ◉. Squares side by side are boxes for digits, and
+ * a square with another letter in it isn't one.
+ */
+function takeCheckBoxes(page) {
+    const drawn = page.shapes.filter(shape => {
+        const [width, height] = [boxWidth(shape), boxHeight(shape)];
+        return Math.min(width, height) >= 4.5 && Math.max(width, height) <= MAX_CHECK_BOX && width < height * 1.33 && height < width * 1.33;
+    }).map(shape => ({ shape, ...edgeOutline(shape.subpaths[0]) })).filter(({ isAlong }) => isAlong)
+        .map(({ shape, isRound }) => ({ x0: shape.x0, y0: shape.y0, x1: shape.x1, y1: shape.y1, isRound }));
+    const squares = [];
+    // The outermost of those inside one another
+    for (const square of [...ruledSquares(page.rules), ...drawn].sort((a, b) => boxArea(b) - boxArea(a))) {
+        const isInside = squares.some(other => isInBox(growBox(other, 0.5), ...boxCenter(square)) && boxArea(square) <= boxArea(other) * 1.05);
+        if (!isInside) squares.push(square);
+    }
+    const isAlone = square => !squares.some(other => other !== square && boxesTouch(growBox(square, -0.5), growBox(other, -0.5), 2.2));
+    const letters = page.chars.filter(char => char.text !== ' ');
+    for (const square of squares.filter(isAlone)) {
+        const inside = lettersInBox(page, square);
+        const typed = inside.length === 1 ? inside[0].text : '';
+        if (inside.length > 1 || (typed && !TICKS.test(typed) && !CROSSES.test(typed))) continue;
+        if (page.images.some(image => isInBox(square, ...boxCenter(image)))) continue;
+        const around = growBox(square, 1.5);
+        const isPart = box => box.x0 >= around.x0 - boxWidth(square) * 0.3 && box.x1 <= around.x1 + boxWidth(square) * 0.3 &&
+            box.y0 >= around.y0 - boxHeight(square) * 0.3 && box.y1 <= around.y1 + boxHeight(square) * 0.3 && isInBox(square, ...boxCenter(box));
+        // Part of a larger drawing
+        if (page.drawings.some(drawing => !isPart(drawing) && boxesTouch(drawing, square, 2) && !edgeOutline(drawing).isAlong)) continue;
+        const parts = page.shapes.filter(shape => isPart(shape));
+        if (!typed && parts.length > 0 && parts.every(({ fill, stroke }) => brightness(fill || stroke) > 245)) continue;
+        const mark = typed ? (TICKS.test(typed) ? 'tick' : 'cross') : markIn(square, parts);
+        if (mark === null) continue;
+
+        const text = square.isRound ? (mark === 'empty' ? '○' : '◉') : { empty: '☐', tick: '☑', cross: '☒' }[mark];
+        // On the baseline of the text beside it, else standing by itself
+        const [, y] = boxCenter(square);
+        const beside = letters.filter(char => y > char.y - char.size && y < char.y + char.size * 0.25 && !inside.includes(char))
+            .sort((a, b) => Math.abs(a.x0 - square.x1) - Math.abs(b.x0 - square.x1))[0];
+        const size = beside ? beside.size : boxHeight(square) * 1.1;
+        page.chars = page.chars.filter(char => !inside.includes(char));
+        page.chars.push({
+            text, unread: false, x0: square.x0, x1: square.x1, y: beside ? beside.y : square.y1 - size * 0.1, size, angle: 0, show: -1, spaced: 0,
+            order: Infinity, isMark: true, bold: false, italic: false, color: null,
+            font: { id: 'mark', family: beside ? beside.font.family : 'Times New Roman', known: true }
+        });
+        const isUsed = box => isInBox(around, ...boxCenter(box)) && isPart(box);
+        page.rules = page.rules.filter(rule => {
+            const box = ruleBox(rule);
+            return !(box.x0 >= around.x0 && box.x1 <= around.x1 && box.y0 >= around.y0 && box.y1 <= around.y1);
+        });
+        page.fills = page.fills.filter(fill => !isUsed(fill));
+        page.drawings = page.drawings.filter(drawing => !isUsed(drawing));
+    }
+}
+
+// ---- Drawings, charts and codes ----------------------------------------------------------------
+
+/** Whether a dark filled area is the shading of one of the squares of a table's grid, or more */
+function isCellShading(tables, fill) {
+    const [x, y] = boxCenter(fill);
+    return tables.some(({ xs, ys }) => {
+        const [column, row] = [xs.findIndex((at, i) => x >= at && x <= xs[i + 1]), ys.findIndex((at, i) => y >= at && y <= ys[i + 1])];
+        if (column < 0 || row < 0) return false;
+        const cell = { x0: xs[column], x1: xs[column + 1], y0: ys[row], y1: ys[row + 1] };
+        return boxArea(intersectBoxes(cell, fill)) > boxArea(cell) * 0.5;
+    });
+}
+
+/**
+ * Bar codes and square codes, drawn as many small dark areas close together that no text stands
+ * among. A table's lines, drawn as areas too, leave most of its box empty.
+ * @returns {Array<Object>} Their boxes, with `parts`
+ */
+function findCodes(page) {
+    const isDark = item => brightness(item.color) < 130;
+    const areas = [...page.fills.filter(isDark), ...page.rules.filter(rule => rule.isArea && isDark(rule)).map(rule => (
+        { ...growBox(ruleBox(rule), 0), rule, ...thickenRule(rule) }))].filter(area => Math.min(boxWidth(area), boxHeight(area)) < 40);
+    if (areas.length < 12) return [];
+    return mergeTouchingBoxes(areas, 5).filter(box => box.parts.length >= 12 && Math.min(boxWidth(box), boxHeight(box)) >= 10 &&
+        Math.max(boxWidth(box), boxHeight(box)) <= 300 && lettersInBox(page, box).length === 0 &&
+        sum(box.parts.map(boxArea)) > boxArea(box) * 0.22 && Math.max(...box.parts.map(boxArea)) < boxArea(box) * 0.25);
+}
+
+/** The area a line drawn as a thin area covers */
+function thickenRule(rule) {
+    const { x0, y0, x1, y1 } = ruleBox(rule);
+    const half = rule.thickness / 2;
+    return rule.horizontal ? { x0, x1, y0: y0 - half, y1: y1 + half } : { x0: x0 - half, x1: x1 + half, y0, y1 };
+}
+
+/** Whether a line drawn by hand or by a pen runs through some letters */
+function crossesLetters({ outline, closed }, letters) {
+    return letters.some(char => {
+        const box = { x0: char.x0, x1: char.x1, y0: char.y - char.size * 0.6, y1: char.y };
+        return outline.some(([ax, ay], i) => {
+            const next = outline[i + 1] || (closed ? outline[0] : null);
+            if (!next || Math.min(ax, next[0]) > box.x1 || Math.max(ax, next[0]) < box.x0 ||
+                Math.min(ay, next[1]) > box.y1 || Math.max(ay, next[1]) < box.y0) return false;
+            for (let step = 0; step <= 12; step++) {
+                if (isInBox(box, ax + (next[0] - ax) * step / 12, ay + (next[1] - ay) * step / 12)) return true;
+            }
+            return false;
+        });
+    });
+}
+
+/**
+ * Whether the text in a drawing's box is labels of its own: short, and not part of lines that go on
+ * outside it
+ */
+function areLabels(page, box, letters) {
+    if (letters.length > MAX_LABEL_LETTERS) return false;
+    const own = new Set(letters);
+    const near = lettersInBox(page, { x0: box.x0 - 60, y0: box.y0 - 2, x1: box.x1 + 60, y1: box.y1 + 2 });
+    return textPieces(near).every(piece => {
+        const inside = piece.chars.filter(char => own.has(char)).length;
+        return inside === 0 || (inside === piece.chars.length && inside <= 30);
+    });
+}
+
+/**
+ * What a drawing with letters in its box is
+ * @param {Object} box - From mergeTouchingBoxes, over drawings
+ * @returns {string} 'ink': a signature or a stamp's strokes over the text, kept without it;
+ *   'figure': a chart or a stamp, kept with its labels; 'behind': a background or a frame
+ */
+function kindOfDrawing(page, box, letters) {
+    const strokes = box.parts.filter(part => !part.fills);
+    const fills = box.parts.filter(part => part.fills);
+    const labels = areLabels(page, box, letters);
+    const isRing = part => {
+        const { isAlong, isRound } = edgeOutline(part);
+        return isAlong && isRound && Math.min(boxWidth(part), boxHeight(part)) > 25;
+    };
+    // Wedges and other areas in several colors, not one shape with its text on it
+    const isColored = new Set(fills.map(part => part.color)).size > 1 && boxWidth(box) < boxHeight(box) * 4;
+    if (labels && letters.length <= MAX_LABEL_LETTERS && (strokes.some(isRing) || isColored)) return 'figure';
+    const isDark = part => part.color === null || brightness(part.color) < DARK_FILL;
+    const lines = strokes.filter(part => isDark(part) && !edgeOutline(part).isAlong);
+    if (lines.length > 0 && lines.length >= fills.length && (crossesLettersAny(lines, letters) || lines.length === box.parts.length)) return 'ink';
+    // Painted over the text, and yet it shows
+    const last = Math.max(...letters.map(char => (char.isMark ? 0 : char.order)));
+    if (fills.some(part => part.order > last && isDark(part) && !edgeOutline(part).isAlong)) return 'ink';
+    return 'behind';
+}
+
+/** Whether a drawing stands on a chart's axes: a line across and one down that aren't a table's */
+function hasAxes(page, box, tables) {
+    const axes = page.rules.filter(rule => rule.to - rule.from > 20 && rule.to - rule.from < Math.max(boxWidth(box), boxHeight(box)) * 2 &&
+        boxesTouch(ruleBox(rule), box, 12) && !tables.some(table => table.rules.has(rule)));
+    return axes.some(rule => rule.horizontal && axes.some(other => !other.horizontal && boxesTouch(ruleBox(rule), ruleBox(other), 3)));
+}
+
+const crossesLettersAny = (parts, letters) => parts.some(part => crossesLetters(part, letters));
+
+/** A chart's box grown over its axes and the short labels next to it */
+function growChart(page, box) {
+    let grown = { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 };
+    const reach = Math.max(boxWidth(box), boxHeight(box)) * 2;
+    // Twice: an axis can stand clear of the chart and touch only the other axis
+    for (let pass = 0; pass < 2; pass++) {
+        grown = [grown, ...page.rules.filter(rule => rule.to - rule.from < reach).map(ruleBox).filter(rule => boxesTouch(rule, grown, 6))].reduce(unionBoxes);
+    }
+    const near = textPieces(lettersInBox(page, growBox(grown, 60)));
+    const labels = near.filter(piece => piece.chars.length <= 12 && boxesTouch(piece, grown, 14) &&
+        ((piece.x0 > grown.x0 - 20 && piece.x1 < grown.x1 + 20) || (piece.y0 > grown.y0 - 10 && piece.y1 < grown.y1 + 10)));
+    return growBox([grown, ...labels].reduce(unionBoxes), 1);
+}
+
+/** Join drawings close together, with nothing written between them: the letters of a name drawn as shapes */
+function joinDrawings(page, boxes) {
+    const small = boxes.filter(box => boxHeight(box) <= 40);
+    if (small.length < 6) return boxes;
+    const joined = mergeTouchingBoxes(small, 14);
+    return [...boxes.filter(box => !small.includes(box)),
+        ...joined.flatMap(box => (box.parts.length > 1 && lettersInBox(page, box).length === 0 ? [box] : box.parts))];
+}
+
+/** Whether a drawing goes around text rather than through it: a frame, or a shape text stands on */
+const isFrame = drawing => {
+    const { isAlong, isRound } = edgeOutline(drawing);
+    return isAlong && !isRound;
+};
+
+/**
+ * The lines of a drawing, from its own corner, to tell whether another is the same one drawn a
+ * hair larger or elsewhere
+ * @returns {?Array<number>} null for a picture made of pixels, or a very detailed one
+ */
+function outlinesOf(box) {
+    const parts = box.parts || [];
+    const points = parts.flatMap(({ outline = [] }) => outline);
+    if (points.length === 0 || points.length > 5000) return null;
+    const [x, y] = [Math.min(...points.map(point => point[0])), Math.min(...points.map(point => point[1]))];
+    return points.flatMap(([px, py]) => [px - x, py - y]);
+}
+
+/** Whether two pictures on different pages are one: the same pixels, or the same lines */
+function isSamePicture(a, b) {
+    if (a.data === b.data) return true;
+    return Boolean(a.outlines && b.outlines) && a.outlines.length === b.outlines.length && a.outlines.every((value, i) => Math.abs(value - b.outlines[i]) < 0.75);
+}

@@ -25,7 +25,7 @@ const MAX_PDF_BYTES = 200 * 1024 * 1024;
 const MAX_PDF_PICTURE_BYTES = 200 * 1024 * 1024;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfLostPages', 'pdfScannedPages', 'pdfUnreadableText', 'pdfSymbols', 'pdfTurkishLetters', 'pdfSignature',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText', 'pdfFigureText', 'pdfSymbols', 'pdfTurkishLetters', 'pdfSignature',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfLayout', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfPicturePlacement',
     'pdfFonts'];
@@ -55,6 +55,10 @@ const SAME_POSITION = 2;
 const RULE_JOIN = 3;
 // Letters and digits a scanned page may still show (a stamp, a page number) before it counts as text
 const MAX_SCAN_LETTERS = 60;
+// The share of a large picture that has to be writing of its own for the page to be a scan
+const MIN_SCAN_DETAIL = 0.015;
+// More separate small drawings than this on a page without text are its text, drawn as shapes
+const MAX_SEPARATE_DRAWINGS = 12;
 // The share of a page's letters that can't be read before the page is written as a picture
 const MAX_UNREAD_SHARE = 0.1;
 // The most empty lines written for one gap; a larger one is written as space above
@@ -117,7 +121,7 @@ const halfPoint = value => Math.round(value * 2) / 2;
 
 /** A short piece of document text to show in a note */
 function pdfExample(text) {
-    const flat = text.replace(/\s+/g, ' ').trim();
+    const flat = text.replace(/\uFFFC/g, ' ').replace(/\s+/g, ' ').trim();
     return flat.length > MAX_EXAMPLE_LENGTH ? `${flat.slice(0, MAX_EXAMPLE_LENGTH - 1).trimEnd()}…` : flat;
 }
 
@@ -164,6 +168,9 @@ class PdfParser {
             for (const [, { filename }] of attachments instanceof Map ? attachments : Object.entries(attachments || {})) {
                 this.addFinding('pdfAttachments', filename || '');
             }
+            // A form that only Adobe Reader builds from its own data: the pages just say to wait
+            const { info = {} } = await pdf.getMetadata().catch(() => ({})) || {};
+            if (info.IsXFAPresent && !info.IsAcroFormPresent) this.addFinding('pdfXfaForm');
             const fonts = new Map();
             const pages = [];
             for (let number = 1; number <= pdf.numPages; number++) {
@@ -174,6 +181,7 @@ class PdfParser {
                 pages.push(await this.readPage(library, pdf, number, fonts, layers));
             }
             if (isCancelled()) return null;
+            if (pages.every(page => page.lost)) throw pdfFailure('pdfCorrupt');
             return this.buildDocument(pages, signed);
         } finally {
             await task.destroy();
@@ -247,95 +255,247 @@ class PdfParser {
         const letters = page.chars.filter(char => char.text !== ' ');
         const unread = letters.filter(char => char.unread).length;
         const pageBox = { x0: 0, y0: 0, x1: page.width, y1: page.height };
-        const pictureArea = Math.max(0, ...mergeTouchingBoxes(page.images, 1).map(boxArea)) / boxArea(pageBox);
-        const isScan = (pictureArea > 0.5 && (letters.length <= MAX_SCAN_LETTERS || page.invisible > letters.length)) ||
-            (letters.length === 0 && page.invisible > 0);
-        const isUnreadable = unread > 0 && unread / letters.length > MAX_UNREAD_SHARE;
         const draw = (box, dpi, parts) => this.drawPicture(library, source, page, box, dpi, parts);
+        const lostArea = Math.max(0, ...mergeTouchingBoxes(page.lost, 1).map(boxArea)) / boxArea(pageBox);
+        if (lostArea > 0.5 && letters.length === 0 && page.images.length === 0 && page.drawings.length === 0) {
+            this.addFinding('pdfLostPages', '', number);
+            return { ...page, chars: [], lost: true };
+        }
 
-        if (isScan || isUnreadable) {
-            this.addFinding(isScan ? 'pdfScannedPages' : 'pdfUnreadableText', '', number);
-            page.picture = { ...pageBox, data: await draw(pageBox, PAGE_PICTURE_DPI, { whole: true }) };
-        } else {
-            for (const char of letters) {
-                if (char.unread) this.addFinding('pdfSymbols', '', number);
-            }
+        let kind = this.isScan(page, letters) ? 'pdfScannedPages' : null;
+        if (!kind && unread > 0 && unread / letters.length > MAX_UNREAD_SHARE) kind = 'pdfUnreadableText';
+        let pictures = [];
+        if (!kind) {
             page.chars = page.chars.filter(char => !char.unread);
-            for (const text of page.turned) this.addFinding('pdfRotatedText', text, number);
-            for (const { box, dpi, rulings } of this.picturesToKeep(page)) {
-                page.pictures.push({ ...box, data: await draw(box, dpi, { rulings }) });
+            takeCheckBoxes(page);
+            const { kept, left, text, isDrawing } = this.picturesToKeep(page);
+            if (isDrawing) {
+                kind = isDrawing;
+            } else {
+                pictures = kept;
+                for (let i = 0; i < left; i++) this.addFinding('pdfDrawings', '', number);
+                for (const label of text) this.addFinding('pdfFigureText', label, number);
             }
         }
+        if (kind) {
+            this.addFinding(kind, '', number);
+            page.picture = { ...pageBox, data: await draw(pageBox, this.pageDpi(page), { whole: true, isPage: true }) };
+        } else {
+            for (let i = 0; i < unread; i++) this.addFinding('pdfSymbols', '', number);
+            for (let i = 0; i < page.lost.length; i++) this.addFinding('pdfLostPictures', '', number);
+            for (const text of page.turned) this.addFinding('pdfRotatedText', text, number);
+            for (const { box, dpi, rulings, whole } of pictures) {
+                const data = await draw(box, dpi, { rulings, whole });
+                if (data !== null) page.pictures.push({ x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1, data, outlines: outlinesOf(box) });
+            }
+            this.placeBars(page);
+            this.placeSmallPictures(page);
+        }
+        // Only where they are matters from here on, not their pixels and lines
+        for (const name of ['images', 'drawings']) page[name] = page[name].map(({ x0, y0, x1, y1, order }) => ({ x0, y0, x1, y1, order }));
+        page.shapes = [];
+        page.lost = false;
         source.cleanup();
         return page;
     }
 
     /**
-     * A picture's data, counted against the most a document may hold
-     * @param {{whole: boolean, rulings: boolean}} parts - Whether to draw everything in the box, or
-     *   its straight lines and rectangles along with its pictures and curves
+     * Whether a page is a scan: a picture fills it, and it has next to no text of its own. What is
+     * printed over a scan later (a registry stamp, a verification line, a form's values) can be
+     * longer than that, but the picture then still shows writing where that text isn't. One that
+     * doesn't is a letterhead or a background.
      */
-    async drawPicture(library, source, page, box, dpi, { whole = false, rulings = false }) {
-        const pixels = Math.max(boxWidth(box), boxHeight(box)) / 72;
-        const limited = whole ? dpi : Math.min(dpi, PICTURE_MAX_PIXELS / pixels);
+    isScan(page, letters) {
+        const box = mergeTouchingBoxes(page.images, 1).sort((a, b) => boxArea(b) - boxArea(a))[0];
+        if (!box || boxArea(box) <= page.width * page.height * 0.5) return letters.length === 0 && page.invisible > 0;
+        if (letters.length <= MAX_SCAN_LETTERS || page.invisible > letters.length) return true;
+        const outside = letters.length - lettersInBox(page, box).length;
+        return outside <= MAX_SCAN_LETTERS && ownDetail(page, box.parts, box) >= MIN_SCAN_DETAIL;
+    }
+
+    /** The resolution to draw a whole page at: for the size it is shown at, and no more than its picture has */
+    pageDpi(page) {
+        const paper = page.width > page.height ? [A4_POINTS[1], A4_POINTS[0]] : A4_POINTS;
+        const shown = Math.min(1, (paper[0] - 2 * MIN_PDF_MARGIN) / page.width, (paper[1] - 2 * MIN_PDF_MARGIN) / page.height);
+        const isPicture = page.images.length > 0 && page.chars.length + page.drawings.length + page.fills.length + page.rules.length === 0;
+        // A4 itself is a little larger than what fits inside its margins
+        const dpi = PAGE_PICTURE_DPI * (shown > 0.9 ? 1 : shown);
+        return isPicture ? Math.min(dpi, Math.max(...page.images.map(image => image.dpi))) : dpi;
+    }
+
+    /**
+     * A picture's data, counted against the most a document may hold
+     * @param {{whole: boolean, rulings: boolean, isPage: boolean}} parts - Whether to draw everything
+     *   in the box, or its straight lines and rectangles along with its pictures and curves; and
+     *   whether it is a whole page
+     * @returns {Promise<?string>} null if nothing shows there
+     */
+    async drawPicture(library, source, page, box, dpi, { whole = false, rulings = false, isPage = false }) {
+        const inches = Math.max(boxWidth(box), boxHeight(box)) / 72;
+        const limited = isPage ? dpi : Math.min(dpi, PICTURE_MAX_PIXELS / inches);
         const data = await this.renderRegion(library, source, {
-            box, dpi: limited, whole, rulings, rotation: page.rotation, unprinted: page.annotations.unprinted
+            box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, dpi: limited, whole, rulings, isPage,
+            written: whole || rulings ? new Set() : this.writtenPaths(page, box),
+            rotation: page.rotation, icons: page.annotations.icons, unprinted: page.annotations.unprinted
         });
+        if (data === null) return null;
         this.pictureBytes += data.length;
         if (this.pictureBytes > MAX_PDF_PICTURE_BYTES) throw pdfFailure('pdfTooLarge');
         return data;
     }
 
     /**
+     * The lines through a picture's place that aren't its own: a table's borders, and those that go
+     * on past it. Areas are never left out: one can lie behind the picture, or cover part of it.
+     * @returns {Set<string>} See PdfPageInterpreter.pathKey
+     */
+    writtenPaths(page, box) {
+        const areas = new Set(page.fills.map(fill => fill.path));
+        const own = growBox(box, 3);
+        const inTables = new Set(this.tablesOf(page).flatMap(table => [...table.rules]));
+        return new Set(page.rules.filter(rule => {
+            const { x0, y0, x1, y1 } = ruleBox(rule);
+            if (areas.has(rule.path) || rule.thickness > 3 || !boxesTouch({ x0, y0, x1, y1 }, own)) return false;
+            return inTables.has(rule) || x0 < own.x0 || x1 > own.x1 || y0 < own.y0 || y1 > own.y1;
+        }).map(rule => rule.path));
+    }
+
+    /**
      * The pictures and drawings of a page with text that are worth keeping, strips and strokes
      * joined into one. A drawing around or behind text (a rounded frame, a background) is left out:
      * the text is written on its own, and a picture of an empty frame would only push it aside.
-     * @returns {Array<{box: Object, dpi: number, rulings: boolean}>} See drawPicture
+     * A chart or a stamp is kept with the labels in it, which are taken out of the text.
+     * @returns {{kept: Array<Object>, left: number, text: Array<string>, isDrawing: ?string}} kept:
+     *   { box, dpi, rulings, whole }, see drawPicture; left: how many were left out; text: the labels
+     *   that are in a picture; isDrawing: for a page that is one drawing, or text drawn as shapes, the
+     *   note it is written as a picture with
      */
     picturesToKeep(page) {
-        const kept = [];
+        const result = { kept: [], left: 0, text: [], isDrawing: null };
         const pageArea = page.width * page.height;
-        const lettersIn = box => page.chars.filter(char => char.text !== ' ' && (char.x0 + char.x1) / 2 > box.x0 &&
-            (char.x0 + char.x1) / 2 < box.x1 && char.y - char.size / 3 > box.y0 && char.y - char.size / 3 < box.y1).length;
+        const letters = page.chars.filter(char => char.text !== ' ');
+        const keep = (box, dpi, rulings) => result.kept.push({ box, dpi, rulings, whole: false });
+        const keepWhole = box => {
+            const labels = lettersInBox(page, box);
+            result.kept.push({ box: intersectBoxes(box, { x0: 0, y0: 0, x1: page.width, y1: page.height }), dpi: 220, rulings: true, whole: true });
+            if (labels.length > 0) result.text.push(textPieces(labels).map(piece => piece.chars.map(char => char.text).join('')).join(' '));
+            const gone = new Set(labels);
+            page.chars = page.chars.filter(char => !gone.has(char));
+        };
 
         for (const box of mergeTouchingBoxes(page.images, 1)) {
             if (Math.min(boxWidth(box), boxHeight(box)) < MIN_PICTURE_SIDE) continue;
-            if (boxArea(box) > pageArea * 0.4 && lettersIn(box) > MAX_SCAN_LETTERS) {
-                this.addFinding('pdfDrawings', '', page.number);
-                continue;
-            }
-            kept.push({ box, dpi: Math.min(PICTURE_MAX_DPI, Math.max(PICTURE_MIN_DPI, box.dpi)), rulings: false });
+            const isBackground = boxArea(box) > pageArea * 0.4 && lettersInBox(page, box).length > MAX_SCAN_LETTERS &&
+                ownDetail(page, box.parts, box) < MIN_SCAN_DETAIL;
+            if (isBackground || isBehindText(page, box)) result.left++;
+            else keep(box, Math.min(PICTURE_MAX_DPI, Math.max(PICTURE_MIN_DPI, box.dpi)), false);
         }
+
+        const codes = findCodes(page);
+        const coded = new Set(codes.flatMap(code => code.parts.map(part => part.rule || part)));
+        page.fills = page.fills.filter(fill => !coded.has(fill));
+        page.rules = page.rules.filter(rule => !coded.has(rule));
+        for (const code of codes) keep(growBox(code, 0.5), 220, true);
+
+        for (const { box, isLabelled } of this.barCharts(page)) {
+            if (isLabelled) keepWhole(growChart(page, box));
+            else if (lettersInBox(page, box).length > 0) result.left++;
+            else keep(box, 220, true);
+        }
+
         // A drawing's own straight lines and rectangles stay within it. Any that go on past it are a
         // table's borders or an underline, which the document writes itself.
-        const ruled = [...page.fills, ...page.rules.map(ruleBox)];
-        const ownsRulings = box => ruled.every(rule => !boxesTouch(rule, box) ||
-            (rule.x0 >= box.x0 - 3 && rule.x1 <= box.x1 + 3 && rule.y0 >= box.y0 - 3 && rule.y1 <= box.y1 + 3));
-        // Tens of thousands of strokes (a map, a plan) are taken as one drawing without comparing them all
-        const drawings = page.drawings.length > 5000 ? [page.drawings.reduce(unionBoxes)] : mergeTouchingBoxes(page.drawings, 3);
-        for (const box of drawings) {
-            if (Math.min(boxWidth(box), boxHeight(box)) < MIN_PICTURE_SIDE || Math.max(boxWidth(box), boxHeight(box)) < 10) continue;
-            if (kept.some(({ box: picture }) => boxArea(intersectBoxes(picture, box)) > boxArea(box) * 0.8)) continue;
-            if (lettersIn(box) > 0 || boxArea(box) > pageArea * 0.5) {
-                this.addFinding('pdfDrawings', '', page.number);
-                continue;
+        const ownsRulings = box => {
+            const own = growBox(box, 3);
+            return [...page.fills, ...page.rules.map(ruleBox)].every(rule => !boxesTouch(rule, box) ||
+                (rule.x0 >= own.x0 && rule.x1 <= own.x1 && rule.y0 >= own.y0 && rule.y1 <= own.y1));
+        };
+        const isInPicture = box => result.kept.some(({ box: picture }) => boxArea(intersectBoxes(picture, box)) > boxArea(box) * 0.8);
+        // Frames around text are set aside, so what else is in them isn't taken for part of them
+        const frames = page.drawings.filter(drawing => drawing.y1 - drawing.y0 > 12 && isFrame(drawing) && lettersInBox(page, drawing).length > 0);
+        const loose = [...page.drawings.filter(drawing => !frames.includes(drawing)), ...this.looseAreas(page, result)];
+        const drawings = mergeTouchingBoxes(loose, 3).filter(box => Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE &&
+            Math.max(boxWidth(box), boxHeight(box)) >= 10 && !isInPicture(box));
+        result.left += frames.length;
+
+        if (letters.length <= MAX_SCAN_LETTERS) {
+            const sketch = this.sketchedTable(page, drawings);
+            const area = Math.max(0, ...[...drawings, ...sketch].map(boxArea));
+            if (area > pageArea * 0.5) return { ...result, isDrawing: 'pdfScannedPages' };
+            if (drawings.length > MAX_SEPARATE_DRAWINGS) return { ...result, isDrawing: 'pdfUnreadableText' };
+        }
+        const tables = drawings.length > 0 ? this.tablesOf(page) : [];
+        for (const box of joinDrawings(page, drawings)) {
+            const inside = lettersInBox(page, box);
+            const kind = inside.length > 0 && !box.parts[0].parts ? kindOfDrawing(page, box, inside) : 'ink';
+            const chart = hasAxes(page, box, tables) ? growChart(page, box) : null;
+            if (chart && areLabels(page, chart, lettersInBox(page, chart))) keepWhole(chart);
+            else if (kind === 'behind') result.left++;
+            else if (kind === 'figure') keepWhole(growBox(box, 1));
+            else keep(box, 220, ownsRulings(box));
+        }
+        // A band across the page with a logo on it is kept as one picture, which shows the logo too
+        result.kept = result.kept.filter(({ box }) => !result.kept.some(other => boxArea(other.box) > boxArea(box) * 1.1 &&
+            boxArea(intersectBoxes(other.box, box)) > boxArea(box) * 0.95));
+        return result;
+    }
+
+    /**
+     * The filled areas of a page that no table, chart or highlight accounts for: parts of a logo or
+     * an emblem. Bands across the page, and strips down it, are decoration.
+     * @param {{left: number}} result - Counts those left out
+     * @returns {Array<Object>}
+     */
+    looseAreas(page, result) {
+        // One that crosses the text of a logo or the like: only its place is known to be wrong
+        const crossed = page.fills.filter(fill => !fill.isClear && brightness(fill.color) < DARK_FILL && !this.isBar(page, fill) &&
+            lettersInBox(page, fill).some(char => char.order < fill.order && !char.isMark));
+        result.left += crossed.length;
+        const dark = [...page.fills.filter(fill => !fill.isClear && brightness(fill.color) < DARK_FILL), ...page.backdrops]
+            .filter(area => lettersInBox(page, area).length === 0);
+        if (dark.length === 0) return [];
+        const tables = this.tablesOf(page);
+        const loose = dark.filter(area => {
+            const [width, height] = [boxWidth(area), boxHeight(area)];
+            if (isCellShading(tables, area) || this.isBar(page, area)) return false;
+            if (result.kept.some(({ box }) => boxArea(intersectBoxes(box, area)) > boxArea(area) * 0.8)) return false;
+            const holdsPicture = result.kept.some(({ box }) => boxArea(intersectBoxes(box, area)) > boxArea(box) * 0.8);
+            if (((width > page.width * 0.55 && height < 60) && !holdsPicture) || (height > 200 && width < 15) || width * height > page.width * page.height * 0.5) {
+                if (width > 20 && height > 8) result.left++;
+                return false;
             }
-            kept.push({ box, dpi: 220, rulings: ownsRulings(box) });
-        }
-        for (const box of this.barCharts(page, lettersIn)) {
-            if (lettersIn(box) > 0) this.addFinding('pdfDrawings', '', page.number);
-            else kept.push({ box, dpi: 220, rulings: true });
-        }
-        return kept;
+            return true;
+        });
+        // The blocks of one logo stand a little apart
+        const logos = mergeTouchingBoxes(loose, 6).flatMap(box => (lettersInBox(page, box).length > 0 ? box.parts : [box]));
+        // A row of dots is a line, not a picture
+        const isLine = area => Math.min(boxWidth(area), boxHeight(area)) < 8 && Math.max(boxWidth(area), boxHeight(area)) > Math.min(boxWidth(area), boxHeight(area)) * 8;
+        return logos.filter(area => !isLine(area)).map(area => ({ ...area, points: [], outline: [[area.x0, area.y0], [area.x1, area.y0], [area.x1, area.y1], [area.x0, area.y1]],
+            curved: false, closed: true, fills: true, strokes: false, color: area.color || null }));
+    }
+
+    /**
+     * Grids crossed by a drawing's slanted lines, with next to no text in their squares: a plan of
+     * rooms or land, not a table
+     */
+    sketchedTable(page, drawings) {
+        return this.tablesOf(page).filter(table => {
+            const cells = (table.xs.length - 1) * (table.ys.length - 1);
+            const own = drawings.filter(box => boxesTouch(box, table));
+            const strokes = own.flatMap(box => box.parts).filter(part => part.strokes && !part.curved);
+            return strokes.length >= 5 && rowsOf(lettersInBox(page, table)) <= cells * 0.3 &&
+                sum(own.map(box => boxArea(intersectBoxes(box, table)))) > boxArea(table) * 0.15;
+        });
     }
 
     /**
      * Charts drawn as plain rectangles, which would otherwise pass for shading: three bars or more
      * that stand on one line, or start from one, and differ in length
-     * @returns {Array<Object>} Each one's box, with the axis lines that touch it
+     * @returns {Array<{box: Object, isLabelled: boolean}>} Each one's box, with the axis lines that
+     *   touch it, and whether what is written in it or on its bars is its labels
      */
-    barCharts(page, lettersIn) {
-        const bars = page.fills.filter(fill => Math.min(boxWidth(fill), boxHeight(fill)) >= 3 && lettersIn(fill) === 0);
+    barCharts(page) {
+        const bars = page.fills.filter(fill => Math.min(boxWidth(fill), boxHeight(fill)) >= 3 && lettersInBox(page, fill).length === 0);
         const charts = [];
         for (const [base, length] of [[bar => bar.y1, boxHeight], [bar => bar.x0, boxWidth]]) {
             for (const position of clusterPositions(bars.map(base), 1)) {
@@ -347,13 +507,89 @@ class PdfParser {
                 let chart = box;
                 // Twice: an axis can stand clear of the bars and touch only the other axis
                 for (let pass = 0; pass < 2; pass++) chart = [chart, ...page.rules.map(ruleBox).filter(isAxis)].reduce(unionBoxes);
-                if (Math.min(boxWidth(chart), boxHeight(chart)) < 10 || charts.some(other => boxesTouch(other, chart, 0))) continue;
+                if (Math.min(boxWidth(chart), boxHeight(chart)) < 10 || charts.some(other => boxesTouch(other.box, chart, 0))) continue;
+                const letters = lettersInBox(page, chart);
+                const isLabelled = letters.length > 0 && group.every(bar => brightness(bar.color) < DARK_FILL) && length === boxHeight &&
+                    areLabels(page, chart, letters) && textPieces(letters).every(piece => piece.chars.length <= 12);
                 // With room for half the width of the axes
-                charts.push(intersectBoxes({ x0: 0, y0: 0, x1: page.width, y1: page.height },
-                    { x0: chart.x0 - 1, y0: chart.y0 - 1, x1: chart.x1 + 1, y1: chart.y1 + 1 }));
+                charts.push({ isLabelled, box: intersectBoxes({ x0: 0, y0: 0, x1: page.width, y1: page.height }, growBox(chart, 1)) });
             }
         }
         return charts;
+    }
+
+    /** Whether a dark area is a bar in a line of text, as names are blacked out: as high as the line */
+    isBar(page, area) {
+        if (area.color === null || area.color === undefined || brightness(area.color) > DARK_BAR) return false;
+        const char = this.letterBeside(page, area);
+        return Boolean(char) && area.y0 < char.y - char.size * 0.35 && area.y1 > char.y - char.size * 0.2 && boxHeight(area) > char.size * 0.5 && boxHeight(area) < char.size * 2 && boxWidth(area) > char.size * 0.8;
+    }
+
+    /** The letter nearest to an area among those on a line that runs through its middle */
+    letterBeside(page, area) {
+        const middle = (area.y0 + area.y1) / 2;
+        let best = null;
+        for (const char of page.chars) {
+            if (char.text === ' ' || char.isMark || middle < char.y - char.size * 0.95 || middle > char.y + char.size * 0.25) continue;
+            const distance = Math.max(0, char.x0 - area.x1, area.x0 - char.x1);
+            if (!best || distance < best.distance) best = { char, distance };
+        }
+        return best && best.char;
+    }
+
+    /**
+     * Write the bars that black out words as blocks as wide, and report the text that something
+     * painted over it hides. That text itself is written nowhere.
+     */
+    placeBars(page) {
+        const bars = [];
+        const place = (area, color, { y, size, font }) => {
+            const box = { x0: area.x0, x1: area.x1, y0: y - size, y1: y };
+            // What was written on the bar afterwards shows in its place
+            if (lettersInBox(page, box).length > 0 || bars.some(bar => Math.abs(bar.y - y) < size * 0.5 && bar.x0 < box.x1 && bar.x1 > box.x0)) return;
+            // A block is about 0.7 of the letter size wide
+            bars.push({
+                text: '█'.repeat(Math.max(1, Math.round(boxWidth(box) / (size * 0.7)))), unread: false, x0: area.x0, x1: area.x1, y, size,
+                angle: 0, show: -1, spaced: 0, order: Infinity, isMark: true, bold: false, italic: false, color, font
+            });
+        };
+        const rows = new Map();
+        for (const { char, cover } of page.hidden) {
+            if (Math.abs(char.angle) > 2 || cover.color === null || brightness(cover.color) > DARK_BAR) continue;
+            const key = `${cover.order} ${Math.round(char.y)}`;
+            if (!rows.has(key)) rows.set(key, { cover, chars: [] });
+            rows.get(key).chars.push(char);
+        }
+        for (const { cover, chars } of rows.values()) {
+            const own = { x0: Math.min(...chars.map(char => char.x0)), x1: Math.max(...chars.map(char => char.x1)) };
+            const isPlain = !cover.contains && cover.y1 - cover.y0 < chars[0].size * 2.5;
+            place(isPlain ? cover : own, cover.color, chars[0]);
+        }
+        if (page.fills.length > 0) {
+            const tables = this.tablesOf(page);
+            for (const fill of page.fills) {
+                if (fill.isClear || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill) ||
+                    page.pictures.some(picture => boxArea(intersectBoxes(picture, fill)) > boxArea(fill) * 0.5)) continue;
+                place(fill, fill.color, this.letterBeside(page, fill));
+            }
+        }
+        page.chars.push(...bars);
+        // Once a page: how much is hidden is no one's business either
+        if (page.hidden.length > 0) this.addFinding('pdfCoveredText', '', page.number);
+        page.hidden = [];
+    }
+
+    /** Put pictures no higher than a line of text into the line they stand on: an icon, a bullet */
+    placeSmallPictures(page) {
+        page.pictures = page.pictures.filter(picture => {
+            const beside = this.letterBeside(page, picture);
+            if (!beside || boxHeight(picture) > beside.size * 1.7 || boxWidth(picture) > beside.size * 12) return true;
+            page.chars.push({
+                text: '\uFFFC', picture, unread: false, x0: picture.x0, x1: picture.x1, y: beside.y, size: beside.size, angle: 0, show: -1, spaced: 0,
+                order: Infinity, isMark: true, bold: false, italic: false, color: null, font: beside.font
+            });
+            return false;
+        });
     }
 
     // ---- The document --------------------------------------------------------------------------
@@ -508,7 +744,7 @@ class PdfParser {
                 if (previous && spaces[spaceAt].x0 >= previous.x0) spaced = true;
                 spaceAt++;
             }
-            if (!previous || spaced || gaps[i - 1] > threshold) {
+            if (!previous || spaced || gaps[i - 1] > threshold || (char.isMark || previous.isMark) && gaps[i - 1] > size * 0.05) {
                 words.push({ x0: char.x0, x1: char.x1, gap: previous ? char.x0 - previous.x1 : 0, chars: [char], tab: false });
             } else {
                 const word = words[words.length - 1];
@@ -608,14 +844,14 @@ class PdfParser {
         for (const edge of ['header', 'footer']) {
             for (const picture of pages.length > 1 ? pages[pages.length - 1].pictures : []) {
                 const inZone = edge === 'header' ? picture.y1 < pages[0].height * 0.25 : picture.y0 > pages[0].height * 0.8;
-                const same = pages.map(page => page.pictures.find(other => other.data === picture.data && Math.abs(other.x0 - picture.x0) <= SAME_POSITION &&
+                const same = pages.map(page => page.pictures.find(other => isSamePicture(other, picture) && Math.abs(other.x0 - picture.x0) <= SAME_POSITION &&
                     Math.abs(other.y0 - picture.y0) <= SAME_POSITION && Math.abs(boxWidth(other) - boxWidth(picture)) <= SAME_POSITION));
                 if (!inZone || same.filter(Boolean).length < Math.max(2, pages.length * 0.6)) continue;
                 pages.forEach((page, i) => {
                     if (same[i]) page.pictures = page.pictures.filter(other => other !== same[i]);
                 });
                 const width = pages[0].width;
-                const paragraph = this.pictureParagraph(picture, { left: DEFAULT_PDF_MARGIN, right: width - DEFAULT_PDF_MARGIN });
+                const paragraph = this.pictureParagraph([picture], { left: DEFAULT_PDF_MARGIN, right: width - DEFAULT_PDF_MARGIN });
                 result[edge][edge === 'header' ? 'unshift' : 'push'](paragraph);
                 this.addFinding('pdfHeadersFooters');
             }
@@ -727,9 +963,29 @@ class PdfParser {
             const bottom = Math.max(...all.map(line => line.y + line.size * 0.25), 0);
             // Lines of uneven length don't show the right margin well; the middle of the page does as well
             const middle = !justified && Math.abs((left + right - width) / 2) < 12 ? width / 2 : null;
-            const area = { left, right, middle, size, justified, pitchOf, top, bottom };
+            const area = { left, right, middle, size, justified, pitchOf, top, bottom, ...this.reachOfPictures(group, { left, right, top, bottom }) };
             for (const page of group) page.area = area;
         }
+    }
+
+    /**
+     * How far up and down the pictures of a short document go past its text: its margins have to
+     * leave room for them, or a picture that shares a page with text moves to the next. In a longer one
+     * every other page would pay for it. Without any text the pictures alone say where the margins are.
+     * @returns {Object} pageTop and pageBottom, and left and right where there is no text
+     */
+    reachOfPictures(pages, { left, right, top, bottom }) {
+        const pictures = pages.length <= 2 ? pages.flatMap(page => page.pictures || []) : [];
+        if (pictures.length === 0) return { pageTop: top, pageBottom: bottom };
+        const { width, height } = pages[0];
+        const { x0, y0, x1, y1 } = pictures.reduce(unionBoxes);
+        const reach = {
+            pageTop: Math.max(MIN_PDF_MARGIN, Math.min(top, y0)),
+            // The line a picture stands on is a little higher than the picture
+            pageBottom: Math.min(height - MIN_PDF_MARGIN, Math.max(bottom, y1 + 12))
+        };
+        if (pages.some(page => page.lines.length > 0)) return reach;
+        return { ...reach, left: Math.max(MIN_PDF_MARGIN, Math.min(left, x0)), right: Math.min(width - MIN_PDF_MARGIN, Math.max(right, x1)) };
     }
 
     /**
@@ -756,8 +1012,8 @@ class PdfParser {
         const setup = {
             leftMargin,
             rightMargin: margin(width - leftMargin - (area.right - area.left)),
-            topMargin: margin(Math.min(MAX_PDF_VERTICAL_MARGIN, area.top)),
-            bottomMargin: margin(Math.min(measured.length > 1 ? MAX_PDF_VERTICAL_MARGIN : DEFAULT_PDF_MARGIN, height - area.bottom)),
+            topMargin: margin(Math.min(MAX_PDF_VERTICAL_MARGIN, area.pageTop)),
+            bottomMargin: margin(Math.min(measured.length > 1 ? MAX_PDF_VERTICAL_MARGIN : DEFAULT_PDF_MARGIN, height - area.pageBottom)),
             landscape
         };
         if (header.length > 0) setup.headerOffset = margin(Math.min(setup.topMargin / 2, 35.4));
@@ -824,6 +1080,7 @@ class PdfParser {
             if (!previous || previous.picture || wasShort || previous.page.area !== area) elements.push({ type: 'pageBreak' });
         }
 
+        area.tight = this.missingHeight(blocks, page);
         let above = joined ? blocks[0] || null : null;
         blocks.forEach((block, i) => {
             if (!(joined && i === 0 && block === above)) this.appendSpace(elements, above, block, area, i === 0);
@@ -835,6 +1092,18 @@ class PdfParser {
     }
 
     /**
+     * How much of a page's empty space has to go for all of it to fit the page written: pictures
+     * that reach the paper's edges stand on lines a little higher than they are
+     */
+    missingHeight(blocks, page) {
+        const pictures = blocks.filter(block => (block.runs || []).some(run => run.type === 'image')).length;
+        const { area } = page;
+        if (pictures === 0 || area.pageBottom === undefined || area.pageBottom <= area.bottom) return 0;
+        const [bottom, top] = [Math.max(...blocks.map(block => block.bottom)), Math.max(MIN_PDF_MARGIN, area.pageTop)];
+        return Math.max(0, bottom - blocks[0].top + pictures * 8 - (page.height - MIN_PDF_MARGIN - top) + Math.max(0, blocks[0].top - top));
+    }
+
+    /**
      * Keep the empty space above a block: as empty lines where whole lines fit it, as petitions
      * are typed, else as space above the paragraph
      */
@@ -843,9 +1112,13 @@ class PdfParser {
         const firstSize = block.lines ? block.lines[0].size : area.size;
         const pitch = area.pitchOf(firstSize);
         // From where the text above ends to where this starts, less an ordinary line's own space
-        const gap = above ? block.top - above.bottom : block.top - area.top;
+        const gap = above ? block.top - above.bottom : block.top - area.pageTop;
         const usual = above && above.lines && block.lines ? pitch - firstSize * 1.25 : 0;
-        const extra = gap - Math.max(0, usual);
+        let extra = gap - Math.max(0, usual);
+        if (area.tight > 0 && extra > 0) {
+            const less = Math.min(extra, area.tight);
+            [extra, area.tight] = [extra - less, area.tight - less];
+        }
         if (extra < 2) return;
         const lines = Math.round(extra / pitch);
         if (lines >= 1 && lines <= MAX_EMPTY_LINES && Math.abs(extra - lines * pitch) <= pitch * 0.2 * Math.sqrt(lines)) {
@@ -918,9 +1191,10 @@ class PdfParser {
         const position = block => (block.order === undefined ? block.top : block.order);
         blocks.sort((a, b) => position(a) - position(b));
 
-        for (const picture of page.pictures) {
+        for (const group of this.levelPictures(page.pictures)) {
+            const picture = group.reduce(unionBoxes);
             const table = tables.find(({ x0, y0, x1, y1 }) => boxArea(intersectBoxes(picture, { x0, y0, x1, y1 })) > boxArea(picture) * 0.7);
-            const paragraph = this.pictureParagraph(picture, area);
+            const paragraph = this.pictureParagraph(group, area);
             if (table) {
                 const cell = this.cellAt(blocks.find(block => block.source === table), picture);
                 if (cell) {
@@ -981,7 +1255,7 @@ class PdfParser {
         for (const char of page.chars) {
             if (!char.color || brightness(char.color) < 200) continue;
             const [x, y] = [(char.x0 + char.x1) / 2, char.y - char.size / 3];
-            const isBehind = box => x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1;
+            const isBehind = box => isInBox(box, x, y) && (box.isClear || box.order < char.order);
             const fill = page.fills.filter(box => isBehind(box) && brightness(char.color) - brightness(box.color) > 50).pop();
             if (fill) char.background = fill.color;
             else if ([page.images, page.drawings, page.backdrops].some(boxes => boxes.some(isBehind))) char.color = null;
@@ -1011,7 +1285,7 @@ class PdfParser {
                         else continue;
                         rule.used = true;
                     }
-                    const fill = fills.find(box => middle > box.x0 && middle < box.x1);
+                    const fill = fills.find(box => middle > box.x0 && middle < box.x1 && (box.isClear || box.order < char.order) && !char.isMark);
                     if (fill) char.background = fill.color;
                 }
             }
@@ -1373,7 +1647,8 @@ class PdfParser {
                 }
                 for (const char of word.chars) {
                     format = this.formatOf(char, line);
-                    push(char.text, format);
+                    if (char.picture) runs.push(this.imageRun(char.picture));
+                    else push(char.text, format);
                 }
             });
         });
@@ -1635,14 +1910,43 @@ class PdfParser {
 
     // ---- Pictures and the finished document ----------------------------------------------------
 
-    /** A paragraph holding a picture, placed across the page as it was */
-    pictureParagraph(picture, area) {
+    imageRun(picture, scale = 1) {
+        return { type: 'image', data: picture.data, width: halfPoint(boxWidth(picture) * scale), height: halfPoint(boxHeight(picture) * scale) };
+    }
+
+    /**
+     * Gather pictures that stand level with each other, side by side
+     * @returns {Array<Array<Object>>} Groups, from the top down, each from left to right
+     */
+    levelPictures(pictures) {
+        const groups = [];
+        for (const picture of [...pictures].sort((a, b) => a.y0 - b.y0)) {
+            const group = groups.find(others => others.every(other => (other.x1 <= picture.x0 + 1 || other.x0 >= picture.x1 - 1) &&
+                Math.min(other.y1, picture.y1) - Math.max(other.y0, picture.y0) > Math.min(boxHeight(other), boxHeight(picture)) * 0.6 &&
+                Math.max(boxHeight(other), boxHeight(picture)) < Math.min(boxHeight(other), boxHeight(picture)) * 3));
+            if (group) group.push(picture);
+            else groups.push([picture]);
+        }
+        return groups.map(group => group.sort((a, b) => a.x0 - b.x0));
+    }
+
+    /** A paragraph holding a picture, or several side by side at tab stops, placed across the page as they were */
+    pictureParagraph(group, area) {
         const width = area.right - area.left;
+        const picture = { ...group.reduce(unionBoxes), data: group[0].data };
         const scale = Math.min(1, width / boxWidth(picture));
         const paragraph = {
-            type: 'paragraph', alignment: 'left', top: picture.y0, bottom: picture.y1,
-            runs: [{ type: 'image', data: picture.data, width: halfPoint(boxWidth(picture) * scale), height: halfPoint(boxHeight(picture) * scale) }]
+            type: 'paragraph', alignment: 'left', top: picture.y0, bottom: picture.y1, runs: [this.imageRun(group[0], scale)]
         };
+        if (group.length > 1) {
+            const start = scale === 1 ? Math.max(0, Math.round(picture.x0 - area.left)) : 0;
+            if (start > 8) paragraph.leftIndent = start;
+            paragraph.tabStops = group.slice(1).map(other => ({
+                position: Math.round(((paragraph.leftIndent || 0) + (other.x0 - picture.x0) * scale) * 10) / 10, alignment: 0, leader: 0 }));
+            paragraph.positionalTabStops = true;
+            for (const other of group.slice(1)) paragraph.runs.push({ type: 'tab' }, this.imageRun(other, scale));
+            return paragraph;
+        }
         const [before, after] = [picture.x0 - area.left, area.right - picture.x1];
         if (scale === 1 && before > 8) {
             if (Math.abs(before - after) <= 6) paragraph.alignment = 'center';
@@ -1655,12 +1959,14 @@ class PdfParser {
     /** Leave out what only the parser used, and size pages written as pictures to the paper */
     finishElement(element, pageSetup) {
         if (element.type === 'pageBreak') return element;
+        const paperHeight = pageSetup.landscape ? A4_POINTS[0] : A4_POINTS[1];
+        // The line a picture stands on needs some room below it
+        const height = paperHeight - pageSetup.topMargin - pageSetup.bottomMargin - 16;
         if (element.type === 'pagePicture') {
             const { picture } = element.page;
             const paper = pageSetup.landscape ? [A4_POINTS[1], A4_POINTS[0]] : A4_POINTS;
             const room = [paper[0] - pageSetup.leftMargin - pageSetup.rightMargin - 1,
-                // The line the picture stands on needs some room below it
-                paper[1] - pageSetup.topMargin - pageSetup.bottomMargin - 16];
+                height];
             const scale = Math.min(1, room[0] / boxWidth(picture), room[1] / boxHeight(picture));
             return {
                 type: 'paragraph', alignment: 'center',
@@ -1677,7 +1983,13 @@ class PdfParser {
             };
         }
         const { lines, top, bottom, order, page, ...paragraph } = element;
-        return paragraph;
+        const tallest = Math.max(0, ...paragraph.runs.map(run => (run.type === 'image' ? run.height : 0)));
+        if (tallest <= height) return paragraph;
+        const scale = height / tallest;
+        return {
+            ...paragraph,
+            runs: paragraph.runs.map(run => (run.type === 'image' ? { ...run, width: halfPoint(run.width * scale), height: halfPoint(run.height * scale) } : run))
+        };
     }
 
     /** Report the fonts whose name the PDF doesn't give, with the one written instead */

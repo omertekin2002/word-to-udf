@@ -46,6 +46,7 @@ class PdfPage {
         this.operators = [];
         this.annotations = [];
         this.images = [];
+        this.pictures = [];
     }
 
     /** Text whose baseline starts at x, y. `mode` 3 is invisible, as under a scan */
@@ -118,6 +119,25 @@ class PdfPage {
         return this;
     }
 
+    /**
+     * A gray picture of its own, drawn in a box
+     * @param {Object} options - columns and rows; gray(column, row): 0 to 255; alpha(column, row): how
+     *   solid it is there, all of it if left out; isBroken: write data that can't be decoded; isMissing:
+     *   draw one the file doesn't hold
+     */
+    picture(x0, y0, x1, y1, { columns = 60, rows = 80, gray = () => 0, alpha = null, isBroken = false, isMissing = false } = {}) {
+        const pixels = value => Buffer.from(Array.from({ length: columns * rows }, (_, i) => value(i % columns, Math.floor(i / columns))));
+        this.pictures.push({ columns, rows, isBroken, isMissing, data: pixels(gray), mask: alpha && pixels(alpha) });
+        this.operators.push(`q ${x1 - x0} 0 0 ${y1 - y0} ${x0} ${this.height - y1} cm /P${this.pictures.length} Do Q`);
+        return this;
+    }
+
+    /** Operators as a PDF has them, with y up from the bottom edge */
+    raw(operators) {
+        this.operators.push(operators);
+        return this;
+    }
+
     annotate(dictionary) {
         this.annotations.push(dictionary);
         return this;
@@ -153,8 +173,16 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {})
     const kids = pages.map(page => {
         const content = add(stream('', latin1(page.operators.join('\n'))));
         const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${dictionary} >>`)} 0 R`);
+        const gray = '/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8';
+        const pictures = page.pictures.map(({ columns, rows, data, mask, isBroken, isMissing }, i) => {
+            if (isMissing) return '';
+            const size = `/Width ${columns} /Height ${rows}`;
+            const solid = mask ? `/SMask ${add(stream(`${gray} ${size}`, mask))} 0 R` : '';
+            const body = isBroken ? stream(`${gray} ${size} /Filter /DCTDecode`, latin1('not a picture')) : stream(`${gray} ${size} ${solid}`, data);
+            return `/P${i + 1} ${add(body)} 0 R`;
+        }).join(' ');
         return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Rotate ${page.rotate} ` +
-            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> /Shading << /Sh ${shading} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
+            `/Resources << /Font << ${fonts} >> /ExtGState << /Pale << /ca 0.1 /CA 0.1 >> >> /XObject << /Im ${image} 0 R ${pictures} >> /Shading << /Sh ${shading} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
     });
     objects[0] = `<< /Type /Catalog /Pages 2 0 R ${catalog} >>`;
     objects[1] = `<< /Type /Pages /Kids [${kids.map(id => `${id} 0 R`).join(' ')}] /Count ${kids.length} >>`;

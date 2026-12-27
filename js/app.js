@@ -112,9 +112,13 @@ const FINDING_KEYS = {
     fieldNumbering: 'notes.fieldNumbering',
     phoneticGuides: 'notes.phoneticGuides',
     unrecognizedContent: 'notes.unrecognizedContent',
+    pdfXfaForm: 'notes.pdfXfaForm',
     pdfLostPages: 'notes.pdfLostPages',
+    pdfLostPictures: 'notes.pdfLostPictures',
+    pdfCoveredText: 'notes.pdfCoveredText',
     pdfScannedPages: 'notes.pdfScannedPages',
     pdfUnreadableText: 'notes.pdfUnreadableText',
+    pdfFigureText: 'notes.pdfFigureText',
     pdfSymbols: 'notes.pdfSymbols',
     pdfTurkishLetters: 'notes.pdfTurkishLetters',
     pdfSignature: 'notes.pdfSignature',
@@ -203,9 +207,13 @@ const FINDING_TIERS = {
     textEffects: 'formatting',
     pageDecorations: 'formatting',
     pictureEffects: 'formatting',
+    pdfXfaForm: 'content',
     pdfLostPages: 'content',
+    pdfLostPictures: 'content',
+    pdfCoveredText: 'content',
     pdfScannedPages: 'content',
     pdfUnreadableText: 'content',
+    pdfFigureText: 'content',
     pdfSymbols: 'content',
     pdfTurkishLetters: 'content',
     pdfSignature: 'content',
@@ -250,7 +258,7 @@ const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'cro
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+    'pdfFigureText', 'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

@@ -391,14 +391,17 @@ The notes say what the parser changed; they don't say what the generator wrote t
 The list comes from the output, not from the generator's own judgement, and has at most 8 entries. A document of plain paragraphs gets none, and the list is hidden. Each attribute or value the vocabulary test allows beyond Docs.md (`tests/helpers/vocabulary-exceptions.js`) must be covered by one of these checks: `tests/editor-checks.test.js` fails otherwise. The checks only point at what to look at; they aren't findings, and the converted `.udf` is the same with or without them.
 
 ### PDF files
-A PDF records letters, lines and pictures at positions on a page, not paragraphs, tables or lists. `js/pdf-reader.js` reads those positions with pdf.js, and `js/pdf-parser.js` works out the document from them, in the same form `DocxParser` returns, so `UdfGenerator` writes both alike:
+A PDF records letters, lines and pictures at positions on a page, not paragraphs, tables or lists. `js/pdf-reader.js` reads those positions with pdf.js, `js/pdf-graphics.js` tells what its pictures and shapes are, and `js/pdf-parser.js` works out the document from them, in the same form `DocxParser` returns, so `UdfGenerator` writes both alike:
 
 - **Paragraphs**: lines are joined into paragraphs by their spacing, ends and indents, also across pages. Alignment, indents, line spacing, space between paragraphs, tab columns (`DAVACI : Ad Soyad`) and list markers come from where the text starts and ends. A word split by a hyphen at the end of a line is joined.
 - **Tables**: built from ruled lines, with merged cells, shading and column widths. A table that goes on over the page is one table. A table without lines is written as lines with tabs.
 - **Headers and footers**: lines and pictures repeated at the top or bottom of the pages are written once. Page numbers are left out.
 - **Footnotes**: small text under a rule at the foot of the page is written at the end of the document.
 - **Columns**: read one after the other.
-- **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
+- **Pictures**: drawn from the page. Scanned pages, pages that are one large drawing, and pages whose text has no readable letters or is drawn as shapes, are written as a picture of the whole page. A scan stays one when something is printed over it (a verification line, a stamp, a form's values): the picture then shows both. Text recognition that a scanner added invisibly, or under the scan, isn't used, as it can hold errors the page doesn't show. A small picture in a line of text stays in the line, and pictures side by side stay side by side.
+- **Covered text**: `js/pdf-graphics.js` follows the order things are painted in. Text under a filled area or a picture painted later is not written, as the page doesn't show it; a dark bar over text, as names are blacked out with, is written as `█` blocks as wide as the bar.
+- **Drawings**: signatures, stamps, logos, charts, bar codes and QR codes made of lines and areas are written as pictures. The short labels inside a chart or a stamp are in its picture. A background, a frame or a watermark behind the text is left out.
+- **Check boxes**: small squares and circles drawn as shapes are written as characters: ☐, ☑ or ☒, and ○ or ◉.
 - **Hebrew and Arabic**: put in reading order, with the numbers and Latin words among them.
 - **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`...) are put right.
 
@@ -406,16 +409,20 @@ How far this matches the original depends on the PDF: when there is a Word file,
 
 | Code | Reported when |
 | --- | --- |
-| `pdfLostPages` | A damaged page couldn't be read and is missing |
-| `pdfScannedPages` | A scanned page was written as a picture |
-| `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of |
+| `pdfXfaForm` | The PDF is a form only Adobe Reader can show (dynamic XFA), so its content couldn't be read |
+| `pdfLostPages` | A damaged page, or a scan whose picture can't be decoded, couldn't be read and is missing |
+| `pdfLostPictures` | A picture that can't be decoded, or that the file doesn't hold, was left out |
+| `pdfCoveredText` | Text covered by an area or a picture was left out (the note never quotes it) |
+| `pdfScannedPages` | A scanned page, or one that is a single drawing, was written as a picture |
+| `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of, or draws them as shapes |
+| `pdfFigureText` | The labels of a chart, stamp or drawing are in its picture, not in the text |
 | `pdfSymbols` | A few characters the PDF doesn't identify were left out |
 | `pdfTurkishLetters` | Wrongly named Turkish letters were corrected |
 | `pdfSignature` | The PDF carries an electronic signature, which isn't kept |
 | `pdfPageNumbers` | Page numbers were left out |
 | `pdfRotatedText` | Turned text, such as a watermark, was left out |
 | `pdfDrawings` | A drawing or picture around or behind text was left out |
-| `pdfComments` | Remarks added to the PDF were left out |
+| `pdfComments` | Remarks added to the PDF, and text boxes or stamps the file holds no look for, were left out |
 | `pdfAttachments` | Files attached in the PDF were left out |
 | `pdfLinks` | A link's address was left out |
 | `pdfHyphenation` | A word split at the end of a line was joined |

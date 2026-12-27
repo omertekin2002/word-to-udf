@@ -20,12 +20,17 @@ const MIN_PICTURE_SIDE = 4;
 // How far a line may stray from horizontal or vertical, in points
 const RULE_SLANT = 0.6;
 
+// Painted at this opacity or more, something hides what is under it
+const OPAQUE = 0.85;
+// The longest side of a check box, in points
+const MAX_CHECK_BOX = 21;
+
 // Resolution limits of the pictures written: dots per inch, and pixels on the longer side
 const PICTURE_MAX_DPI = 300;
 const PICTURE_MIN_DPI = 96;
 const PICTURE_MAX_PIXELS = 1500;
-// A whole page written as a picture (a scan, or text that can't be read): readable when printed,
-// at a few hundred kilobytes a page
+// A whole page written as a picture (a scan, or text that can't be read), at the size it is shown
+// at: readable when printed, at a few hundred kilobytes a page
 const PAGE_PICTURE_DPI = 150;
 const PICTURE_JPEG_QUALITY = 0.85;
 // A PNG is kept unless a JPEG is smaller than this share of it: line art stays sharp as PNG
@@ -33,6 +38,11 @@ const PNG_PREFERENCE = 0.8;
 
 // Annotation types that are remarks on the document rather than part of it
 const REMARK_ANNOTATIONS = ['Text', 'Popup', 'Highlight', 'Underline', 'Squiggly', 'StrikeOut', 'Caret', 'FileAttachment'];
+// Those that only show an icon where the remark is, and those that mark the text itself
+const ICON_ANNOTATIONS = ['Text', 'Popup', 'Caret', 'FileAttachment'];
+const MARKUP_ANNOTATIONS = ['Highlight', 'Underline', 'Squiggly', 'StrikeOut'];
+// Annotation flags that keep one off the page (PDF 32000-1, 12.5.3, bits 2 and 6)
+const ANNOTATION_HIDDEN_FLAGS = 2 | 32;
 // The annotation flag that lets an annotation print (PDF 32000-1, 12.5.3, bit 3)
 const ANNOTATION_PRINT_FLAG = 4;
 
@@ -139,6 +149,15 @@ const boxWidth = box => Math.max(0, box.x1 - box.x0);
 const boxHeight = box => Math.max(0, box.y1 - box.y0);
 const boxArea = box => boxWidth(box) * boxHeight(box);
 
+/** The middle of a box */
+const boxCenter = box => [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
+
+/** A box made larger by some room on each side */
+const growBox = (box, room) => ({ x0: box.x0 - room, y0: box.y0 - room, x1: box.x1 + room, y1: box.y1 + room });
+
+/** Whether a point is in a box */
+const isInBox = (box, x, y) => x > box.x0 && x < box.x1 && y > box.y0 && y < box.y1;
+
 /** Whether two boxes touch or overlap, allowing a gap between them */
 function boxesTouch(a, b, gap = 0) {
     return a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap;
@@ -149,15 +168,28 @@ function ruleBox({ horizontal, at, from, to }) {
     return horizontal ? { x0: from, x1: to, y0: at, y1: at } : { x0: at, x1: at, y0: from, y1: to };
 }
 
-/** Merge boxes that touch, until none do: strips of one picture, strokes of one drawing */
+/**
+ * Merge boxes that touch, until none do: strips of one picture, strokes of one drawing
+ * @returns {Array<Object>} The merged boxes, each with the items in it as `parts`
+ */
 function mergeTouchingBoxes(items, gap) {
-    let boxes = [...items].sort((a, b) => a.y0 - b.y0);
+    let boxes = items.map(item => ({ x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1, dpi: item.dpi || 0, parts: [item] }));
     for (;;) {
         const merged = [];
-        for (const box of boxes) {
-            const at = merged.findIndex(other => boxesTouch(other, box, gap));
-            if (at < 0) merged.push({ ...box });
-            else merged[at] = { ...unionBoxes(merged[at], box), dpi: Math.max(merged[at].dpi || 0, box.dpi || 0) };
+        // From the top down, only the boxes that reach as far as the next one can touch it: a map's
+        // tens of thousands of strokes aren't all compared with each other
+        let open = [];
+        for (const box of boxes.sort((a, b) => a.y0 - b.y0)) {
+            open = open.filter(other => other.y1 + gap >= box.y0);
+            const other = open.find(candidate => boxesTouch(candidate, box, gap));
+            if (!other) {
+                merged.push(box);
+                open.push(box);
+                continue;
+            }
+            const [large, small] = other.parts.length >= box.parts.length ? [other.parts, box.parts] : [box.parts, other.parts];
+            for (const part of small) large.push(part);
+            Object.assign(other, unionBoxes(other, box), { dpi: Math.max(other.dpi, box.dpi), parts: large });
         }
         // A grown box can reach one it didn't touch before
         if (merged.length === boxes.length) return merged;
@@ -350,6 +382,101 @@ function brightness(color) {
 }
 
 /**
+ * A path's pieces, each drawn without lifting the pen
+ * @param {ArrayLike<number>} data - pdf.js's path: each operator's code, then its coordinates
+ * @param {Array<number>} matrix - Where it is on the page
+ * @returns {Array<Object>} points: its corners and the control points of its curves; outline: points
+ *   along it, curves followed in short steps; curved; closed
+ */
+function readSubpaths(data, matrix) {
+    const subpaths = [];
+    let current = null;
+    for (let i = 0; i < data.length;) {
+        const operator = data[i++];
+        if (operator === 0) {
+            const start = mapPoint(matrix, data[i], data[i + 1]);
+            current = { points: [start], outline: [start], curved: false, closed: false };
+            subpaths.push(current);
+            i += 2;
+        } else if (operator === 1) {
+            if (current) {
+                const point = mapPoint(matrix, data[i], data[i + 1]);
+                current.points.push(point);
+                current.outline.push(point);
+            }
+            i += 2;
+        } else if (operator === 2 || operator === 3) {
+            const count = operator === 2 ? 6 : 4;
+            if (current) {
+                const from = current.outline[current.outline.length - 1];
+                const through = [];
+                for (let k = 0; k < count; k += 2) through.push(mapPoint(matrix, data[i + k], data[i + k + 1]));
+                current.points.push(...through);
+                for (let step = 1; step <= 6; step++) current.outline.push(curvePoint([from, ...through], step / 6));
+                current.curved = true;
+            }
+            i += count;
+        } else if (operator === 4) {
+            if (current) current.closed = true;
+        } else {
+            break;
+        }
+    }
+    return subpaths;
+}
+
+/** The point some way (0 to 1) along a Bézier curve */
+function curvePoint(points, at) {
+    let left = points;
+    while (left.length > 1) left = left.slice(1).map(([x, y], i) => [left[i][0] + (x - left[i][0]) * at, left[i][1] + (y - left[i][1]) * at]);
+    return left[0];
+}
+
+/** Whether an outline is a rectangle standing upright, which fills its box */
+function isUprightRectangle(outline) {
+    const { x0, y0, x1, y1 } = boxAround(outline);
+    const isNear = (a, b) => Math.abs(a - b) <= RULE_SLANT;
+    return outline.length >= 4 && outline.length <= 6 && outline.every(([x, y], i) => {
+        const [nextX, nextY] = outline[(i + 1) % outline.length];
+        return (isNear(x, x0) || isNear(x, x1)) && (isNear(y, y0) || isNear(y, y1)) && (isNear(x, nextX) || isNear(y, nextY));
+    });
+}
+
+/** Whether a point is inside the area some closed outlines enclose together */
+function isInside(outlines, evenOdd, x, y) {
+    let winding = 0;
+    let crossings = 0;
+    for (const outline of outlines) {
+        for (let i = 0; i < outline.length; i++) {
+            const [ax, ay] = outline[i];
+            const [bx, by] = outline[(i + 1) % outline.length];
+            if ((ay > y) === (by > y) || x >= ax + (y - ay) / (by - ay) * (bx - ax)) continue;
+            winding += by > ay ? 1 : -1;
+            crossings++;
+        }
+    }
+    return evenOdd ? crossings % 2 === 1 : winding !== 0;
+}
+
+/** Whether a point is within some distance of the lines of some subpaths */
+function isOnOutline(subpaths, distance, x, y) {
+    return subpaths.some(({ outline, closed }) => outline.some(([ax, ay], i) => {
+        const next = outline[i + 1] || (closed ? outline[0] : null);
+        if (!next) return outline.length === 1 && Math.hypot(x - ax, y - ay) <= distance;
+        const [dx, dy] = [next[0] - ax, next[1] - ay];
+        const along = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+        return Math.hypot(x - ax - along * dx, y - ay - along * dy) <= distance;
+    }));
+}
+
+/** A color painted at an opacity over another, white paper unless given */
+function blendColor(color, alpha, under = '#FFFFFF') {
+    if (color === null || alpha >= 1) return color;
+    const mixed = [1, 3, 5].map(i => Math.round(parseInt(color.substring(i, i + 2), 16) * alpha + parseInt(under.substring(i, i + 2), 16) * (1 - alpha)));
+    return `#${mixed.map(value => value.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+/**
  * Follows a page's drawing operators, keeping what is drawn where. Everything is in points from
  * the page's top left corner, x to the right and y down.
  */
@@ -360,8 +487,10 @@ class PdfPageInterpreter {
      * @param {Object} viewport - The page's viewport at scale 1
      * @param {Map<string, Object>} fonts - Fonts described so far, by pdf.js's name for them
      * @param {?Object} layers - The document's optional content (layers), or null
+     * @param {Set<string>} icons - The annotations that only show a remark's icon, which isn't read
      */
-    constructor(library, objects, viewport, fonts, layers) {
+    constructor(library, objects, viewport, fonts, layers, icons = new Set()) {
+        this.icons = icons;
         this.library = library;
         this.objects = objects;
         this.fonts = fonts;
@@ -370,6 +499,9 @@ class PdfPageInterpreter {
         this.pageBox = { x0: 0, y0: 0, x1: viewport.width, y1: viewport.height };
         this.names = new Map(Object.entries(library.OPS).map(([name, code]) => [code, name]));
 
+        // Everything below has `order`, its place in the order the page is painted in: what is painted
+        // later lies over what was painted before
+        this.order = 0;
         this.chars = [];    // Letters, in drawing order
         this.invisible = 0; // Letters drawn invisibly: the text layer of a scan read by OCR
         this.rules = [];    // Horizontal and vertical lines
@@ -377,7 +509,12 @@ class PdfPageInterpreter {
         this.backdrops = []; // Areas filled with a gradient or a pattern
         this.images = [];   // Pictures' boxes
         this.drawings = []; // Curves' and slanted lines' boxes
+        this.covers = [];   // What hides what was painted before it: see addCover
+        this.shapes = [];   // Small painted shapes, which check boxes are made of
+        this.missing = [];  // The places of pictures pdf.js left out, as the file doesn't have them
         this.shows = 0;     // How many pieces of text were drawn, for `show`
+        this.scope = '';    // The annotation being drawn, '' for the page itself
+        this.paths = 0;     // How many paths were drawn in it: see pathKey
 
         this.stack = [];
         this.hiddenDepth = 0;
@@ -388,19 +525,59 @@ class PdfPageInterpreter {
 
     resetState() {
         this.state = {
-            ctm: this.base, clip: this.pageBox, fill: '#000000', stroke: '#000000', lineWidth: 1, alpha: 1,
+            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1,
+            alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false,
+            // The transparency of the groups this is drawn in, which they are painted with as a whole
+            group: { alpha: 1, blend: 'source-over', masked: false },
             font: null, fontSize: 0, direction: 1, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, mode: 0,
             textMatrix: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0
         };
-        this.pendingClip = false;
+        this.pendingClip = null;
     }
 
     /** @param {{fnArray: Array<number>, argsArray: Array}} operators - See getOperatorList in pdf.js */
     run({ fnArray, argsArray }) {
         for (let i = 0; i < fnArray.length; i++) {
             const name = this.names.get(fnArray[i]);
+            this.order = i;
             if (typeof this[name] === 'function' && PDF_OPERATORS.has(name)) this[name](...(argsArray[i] || []));
+            if (name === 'transform' && this.names.get(fnArray[i - 1]) === 'save' && this.names.get(fnArray[i + 1]) === 'restore') this.addMissing();
         }
+    }
+
+    /** A place set up for a picture where none is drawn: pdf.js passes over pictures that aren't in the file */
+    addMissing() {
+        const box = intersectBoxes(mapBox(this.state.ctm, 0, 0, 1, 1), this.state.clip);
+        if (this.visible && Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE * 2) this.missing.push({ ...box, order: this.order });
+    }
+
+    /** What is painted now is seen through by this much: the fill's (or stroke's) opacity in its groups */
+    opacity(isStroke = false) {
+        return (isStroke ? this.state.strokeAlpha : this.state.alpha) * this.state.group.alpha;
+    }
+
+    /** Whether what is painted now in a color hides what is under it */
+    hides(color, isStroke = false) {
+        const { blend, masked, group, isTiled } = this.state;
+        if (color === null && isTiled && !isStroke) return false;
+        if (masked || group.masked || this.opacity(isStroke) < OPAQUE) return false;
+        const modes = [blend, group.blend].filter(mode => mode !== 'source-over');
+        // Multiplied with what is under it, only a near black hides it; a highlight doesn't
+        return modes.length === 0 || (color !== null && brightness(color) < 40 && modes.every(mode => mode === 'multiply' || mode === 'darken'));
+    }
+
+    /** A path's name, the same whenever the page is drawn: see renderPdfRegion */
+    pathKey() { return `${this.scope}#${this.paths}`; }
+
+    /**
+     * Keep what is painted now as something that hides what is under it
+     * @param {Object} cover - { x0, y0, x1, y1 } with contains(x, y), for a shape that doesn't fill
+     *   its box, and image, for a picture that may be transparent in places
+     */
+    addCover(cover, color) {
+        const box = intersectBoxes(cover, this.state.clip);
+        if (boxWidth(box) <= 0 || boxHeight(box) <= 0) return;
+        this.covers.push({ ...cover, ...box, color, order: this.order, clips: this.state.clipShapes });
     }
 
     /** Whether what is drawn now shows: not in a hidden layer, nor part of a transparency mask */
@@ -421,6 +598,11 @@ class PdfPageInterpreter {
 
     beginGroup(group) {
         this.save();
+        const { group: outer, blend, masked } = this.state;
+        this.state.group = {
+            alpha: this.opacity(), masked: outer.masked || masked, blend: blend === 'source-over' ? outer.blend : blend
+        };
+        Object.assign(this.state, { alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false });
         const mask = Boolean(group && group.smask);
         this.groupStack.push(mask);
         if (mask) this.hiddenDepth++;
@@ -448,11 +630,15 @@ class PdfPageInterpreter {
         // Each starts over from the page's own state, as in pdf.js
         this.stack = [];
         this.resetState();
+        this.scope = String(id);
+        this.paths = 0;
+        this.contentStack.push(!this.icons.has(this.scope));
         if (rect) this.state.clip = intersectBoxes(this.pageBox, mapBox(this.state.ctm, ...rect));
         if (transform) this.transform(...transform);
         if (matrix) this.transform(...matrix);
     }
     endAnnotation() {
+        this.contentStack.pop();
         this.stack = [];
         this.resetState();
     }
@@ -460,12 +646,19 @@ class PdfPageInterpreter {
     setLineWidth(width) { this.state.lineWidth = width; }
     setFillRGBColor(color) { this.state.fill = pdfColor(color); }
     setStrokeRGBColor(color) { this.state.stroke = pdfColor(color); }
-    setFillColorN() { this.state.fill = null; }
+    setFillColorN(kind) {
+        this.state.fill = null;
+        // Whether a tile leaves gaps isn't known
+        this.state.isTiled = kind === 'TilingPattern';
+    }
     setStrokeColorN() { this.state.stroke = null; }
     setGState(entries) {
         for (const [key, value] of entries) {
             if (key === 'LW') this.setLineWidth(value);
             else if (key === 'ca') this.state.alpha = value;
+            else if (key === 'CA') this.state.strokeAlpha = value;
+            else if (key === 'BM') this.state.blend = value;
+            else if (key === 'SMask') this.state.masked = Boolean(value);
             else if (key === 'Font') this.setFont(value[0], value[1]);
         }
     }
@@ -517,7 +710,8 @@ class PdfPageInterpreter {
                 const box = font.bbox || [0, 0, 0, 0];
                 height = Math.abs(box[3] - box[1]) * Math.abs(matrix[3]) || 1;
             }
-            this.fonts.set(id, { id, ...describePdfFont(font), matrix, height, vertical: Boolean(font && font.vertical) });
+            this.fonts.set(id, { id, ...describePdfFont(font), matrix, height, vertical: Boolean(font && font.vertical),
+                drawn: Boolean(font && font.isType3Font) });
         }
         return this.fonts.get(id);
     }
@@ -539,8 +733,10 @@ class PdfPageInterpreter {
         // Outlined only, or outlined around white: the outline is what is seen
         const isOutline = state.mode === 1 || state.mode === 5;
         const isWhite = color => color !== null && brightness(color) > 250;
-        const color = isOutline || ((state.mode === 2 || state.mode === 6) && isWhite(state.fill)) ? state.stroke : state.fill;
-        const hidden = !this.visible || (state.alpha === 0 && !isOutline);
+        const showsOutline = isOutline || ((state.mode === 2 || state.mode === 6) && isWhite(state.fill));
+        // Faint letters are written no paler than halfway to the paper, so they can still be read
+        const color = blendColor(showsOutline ? state.stroke : state.fill, Math.max(0.5, this.opacity(showsOutline)));
+        const hidden = !this.visible || this.opacity(isOutline) === 0;
         const invisible = state.mode === 3 || state.mode === 7;
         // Filled and outlined: how word processors draw bold in a font without one
         const outlined = state.mode === 2 && state.lineWidth > 0;
@@ -559,8 +755,11 @@ class PdfPageInterpreter {
             if (font.vertical && glyph.vmetric) x += glyph.vmetric[0] * advance - spacing * state.direction;
             else x += width + spacing * state.direction;
 
-            if (hidden || middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1 ||
-                middle[1] < state.clip.y0 - size || middle[1] > state.clip.y1 + size) continue;
+            if (hidden || middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) continue;
+            // Of an upright letter, a third of its small letters' height has to show. A Type 3 font's
+            // size, and how high a turned letter reaches, are less certain
+            const [from, to] = Math.abs(angle) <= 2 && !font.drawn ? [y0 - size / 2, y0] : [middle[1] - size, middle[1] + size];
+            if (Math.min(to, state.clip.y1) - Math.max(from, state.clip.y0) < (Math.abs(angle) <= 2 && !font.drawn ? size / 6 : 0)) continue;
             const string = glyphText(glyph, font);
             if (string === '') continue;
             if (invisible) {
@@ -569,7 +768,10 @@ class PdfPageInterpreter {
             }
             this.chars.push({
                 text: string === null ? '\uFFFD' : string, unread: string === null,
-                x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, angle, show, font,
+                x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, angle, show, font, order: this.order,
+                // Up the middle of the letter: from just above its baseline to the height of small letters
+                body: [0.08, 0.25, 0.42].map(share => mapPoint(text, state.x + (x - (font.vertical ? 0 : width / 2 + spacing * state.direction)) * hScale,
+                    state.y + state.rise + fontSize * font.height * share)),
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * Math.hypot(text[0], text[1]) * Math.abs(hScale)),
                 color, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
@@ -579,16 +781,26 @@ class PdfPageInterpreter {
         else state.x += x * hScale;
     }
 
-    clip() { this.pendingClip = true; }
-    eoClip() { this.pendingClip = true; }
+    clip() { this.pendingClip = 'nonzero'; }
+    eoClip() { this.pendingClip = 'evenodd'; }
 
     constructPath(paint, data, bounds) {
         const state = this.state;
         const operation = this.names.get(paint);
-        if (this.visible && bounds && data && data[0] && operation !== 'endPath') this.paintPath(operation, data[0]);
+        this.paths++;
+        const paints = this.visible && bounds && data && data[0] && operation !== 'endPath';
+        if (paints) this.paintPath(operation, data[0]);
         if (this.pendingClip) {
-            this.pendingClip = false;
-            if (bounds) state.clip = intersectBoxes(state.clip, mapBox(state.ctm, bounds[0], bounds[1], bounds[2], bounds[3]));
+            if (bounds) {
+                const box = mapBox(state.ctm, bounds[0], bounds[1], bounds[2], bounds[3]);
+                state.clip = intersectBoxes(state.clip, box);
+                // A clip that doesn't fill its box hides nothing in the corners it leaves out
+                const outlines = data && data[0] ? readSubpaths(data[0], state.ctm).map(({ outline }) => outline) : [];
+                if (outlines.some(outline => !isUprightRectangle(outline)) || outlines.length > 1) {
+                    state.clipShapes = [...state.clipShapes, { outlines, evenOdd: this.pendingClip === 'evenodd' }];
+                }
+            }
+            this.pendingClip = null;
         }
     }
 
@@ -598,48 +810,40 @@ class PdfPageInterpreter {
      * @param {ArrayLike<number>} data - pdf.js's path: each operator's code, then its coordinates
      */
     paintPath(operation, data) {
-        const { ctm, clip, alpha } = this.state;
-        const strokes = /stroke/i.test(operation);
-        const fills = /fill/i.test(operation);
-        const color = { stroke: this.state.stroke, fill: this.state.fill };
-        if (fills && !strokes && alpha === 0) return;
-
-        const subpaths = [];
-        let current = null;
-        for (let i = 0; i < data.length;) {
-            const operator = data[i++];
-            if (operator === 0) {
-                current = { points: [mapPoint(ctm, data[i], data[i + 1])], curved: false, closed: false };
-                subpaths.push(current);
-                i += 2;
-            } else if (operator === 1) {
-                if (current) current.points.push(mapPoint(ctm, data[i], data[i + 1]));
-                i += 2;
-            } else if (operator === 2 || operator === 3) {
-                const count = operator === 2 ? 6 : 4;
-                for (let k = 0; k < count && current; k += 2) current.points.push(mapPoint(ctm, data[i + k], data[i + k + 1]));
-                if (current) current.curved = true;
-                i += count;
-            } else if (operator === 4) {
-                if (current) current.closed = true;
-            } else {
-                break;
-            }
-        }
-
+        const { ctm, clip } = this.state;
+        const strokes = /stroke/i.test(operation) && this.opacity(true) > 0;
+        const fills = /fill/i.test(operation) && this.opacity() > 0;
+        if (!fills && !strokes) return;
+        const color = { stroke: blendColor(this.state.stroke, this.opacity(true)), fill: this.state.fill };
+        const subpaths = readSubpaths(data, ctm).filter(({ points }) => points.length > 1);
+        if (subpaths.length === 0) return;
+        const evenOdd = /^(?:closeEO|eo)/i.test(operation);
         const width = this.state.lineWidth * Math.sqrt(Math.abs(ctm[0] * ctm[3] - ctm[1] * ctm[2]));
+        const outlines = subpaths.map(({ outline }) => outline);
+        const whole = subpaths.map(({ points }) => boxAround(points)).reduce(unionBoxes);
+        if (fills && this.opacity() < 1) color.fill = blendColor(color.fill, this.opacity(), this.colorUnder(whole));
+        if (fills && this.hides(color.fill)) {
+            const isPlain = outlines.length === 1 && isUprightRectangle(outlines[0]);
+            this.addCover({ ...whole, contains: isPlain ? null : (x, y) => isInside(outlines, evenOdd, x, y) }, color.fill);
+        }
+        if (strokes && width > MAX_RULE_THICKNESS && this.hides(color.stroke, true)) {
+            const reach = { x0: whole.x0 - width / 2, y0: whole.y0 - width / 2, x1: whole.x1 + width / 2, y1: whole.y1 + width / 2 };
+            this.addCover({ ...reach, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) }, color.stroke);
+        }
+        this.addShapes(subpaths, { fills, strokes, evenOdd, width, color });
+
         const rectangles = [];
-        for (const { points, curved, closed } of subpaths) {
-            if (points.length < 2) continue;
+        for (const subpath of subpaths) {
+            const { points, curved, closed } = subpath;
             const box = boxAround(points);
             const isThin = Math.min(boxWidth(box), boxHeight(box)) <= MAX_RULE_THICKNESS;
             const edges = points.map((point, i) => [point, points[i + 1] || (closed || fills ? points[0] : null)]).filter(edge => edge[1]);
             const isSquare = edges.every(([a, b]) => Math.abs(a[0] - b[0]) <= RULE_SLANT || Math.abs(a[1] - b[1]) <= RULE_SLANT);
 
             if (fills && !strokes && isThin && !(curved && Math.max(boxWidth(box), boxHeight(box)) < 12)) {
-                this.addRule(box, color.fill, Math.min(boxWidth(box), boxHeight(box)));
+                this.addRule(box, color.fill, Math.min(boxWidth(box), boxHeight(box)), true);
             } else if (curved || !isSquare) {
-                this.addDrawing(box, width);
+                this.addDrawing(box, strokes ? width : 0, { ...subpath, fills, strokes, color: fills ? color.fill : color.stroke });
             } else {
                 if (fills) rectangles.push(box);
                 if (strokes) {
@@ -667,7 +871,32 @@ class PdfPageInterpreter {
         }
     }
 
-    addRule(box, color, thickness) {
+    /** The color of the filled area an area lies on, or white */
+    colorUnder(box) {
+        const [x, y] = [(box.x0 + box.x1) / 2, (box.y0 + box.y1) / 2];
+        for (let i = this.fills.length - 1; i >= 0; i--) {
+            const fill = this.fills[i];
+            if (x > fill.x0 && x < fill.x1 && y > fill.y0 && y < fill.y1) return fill.color;
+        }
+        return '#FFFFFF';
+    }
+
+    /** Keep small shapes as they are painted: the outline and the mark of a check box */
+    addShapes(subpaths, { fills, strokes, evenOdd, width, color }) {
+        const isSmall = box => Math.max(boxWidth(box), boxHeight(box)) <= MAX_CHECK_BOX * 1.5;
+        const groups = isSmall(subpaths.map(({ points }) => boxAround(points)).reduce(unionBoxes)) ? [subpaths] : subpaths.map(subpath => [subpath]);
+        for (const group of groups) {
+            const box = group.map(({ points }) => boxAround(points)).reduce(unionBoxes);
+            if (!isSmall(box)) continue;
+            this.shapes.push({
+                ...box, subpaths: group, evenOdd, width, order: this.order,
+                fill: fills ? color.fill || '#808080' : null, stroke: strokes ? color.stroke || '#808080' : null
+            });
+        }
+    }
+
+    /** @param {boolean} [isArea] - Drawn as a thin filled area, not as a line */
+    addRule(box, color, thickness, isArea = false) {
         const horizontal = boxWidth(box) >= boxHeight(box);
         const shown = intersectBoxes(box, {
             x0: this.state.clip.x0 - 1, y0: this.state.clip.y0 - 1, x1: this.state.clip.x1 + 1, y1: this.state.clip.y1 + 1
@@ -680,47 +909,68 @@ class PdfPageInterpreter {
         const at = horizontal ? (shown.y0 + shown.y1) / 2 : (shown.x0 + shown.x1) / 2;
         this.rules.push({
             horizontal, at, from: horizontal ? shown.x0 : shown.y0, to: horizontal ? shown.x1 : shown.y1,
-            thickness: Math.max(thickness, 0.25), color
+            thickness: Math.max(thickness, 0.25), color, isArea, order: this.order, path: this.pathKey()
         });
     }
 
     addFill(box, color) {
         if (boxWidth(box) < 1 || boxHeight(box) < 1) return;
-        if (color === null) this.backdrops.push(box);
+        if (color === null) this.backdrops.push({ ...box, order: this.order, path: this.pathKey() });
         if (color === null || brightness(color) > 250) return;
-        this.fills.push({ ...box, color });
+        // What is under it shows through: a highlight, however late it is painted
+        this.fills.push({ ...box, color, order: this.order, path: this.pathKey(), isClear: !this.hides(color) });
     }
 
     /** A gradient, over all of the clip */
     shadingFill() {
-        if (this.visible && this.state.alpha !== 0) this.addFill(this.state.clip, null);
+        if (!this.visible || this.opacity() === 0) return;
+        this.addFill(this.state.clip, null);
+        if (this.hides('#808080')) this.addCover({ ...this.state.clip }, null);
     }
 
-    addDrawing(box, width) {
+    /** @param {Object} shape - What readSubpaths gives, with fills, strokes and color */
+    addDrawing(box, width, shape) {
         const shown = intersectBoxes({ x0: box.x0 - width / 2, y0: box.y0 - width / 2, x1: box.x1 + width / 2, y1: box.y1 + width / 2 }, this.state.clip);
         if (shown.x1 <= shown.x0 || shown.y1 <= shown.y0) return;
-        this.drawings.push(shown);
+        // White on white paper shows nothing
+        const isWhite = shape.color !== null && brightness(shape.color) > 250;
+        if (isWhite && ![this.fills, this.images, this.backdrops, this.drawings].some(items => items.some(item => boxesTouch(item, shown)))) return;
+        const { points, outline, curved, closed, fills, strokes, color } = shape;
+        this.drawings.push({ ...shown, points, outline, curved, closed, fills, strokes, color, order: this.order, path: this.pathKey() });
     }
 
-    /** A picture fills the unit square of the current matrix */
-    addImage(width, height) {
-        if (!this.visible || this.state.alpha === 0) return;
-        const full = mapBox(this.state.ctm, 0, 0, 1, 1);
+    /**
+     * A picture fills the unit square of the current matrix
+     * @param {?string} id - pdf.js's name for its pixels
+     * @param {?Object} pixels - Them, for a picture that comes with them
+     */
+    addImage(width, height, id = null, pixels = null, isMask = false) {
+        if (!this.visible || this.opacity() === 0) return;
+        const ctm = this.state.ctm;
+        const full = mapBox(ctm, 0, 0, 1, 1);
         const shown = intersectBoxes(full, this.state.clip);
         if (shown.x1 - shown.x0 < 0.5 || shown.y1 - shown.y0 < 0.5) return;
-        const sides = [Math.hypot(this.state.ctm[0], this.state.ctm[1]), Math.hypot(this.state.ctm[2], this.state.ctm[3])];
-        this.images.push({ ...shown, dpi: Math.max(width / (sides[0] || 1), height / (sides[1] || 1)) * 72 });
+        const sides = [Math.hypot(ctm[0], ctm[1]), Math.hypot(ctm[2], ctm[3])];
+        const image = {
+            ...shown, dpi: Math.max(width / (sides[0] || 1), height / (sides[1] || 1)) * 72, order: this.order,
+            id, pixels, isMask, matrix: ctm, alpha: this.opacity()
+        };
+        this.images.push(image);
+        if (!isMask && this.hides('#808080')) this.addCover({ ...shown, image }, null);
     }
-    paintImageXObject(id, width, height) { this.addImage(width || 1, height || 1); }
-    paintInlineImageXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1); }
-    paintImageMaskXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1); }
+    paintImageXObject(id, width, height) { this.addImage(width || 1, height || 1, id); }
+    paintInlineImageXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1, null, image); }
+    paintImageMaskXObject(image) { this.addImage((image && image.width) || 1, (image && image.height) || 1, null, null, true); }
     paintSolidColorImageMask() {
         // One pixel stretched over an area: a filled rectangle, or a line
         if (!this.visible || this.state.fill === null) return;
         const box = mapBox(this.state.ctm, 0, 0, 1, 1);
         const thickness = Math.min(boxWidth(box), boxHeight(box));
         if (thickness <= MAX_RULE_THICKNESS) this.addRule(box, this.state.fill, thickness);
-        else this.addFill(intersectBoxes(box, this.state.clip), this.state.fill);
+        else {
+            if (this.hides(this.state.fill)) this.addCover(box, this.state.fill);
+            this.addFill(intersectBoxes(box, this.state.clip), this.state.fill);
+        }
     }
 }
 
@@ -738,15 +988,18 @@ const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObject
  * @param {Object} page - pdf.js's page
  * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
  * @param {?Object} layers - The document's optional content, or null
- * @returns {Promise<Object>} chars, invisible, rules, fills, images, drawings (see PdfPageInterpreter);
- *   turned: text that doesn't run left to right, one string per line; width, height, rotation;
- *   annotations: see readPdfAnnotations
+ * @returns {Promise<Object>} chars, invisible, rules, fills, images, drawings... (see PdfPageInterpreter);
+ *   chars without the letters something later is painted over, which are in hidden (see
+ *   takeHiddenLetters); lost: the places of the pictures that can't be read; turned: text that
+ *   doesn't run left to right, one string per line; width, height, rotation; annotations: see
+ *   readPdfAnnotations
  */
 async function readPdfPage(library, page, fonts, layers) {
     const operators = await page.getOperatorList({ annotationMode: library.AnnotationMode.ENABLE });
+    const annotations = await readPdfAnnotations(page);
     const interpret = rotation => {
         const viewport = page.getViewport({ scale: 1, rotation });
-        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers);
+        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers, annotations.icons);
         interpreter.run(operators);
         return { interpreter, viewport, rotation };
     };
@@ -755,13 +1008,24 @@ async function readPdfPage(library, page, fonts, layers) {
     const quarter = angle => ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
     // A page whose text mostly runs another way (a scan or a sheet printed sideways) is turned to read it
     const counts = new Map();
-    for (const { angle } of result.interpreter.chars) counts.set(quarter(angle), (counts.get(quarter(angle)) || 0) + 1);
+    for (const { angle } of result.interpreter.chars) {
+        // Slanted text (a number printed across a scan) doesn't say which way the page is read
+        const isSlanted = Math.abs(angle - Math.round(angle / 90) * 90) > 3;
+        const turn = isSlanted ? null : quarter(angle);
+        counts.set(turn, (counts.get(turn) || 0) + 1);
+    }
     const [main, count] = [...counts].sort((a, b) => b[1] - a[1])[0] || [0, 0];
-    if (main !== 0 && count > result.interpreter.chars.length * 0.7) {
+    if (main !== null && main !== 0 && count > result.interpreter.chars.length * 0.7) {
         result = interpret(((page.rotate - main) % 360 + 360) % 360);
     }
 
     const { interpreter, viewport, rotation } = result;
+    await readPixels(page, interpreter.images);
+    const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));
+    const lost = [...interpreter.images.filter(isLost), ...interpreter.missing];
+    interpreter.images = interpreter.images.filter(image => !lost.includes(image) && !isTransparent(image));
+    interpreter.covers = interpreter.covers.filter(({ image }) => !image || !lost.includes(image));
+    const hidden = takeHiddenLetters(interpreter);
     const upright = interpreter.chars.filter(char => Math.abs(char.angle) <= 2);
     const turned = new Map();
     for (const char of interpreter.chars) {
@@ -779,21 +1043,53 @@ async function readPdfPage(library, page, fonts, layers) {
         backdrops: interpreter.backdrops,
         images: interpreter.images,
         drawings: interpreter.drawings,
+        shapes: interpreter.shapes,
+        hidden,
+        lost,
         width: viewport.width,
         height: viewport.height,
         rotation,
-        annotations: await readPdfAnnotations(page)
+        annotations
     };
+}
+
+/**
+ * Give each picture its pixels as pdf.js decoded them, or null for one it couldn't. They can still be
+ * on their way when the page's operators are read.
+ */
+async function readPixels(page, images) {
+    await Promise.all(images.filter(({ id }) => id !== null).map(async image => {
+        const objects = image.id.startsWith('g_') ? page.commonObjs : page.objs;
+        const pixels = await new Promise(resolve => { objects.get(image.id, resolve, () => resolve(null)); });
+        image.pixels = pixels && pixels.bitmap && !pixels.data ? copyBitmap(pixels.bitmap) : pixels;
+    }));
+}
+
+/**
+ * The pixels of a picture the browser decoded itself, in the form of those pdf.js decodes. Smaller, if
+ * it is large: they only have to tell what the picture is, not to show it.
+ */
+function copyBitmap(bitmap) {
+    const [width, height] = [bitmap.displayWidth || bitmap.width, bitmap.displayHeight || bitmap.height];
+    const scale = Math.min(1, 1200 / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    [canvas.width, canvas.height] = [width, height].map(length => Math.max(1, Math.round(length * scale)));
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    const copy = { width: canvas.width, height: canvas.height, kind: 3, data: context.getImageData(0, 0, canvas.width, canvas.height).data };
+    canvas.width = canvas.height = 0;
+    return copy;
 }
 
 /**
  * What a page's annotations hold that the UDF can't: links' addresses and remarks
  * @param {Object} page - pdf.js's page
- * @returns {Promise<{links: Array<string>, remarks: Array<string>, unprinted: boolean}>}
- *   unprinted: whether an annotation shows on screen but never prints
+ * @returns {Promise<{links: Array<string>, remarks: Array<string>, unprinted: boolean, icons: Set<string>}>}
+ *   unprinted: whether an annotation shows on screen but never prints; icons: the annotations that
+ *   only show an icon on the page, by pdf.js's ids
  */
 async function readPdfAnnotations(page) {
-    const result = { links: [], remarks: [], unprinted: false };
+    const result = { links: [], remarks: [], unprinted: false, icons: new Set() };
     let annotations = [];
     try {
         annotations = await page.getAnnotations();
@@ -802,15 +1098,22 @@ async function readPdfAnnotations(page) {
     }
     for (const annotation of annotations) {
         const { subtype } = annotation;
+        const text = ((annotation.contentsObj && annotation.contentsObj.str) || '').replace(/\s+/g, ' ').trim();
         if (subtype === 'Link') {
             const address = annotation.unsafeUrl || annotation.url;
             if (address) result.links.push(String(address));
             continue;
         }
         if (REMARK_ANNOTATIONS.includes(subtype)) {
-            const text = (annotation.contentsObj && annotation.contentsObj.str) || '';
-            // Each remark's popup repeats it
-            if (subtype !== 'Popup') result.remarks.push(text.replace(/\s+/g, ' ').trim());
+            if (ICON_ANNOTATIONS.includes(subtype)) result.icons.add(String(annotation.id));
+            // Each remark's popup repeats it. Highlighting and lines are written; only what someone
+            // wrote about them is left out.
+            if (subtype !== 'Popup' && (text || !MARKUP_ANNOTATIONS.includes(subtype))) result.remarks.push(text);
+            continue;
+        }
+        // A text box or stamp whose look the file doesn't hold: pdf.js draws nothing for it
+        if ((subtype === 'FreeText' || subtype === 'Stamp') && !annotation.hasAppearance && !((annotation.annotationFlags || 0) & ANNOTATION_HIDDEN_FLAGS)) {
+            result.remarks.push(text || (subtype === 'Stamp' ? 'Stamp' : ''));
             continue;
         }
         if (!((annotation.annotationFlags || 0) & ANNOTATION_PRINT_FLAG)) result.unprinted = true;
@@ -827,16 +1130,22 @@ async function readPdfAnnotations(page) {
  * @param {number} options.rotation - The rotation the page was read at
  * @param {number} options.dpi - Resolution
  * @param {boolean} options.whole - Draw everything, not only pictures and drawings
+ * @param {boolean} options.rulings - Draw every straight line and rectangle too
+ * @param {Set<string>} options.written - The paths left out otherwise, which the document writes
+ *   itself: its tables' borders and its underlines (see PdfPageInterpreter.pathKey)
+ * @param {Set<string>} options.icons - The annotations left out, see readPdfAnnotations
  * @param {boolean} options.unprinted - Whether the page has annotations that show but don't print
- * @returns {Promise<string>} A PNG or JPEG, whichever suits it, in Base64
+ * @param {boolean} [options.isPage] - The box is the whole page, which is a picture even if it is blank
+ * @returns {Promise<?string>} A PNG or JPEG, whichever suits it, in Base64; null if nothing shows there
  */
-async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulings, unprinted }) {
+async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulings, written, icons, unprinted, isPage = false }) {
     const scale = dpi / 72;
     const { OPS } = library;
     const viewport = page.getViewport({ scale, rotation, offsetX: -box.x0 * scale, offsetY: -box.y0 * scale });
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(boxWidth(box) * scale));
     canvas.height = Math.max(1, Math.round(boxHeight(box) * scale));
+    const isDrawn = operatorFilter(OPS, { whole, written: rulings ? new Set() : written, icons });
     try {
         await page.render({
             canvas,
@@ -846,11 +1155,10 @@ async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulin
             // doesn't get. Only an annotation that never prints needs that.
             intent: unprinted ? 'display' : 'print',
             annotationMode: library.AnnotationMode.ENABLE,
-            operationsFilter: whole ? null : (i, { fnArray, argsArray }) => {
-                if (fnArray[i] === OPS.showText) return false;
-                return rulings || fnArray[i] !== OPS.constructPath || !isRuling(library, argsArray[i]);
-            }
+            operationsFilter: isDrawn
         }).promise;
+
+        if (!isPage && isBlank(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data)) return null;
 
         const encode = type => new Promise(resolve => canvas.toBlob(resolve, type, PICTURE_JPEG_QUALITY));
         const [png, jpeg] = [await encode('image/png'), await encode('image/jpeg')];
@@ -864,22 +1172,34 @@ async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulin
 }
 
 /**
- * Whether a constructPath operator paints straight lines and rectangles, which the document's
- * own tables, underlines and shading replace
+ * Which of a page's operators to draw, for renderPdfRegion. pdf.js asks about each in turn, and
+ * the paths are counted as PdfPageInterpreter does, so both name them alike.
+ * @returns {function(number, {fnArray: Array<number>, argsArray: Array}): boolean}
  */
-function isRuling({ OPS }, [paint, data]) {
-    if (paint === OPS.endPath || !data || !data[0]) return false;
-    const path = data[0];
-    if (typeof path.length !== 'number') return false; // Already turned into a Path2D
-    let last = null;
-    for (let i = 0; i < path.length;) {
-        const operator = path[i++];
-        if (operator === 4) continue;
-        if (operator !== 0 && operator !== 1) return false;
-        const point = [path[i], path[i + 1]];
-        if (operator === 1 && last && Math.abs(point[0] - last[0]) > RULE_SLANT && Math.abs(point[1] - last[1]) > RULE_SLANT) return false;
-        last = point;
-        i += 2;
+function operatorFilter(OPS, { whole, written, icons }) {
+    let at = 0;
+    let scope = '';
+    let paths = 0;
+    return (i, { fnArray, argsArray }) => {
+        for (; at <= i; at++) {
+            if (fnArray[at] === OPS.beginAnnotation) [scope, paths] = [String(argsArray[at][0]), 0];
+            else if (fnArray[at] === OPS.endAnnotation) scope = '';
+            else if (fnArray[at] === OPS.constructPath) paths++;
+        }
+        const operator = fnArray[i];
+        const paints = operator === OPS.showText || operator === OPS.constructPath || operator === OPS.shadingFill ||
+            operator === OPS.paintImageXObject || operator === OPS.paintInlineImageXObject || operator === OPS.paintImageMaskXObject;
+        if (paints && icons.has(scope)) return false;
+        if (whole) return true;
+        if (operator === OPS.showText) return false;
+        return operator !== OPS.constructPath || !written.has(`${scope}#${paths}`);
+    };
+}
+
+/** Whether a drawn picture is nothing but paper: its pixels, four values each, are all but white */
+function isBlank(pixels) {
+    for (let i = 0; i < pixels.length; i += 4) {
+        if (pixels[i] < 250 || pixels[i + 1] < 250 || pixels[i + 2] < 250) return false;
     }
     return true;
 }
