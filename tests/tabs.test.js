@@ -36,8 +36,9 @@ test('stop alignments and leaders map to the documented codes', async () => {
         [tab('start', 1440), '72.0:0:0'],
         [tab('num', 1440), '72.0:0:0'],
         [tab('left', 1440, 'middleDot'), '72.0:0:1'],
-        [tab('left', 1440, 'underscore'), '72.0:0:0'],
-        [tab('left', 1440, 'heavy'), '72.0:0:0'],
+        // No code of their own: dashed, so a signature or fill-in line still shows
+        [tab('left', 1440, 'underscore'), '72.0:0:2'],
+        [tab('left', 1440, 'heavy'), '72.0:0:2'],
         [tab('left', 1440, 'none'), '72.0:0:0']
     ];
     const { doc, content } = await convertBody(
@@ -294,8 +295,7 @@ test('a hanging paragraph\'s implied stop is the default stop at the same place,
         p(run('1-') + TAB_RUN + run('x') + TAB_RUN + run('y'), '<w:ind w:left="708" w:hanging="708"/>'),
         { settings: settingsWith(708), sectPr: A4_25CM });
 
-    // The implied stop is at the whole-point left indent (35.0, see hangingIndent); 35.4 is that stop
-    assert.equal(tabSetOf(doc, content, '1-'), `35.0:0:0,${defaultStops(35.4, 2, 12)}`);
+    assert.equal(tabSetOf(doc, content, '1-'), defaultStops(35.4, 1, 12));
 });
 
 test('a missing, zero, negative, unreadable or sub-twip w:defaultTabStop is Word\'s 720 twips; a universal measure is read', async () => {
@@ -350,14 +350,43 @@ test('a default stop just past a paragraph\'s own stop is written: only the impl
     assert.equal(tabSetOf(doc, content, 'Own'), `106.0:0:0,${defaultStops(35.4, 3, 12)}`);
 });
 
-test('a tiny default tab interval gives its multiples, each written position once', async () => {
-    // One twip: multiples of 0.05 pt, two to each tenth of a point
+test('a tiny default tab interval is written at its multiples of at least 5 points, so the stops stay few', async () => {
     const { doc, content } = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(1), sectPr: A4_25CM });
 
     const positions = tabSetOf(doc, content, 'Ad').split(',').map(stop => Number(stop.split(':')[0]));
-    assert.equal(positions.length, 4536);
-    assert.deepEqual(positions.slice(0, 4), [0.1, 0.2, 0.3, 0.4]);
-    assert.equal(positions.at(-1), 453.6);
+    assert.equal(positions.length, 90);
+    assert.deepEqual(positions.slice(0, 4), [5, 10, 15, 20]);
+    assert.equal(positions.at(-1), 450);
+
+    // 3 pt: every other stop, still one of Word's; 5 pt, all of them
+    for (const [twips, step] of [[60, 6], [100, 5]]) {
+        const result = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(twips), sectPr: A4_25CM });
+        assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(step, 1, Math.floor(453.6 / step)), `${twips} twips`);
+    }
+});
+
+test('a tab at the start of an indented line goes to the next stop, not to the one the line starts at', async () => {
+    const cases = [
+        ['<w:ind w:firstLine="708"/>', { first: 35.4 }],
+        ['<w:ind w:left="708"/>', { left: 35.4 }],
+        ['<w:ind w:left="2124"/>', { left: 106.2 }],
+        ['<w:ind w:left="850" w:firstLine="566"/>', { left: 42.5, first: 28.3 }],
+        [tabs(tab('left', 2268), tab('left', 4000)) + '<w:ind w:left="2268"/>', { left: 113.4 }],
+        [tabs(tab('left', 708), tab('left', 1985)) + '<w:jc w:val="both"/><w:ind w:firstLine="708"/>', { first: 35.4 }]
+    ];
+    const { doc, content } = await convertBody(cases.map(([pPr], i) => p(TAB_RUN + run(`Satır ${i}`), pPr)).join(''),
+        { settings: settingsWith(708), sectPr: A4_25CM });
+
+    cases.forEach(([pPr, { left = 0, first = 0 }], i) => {
+        const el = [...doc.querySelectorAll('elements content[startOffset]')].find(item => textOf(item, content) === `Satır ${i}`);
+        const para = el.closest('paragraph');
+        const number = name => Number(para.getAttribute(name) || 0);
+        assert.deepEqual([number('LeftIndent'), number('FirstLineIndent')], [left, first], pPr);
+        // No stop lies between where Word starts the line and a stop's width further on
+        const start = Math.round((left + first) * 10) / 10;
+        const next = para.getAttribute('TabSet').split(',').map(stop => parseFloat(stop)).find(position => position > start);
+        assert.ok(next - start > 20, `${pPr}: ${start} to ${next}`);
+    });
 });
 
 test('the text width follows the written margins and orientation', async () => {

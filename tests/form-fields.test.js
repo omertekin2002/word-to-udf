@@ -217,7 +217,7 @@ test('a hidden form field writes nothing and is reported as hiddenText only', as
 
     // The footnote is written after the body, under a separator line
     assert.deepEqual(bodyParagraphs(doc, content).filter(text => text.trim() !== '' && !text.startsWith('─')),
-        [' Evet', 'Tür: ', 'Dipnot1', '1. Not ']);
+        [' Evet', 'Tür: ', 'Dipnot1', '1 Not ']);
     assert.ok(!content.includes('☒') && !content.includes('☐') && !content.includes('İkinci'));
     assert.deepEqual(codes(parsed), ['hiddenText', 'notesMoved']);
     assert.deepEqual(finding(parsed, 'hiddenText').examples, ['☒', 'İkinci', '☐']);

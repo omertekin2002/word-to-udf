@@ -210,7 +210,7 @@ test('a notes part that breaks off is read up to there, and the lost note is rep
         const { doc, content, parsed } = await convert(await repackaged(inPart('word/footnotes.xml', cut),
             p(r('Bir') + footnote(1) + r(' iki') + footnote(2) + r(' üç') + footnote(3)), notes));
         assert.equal(bodyTexts(doc, content)[0], 'Bir1 iki2 üç', what);
-        assert.ok(content.includes('Birinci not') && content.includes('2. İkinci') && !content.includes('Empty'), content);
+        assert.ok(content.includes('Birinci not') && content.includes('2 İkinci') && !content.includes('Empty'), content);
         assert.deepEqual(damaged(parsed), [{ code: 'damagedParts', count: 2, examples: ['footnotes.xml'] }], what);
         assert.deepEqual(JSON.parse(JSON.stringify(parsed.findings))[0].occurrences.map(({ location }) => location.kind), ['document', 'paragraph'], what);
     }
@@ -255,7 +255,7 @@ test('a comment or CDATA section that is never closed ends what is read of a par
         // Many of them must not mean as many searches to the end of the part
         const { content, parsed } = await convert(await repackaged(inPart('word/footnotes.xml',
             xml => xml.replace('</w:footnotes>', open.repeat(100000))), p(r('Metin') + footnote(1)), notes));
-        assert.ok(content.endsWith('1. Birinci not'), open);
+        assert.ok(content.endsWith('1 Birinci not'), open);
         assert.deepEqual(damaged(parsed), [{ code: 'damagedParts', count: 1, examples: ['footnotes.xml'] }], open);
     }
 });
