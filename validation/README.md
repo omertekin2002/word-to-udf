@@ -95,6 +95,20 @@ Each observation is one record: the sample id, the converter revision (the value
 - `equal` — equal columns: `columnSpans` isn't read. Docs.md gives no other width attribute, so the generator has nothing to write instead: `columnSpans` is still written, the `tableLayout` check stays, and a line saying the editor shows columns equal is added to the README's "Limitations". Whether to try another scale (shares of 300 instead of points, say) with a new sample is for a plan turn to decide.
 - `inconclusive` — any other ratio: change nothing, record it.
 
+### `table-width`
+
+**Soru:** Dar bir tablo kendi genişliğinde mi (`columnSpans` nokta olarak), yoksa sayfaya yayılarak mı gösteriliyor? **Kontrol:** `tableLayout`. **İstisna:** yok.
+
+- `points` — tablonun sağ kenarı 240 pt işaretleriyle aynı hizada: `columnSpans` olduğu gibi kalır. `tableWidth` dönüştürme notunu (`js/docx-parser.js` ve `js/app.js` içindeki kodu, `js/i18n.js` içindeki iki dildeki iletisi, README'deki satırı ve "Table width" maddesi, `tests/table-columns.test.js` içindeki beklentileri) kaldırın. Ortalanmış, sağa yaslanmış ve girintili tabloların yeri (`tablePlacement`), tablonun soluna konacak kenarlıksız boş bir sütunla korunabilir; `table-borders` örneğinde boş hücre çizgisiz görünüyorsa bunu bir plan turu kararlaştırır.
+- `full-width` — tablo sağ kenar boşluğuna kadar uzanıyor: `columnSpans` yalnızca pay olarak okunuyor. `tableWidth` notu kalır, iki dildeki iletisi tablonun sayfaya yayıldığını kesin olarak söyler, README'deki "Table width" maddesi de. Dar tabloların genişliğinin ve yerinin, tablonun iki yanına konacak kenarlıksız boş sütunlarla korunup korunmayacağını bir plan turu kararlaştırır.
+- `inconclusive` — başka bir genişlik: hiçbir şeyi değiştirmeyin, yalnızca kaydedin.
+
+**Question:** Is a narrow table shown at its own width (`columnSpans` as points) or stretched across the page? **Check:** `tableLayout`. **Exception:** none.
+
+- `points` — the table's right edge level with the 240 pt marks: keep `columnSpans`. Remove the `tableWidth` conversion note (its code in `js/docx-parser.js` and `js/app.js`, its message in both languages in `js/i18n.js`, its README row and the "Table width" item, and what `tests/table-columns.test.js` expects of it). The place of centred, right-aligned and indented tables (`tablePlacement`) could then be kept with an empty borderless column left of the table; if the `table-borders` sample shows the empty cell without lines, a plan turn decides.
+- `full-width` — the table reaches the right margin: `columnSpans` is read only as shares. The `tableWidth` note stays, and its message in both languages and the README's "Table width" item say for certain that the table is stretched across the page. Whether to keep the width and place of narrow tables with empty borderless columns on either side is for a plan turn to decide.
+- `inconclusive` — any other width: change nothing, record it.
+
 ### `utf16-offsets`
 
 **Soru:** Biçim konumları (`startOffset`, `length`) UTF-16 birimiyle mi sayılıyor? **Kontrol:** `astralCharacters`. **İstisna:** yok.

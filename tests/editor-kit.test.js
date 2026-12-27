@@ -20,7 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
-const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
+const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'table-width', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
     'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent',
     'tabs-justified', 'page-number'];
 // The samples whose .udf is the generator's output with the kit's own edit
@@ -120,6 +120,17 @@ test('column-widths: a 2-column table whose columnSpans are 1:3, each cell namin
     assert.equal(right, left * 3);
     const cells = [...table.querySelector('row').children].map(cell => textOf(cell.querySelector('content'), content));
     assert.deepEqual(cells, ['Sol sütun: payı 1/4 (%25)', 'Sağ sütun: payı 3/4 (%75)']);
+});
+
+test('table-width: a 240 pt wide table between reference marks at 240 pt, less than half the text width', () => {
+    const parsed = parse(samples['table-width'].xml);
+    const table = parsed.doc.querySelector('elements > table');
+    assert.equal(table.getAttribute('columnSpans'), '120,120');
+    const marks = bodyParagraphs(parsed).slice(3);
+    assert.deepEqual(marks.map(({ el, text }) => [text, el.getAttribute('LeftIndent')]),
+        [['| ← 240 pt (başvuru / reference)', '240.0'], ['| ← 240 pt (başvuru / reference)', '240.0']]);
+    // One mark right above the table, one right below it
+    assert.deepEqual([table.previousElementSibling, table.nextElementSibling], marks.map(({ el }) => el));
 });
 
 test('utf16-offsets: a non-BMP character before a bold run that covers exactly the bold word in UTF-16 units', () => {
