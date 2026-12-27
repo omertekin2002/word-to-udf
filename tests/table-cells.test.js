@@ -51,6 +51,14 @@ test('Page break before in a later row is reported, once per row', async () => {
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'rowPageBreaks', count: 1, examples: ['yeni sayfa'] }]);
 });
 
+test('Page break before in the first row but not in its first cell is reported', async () => {
+    const { doc, parsed } = await convertBody(p('Önce') + table([[p('a'), p('b', BREAK)], [p('c'), p('d')]]));
+    assert.ok(!kinds(doc).includes('page-break'));
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'rowPageBreaks', count: 1, examples: ['a'] }]);
+    // The table that opens the document is at the top of a page already
+    assert.deepEqual(codes((await convertBody(table([[p('a'), p('b', BREAK)]]))).parsed), []);
+});
+
 test('vertical alignment comes from the cell, else the conditional formats, else the table style', async () => {
     const styles = tableStyle('T', `<w:tcPr>${valign('center')}</w:tcPr>` +
         `<w:tblStylePr w:type="firstRow"><w:tcPr>${valign('bottom')}</w:tcPr></w:tblStylePr>`);
@@ -112,6 +120,10 @@ test('a cell\'s text goes to its decimal tab stop, as Word aligns it without a t
     assert.equal(await tabs(p('1.250,00', stop + '<w:jc w:val="right"/>')), 0);
     assert.equal(await tabs(`<w:p><w:pPr>${stop}</w:pPr><w:r><w:tab/><w:t>1,5</w:t></w:r></w:p>`), 1);
     assert.equal(await tabs(`<w:p><w:pPr>${stop}</w:pPr></w:p>`), 0);
+    // A stop the text starts after, or past the cell's end, moves nothing
+    assert.equal(await tabs(p('1,5', stop + '<w:ind w:left="2400"/>')), 0);
+    assert.equal(await tabs(p('1,5', stop + '<w:ind w:left="2400" w:hanging="2400"/>')), 1);
+    assert.equal(await tabs(p('1,5', stop.replace('2000', '4600'))), 0);
 });
 
 test('a row hidden with its paragraph marks is left out and its text reported', async () => {
@@ -129,6 +141,10 @@ test('a row hidden with its paragraph marks is left out and its text reported', 
     const kept = async cell => cellsOf((await convertBody(table([[hidden('x'), cell], [p('c'), p('d')]]))).doc).length;
     assert.equal(await kept(p('y', '', '<w:vanish/>')), 4);
     assert.equal(await kept(p('y', '<w:rPr><w:vanish/></w:rPr>')), 4);
+
+    // A tracked deletion is still reported
+    const deleted = '<w:p><w:pPr><w:rPr><w:vanish/></w:rPr></w:pPr><w:del w:id="1" w:author="a"><w:r><w:delText>eski</w:delText></w:r></w:del></w:p>';
+    assert.deepEqual(codes((await convertBody(table([[deleted, hidden('')], [p('c'), p('d')]]))).parsed), ['trackedChanges 1']);
 
     // A table style that hides text doesn't reach the table nested in its cell
     const nested = await convertBody(table([[table([[p('görünür'), p('b')]]) + p(''), p('')]], useStyle('Gizli')),

@@ -105,6 +105,32 @@ test('the cells\' widths win over a placeholder grid, not over one Word laid out
     }
 });
 
+test('cells that ask for a narrower table than an equal or token grid get it', async () => {
+    const equal = (n, width) => [Array.from({ length: n }, (_, i) => [String(i), width ? w(width) : ''])];
+    const auto = '<w:tblW w:w="0" w:type="auto"/>';
+    // python-docx writes equal columns as wide as the page, docx.js 100 twips each
+    for (const grid of [[4513, 4513], [100, 100]]) {
+        const { widths, findings } = await layout({ tblPr: auto, grid, rows: equal(2, 1440) }, { sectPr });
+        assert.deepEqual(widths, [72, 72], String(grid));
+        assert.deepEqual(findings, ['tableWidth'], String(grid));
+    }
+    assert.deepEqual((await layout({ grid: [100], rows: equal(1, 4000) }, { sectPr })).widths, [200]);
+    // Boxes for one letter each, which the cells ask for too, are no placeholder
+    const boxes = await layout({ grid: Array(26).fill(170), rows: equal(26, 170) }, { sectPr });
+    assert.ok(boxes.widths.every(width => width === 9), String(boxes.widths));
+    assert.deepEqual(boxes.findings, ['tableWidth']);
+    // Without widths of their own there is only the placeholder: the table takes the page
+    near((await layout({ grid: [100, 100], rows: equal(2) }, { sectPr })).widths, [226, 226]);
+});
+
+test('a table\'s own width holds when its cells ask for less or more', async () => {
+    const tblPr = '<w:tblW w:w="9000" w:type="dxa"/>';
+    near((await layout({ tblPr, grid: [4500, 4500], rows: [[['a', w(1500)], ['b', w(1500)]]] })).widths, [225, 225]);
+    near((await layout({ tblPr, grid: [3000, 3000, 3000], rows: [[['a', w(500)], ['b', w(2500)], ['c', w(1500)]]] })).widths, [50, 250, 150]);
+    // One narrower than its columns could be says nothing
+    near((await layout({ tblPr: '<w:tblW w:w="100" w:type="dxa"/>', grid: [4500, 4500], rows: [[['a', w(1500)], ['b', w(3000)]]] })).widths, [75, 150]);
+});
+
 test('a narrow table keeps its width and is reported, a full one isn\'t', async () => {
     const rows = [[['a'], ['b']]];
     const narrow = await layout({ grid: [1200, 1200], rows }, { sectPr });

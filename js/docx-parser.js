@@ -7760,8 +7760,10 @@ class DocxParser {
                     if (enterCell) enterCell(rowNumbers[i], 1);
                     this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
                 }
-                // A row Word starts on a new page, located at its first cell
-                if (!flattened && i > 0 && row.cells.some((cell, j) => !merges[i][j].joinsAbove && breaksPage(i, j))) {
+                // A row Word starts on a new page, located at its first cell. The first row of a table that
+                // opens the document is at the top of one already.
+                const canBreak = i > 0 || (!table.startsPage && (this.body.paragraphs > 0 || this.body.tables > 1));
+                if (!flattened && canBreak && row.cells.some((cell, j) => !merges[i][j].joinsAbove && breaksPage(i, j))) {
                     if (enterCell) enterCell(rowNumbers[i], 1);
                     this.addFinding('rowPageBreaks', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
                 }
@@ -7894,8 +7896,9 @@ class DocxParser {
     /**
      * What a table row hides, when Word doesn't show the row at all: every paragraph of every
      * cell, nested tables included, has a hidden mark (see paragraphMarkHidden) and shows nothing.
-     * A list item counts as showing something, as do an equation, a text box and anything the
-     * converter doesn't recognise, so such a row is kept. So is a row whose table style, or that of
+     * A list item counts as showing something, as do an equation, a text box, a tracked deletion
+     * (which Word shows until it is accepted) and anything the converter doesn't recognise, so such
+     * a row is kept. So is a row whose table style, or that of
      * a table nested in it, hides or shows text: which cells it reaches isn't settled yet here.
      * @param {Array<Element>} tcs - The row's w:tc elements
      * @param {Element|null} tblPr - The table's w:tblPr
@@ -7916,7 +7919,8 @@ class DocxParser {
             const style = this.paragraphStyle(pPr);
             const { numId } = { ...style.numPr, ...this.readNumberingProperties(pPr) };
             if (!this.paragraphMarkHidden(para) || (numId !== undefined && numId !== '0')) return false;
-            if (para.getElementsByTagNameNS(MATH_NS, '*').length > 0 || this.findTextBoxes(para).length > 0 ||
+            if (['del', 'moveFrom'].some(name => para.getElementsByTagNameNS(WORD_NS, name).length > 0) ||
+                para.getElementsByTagNameNS(MATH_NS, '*').length > 0 || this.findTextBoxes(para).length > 0 ||
                 this.unrecognizedInline(para, style.run).length > 0) {
                 return false;
             }
@@ -8793,7 +8797,8 @@ class DocxParser {
         const cells = this.columnWidthsFromCells(table, cellWidths, none);
         const gridComplete = known.every(Boolean);
         let widths = known;
-        if (cells.complete && (!gridComplete || (cells.agree && this.isPlaceholderGrid(known, cells.widths, fixed)))) {
+        const byCells = cells.complete && (!gridComplete || (cells.agree && this.isPlaceholderGrid(known, cells.widths, fixed)));
+        if (byCells) {
             widths = cells.widths;
         } else if (!gridComplete) {
             ({ widths } = this.columnWidthsFromCells(table, cellWidths, known));
@@ -8805,9 +8810,13 @@ class DocxParser {
             const share = guessed ? room / columns : left >= NO_ROOM_COLUMN ? left : total(given) / given.length;
             widths = widths.map(width => width || share);
         }
-        // Token widths, or a table whose own width is a share of the page now written
-        const placeholder = total(widths) < NO_ROOM_COLUMN * columns;
-        if ((placeholder && total(widths) < room) || (preferred && preferred.share && !fixed && Math.abs(total(widths) - tableWidth) > tableWidth * 0.1)) {
+        // Token widths, unless the cells ask for no more, as in a row of boxes for one letter each
+        const least = NO_ROOM_COLUMN * columns;
+        const placeholder = total(widths) < Math.min(least, room) && !(cells.complete && total(cells.widths) <= total(widths) * 1.05);
+        // A table's own width holds where it is a share of the page now written, or the cells gave the
+        // widths; one with no room for the columns is a token too
+        const ownWidth = !fixed && tableWidth >= least && (preferred.share || byCells);
+        if (placeholder || (ownWidth && Math.abs(total(widths) - tableWidth) > tableWidth * 0.1)) {
             const scale = room / total(widths);
             widths = widths.map(width => width * scale);
         }
@@ -8843,7 +8852,8 @@ class DocxParser {
     /**
      * Whether a table's grid is one a program wrote without laying the table out, and the cells'
      * own widths say otherwise: its columns are all alike or have no room for text, or the
-     * layout is fixed, where Word goes by the cells; and a column's share of the table differs clearly.
+     * layout is fixed, where Word goes by the cells; and a column's share of the table, or the table's
+     * whole width, differs clearly. A single column is alike in any table, so that alone says nothing.
      * In any other grid that differs from the cells, Word has fitted the columns to their contents.
      * @param {number[]} grid - The grid's widths
      * @param {number[]} cells - The widths the cells ask for
@@ -8853,9 +8863,9 @@ class DocxParser {
     isPlaceholderGrid(grid, cells, fixed) {
         const sum = list => list.reduce((total, width) => total + width, 0);
         const [gridTotal, cellTotal] = [sum(grid), sum(cells)];
-        const alike = grid.every(width => Math.abs(width - grid[0]) <= 0.1);
+        const alike = grid.length > 1 && grid.every(width => Math.abs(width - grid[0]) <= 0.1);
         if (!fixed && !alike && gridTotal >= NO_ROOM_COLUMN * grid.length) return false;
-        return grid.some((width, c) => {
+        return Math.abs(cellTotal - gridTotal) > gridTotal * 0.1 || grid.some((width, c) => {
             const share = cells[c] / cellTotal;
             return Math.abs(width / gridTotal - share) > Math.max(0.02, share * 0.2);
         });

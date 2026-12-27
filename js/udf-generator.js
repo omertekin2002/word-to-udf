@@ -91,14 +91,16 @@ function cellIsBlank(cell) {
 
 /**
  * Whether Word lines a paragraph of a table cell up at a decimal tab stop though it holds no tab: it
- * is left-aligned, its first stop is a decimal one, and it has text, as a column of amounts lined up
- * at the comma. The UDF needs a tab for it.
+ * is left-aligned, its first stop is a decimal one, after where its first line starts and inside the
+ * cell, and it has text, as a column of amounts lined up at the comma. The UDF needs a tab for it.
  * @param {Object} paragraph - Parsed paragraph of a cell
+ * @param {number} width - The cell's width in points
  * @returns {boolean}
  */
-function alignsAtDecimalStop(paragraph) {
+function alignsAtDecimalStop(paragraph, width) {
     const [stop] = paragraph.tabStops || [];
-    return Boolean(stop) && stop.alignment === DECIMAL_TAB && (paragraph.alignment || 'left') === 'left' && !paragraph.numbering &&
+    const start = (paragraph.leftIndent || 0) + (paragraph.firstLineIndent || 0);
+    return Boolean(stop) && stop.alignment === DECIMAL_TAB && stop.position > start && stop.position < width && (paragraph.alignment || 'left') === 'left' && !paragraph.numbering &&
         !paragraph.runs.some(run => run.type === 'tab') && paragraph.runs.some(run => run.type === 'text' && run.text.trim() !== '');
 }
 
@@ -923,7 +925,7 @@ class UdfGenerator {
 
             const paragraph = blocks[i];
             const paraElements = [];
-            const runs = alignsAtDecimalStop(paragraph) ? [{ type: 'tab' }, ...paragraph.runs] : paragraph.runs;
+            const runs = alignsAtDecimalStop(paragraph, width) ? [{ type: 'tab' }, ...paragraph.runs] : paragraph.runs;
 
             for (const run of runs) {
                 if (run.type === 'text') {
