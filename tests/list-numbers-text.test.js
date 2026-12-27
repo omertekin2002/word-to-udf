@@ -169,6 +169,11 @@ test('a numbered paragraph holding only a page break is counted and written befo
     const text = await convertBody(item('a') + p(PAGE_BREAK, numPr(1)) + p(PAGE_BREAK + r('b'), numPr(1)), list(lvl(0, 'decimal', '(%1)')));
     assert.deepEqual(shown(text), ['(1)\ta', '(2)\t', '---', '---', '(3)\tb']);
 
+    // In a cell the break is a line break inside the item, after its number
+    const cell = await convertBody('<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>' +
+        `${p(PAGE_BREAK + r('b'), numPr(1))}</w:tc></w:tr></w:tbl>`, list(lvl(0, 'decimal', '(%1)')));
+    assert.ok(cell.content.startsWith('(1)\t\n'), JSON.stringify(cell.content));
+
     // Without a marker only the break is written
     const none = await convertBody(item('a') + p(PAGE_BREAK, numPr(1)) + item('b'), list(lvl(0, 'none', '')));
     assert.deepEqual(shown(none), ['a', '---', 'b']);

@@ -139,7 +139,7 @@ const listLevel = (ilvl, format, lvlText) => `<w:lvl w:ilvl="${ilvl}"><w:start w
 // "1." at level 0, "a)" at level 1
 const OUTLINE_LEVELS = listLevel(0, 'decimal', '%1.') + listLevel(1, 'lowerLetter', '%2)');
 // list-numbering: lists 1 and 2 share abstract numbering 0, so Word counts them as one list (one
-// ListId, see DocxParser.listGroup); list 3 has its own abstract numbering, so its own count
+// ListId, see DocxParser.groupListItems); list 3 has its own abstract numbering, so its own count
 const SHARED_NUMBERING = `<w:abstractNum w:abstractNumId="0">${OUTLINE_LEVELS}</w:abstractNum>` +
     `<w:abstractNum w:abstractNumId="1">${listLevel(0, 'decimal', '%1.')}</w:abstractNum>` +
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +

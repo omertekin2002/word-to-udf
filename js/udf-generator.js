@@ -240,13 +240,14 @@ class UdfGenerator {
     /**
      * A paragraph's runs, with its list marker's (see DocxParser.assignListGroups) before them when
      * the marker is written as text. It stays with the item's text: after a page break the paragraph
-     * starts with.
+     * starts with, which in a table cell is only a line break inside the item.
      * @param {Object} paragraph - Parsed paragraph
+     * @param {boolean} [inCell] - Whether the paragraph is in a table cell
      * @returns {Array<Object>}
      */
-    runsWithMarker({ runs, marker }) {
+    runsWithMarker({ runs, marker }, inCell = false) {
         if (!marker) return runs;
-        const start = Math.max(runs.findIndex(run => run.type !== 'pageBreak'), 0);
+        const start = inCell ? 0 : Math.max(runs.findIndex(run => run.type !== 'pageBreak'), 0);
         return [...runs.slice(0, start), ...marker, ...runs.slice(start)];
     }
 
@@ -731,7 +732,7 @@ class UdfGenerator {
             const paragraph = blocks[i];
             const paraElements = [];
 
-            for (const run of this.runsWithMarker(paragraph)) {
+            for (const run of this.runsWithMarker(paragraph, true)) {
                 if (run.type === 'text') {
                     const text = run.text;
                     const attrs = this.buildContentAttrs(run, backdrop);
