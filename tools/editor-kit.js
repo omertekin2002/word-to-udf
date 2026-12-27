@@ -421,23 +421,22 @@ const SAMPLES = [
             en: 'Does the editor indent list paragraphs by their ListLevel on its own?'
         },
         lookFor: {
-            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 36 pt\'de ' +
-                'başlar; ilk ikisinin kendi girintisi yoktur (dönüştürücü LeftIndent 0 yazar), üçüncünün paragraf girintisi 36 ' +
-                'pt\'dir. İlk iki madde 36 ve 72 pt işaretlerinin altında, üçüncü 36 pt\'de başlıyorsa editör düzeye göre ' +
-                'girintiliyor. İlk ikisi sol kenardaysa düzey girintisi yok. Üçüncü 72 pt\'de başlıyorsa editör kendi düzey ' +
-                'girintisini LeftIndent\'e ekliyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
-            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 36 pt; the first ' +
-                'two have no indent of their own (the converter writes LeftIndent 0), the third has a 36 pt paragraph indent. The ' +
-                'first two under the 36 and 72 pt marks and the third at 36 pt: the editor indents by level. The first two at ' +
-                'the margin: no level indent. The third at 72 pt: the editor adds its own level indent to LeftIndent. Anything ' +
-                'else: inconclusive.'
+            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 0 pt\'de ' +
+                'başlar; dönüştürücü düzeyin girintisini LeftIndent olarak yazar (36 ve 72), üçüncünün kendi girintisi 0\'dır. ' +
+                'İlk iki madde 36 ve 72 pt işaretlerinin altında başlıyorsa editör LeftIndent\'i kullanıyor, eşleme doğrudur. ' +
+                'Daha sağda başlıyorlarsa editör kendi düzey girintisini LeftIndent\'e ekliyor; üçüncünün başladığı yer bu ek ' +
+                'girintiyi gösterir. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 0 pt; the ' +
+                'converter writes the level\'s indent as LeftIndent (36 and 72), and the third has an indent of 0 of its own. The ' +
+                'first two under the 36 and 72 pt marks: the editor uses LeftIndent, the mapping is right. Further right: the ' +
+                'editor adds its own level indent to LeftIndent, and where the third starts shows how much. Anything else: ' +
+                'inconclusive.'
         },
         body: () => p(r('| ← 36 pt (başvuru / reference)'), indent(36)) +
             p(r('| ← 72 pt (başvuru / reference)'), indent(72)) +
             p(r('düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt'), numPr(1)) +
             p(r('düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt'), numPr(1, 1)) +
-            p(r('düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt'),
-                numPr(1) + indent(36, ` w:hanging="${twips(18)}"`)),
+            p(r('düzey 0, paragraf girintisi 0 / level 0, paragraph indent 0 — Word: 0 pt'), numPr(1) + indent(0, ' w:hanging="0"')),
         options: () => ({ numbering: LEVEL_INDENT_NUMBERING })
     },
     {

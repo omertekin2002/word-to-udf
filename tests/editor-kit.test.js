@@ -273,17 +273,17 @@ test('list-numbering: one ListId across both lists of a shared numbering and an 
     assert.match(numbering, /<w:num w:numId="3"><w:abstractNumId w:val="1"\/>/);
 });
 
-test('list-level-indent: level 0 and 1 items written at LeftIndent 0 though their levels indent them, one at its own 36 pt, between 36 and 72 pt marks', async () => {
+test('list-level-indent: level 0 and 1 items written at the 36 and 72 pt their levels indent them, one at its own 0, under 36 and 72 pt marks', async () => {
     const paragraphs = bodyParagraphs(parse(samples['list-level-indent'].xml)).slice(3);
     assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('ListLevel'),
         el.hasAttribute('FirstLineIndent')]), [
         ['| ← 36 pt (başvuru / reference)', '36.0', null, false],
         ['| ← 72 pt (başvuru / reference)', '72.0', null, false],
-        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '0.0', '0', false],
-        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '0.0', '1', false],
-        ['düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt', '36.0', '0', false]
+        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '36.0', '0', false],
+        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '72.0', '1', false],
+        ['düzey 0, paragraf girintisi 0 / level 0, paragraph indent 0 — Word: 0 pt', '0.0', '0', false]
     ]);
-    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items Word shows there don't repeat
+    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items themselves don't repeat
     assert.equal(new Set(paragraphs.slice(2).map(({ el }) => el.getAttribute('ListId'))).size, 1);
     const zip = await JSZip.loadAsync(samples['list-level-indent'].docx);
     const numbering = await zip.file('word/numbering.xml').async('string');

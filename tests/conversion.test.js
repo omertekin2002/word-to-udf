@@ -515,7 +515,7 @@ function listParagraphs(doc, content) {
 
 test('an even numId can be numbered and an odd one bulleted', async () => {
     const { doc, content } = await convertBody(listItem('Number', 2) + listItem('Bullet', 1), {
-        numbering: abstractNum(0, lvl(0, 'bullet', '')) + abstractNum(1, lvl(0, 'decimal', '%1.')) +
+        numbering: abstractNum(0, lvl(0, 'bullet', '•')) + abstractNum(1, lvl(0, 'decimal', '%1.')) +
             num(1, 0) + num(2, 1)
     });
 
@@ -529,7 +529,7 @@ test('an even numId can be numbered and an odd one bulleted', async () => {
     assert.equal(paras.Bullet.getAttribute('ListId'), '1');
 });
 
-test('NumberType follows numFmt and the suffix in lvlText', async () => {
+test('NumberType follows numFmt and the suffix in lvlText, and a marker none draws is written as text', async () => {
     const levels = [
         ['decimal', '%1.'], ['decimal', '%1)'], ['lowerLetter', '%2)'], ['lowerRoman', '%3.'],
         ['upperLetter', '%1.'], ['upperLetter', '%1)'], ['upperRoman', '%1.'], ['upperRoman', '%1)'],
@@ -540,8 +540,8 @@ test('NumberType follows numFmt and the suffix in lvlText', async () => {
         'NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_NUMBER_PARENTHESIS', 'NUMBER_TYPE_CHAR_SMALL_PARENTHESIS',
         'NUMBER_TYPE_ROMAN_SMALL_DOT', 'NUMBER_TYPE_CHAR_BIG_DOT', 'NUMBER_TYPE_CHAR_BIG_PARENTHESIS',
         'NUMBER_TYPE_ROMAN_BIG_DOT', 'NUMBER_TYPE_ROMAN_BIG_PARENTHESIS', 'NUMBER_TYPE_CHAR_SMALL_DOT',
-        'NUMBER_TYPE_ROMAN_SMALL_PARENTHESIS', 'NUMBER_TYPE_NUMBER_TRE', 'NUMBER_TYPE_NUMBER_PARENTHESIS',
-        'NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_CHAR_SMALL_DOT', 'NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_NUMBER_DOT'
+        'NUMBER_TYPE_ROMAN_SMALL_PARENTHESIS', 'NUMBER_TYPE_NUMBER_TRE', '(1)\t',
+        '1\t', 'a:\t', 'NUMBER_TYPE_NUMBER_DOT', '01)\t'
     ];
     // One list per case; the level is the one whose placeholder the lvlText uses
     const ilvlOf = lvlText => Number(lvlText.match(/%(\d)/)[1]) - 1;
@@ -554,6 +554,11 @@ test('NumberType follows numFmt and the suffix in lvlText', async () => {
 
     const paras = listParagraphs(doc, content);
     levels.forEach(([numFmt, lvlText], i) => {
+        if (!expected[i].startsWith('NUMBER_TYPE_')) {
+            assert.ok(content.includes(`${expected[i]}Item${i}`), `${numFmt} ${lvlText}`);
+            assert.equal(contentElements(doc).find(el => textOf(el, content) === `Item${i}`).closest('paragraph').getAttribute('NumberType'), null);
+            return;
+        }
         const para = paras[`Item${i}`];
         assert.equal(para.getAttribute('Numbered'), 'true', `${numFmt} ${lvlText}`);
         assert.equal(para.getAttribute('NumberType'), expected[i], `${numFmt} ${lvlText}`);
@@ -589,7 +594,7 @@ test('a w:lvlOverride on the num replaces the level format', async () => {
 
 test('a w:lvlOverride level without w:numFmt is decimal, not the abstract level format', async () => {
     const { doc, content } = await convertBody(listItem('Overridden', 1), {
-        numbering: abstractNum(0, lvl(0, 'bullet', '')) +
+        numbering: abstractNum(0, lvl(0, 'bullet', '•')) +
             num(1, 0, '<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:lvlText w:val="%1)"/></w:lvl></w:lvlOverride>')
     });
 
@@ -610,7 +615,7 @@ test('a w:lvlOverride with only a startOverride keeps the abstract level', async
 test('list paragraphs whose list numbering.xml doesn\'t have, or with no numbering.xml, convert unnumbered', async () => {
     const body = listItem('Odd', 1) + listItem('Even', 2);
 
-    for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(7, 0) }]) {
+    for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(7, 0) }]) {
         const { doc, content, parsed } = await convertBody(body, options);
         assert.equal(content, 'OddEven');
         const paras = listParagraphs(doc, content);
@@ -624,12 +629,12 @@ test('list paragraphs whose list numbering.xml doesn\'t have, or with no numberi
     }
 });
 
-test('a malformed numbering.xml does not stop the conversion, and its list paragraphs keep the numId guess and are reported', async () => {
-    for (const numbering of ['<w:num w:numId="1">', abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) + '<w:num>']) {
+test('a malformed numbering.xml does not stop the conversion, and its list paragraphs are numbered and reported', async () => {
+    for (const numbering of ['<w:num w:numId="1">', abstractNum(0, lvl(0, 'bullet', '•')) + num(1, 0) + '<w:num>']) {
         const { doc, content, parsed } = await convertBody(listItem('Item', 1), { numbering });
         assert.equal(content, 'Item');
         assert.equal(listParagraphs(doc, content).Item.getAttribute('Numbered'), 'true');
-        assert.equal(listParagraphs(doc, content).Item.getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
+        assert.equal(listParagraphs(doc, content).Item.getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
         const listMarkers = parsed.findings.find(f => f.code === 'listMarkers');
         assert.deepEqual(listMarkers && [...listMarkers.occurrences.map(o => o.example)], ['Item']);
     }
@@ -637,7 +642,7 @@ test('a malformed numbering.xml does not stop the conversion, and its list parag
 
 test('list attributes from numbering.xml apply inside table cells', async () => {
     const { doc } = await convertBody(table([[listItem('Cell bullet', 3), p('<w:r><w:t>Other</w:t></w:r>')]]), {
-        numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(3, 0)
+        numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(3, 0)
     });
 
     const para = doc.querySelector('elements cell paragraph');
@@ -650,7 +655,7 @@ test('a reused parser does not carry list definitions into the next document', a
     const parser = new DocxParser();
     const body = listItem('Item', 1);
 
-    const first = await parser.parse(await buildDocx(body, { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) }));
+    const first = await parser.parse(await buildDocx(body, { numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(1, 0) }));
     assert.equal(first.elements[0].numbering.format, 'bullet');
 
     const second = await parser.parse(await buildDocx(body));
@@ -658,7 +663,7 @@ test('a reused parser does not carry list definitions into the next document', a
 
     // Nor an unreadable numbering part into a document whose numbering.xml is read
     await parser.parse(await buildDocx(body, { numbering: '<w:num w:numId="1">' }));
-    const fourth = await parser.parse(await buildDocx(listItem('Item', 2), { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) }));
+    const fourth = await parser.parse(await buildDocx(listItem('Item', 2), { numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(1, 0) }));
     assert.equal(fourth.elements[0].numbering, null);
 });
 
@@ -832,7 +837,7 @@ function listAttrs(doc, content, text) {
 }
 
 const STYLE_LISTS = abstractNum(0, lvl(0, 'decimal', '%1.') + lvl(1, 'lowerLetter', '%2)')) +
-    abstractNum(1, lvl(0, 'bullet', '')) + num(5, 0) + num(6, 1);
+    abstractNum(1, lvl(0, 'bullet', '•')) + num(5, 0) + num(6, 1);
 
 test('a paragraph style\'s w:numPr numbers the paragraph, directly or through w:basedOn', async () => {
     const { doc, content, parsed } = await convertBody(

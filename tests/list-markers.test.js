@@ -5,9 +5,10 @@ const { petitions } = require('./fixtures/petitions');
 
 // List markers. A bullet level is written as the documented BulletType that draws its bullet
 // character (Docs.md, "Madde İşareti Türleri"), read through the level's symbol font as w:sym is;
-// any other bullet stays BULLET_TYPE_ELLIPSE. Numbered levels keep today's NumberType. A marker the
-// UDF can't keep (another bullet, a picture bullet, number text around or beyond the level's own
-// number, another number format, a start other than 1) is reported as a listMarkers conversion note.
+// a numbered level as the NumberType that draws its marker. A marker the UDF has no form for (another
+// bullet, number text around or beyond the level's own number, another number format, a start other
+// than 1) is written as text (see list-numbers-text.test.js). Only one that can't be written either way (a
+// picture bullet, a symbol with no character, an unknown number format) is a listMarkers note.
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -41,14 +42,14 @@ const paragraphOf = (doc, content, text) => {
 const DOCUMENTED_BULLET_TYPES = ['BULLET_TYPE_ELLIPSE', 'BULLET_TYPE_RECTANGLE', 'BULLET_TYPE_ARROW', 'BULLET_TYPE_DIAMOND',
     'BULLET_TYPE_DIAMOND_2', 'BULLET_TYPE_TRIANGLE', 'BULLET_TYPE_RECTANGLE_D'];
 
-test('the issue\'s reproduction: bullets map to the documented BulletType, and markers the UDF can\'t keep are reported', async () => {
+test('the issue\'s reproduction: bullets map to the documented BulletType, and markers the UDF has no form for are written as text', async () => {
     const cases = [
         ['Kare', [0, 'bullet', '', { font: 'Wingdings' }], 'BulletType', 'BULLET_TYPE_RECTANGLE', false],
-        ['Tire', [0, 'bullet', '-'], 'BulletType', 'BULLET_TYPE_ELLIPSE', true],
-        ['Madde', [0, 'decimal', 'MADDE %1:'], 'NumberType', 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Parantez', [0, 'decimal', '(%1)'], 'NumberType', 'NUMBER_TYPE_NUMBER_PARENTHESIS', true],
-        ['Dörtten', [0, 'decimal', '%1.', { start: 4 }], 'NumberType', 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Sıra', [0, 'ordinal', '%1.'], 'NumberType', 'NUMBER_TYPE_NUMBER_DOT', true]
+        ['Tire', [0, 'bullet', '-'], 'BulletType', null, true],
+        ['Madde', [0, 'decimal', 'MADDE %1:'], 'NumberType', null, true],
+        ['Parantez', [0, 'decimal', '(%1)'], 'NumberType', null, true],
+        ['Dörtten', [0, 'decimal', '%1.', { start: 4 }], 'NumberType', null, true],
+        ['Birinci', [0, 'ordinalText', '%1'], 'NumberType', null, true]
     ];
     const { doc, content, parsed } = await convertBody(cases.map(([text], i) => item(text, i + 1)).join(''),
         { numbering: lists(cases.map(([, level]) => level)) });
@@ -56,10 +57,10 @@ test('the issue\'s reproduction: bullets map to the documented BulletType, and m
     for (const [text, , attribute, value] of cases) {
         assert.equal(paragraphOf(doc, content, text).getAttribute(attribute), value, text);
     }
-    const reported = cases.filter(([, , , , note]) => note).map(([text]) => text);
+    assert.equal(content, 'Kare-\tTireMADDE 1:\tMadde(1)\tParantez4.\tDörttenBirinci\tBirinci');
     assert.deepEqual(findingSummaries(parsed.findings),
-        [{ code: 'listMarkers', count: reported.length, examples: reported.slice(0, 3) }]);
-    assert.deepEqual(occurrences(parsed, 'listMarkers')[0], { example: 'Tire', location: { kind: 'paragraph', paragraph: 2 } });
+        [{ code: 'listNumbersAsText', count: 5, examples: ['- Tire', 'MADDE 1: Madde', '(1) Parantez'] }]);
+    assert.deepEqual(occurrences(parsed, 'listNumbersAsText')[0], { example: '- Tire', location: { kind: 'paragraph', paragraph: 2 } });
 });
 
 test('bullet characters, read through their symbol font, map to the documented BulletType without a note', async () => {
@@ -105,15 +106,10 @@ test('a level\'s font is read from w:ascii, else w:hAnsi', async () => {
     assert.equal(finding(parsed, 'listMarkers'), undefined);
 });
 
-test('a bullet with no documented type, and a picture bullet, are written as ELLIPSE and reported once per paragraph', async () => {
+test('a picture bullet, and a symbol with no known character, are written as ELLIPSE and reported once per paragraph', async () => {
     const cases = [
-        ['Tire', ['-', '']],
-        ['Courier o', ['o', 'Courier New']],
         ['Resim', ['', 'Symbol', '<w:lvlPicBulletId w:val="0"/>']],
-        ['Onay', ['', 'Wingdings']],
-        ['Boş', ['', '']],
-        ['Bilinmeyen', ['', 'Wingdings']],
-        ['İki', ['••', '']]
+        ['Bilinmeyen', ['', 'Wingdings']]
     ];
     // Two paragraphs in each list: each is counted
     const { doc, content, parsed } = await convertBody(
@@ -127,20 +123,19 @@ test('a bullet with no documented type, and a picture bullet, are written as ELL
     }
     const found = finding(parsed, 'listMarkers');
     assert.equal(found.count, cases.length * 2);
-    assert.deepEqual(found.examples, ['Tire', 'Tire 2', 'Courier o']);
+    assert.deepEqual(found.examples, ['Resim', 'Resim 2', 'Bilinmeyen']);
 });
 
-test('numbered levels keep their NumberType; marker text, multi-level numbers and other formats are reported', async () => {
+test('a numbered level gets the NumberType that draws its marker; any other marker is written as text', async () => {
     const cases = [
-        // [text, level, NumberType, reported]
-        ['Madde', [0, 'decimal', 'MADDE %1:'], 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Parantez', [0, 'decimal', '(%1)'], 'NUMBER_TYPE_NUMBER_PARENTHESIS', true],
-        ['Çok düzey', [1, 'decimal', '%1.%2.'], 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Sıra', [0, 'ordinal', '%1.'], 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Sıfırlı', [0, 'decimalZero', '%1.'], 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Yalın', [0, 'decimal', '%1'], 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Paragraf işareti', [0, 'decimal', '§ %1'], 'NUMBER_TYPE_NUMBER_DOT', true],
-        ['Harf tire', [0, 'lowerLetter', '%1-'], 'NUMBER_TYPE_CHAR_SMALL_DOT', true],
+        // [text, level, NumberType or marker text]
+        ['Madde', [0, 'decimal', 'MADDE %1:'], 'MADDE 1:'],
+        ['Parantez', [0, 'decimal', '(%1)'], '(1)'],
+        ['Çok düzey', [1, 'decimal', '%1.%2.'], '1.1.'],
+        ['Sıfırlı', [0, 'decimalZero', '%1.'], '01.'],
+        ['Yalın', [0, 'decimal', '%1'], '1'],
+        ['Paragraf işareti', [0, 'decimal', '§ %1'], '§ 1'],
+        ['Harf tire', [0, 'lowerLetter', '%1-'], 'a-'],
         ['Nokta', [0, 'decimal', '%1.'], 'NUMBER_TYPE_NUMBER_DOT', false],
         ['Kapanış', [0, 'decimal', '%1)'], 'NUMBER_TYPE_NUMBER_PARENTHESIS', false],
         ['Tire', [0, 'decimal', '%1-'], 'NUMBER_TYPE_NUMBER_TRE', false],
@@ -154,16 +149,17 @@ test('numbered levels keep their NumberType; marker text, multi-level numbers an
 
     for (const [text, [ilvl], type] of cases) {
         const para = paragraphOf(doc, content, text);
-        assert.equal(para.getAttribute('Numbered'), 'true', text);
-        assert.equal(para.getAttribute('NumberType'), type, text);
-        assert.equal(para.getAttribute('ListLevel'), String(ilvl), text);
+        const drawn = type.startsWith('NUMBER_TYPE_');
+        assert.equal(para.getAttribute('Numbered'), drawn ? 'true' : null, text);
+        assert.equal(para.getAttribute('NumberType'), drawn ? type : null, text);
+        assert.equal(para.getAttribute('ListLevel'), drawn ? String(ilvl) : null, text);
+        if (!drawn) assert.ok(content.includes(`${type}\t${text}`), text);
     }
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example),
-        cases.filter(([, , , reported]) => reported).map(([text]) => text).slice(0, 5));
-    assert.equal(finding(parsed, 'listMarkers').count, cases.filter(([, , , reported]) => reported).length);
+    assert.equal(finding(parsed, 'listMarkers'), undefined);
+    assert.equal(finding(parsed, 'listNumbersAsText').count, cases.filter(([, , type]) => !type.startsWith('NUMBER_TYPE_')).length);
 });
 
-test('a start value other than 1 is reported: w:start, or the paragraph\'s list\'s w:startOverride for that level', async () => {
+test('a start value other than 1 is written as text: w:start, or the paragraph\'s list\'s w:startOverride for that level', async () => {
     const { doc, content, parsed } = await convertBody(
         item('Dörtten', 1) + item('Yeniden bir', 2) + item('Üçten', 3) + item('Düz', 4) + item('Sıfırdan', 5) + item('Belirsiz', 6), {
             numbering: abstractNum(0, lvl(0, 'decimal', '%1.', { start: 4 })) +
@@ -176,24 +172,26 @@ test('a start value other than 1 is reported: w:start, or the paragraph\'s list\
                 num(4, 1) + num(5, 2) + num(6, 3)
         });
 
-    for (const text of ['Dörtten', 'Yeniden bir', 'Üçten', 'Düz', 'Sıfırdan', 'Belirsiz']) {
-        assert.equal(paragraphOf(doc, content, text).getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT', text);
-    }
-    // A level without w:start isn't reported: Word always writes it, and nothing says it isn't 1.
-    // Düz's list shares Üçten's abstract numbering, so it continues Üçten's count (LibreOffice: 3. 4.)
-    // in one list group, which counts from 1: it is reported too, with the list groups.
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Dörtten', 'Üçten', 'Sıfırdan', 'Düz']);
+    // Düz's list shares Üçten's abstract numbering, so it continues Üçten's count (LibreOffice: 3. 4.).
+    // A level without w:start starts at 0 (ECMA-376 Part 1, 17.9.25), as LibreOffice draws it.
+    assert.equal(content, '4.\tDörttenYeniden bir3.\tÜçten4.\tDüz0.\tSıfırdan0.\tBelirsiz');
+    assert.equal(paragraphOf(doc, content, 'Yeniden bir').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
+    assert.equal(finding(parsed, 'listMarkers'), undefined);
+    assert.equal(finding(parsed, 'listNumbersAsText').count, 5);
 });
 
-test('a start override on a level the list doesn\'t define makes no definition, and a level override\'s own w:start counts', async () => {
+test('a start override on a level the list doesn\'t define makes no definition, and a level override\'s own w:start is ignored', async () => {
     const { doc, content, parsed } = await convertBody(item('Tanımsız', 1, 1) + item('Geçersiz kılınan', 2), {
         numbering: abstractNum(0, lvl(0, 'decimal', '%1.')) +
             num(1, 0, '<w:lvlOverride w:ilvl="1"><w:startOverride w:val="5"/></w:lvlOverride>') +
             num(2, 0, `<w:lvlOverride w:ilvl="0">${lvl(0, 'decimal', '%1.', { start: 7 })}</w:lvlOverride>`)
     });
-    // Level 1 of list 1 has no definition: the numId guess, as before, reported
-    assert.equal(paragraphOf(doc, content, 'Tanımsız').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
-    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Tanımsız', 'Geçersiz kılınan']);
+    // Level 1 of list 1 has no definition: numbered 1. and reported
+    assert.equal(paragraphOf(doc, content, 'Tanımsız').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
+    assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Tanımsız']);
+    // Word ignores w:start in a level override (MS-OI29500, 17.9.25)
+    assert.equal(paragraphOf(doc, content, 'Geçersiz kılınan').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
+    assert.equal(finding(parsed, 'listNumbersAsText'), undefined);
 });
 
 test('a list missing from numbering.xml (written unnumbered) and a level without a number (numFmt none) give no note', async () => {
@@ -203,7 +201,7 @@ test('a list missing from numbering.xml (written unnumbered) and a level without
     }
 });
 
-test('list markers are reported and located in a table cell, a text box, and the header and footer', async () => {
+test('list markers written as text are reported and located in a table cell, a text box, and the header and footer', async () => {
     const tbl = cells => '<w:tbl><w:tblGrid>' + cells.map(() => '<w:gridCol w:w="4000"/>').join('') + '</w:tblGrid>' +
         `<w:tr>${cells.map(inner => `<w:tc>${inner}</w:tc>`).join('')}</w:tr></w:tbl>`;
     const textBox = inner => '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
@@ -220,35 +218,38 @@ test('list markers are reported and located in a table cell, a text box, and the
         { numbering: abstractNum(0, lvl(0, 'bullet', '-')) + abstractNum(1, lvl(0, 'bullet', '', { font: 'Wingdings' })) +
             num(1, 0) + num(2, 1), parts, sectPr });
 
-    assert.equal(paragraphOf(doc, content, 'Hücre maddesi').getAttribute('BulletType'), 'BULLET_TYPE_ELLIPSE');
+    assert.equal(paragraphOf(doc, content, 'Hücre maddesi').getAttribute('BulletType'), null);
     assert.equal(paragraphOf(doc, content, 'Gövde maddesi').getAttribute('BulletType'), 'BULLET_TYPE_RECTANGLE');
-    const found = occurrences(parsed, 'listMarkers');
-    assert.deepEqual(found.map(o => o.example).sort(), ['Alt madde', 'Hücre maddesi', 'Kutu maddesi', 'Üst madde'].sort());
-    assert.deepEqual(found.find(o => o.example === 'Hücre maddesi').location, { kind: 'cell', table: 1, row: 1, cell: 2 });
-    assert.equal(finding(parsed, 'listMarkers').count, 4);
+    const found = occurrences(parsed, 'listNumbersAsText');
+    assert.deepEqual(found.map(o => o.example).sort(), ['- Alt madde', '- Hücre maddesi', '- Kutu maddesi', '- Üst madde'].sort());
+    assert.deepEqual(found.find(o => o.example === '- Hücre maddesi').location, { kind: 'cell', table: 1, row: 1, cell: 2 });
+    assert.equal(finding(parsed, 'listNumbersAsText').count, 4);
 });
 
-test('a body list paragraph holding only a page break isn\'t written as a paragraph, so it isn\'t reported', async () => {
-    const { parsed } = await convertBody(p('<w:r><w:br w:type="page"/></w:r>', numPr(1)) + p(r('Sonra')), {
+test('a body list paragraph holding only a page break is written as an empty item before the break', async () => {
+    const { doc, content, parsed } = await convertBody(p('<w:r><w:br w:type="page"/></w:r>', numPr(1)) + p(r('Sonra')), {
         numbering: abstractNum(0, lvl(0, 'bullet', '-')) + num(1, 0)
     });
-    assert.equal(finding(parsed, 'listMarkers'), undefined);
+    assert.ok(content.startsWith('-\t'));
+    assert.ok(doc.querySelector('page-break'));
+    assert.equal(finding(parsed, 'listNumbersAsText').count, 1);
 });
 
 test('only documented BulletType values are written', async () => {
-    const characters = ['•', '■', '□', '◆', '◊', '▲', '➤', '-', 'o', '✓', ''];
+    const characters = ['•', '■', '□', '◆', '◊', '▲', '➤', '-', 'o', '✓'];
     const { doc } = await convertBody(characters.map((c, i) => item(`Madde ${i}`, i + 1)).join(''),
         { numbering: lists(characters.map(c => [0, 'bullet', c])) });
     const written = [...doc.querySelectorAll('paragraph[BulletType]')].map(el => el.getAttribute('BulletType'));
-    assert.equal(written.length, characters.length);
+    // The last three have no BulletType
+    assert.equal(written.length, characters.length - 3);
     for (const type of written) assert.ok(DOCUMENTED_BULLET_TYPES.includes(type), type);
     assert.deepEqual(new Set(written), new Set(DOCUMENTED_BULLET_TYPES));
 });
 
-test('the petition fixtures give no listMarkers note', async () => {
+test('the petition fixtures give no list marker note', async () => {
     for (const petition of petitions) {
         const { DocxParser } = loadConverter();
         const parsed = await new DocxParser().parse(await petition.build());
-        assert.ok(!plain(parsed.findings).some(f => f.code === 'listMarkers'), petition.name);
+        assert.ok(!plain(parsed.findings).some(f => ['listMarkers', 'listNumbersAsText'].includes(f.code)), petition.name);
     }
 });

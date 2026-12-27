@@ -94,6 +94,7 @@ const FINDING_KEYS = {
     doubleStrikethrough: 'notes.doubleStrikethrough',
     underlineStyles: 'notes.underlineStyles',
     listMarkers: 'notes.listMarkers',
+    listNumbersAsText: 'notes.listNumbersAsText',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
     textFrames: 'notes.textFrames',
@@ -174,6 +175,8 @@ const FINDING_TIERS = {
     tabStops: 'layout',
     // The text after a positional tab may not line up where Word aligns it
     positionalTabs: 'layout',
+    // The markers read as in Word; only the automatic list is gone
+    listNumbersAsText: 'layout',
     // The paragraph's lines may wrap differently once it no longer reaches into the margin
     marginIndents: 'layout',
     tablePlacement: 'layout',
@@ -248,7 +251,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 

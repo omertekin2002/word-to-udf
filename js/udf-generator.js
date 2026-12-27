@@ -39,15 +39,6 @@ const NOTE_SEPARATOR = '──────────────────�
 // Font size of the note numbers and of note text without formatting, in points
 const NOTE_TEXT_SIZE = 10;
 
-// Roman numeral digits, largest first
-const ROMAN_NUMERALS = [
-    [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
-    [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']
-];
-
-// Word's chicago note number format: these marks, then each one doubled, tripled, ...
-const CHICAGO_MARKS = ['*', '\u2020', '\u2021', '\u00A7'];
-
 /**
  * A note start value as the generator uses it: a positive integer, else 1
  * @param {*} value - The parsed document's footnoteStart or endnoteStart
@@ -161,8 +152,12 @@ class UdfGenerator {
      * @param {Object} paragraph - Parsed paragraph
      */
     processParagraph(paragraph) {
-        // Page breaks and nothing that becomes text: only the breaks are written
-        if (!paragraphIsWritten(paragraph)) {
+        // Page breaks and nothing that becomes text: only the breaks are written, after the empty
+        // list item Word numbers there, if it is one
+        if (holdsOnlyPageBreaks(paragraph)) {
+            if (paragraphIsWritten(paragraph)) {
+                this.processParagraph({ ...paragraph, runs: paragraph.runs.filter(run => run.type !== 'pageBreak') });
+            }
             for (const run of paragraph.runs) {
                 if (run.type === 'pageBreak') this.writePageBreak();
             }
@@ -176,7 +171,7 @@ class UdfGenerator {
         let paraProps = paragraph;
 
         // Process runs
-        for (const run of paragraph.runs) {
+        for (const run of this.runsWithMarker(paragraph)) {
             if (run.type === 'text') {
                 const text = run.text;
                 const attrs = this.buildContentAttrs(run);
@@ -240,6 +235,19 @@ class UdfGenerator {
 
         this.content += paraContent.join('');
         this.elements.push(this.buildParagraphElement(paraProps, paraElements));
+    }
+
+    /**
+     * A paragraph's runs, with its list marker's (see DocxParser.assignListGroups) before them when
+     * the marker is written as text. It stays with the item's text: after a page break the paragraph
+     * starts with.
+     * @param {Object} paragraph - Parsed paragraph
+     * @returns {Array<Object>}
+     */
+    runsWithMarker({ runs, marker }) {
+        if (!marker) return runs;
+        const start = Math.max(runs.findIndex(run => run.type !== 'pageBreak'), 0);
+        return [...runs.slice(0, start), ...marker, ...runs.slice(start)];
     }
 
     /**
@@ -315,27 +323,7 @@ class UdfGenerator {
      * @returns {string}
      */
     formatNoteNumber(number, format) {
-        if (format === 'chicago') {
-            // Word's Chicago Manual of Style marks: *, †, ‡, §, then each doubled, tripled, ...
-            return CHICAGO_MARKS[(number - 1) % CHICAGO_MARKS.length].repeat(Math.ceil(number / CHICAGO_MARKS.length));
-        }
-        if (format === 'lowerRoman' || format === 'upperRoman') {
-            let roman = '';
-            let rest = number;
-            for (const [value, digits] of ROMAN_NUMERALS) {
-                while (rest >= value) {
-                    roman += digits;
-                    rest -= value;
-                }
-            }
-            return format === 'upperRoman' ? roman.toUpperCase() : roman;
-        }
-        if (format === 'lowerLetter' || format === 'upperLetter') {
-            // Word's letters run a-z, then aa-zz, aaa-zzz: the letter repeats
-            const letter = String.fromCharCode(97 + (number - 1) % 26).repeat(Math.ceil(number / 26));
-            return format === 'upperLetter' ? letter.toUpperCase() : letter;
-        }
-        return String(number);
+        return formatNumber(number, format); // The shared helper in utils.js
     }
 
     /**
@@ -348,7 +336,8 @@ class UdfGenerator {
      * gets its own layout (alignment, indents, spacing and tab stops, see
      * DocxParser.noteParagraphLayout), written as a body paragraph's is. A note without parsed
      * paragraphs (an empty one's placeholder) is its plain text, in a left-aligned paragraph without indents.
-     * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object}>}>} notes
+     * A list item's marker (see DocxParser.assignNoteMarkers) comes before its items, after the note's number.
+     * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object, marker?: Array<Object>}>}>} notes
      *   Footnotes or endnotes in reference order
      */
     appendNotesSection(notes) {
@@ -363,11 +352,12 @@ class UdfGenerator {
         this.currentOffset += NOTE_SEPARATOR.length;
 
         for (const note of notes) {
-            const paragraphs = note.paragraphs && note.paragraphs.some(({ items }) => items.length > 0)
+            const paragraphs = note.paragraphs && note.paragraphs.some(({ items, marker }) => items.length > 0 || marker)
                 ? note.paragraphs
                 : [{ items: [{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }], layout: { alignment: 'left' } }];
 
-            paragraphs.forEach(({ items, layout }, index) => {
+            paragraphs.forEach(({ items: ownItems, layout, marker = [] }, index) => {
+                const items = [...marker, ...ownItems];
                 const paraElements = [];
                 const write = (text, element) => {
                     paraElements.push(element);
@@ -515,58 +505,26 @@ class UdfGenerator {
 
     /**
      * Build the list attributes of a list paragraph. A bullet level gets the documented BulletType
-     * that draws its bullet character (see bulletType), or BULLET_TYPE_ELLIPSE when none does.
-     * The ListId is the paragraph's list group (listId, see DocxParser.listGroup), or its numId
+     * that draws its bullet character (see bulletType), or BULLET_TYPE_ELLIPSE when none does; a
+     * numbered level the NumberType that draws its marker (see listNumberType). A level with no
+     * definition (its abstract numbering, list style link or level is missing, or numbering.xml
+     * couldn't be read; the parser reports these as listMarkers) is numbered 1., 2., as LibreOffice
+     * draws it. The ListId is the paragraph's list group (listId, see DocxParser.assignListGroups), or its numId
      * when the parser gives none.
      * @param {Object} numbering - Paragraph numbering (level, numId, listId and, if numbering.xml
-     *   defines it, format, lvlText and bullet)
-     * @returns {string} Attributes string, with a leading space, or '' if the level isn't a list
+     *   defines it, format, lvlText, bullet and picture; asText when its marker is written as text
+     *   or it shows none)
+     * @returns {string} Attributes string, with a leading space, or '' if the paragraph isn't written as a list item
      */
     buildListAttrs(numbering) {
         const { level, numId, format } = numbering;
+        if (numbering.asText || format === 'none') return '';
         const list = ` ListLevel="${level}" ListId="${escapeXml(numbering.listId ?? numId)}"`;
-
-        if (format === undefined) {
-            // A list whose level has no definition (its abstract numbering, list style link or level
-            // is missing, or numbering.xml couldn't be read; the parser reports these as listMarkers):
-            // guess from the numId as before
-            return parseInt(numId) % 2 === 0
-                ? ` Bulleted="true" BulletType="BULLET_TYPE_ELLIPSE"${list}`
-                : ` Numbered="true" NumberType="NUMBER_TYPE_NUMBER_TRE"${list}`;
-        }
-
-        if (format === 'none') return '';
         if (format === 'bullet') {
             const type = (!numbering.picture && bulletType(numbering.bullet)) || 'BULLET_TYPE_ELLIPSE';
             return ` Bulleted="true" BulletType="${type}"${list}`;
         }
-        return ` Numbered="true" NumberType="${this.numberType(numbering)}"${list}`;
-    }
-
-    /**
-     * UDF NumberType for a numbered list level
-     * @param {Object} numbering - Paragraph numbering with format and lvlText
-     * @returns {string} NUMBER_TYPE_* value
-     */
-    numberType({ level, format, lvlText }) {
-        const families = {
-            'decimal': 'NUMBER',
-            'lowerLetter': 'CHAR_SMALL',
-            'upperLetter': 'CHAR_BIG',
-            'lowerRoman': 'ROMAN_SMALL',
-            'upperRoman': 'ROMAN_BIG'
-        };
-        const family = families[format];
-        if (!family) return 'NUMBER_TYPE_NUMBER_DOT';
-
-        // The character after this level's placeholder, e.g. ")" in "%2)"
-        const placeholder = `%${level + 1}`;
-        const at = lvlText.lastIndexOf(placeholder);
-        const suffix = at >= 0 ? lvlText.charAt(at + placeholder.length) : '';
-
-        if (suffix === ')') return `NUMBER_TYPE_${family}_PARENTHESIS`;
-        if (suffix === '-' && family === 'NUMBER') return 'NUMBER_TYPE_NUMBER_TRE';
-        return `NUMBER_TYPE_${family}_DOT`;
+        return ` Numbered="true" NumberType="${listNumberType(numbering) || 'NUMBER_TYPE_NUMBER_DOT'}"${list}`;
     }
 
     /**
@@ -773,7 +731,7 @@ class UdfGenerator {
             const paragraph = blocks[i];
             const paraElements = [];
 
-            for (const run of paragraph.runs) {
+            for (const run of this.runsWithMarker(paragraph)) {
                 if (run.type === 'text') {
                     const text = run.text;
                     const attrs = this.buildContentAttrs(run, backdrop);

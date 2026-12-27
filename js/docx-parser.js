@@ -58,6 +58,16 @@ const TOGGLE_PROPERTIES = ['bold', 'italic', 'strike', 'hidden', 'caps', 'smallC
 const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
     ...TEXT_EFFECT_PROPERTIES];
 
+// The indents a parsed paragraph has: whole points, and the exact twips clampMarginIndents reads
+const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips'];
+
+// The largest number a Word list level starts at (MS-DOC, LVLF iStartAt)
+const MAX_LIST_NUMBER = 32767;
+
+// How wide a list marker's character is, on average, in letter sizes: only for a marker aligned to end
+// (or be centered) where the first line starts
+const MARKER_CHARACTER_WIDTH = 0.5;
+
 // Run children that hold a picture, text box, chart or shape: DrawingML w:drawing, and the
 // VML w:pict and w:object (an OLE object, shown by its preview picture)
 const PICTURE_ELEMENTS = ['drawing', 'pict', 'object'];
@@ -363,7 +373,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
 
@@ -2028,6 +2038,19 @@ function copyLocation(location) {
 }
 
 /**
+ * The indents and tab stops of a w:pPr's parsed properties (see DocxParser.readParagraphProperties):
+ * what a numbering level's w:pPr gives its paragraphs
+ * @param {Object} properties
+ * @returns {{indents: Object, tabs: Array<Object>}} indents: only the ones it sets
+ */
+function levelLayout(properties) {
+    const indents = {};
+    for (const key of INDENT_PROPERTIES) if (properties[key] !== undefined) indents[key] = properties[key];
+    // A stop at 0 holds nothing: LibreOffice writes one for a level without an indent
+    return { indents, tabs: (properties.tabs || []).filter(stop => stop.position > 0) };
+}
+
+/**
  * The w:sectPr of a section break: the one in a paragraph's w:pPr, which ends a section there
  * @param {Element} para - The w:p element
  * @returns {Element|null}
@@ -2111,22 +2134,69 @@ function inTableCell(element) {
 }
 
 /**
- * No list groups given out yet in a part (see DocxParser.listGroup): the group each count is in
- * now, by counter, and the lists (and lists at a level) whose first paragraph has been met
- * @returns {{current: Map<string, {id: string, running: Set<number>, outOfStep: Set<number>}>, met: Set<string>}}
+ * No list items counted yet in a part (see DocxParser.countListItem): the count of each level, by
+ * counter, and the lists whose first item at a level has been met
+ * @returns {{counters: Map<string, Map<number, number>>, met: Set<string>}}
  */
-function emptyListGroups() {
-    return { current: new Map(), met: new Set() };
+function emptyListCounts() {
+    return { counters: new Map(), met: new Set() };
 }
 
 /**
- * Whether a list paragraph's marker is reported as listMarkers for itself: the UDF list attributes
- * approximate it (see listMarkerApproximated), or its level isn't defined (the numId guess)
- * @param {Object} numbering - The paragraph's numbering
- * @returns {boolean}
+ * The number a list that counts by itself gives its next item at a level, one more than the one
+ * before it there, or 1 after a shallower item
+ * @param {Map<number, number>} counts - The count of each level running
+ * @param {number} level
+ * @param {boolean} [take] - Whether the item is added to the counts
+ * @returns {number}
  */
-function listMarkerReported(numbering) {
-    return listMarkerApproximated(numbering) || numbering.format === undefined;
+function advanceCounts(counts, level, take = false) {
+    const number = (counts.get(level) || 0) + 1;
+    if (take) {
+        for (const other of [...counts.keys()]) if (other > level) counts.delete(other);
+        counts.set(level, number);
+    }
+    return number;
+}
+
+/**
+ * The number format a level's number shows in: decimal in the level text of a w:isLgl level,
+ * the level's own number included, except for a level without a number (MS-OI29500, 17.9.4) and one
+ * written 01, 02 (MS-DOC, LVLF fLegal)
+ * @param {{format: string}} definition - The level the number is of (see parseLevel)
+ * @param {boolean} [legal] - Whether the level whose text it is in is a w:isLgl level
+ * @returns {string} A w:numFmt w:val
+ */
+function shownNumberFormat({ format }, legal = false) {
+    return legal && !['none', 'bullet', 'decimalZero'].includes(format) ? 'decimal' : format;
+}
+
+/**
+ * A number a list level counts from or to, in the range Word reads (0 to 32767)
+ * @param {number} value - A whole number
+ * @returns {number}
+ */
+function listNumberInRange(value) {
+    return Math.min(Math.max(value, 0), MAX_LIST_NUMBER);
+}
+
+/**
+ * The content of a numbering level (w:lvl), with the branch of each mc:AlternateContent to read in its
+ * place. Word writes a custom number format (such as 001, 002, 003) as a w:numFmt w:val="custom"
+ * in a branch, beside a plain one for applications that don't know it: the custom one is read.
+ * @param {Element} parent - The w:lvl, or another element holding a w:numFmt
+ * @returns {Array<Element>}
+ */
+function levelContent(parent) {
+    return Array.from(parent.children).flatMap(child => {
+        if (child.namespaceURI !== MARKUP_COMPATIBILITY_NS || child.localName !== 'AlternateContent') return [child];
+        const custom = childElements(child, 'Choice', MARKUP_COMPATIBILITY_NS).find(choice => {
+            const numFmt = childElement(choice, 'numFmt');
+            return numFmt && numFmt.getAttribute('w:val') === 'custom';
+        });
+        const branch = custom || alternateContentBranch(child);
+        return branch ? Array.from(branch.children) : [];
+    });
 }
 
 /**
@@ -2534,8 +2604,9 @@ class DocxParser {
         this.numbering = {};
         // The counter each list (w:num) numbers with and the levels its overrides restart, by numId (see parseNumbering)
         this.listCounters = new Map();
-        // Where each list paragraph's numbering was parsed: its location and whether it is in a cell
-        // written empty (see assignListGroups)
+        // Where each list paragraph's numbering was parsed: its location, whether it is in a cell
+        // written empty, and its layout, marker formatting and level if the marker is written as text
+        // (see assignListGroups)
         this.listPlaces = new WeakMap();
         // The ListIds given out in the whole document, and the first number a new one may take
         this.usedListIds = new Set();
@@ -2679,11 +2750,11 @@ class DocxParser {
             // Parse relationships to find media files
             await this.parseRelationships();
 
+            // Read the theme's fonts, which list levels, styles and runs name through w:asciiTheme
+            await this.parseThemeFonts();
+
             // Parse list definitions
             await this.parseNumbering();
-
-            // Read the theme's fonts, which styles and runs name through w:asciiTheme
-            await this.parseThemeFonts();
 
             // Parse style definitions
             await this.parseStyles();
@@ -3392,6 +3463,7 @@ class DocxParser {
                 findings.push(...pictures.findings);
                 await this.transformPictures(pictures.transforms, (code, example) => findings.push([code, example]));
             }
+            this.assignNoteMarkers(type);
         } catch (error) {
             rethrowFatal(error);
             console.warn(`Could not parse ${type}s:`, error);
@@ -3447,17 +3519,21 @@ class DocxParser {
      * w:pPr. Alignment, indents, space before and after, line spacing and tab stops are kept, and a
      * hanging indent and an indent into the page margin are settled as in the body (see
      * clampMarginIndents and hangingIndent). A side with HTML auto spacing
-     * keeps no space, and contextual spacing, list numbering, borders and shading are not applied.
+     * keeps no space, and contextual spacing, borders and shading are not applied. A list item's
+     * indents and tab stops are settled with its marker (see assignNoteMarkers).
      * @param {Element|null} pPr - The paragraph's w:pPr
      * @param {Object} style - Its paragraph style (see paragraphStyle)
      * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
+     * @param {?Object} list - The list it is an item of (see listItem)
+     * @param {Object} styleRun - The run properties its runs start from, for its list marker
      * @returns {{layout: Object, lostLineSpacing: boolean, lostTabStops: boolean, marginIndents: boolean}} layout as
      *   buildParagraphElement reads it; lostLineSpacing for an exact or at-least line height,
      *   lostTabStops for a stop the conversion loses (see hasLostTabStops) and marginIndents for an
      *   indent brought back from the page margin (see clampMarginIndents), as the body reports them
      */
-    noteParagraphLayout(pPr, style, table) {
-        const layers = [this.styles.defaults.paragraph, table, style.paragraph, this.readParagraphProperties(pPr)];
+    noteParagraphLayout(para, style, table, list, styleRun) {
+        const pPr = childElement(para, 'pPr');
+        const layers = [this.styles.defaults.paragraph, table, ...(list ? list.layers : [style.paragraph]), this.readParagraphProperties(pPr)];
         const merged = Object.assign({}, ...layers);
         const layout = { alignment: merged.alignment || 'left' };
         for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips']) {
@@ -3473,6 +3549,7 @@ class DocxParser {
         this.hangingIndent(layout);
         return {
             layout,
+            place: list && { layout: this.textMarkerLayout(layers), run: this.markerRun(pPr || para, styleRun, list.definition), definition: list.definition },
             lostLineSpacing: LOST_LINE_RULES.includes(merged.lineRule),
             lostTabStops: this.hasLostTabStops(tabOperations),
             marginIndents: inMargin
@@ -3822,7 +3899,9 @@ class DocxParser {
      *   pictures' [code, example] findings and their crops and turns
      * @param {Array<[string, string]>} [layoutFindings] - Receives the [code, example] findings of the
      *   paragraphs' layout
-     * @returns {Array<{items: Array<Object>, layout: Object}>} One per written paragraph, in document order
+     * @returns {Array<{items: Array<Object>, layout: Object, numbering?: Object, place?: Object}>} One per
+     *   written paragraph, in document order; a list item's with its numbering and what its marker
+     *   needs (see listItem and listPlaces), for assignNoteMarkers
      */
     parseNoteParagraphs(note, relationships = {}, pictures = { findings: [], transforms: [] }, layoutFindings = []) {
         const paragraphs = [];
@@ -3850,7 +3929,9 @@ class DocxParser {
                 const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
                 const before = carried.get(para);
                 const items = [...(before ? before.items : []), ...own];
-                const resolved = this.noteParagraphLayout(pPr, style, this.noteTableParagraph(para, note));
+                const list = this.listItem(pPr, style);
+                const resolved = this.noteParagraphLayout(para, style, this.noteTableParagraph(para, note), list, paragraphRun);
+                resolved.numbering = list && list.numbering;
                 // A note paragraph in a table or text box isn't as wide as the text (see placePositionalTabs)
                 resolved.measurable = !this.noteTable(para, note) && !this.isInTextBox(para, note);
                 // Joined items keep the layout of the paragraph they started in. A removed paragraph
@@ -3866,7 +3947,7 @@ class DocxParser {
                 const layout = { ...shape.layout };
                 if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
                 else layout.spaceAfter = resolved.layout.spaceAfter;
-                const { lostLineSpacing, lostTabStops, marginIndents, measurable } = shape;
+                const { lostLineSpacing, lostTabStops, marginIndents, measurable, numbering, place } = shape;
                 const example = () => shortExample(paragraphText({ runs: items }));
                 if (lostLineSpacing) layoutFindings.push(['lineSpacing', example()]);
                 // A paragraph holding a positional tab reports its stops once they are settled, below
@@ -3874,7 +3955,7 @@ class DocxParser {
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
                 if (marginIndents) layoutFindings.push(['marginIndents', example()]);
-                paragraphs.push({ items, layout });
+                paragraphs.push(numbering ? { items, layout, numbering, place } : { items, layout });
             }
         } finally {
             this.parsingNote = parsingNote;
@@ -3920,7 +4001,8 @@ class DocxParser {
     async parseNoteNumbering(kind) {
         const value = (parent, name) => {
             const notePr = parent && childElement(parent, `${kind}Pr`);
-            const property = notePr && childElement(notePr, name);
+            // Word wraps a custom number format in mc:AlternateContent, as a list level's (see levelContent)
+            const property = notePr && levelContent(notePr).find(child => child.namespaceURI === WORD_NS && child.localName === name);
             return property && property.hasAttribute('w:val') ? property.getAttribute('w:val') : null;
         };
 
@@ -3972,7 +4054,7 @@ class DocxParser {
 
     /**
      * Parse list definitions from the numbering part (word/numbering.xml) into
-     * this.numbering[numId][ilvl] = { format, lvlText, bullet, picture, start } (see parseLevel).
+     * this.numbering[numId][ilvl], as parseLevel reads them.
      * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
      * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
      * list without levels, so its paragraphs are reported as listMarkers.
@@ -4027,17 +4109,22 @@ class DocxParser {
                 }
                 const levels = { ...(abstract && abstract.levels) };
 
-                // A level override replaces the whole abstract level, defaults included. A start
-                // override (Word's Restart at or Set Numbering Value) replaces only its start value.
-                // Either restarts the level's count (see listGroup).
+                // A level override replaces the abstract level's look, defaults included, but not how
+                // it counts: Word ignores w:start and w:lvlRestart in it (MS-OI29500, 17.9.25 note b and
+                // 17.9.10 note b). A start override (Word's Restart at or Set Numbering Value)
+                // restarts the count at its value (see countListItem).
                 const restarts = new Set();
                 for (const override of childElements(num, 'lvlOverride')) {
                     const ilvl = override.getAttribute('w:ilvl') || '0';
                     const lvl = childElement(override, 'lvl');
-                    if (lvl) levels[ilvl] = this.parseLevel(lvl);
+                    if (lvl) {
+                        const { start, restart } = levels[ilvl] || this.parseLevel(lvl);
+                        levels[ilvl] = { ...this.parseLevel(lvl), start, restart };
+                    }
                     const start = integerValue(childElement(override, 'startOverride'));
-                    if (start !== null && levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start };
-                    if (lvl || start !== null) restarts.add(Number(ilvl));
+                    if (start === null) continue;
+                    if (levels[ilvl]) levels[ilvl] = { ...levels[ilvl], start: listNumberInRange(start) };
+                    restarts.add(Number(ilvl));
                 }
 
                 this.numbering[numId] = levels;
@@ -4236,29 +4323,45 @@ class DocxParser {
     }
 
     /**
-     * Read the number format, level text, bullet and start value of a numbering level
+     * Read a numbering level: what its marker shows, how it counts, and how its marker and paragraphs look
      * @param {Element} lvl - The w:lvl element
-     * @returns {{format?: string, lvlText?: string, bullet?: string, picture?: boolean, start?: number}}
-     *   Only the values the level sets. A bullet level (numFmt bullet) also has bullet, the character
+     * @returns {{format: string, lvlText: string, start: number, restart?: number, pattern?: string,
+     *   bullet?: string, picture?: boolean, legal?: boolean, suffix: string, justify: ?string, run: Object,
+     *   layout: {indents: Object, tabs: Array<Object>}}} format is decimal without a w:numFmt, start 0
+     *   without a w:start (ECMA-376 Part 1, 17.9.25) and restart the w:lvlRestart value. pattern is a custom
+     *   format's w:format. A bullet level (numFmt bullet) also has bullet, the character
      *   its level text draws (see bulletCharacter), and picture, true for a picture bullet
-     *   (w:lvlPicBulletId). start is the w:start value.
+     *   (w:lvlPicBulletId). legal: w:isLgl, all its numbers are decimal. suffix is what follows the
+     *   marker (w:suff: tab, space or nothing), justify its w:lvlJc, run the marker's run
+     *   properties and layout the level's indents and tab stops.
      */
     parseLevel(lvl) {
-        const level = {};
-        const numFmt = childElement(lvl, 'numFmt');
-        if (numFmt && numFmt.hasAttribute('w:val')) level.format = numFmt.getAttribute('w:val');
-        const lvlText = childElement(lvl, 'lvlText');
-        if (lvlText && lvlText.hasAttribute('w:val')) level.lvlText = lvlText.getAttribute('w:val');
+        const content = levelContent(lvl).filter(child => child.namespaceURI === WORD_NS);
+        const property = name => content.find(child => child.localName === name) || null;
+        const value = name => {
+            const element = property(name);
+            return element && element.hasAttribute('w:val') ? element.getAttribute('w:val') : null;
+        };
+        const level = {
+            format: value('numFmt') || 'decimal',
+            lvlText: value('lvlText') || '',
+            start: listNumberInRange(integerValue(property('start')) ?? 0),
+            suffix: value('suff') || 'tab',
+            justify: value('lvlJc'),
+            run: this.readRunProperties(property('rPr')),
+            layout: levelLayout(this.readParagraphProperties(property('pPr')))
+        };
+        if (level.format === 'custom') level.pattern = property('numFmt').getAttribute('w:format') || '';
         if (level.format === 'bullet') {
             // The level's font: w:ascii, else w:hAnsi
-            const rPr = childElement(lvl, 'rPr');
-            const rFonts = rPr && childElement(rPr, 'rFonts');
+            const rFonts = property('rPr') && childElement(property('rPr'), 'rFonts');
             const font = rFonts ? rFonts.getAttribute('w:ascii') || rFonts.getAttribute('w:hAnsi') || '' : '';
-            level.bullet = bulletCharacter(level.lvlText || '', font);
-            if (childElement(lvl, 'lvlPicBulletId')) level.picture = true;
+            level.bullet = bulletCharacter(level.lvlText, font);
+            if (property('lvlPicBulletId')) level.picture = true;
         }
-        const start = integerValue(childElement(lvl, 'start'));
-        if (start !== null) level.start = start;
+        if (property('isLgl') && this.isOn(property('isLgl'))) level.legal = true;
+        const restart = integerValue(property('lvlRestart'));
+        if (restart !== null) level.restart = restart;
         return level;
     }
 
@@ -4399,7 +4502,10 @@ class DocxParser {
      * chain that loops or names a missing style, stops the chain there.
      * @param {string} type - 'paragraph' or 'character'
      * @param {string|null} styleId - The style id (null: no style)
-     * @returns {{run: Object, paragraph: Object, numPr: Object}} Only the properties set somewhere
+     * @returns {{run: Object, paragraph: Object, numPr: Object, aroundNumbering: ?{under: Object, over: Object}}}
+     *   Only the properties set somewhere. aroundNumbering, for a style that numbers its paragraphs, is
+     *   its paragraph properties split where the numbering level's go: over those of the styles below
+     *   the one whose w:numPr names the list, under that style's own.
      */
     resolveStyle(type, styleId) {
         const resolved = this.styles.resolved[type];
@@ -4411,11 +4517,16 @@ class DocxParser {
             }
 
             const paragraph = mergeParagraphLayers(chain.map(style => style.paragraph));
+            const numbered = chain.findLastIndex(style => style.numPr && style.numPr.numId !== undefined);
 
             resolved.set(styleId, {
                 run: Object.assign({}, ...chain.map(style => style.run)),
                 paragraph,
-                numPr: Object.assign({}, ...chain.map(style => style.numPr))
+                numPr: Object.assign({}, ...chain.map(style => style.numPr)),
+                aroundNumbering: numbered < 0 ? null : {
+                    under: mergeParagraphLayers(chain.slice(0, numbered).map(style => style.paragraph)),
+                    over: mergeParagraphLayers(chain.slice(numbered).map(style => style.paragraph))
+                }
             });
         }
         return resolved.get(styleId);
@@ -5722,12 +5833,14 @@ class DocxParser {
 
         // Alignment, indents and spacing: document defaults, in a table cell the table style's
         // paragraph properties (see tableParagraphLayer), the paragraph style chain, then the
-        // paragraph's own w:pPr
+        // paragraph's own w:pPr, with a list item's level's indents among them (see listItem)
         const pPr = childElement(para, 'pPr');
         const style = this.paragraphStyle(pPr);
         const own = this.readParagraphProperties(pPr);
         const table = this.tableParagraph;
-        Object.assign(paragraph, this.styles.defaults.paragraph, table, style.paragraph, own);
+        const list = this.listItem(pPr, style);
+        const layers = [this.styles.defaults.paragraph, table, ...(list ? list.layers : [style.paragraph]), own];
+        Object.assign(paragraph, ...layers);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
 
         // A side with HTML auto spacing takes Word's automatic space in place of its w:before or
@@ -5760,30 +5873,13 @@ class DocxParser {
 
         // Tab stops: each layer adds to or clears the stops of the layers under it
         delete paragraph.tabs;
-        const tabOperations = [this.styles.defaults.paragraph, table, style.paragraph, own].flatMap(layer => layer.tabs || []);
+        const tabOperations = layers.flatMap(layer => layer.tabs || []);
         const tabStops = this.resolveTabStops(tabOperations);
         if (tabStops.length > 0) paragraph.tabStops = tabStops;
 
-        // Numbering: the paragraph style chain, then the paragraph's own w:numPr, each value
-        // on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
-        // A numId with no w:num in a readable numbering part, or with no numbering part at all,
-        // names no list: Word and LibreOffice draw no marker, so the paragraph isn't a list item.
-        const ownNumPr = this.readNumberingProperties(pPr);
-        const { numId, level = 0 } = { ...style.numPr, ...ownNumPr };
-        const list = numId !== undefined ? this.numbering[numId] : undefined;
-        if (numId !== undefined && numId !== '0' && (list !== undefined || this.numberingUnreadable)) {
-            paragraph.numbering = { level, numId };
-            this.listItems.set(paragraph, { numId, direct: ownNumPr.numId !== undefined });
-            // The list definition, if numbering.xml has one for this level
-            const definition = (list || {})[level];
-            if (definition) {
-                // A level without w:numFmt is decimal
-                paragraph.numbering.format = definition.format || 'decimal';
-                paragraph.numbering.lvlText = definition.lvlText || '';
-                for (const key of ['bullet', 'picture', 'start']) {
-                    if (definition[key] !== undefined) paragraph.numbering[key] = definition[key];
-                }
-            }
+        if (list) {
+            paragraph.numbering = list.numbering;
+            this.listItems.set(paragraph, { numId: list.numbering.numId, direct: list.direct });
         }
 
         const inMargin = this.clampMarginIndents(paragraph);
@@ -5810,9 +5906,20 @@ class DocxParser {
         const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
         if (!removed) this.meetPlaceholders(para);
 
-        // Where the list paragraph is, for its list group (see assignListGroups)
+        // An empty paragraph that only ends a section isn't numbered or counted: Word's own section
+        // breaks after a list are in one (LibreOffice's tdf#97417)
+        if (paragraph.numbering && sectionBreakOf(para) && (nothingLeft(paragraph.runs) || holdsOnlyPageBreaks(paragraph))) {
+            paragraph.numbering = null;
+        }
+        // Where the list paragraph is, and what its marker needs if it is written as text (see assignListGroups)
         if (paragraph.numbering) {
-            this.listPlaces.set(paragraph.numbering, { location: copyLocation(this.location), discarded: this.inDiscardedCell });
+            this.listPlaces.set(paragraph.numbering, {
+                location: copyLocation(this.location),
+                discarded: this.inDiscardedCell,
+                layout: this.textMarkerLayout(layers),
+                run: this.markerRun(pPr || para, style.run, list.definition),
+                definition: list.definition
+            });
         }
 
         // Simple fields, reported once the body is parsed if Word recalculates them (see reportBodyFields);
@@ -5875,14 +5982,6 @@ class DocxParser {
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
-            // A list marker the UDF list attributes approximate (see listMarkerApproximated), or a list
-            // item written by the numId guess: its list's abstract numbering, list style link or level
-            // isn't defined, or the numbering part couldn't be read (see parseNumbering). A number its
-            // list group puts out of step is reported with the groups (see assignListGroups).
-            const numbering = paragraph.numbering;
-            if (numbering && listMarkerReported(numbering)) {
-                this.addFinding('listMarkers', shortExample(paragraphText(paragraph)));
-            }
             if (this.hasParagraphBorder(style.paragraph, own, table)) {
                 this.addFinding('paragraphBorders', shortExample(paragraphText(paragraph)));
             }
@@ -5911,92 +6010,325 @@ class DocxParser {
     }
 
     /**
-     * Give each list paragraph written with its marker its list group (ListId), in the order the
-     * paragraphs are written: the header's, the footer's, then the body's, table cells and text
-     * boxes included. Paragraphs that write no marker count nothing (a restart in them restarts
-     * nothing): a level without a number (numFmt none), a body paragraph written as only its page
-     * breaks, a paragraph in a cell a vertical merge writes empty, and the paragraphs a hidden
-     * paragraph mark joins to the one before, whose numbering is written instead. Word's Accept All
-     * removals are already left out. The header and the footer each count on their own, as
-     * LibreOffice numbers them. A number the group puts out of step (see listGroup) is reported as
-     * listMarkers, unless the paragraph's marker is reported already.
+     * The list a paragraph is an item of, from its own w:numPr over its paragraph style chain's, each
+     * value on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
+     * A numId with no w:num in a readable numbering part, or with no numbering part at all,
+     * names no list: Word and LibreOffice draw no marker, so the paragraph isn't a list item.
+     * @param {Element|null} pPr - The paragraph's w:pPr
+     * @param {Object} style - Its paragraph style (see resolveStyle)
+     * @returns {?{numbering: Object, direct: boolean, definition: ?Object, layers: Array<Object>}} numbering
+     *   as the paragraph keeps it: level, numId and, if the list defines the level (definition, see
+     *   parseLevel), its format (decimal for every number of a w:isLgl level but one written 01),
+     *   lvlText, start, bullet and picture. direct: numbered by its own w:numId. layers: the style's paragraph
+     *   properties, with the level's indents and tab stops where Word applies them: over the
+     *   style's when the paragraph has its own w:numPr, else just under those of the style that names the list.
+     */
+    listItem(pPr, style) {
+        const own = this.readNumberingProperties(pPr);
+        const { numId, level = 0 } = { ...style.numPr, ...own };
+        const list = numId !== undefined ? this.numbering[numId] : undefined;
+        if (numId === undefined || numId === '0' || (list === undefined && !this.numberingUnreadable)) return null;
+
+        const numbering = { level, numId };
+        const definition = (list || {})[level];
+        const item = { numbering, direct: own.numId !== undefined, definition: definition || null, layers: [style.paragraph] };
+        if (!definition) return item;
+        numbering.format = shownNumberFormat(definition, definition.legal);
+        numbering.lvlText = definition.lvlText;
+        numbering.start = definition.start;
+        for (const key of ['bullet', 'picture']) if (definition[key] !== undefined) numbering[key] = definition[key];
+        const layer = { ...definition.layout.indents, tabs: definition.layout.tabs };
+        const direct = own.numId !== undefined || own.level !== undefined;
+        item.layers = direct || !style.aroundNumbering
+            ? [style.paragraph, layer]
+            : [style.aroundNumbering.under, layer, style.aroundNumbering.over];
+        return item;
+    }
+
+    /**
+     * The indents and tab stops of a list item whose marker is written as text, before its hanging
+     * indent is settled (see placeTextMarker)
+     * @param {Array<Object>} layers - Its paragraph properties, outermost first, its level's among them
+     * @returns {{leftIndent?: number, rightIndent?: number, firstLineIndent?: number, tabStops: Array<Object>}}
+     */
+    textMarkerLayout(layers) {
+        const layout = levelLayout(Object.assign({}, ...layers)).indents;
+        this.clampMarginIndents(layout);
+        layout.tabStops = this.resolveTabStops(layers.flatMap(layer => layer.tabs || []));
+        return layout;
+    }
+
+    /**
+     * The text item (without its text) of a list marker written as text: Word gives the marker the
+     * paragraph mark's formatting, with the level's own (w:lvl/w:rPr) over it. One in a symbol
+     * font is written in the mark's font, as a run's text is (see parseRun).
+     * @param {Element} markElement - The paragraph's w:pPr, or the w:p without one
+     * @param {Object} styleRun - Run properties from the paragraph's style (see resolveStyle)
+     * @param {?Object} definition - The level (see parseLevel)
+     * @returns {{item: Object, caps: boolean, hidden: boolean, lang: string}} caps: the marker shows in
+     *   capitals; hidden: the level hides it; lang: the language of its number words
+     */
+    markerRun(markElement, styleRun, definition) {
+        const levelRun = definition ? definition.run : {};
+        const mark = this.parseRunFormatting(markElement, styleRun);
+        const { hidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, shading, highlight, ...item } =
+            { ...mark, ...levelRun };
+        for (const key of REPORTED_RUN_PROPERTIES) delete item[key];
+        if (shading) item.background = shading;
+        if (!item.color) delete item.color;
+        if (doubleStrike) item.strike = true;
+        if (vertAlign === 'superscript') item.superscript = true;
+        // Word doesn't underline a bullet
+        if (definition && definition.format === 'bullet') item.underline = false;
+        if (isSymbolFont(item.fontFamily)) {
+            item.fontFamily = isSymbolFont(mark.fontFamily) ? this.textFontFamily(markElement, styleRun) : mark.fontFamily;
+        }
+        return { item, caps: Boolean(caps || smallCaps), hidden: levelRun.hidden === true, lang: lang || '' };
+    }
+
+    /**
+     * Decide how each list paragraph's marker is written, in the order the paragraphs are written:
+     * the header's, the footer's, then the body's, table cells and text boxes included. The header
+     * and the footer each count on their own, as LibreOffice numbers them.
+     *
+     * The markers Word shows are worked out first (see countListItem). A UDF list (ListId)
+     * counts by itself, from 1 at each level and again from 1 under each shallower item, so the items
+     * are then divided into groups (see groupListItems), and a group whose every marker the UDF
+     * draws exactly keeps its list attributes. In any other group every marker is written as text
+     * (see placeTextMarker), so automatic and written numbers never mix in one list, and reported as
+     * listNumbersAsText. A marker that is neither (a picture bullet, a symbol without a character, a number
+     * format that isn't known, a level its list doesn't define) is approximated and reported as listMarkers.
+     *
+     * Paragraphs that aren't written with a marker count nothing: a paragraph in a cell a vertical
+     * merge writes empty, and those a hidden paragraph mark joins to the one before, whose numbering is
+     * written instead. Word's Accept All removals are already left out.
      * @param {{header: Array<Object>|null, footer: Array<Object>|null}} headersFooters - Their paragraphs
      * @param {Array<Object>} elements - The body's blocks
      */
     assignListGroups(headersFooters, elements) {
-        const visit = (paragraph, inCell, groups) => {
-            const numbering = paragraph.numbering;
-            if (!numbering || numbering.format === 'none') return;
-            const place = this.listPlaces.get(numbering) || { location: { kind: 'document' }, discarded: false };
-            if (place.discarded || !paragraphIsWritten(paragraph, inCell)) return;
-            const { listId, outOfStep } = this.listGroup(numbering, groups);
-            numbering.listId = listId;
-            if (outOfStep && !listMarkerReported(numbering)) {
-                this.addFinding('listMarkers', shortExample(paragraphText(paragraph)), place.location);
-            }
-        };
-        const walk = (blocks, inCell, groups) => {
+        const collect = (blocks, inCell, items) => {
             for (const block of blocks) {
-                if (block.type === 'paragraph') visit(block, inCell, groups);
+                if (block.type === 'paragraph' && block.numbering) {
+                    const place = this.listPlaces.get(block.numbering);
+                    if (place && !place.discarded && paragraphIsWritten(block, inCell)) {
+                        items.push({ paragraph: block, numbering: block.numbering, place });
+                    }
+                }
                 if (block.type !== 'table') continue;
                 for (const row of block.rows) {
-                    for (const cell of row.cells) walk(cell.blocks || cell.paragraphs, true, groups);
+                    for (const cell of row.cells) collect(cell.blocks || cell.paragraphs, true, items);
                 }
             }
+            return items;
         };
-        for (const kind of ['header', 'footer']) {
-            if (headersFooters[kind]) walk(headersFooters[kind], false, emptyListGroups());
+        for (const blocks of [headersFooters.header, headersFooters.footer, elements]) {
+            if (!blocks) continue;
+            const items = collect(blocks, false, []);
+            this.groupListItems(items);
+            for (const item of items) this.writeListMarker(item);
         }
-        walk(elements, false, emptyListGroups());
     }
 
     /**
-     * The list group (ListId) of a list paragraph written with its marker. Word and LibreOffice keep
-     * one count for all the lists (w:num) of an abstract numbering, so a list that uses the abstract
-     * numbering of an earlier one continues its numbers. Each count is one group. A list that
-     * restarts level 0 (a w:lvlOverride with w:startOverride or w:lvl) starts a new group at its
-     * first paragraph, which the later paragraphs of every list of its count continue. A paragraph
-     * at a level its list doesn't define (the numId guess) counts on its own, with the other such
-     * paragraphs of its list. A group's id is the numId of its first paragraph, unless an earlier
-     * group of the document has it; then it is a new number. So no two groups share an id, and a
-     * list with its own abstract numbering keeps its numId as before.
-     * A ListId is one count starting at 1, so a numbered level is out of step when its count
-     * starts elsewhere: a level that starts at a number other than 1, or a restart only at a deeper
-     * level while the group's count at that level is running (Word restarts it, the UDF group goes
-     * on). Its paragraphs at that level are out of step until a shallower item restarts the level
-     * in Word and in the UDF alike.
-     * @param {{numId: string, level: number, format?: string, start?: number}} numbering - The paragraph's numbering
-     * @param {{current: Map, met: Set}} groups - The groups of the part being written (see emptyListGroups)
-     * @returns {{listId: string, outOfStep: boolean}}
+     * Write the markers of the lists in footnotes or endnotes as text: a note's paragraphs are
+     * moved to the end of a page or the document, and start with the note's own number. The notes
+     * count apart from the body, in the order they are referred to; what the markers report goes with the
+     * note's other findings, once per reference.
+     * @param {'footnote'|'endnote'} type - The kind of note
      */
-    listGroup({ numId, level, format, start }, groups) {
+    assignNoteMarkers(type) {
+        const counts = emptyListCounts();
+        const notes = this.noteParagraphs[type];
+        const written = new Set();
+        for (const reference of this.document.getElementsByTagNameNS(WORD_NS, `${type}Reference`)) {
+            const id = reference.getAttribute('w:id');
+            if (written.has(id) || !Object.hasOwn(notes, id) || isDeletedRun(reference, this.document) || !this.isInReadBranch(reference)) continue;
+            written.add(id);
+            for (const paragraph of notes[id]) {
+                const { numbering, place, items, layout } = paragraph;
+                if (!numbering) continue;
+                const marker = this.countListItem(numbering, place, counts);
+                paragraph.marker = this.placeTextMarker(layout, marker, place);
+                const text = paragraphText({ runs: items });
+                if (marker.lost) this.noteFindings[type][id].push(['listMarkers', shortExample(text)]);
+                else if (marker.text) this.noteFindings[type][id].push(['listNumbersAsText', shortExample(`${marker.text} ${text}`)]);
+            }
+        }
+    }
+
+    /**
+     * Count a list paragraph as Word does, and give the marker it shows. Word keeps
+     * one count for all the lists (w:num) of an abstract numbering, so a list that uses the abstract
+     * numbering of an earlier one continues its numbers; a paragraph at a level its list doesn't
+     * define counts on its own, with the other such paragraphs of its list. An item's number is one more than the one before
+     * it at its level, or the level's start where that count begins: for the level's first item, after a
+     * shallower item (w:lvlRestart narrows which; 0 is none, MS-OI29500, 17.9.10), and at
+     * the first item at a level its list restarts (w:startOverride). Items without a number
+     * (numFmt none), bullets and empty paragraphs count too (MS-DOC, 2.4.6.4).
+     * @param {Object} numbering - The paragraph's numbering
+     * @param {Object} place - See listPlaces
+     * @param {{counters: Map, met: Set}} counts - The counts of the part being written (see emptyListCounts)
+     * @returns {{counter: string, value: number, begins: boolean, restarted: boolean, text: string, lost: boolean}}
+     *   begins: the count at its level starts here; restarted: because its list restarts it; text is
+     *   '' when Word shows no marker; lost: Word shows one that can't be written exactly
+     */
+    countListItem(numbering, place, counts) {
+        const { numId, level, format } = numbering;
         const known = format !== undefined ? this.listCounters.get(numId) : undefined;
         const { counter, restarts } = known || { counter: `list:${numId}`, restarts: new Set() };
-        const met = key => {
-            const first = !groups.met.has(key);
-            groups.met.add(key);
-            return first;
-        };
-        const first = met(`${counter} ${numId}`);
-        const firstAtLevel = met(`${counter} ${numId} ${level}`);
-        let group = groups.current.get(counter);
-        if (!group || (first && restarts.has(0))) {
-            group = { id: this.newListId(numId), running: new Set(), outOfStep: new Set() };
-            groups.current.set(counter, group);
+        const levels = known ? this.numbering[numId] : {};
+        if (!counts.counters.has(counter)) counts.counters.set(counter, new Map());
+        const running = counts.counters.get(counter);
+
+        const first = `${counter} ${numId} ${level}`;
+        const restarted = restarts.has(level) && !counts.met.has(first);
+        counts.met.add(first);
+        const start = levels[level] ? levels[level].start : 1;
+        const begins = restarted || !running.has(level);
+        const value = begins ? start : running.get(level) + 1;
+        running.set(level, value);
+        for (const deeper of [...running.keys()]) {
+            if (deeper <= level) continue;
+            const restart = levels[deeper] ? levels[deeper].restart : undefined;
+            if (level < (restart === undefined ? deeper : restart)) running.delete(deeper);
         }
 
-        // An item restarts the counts of the levels below it, in Word and in the UDF
-        for (const set of [group.running, group.outOfStep]) {
-            for (const deeper of [...set]) if (deeper > level) set.delete(deeper);
+        const marker = { counter, value, begins, restarted, text: '', lost: format === undefined };
+        if (format === undefined) marker.text = `${value}.`;
+        else if (listMarkerShown(numbering) && !place.run.hidden) Object.assign(marker, this.listMarkerText(numbering, running, place.run));
+        return marker;
+    }
+
+    /**
+     * The marker Word shows for an item of a defined level: its level text, each %n
+     * in it replaced by the number of level n, in that level's format. A level that has no
+     * item yet is shown at its start value. A bullet's level text is literal (MS-OI29500, 17.9.17).
+     * @param {Object} numbering - The paragraph's numbering
+     * @param {Map<number, number>} running - The count of each level, this item's included
+     * @param {{caps: boolean, lang: string}} run - See markerRun
+     * @returns {{text: string, lost: boolean}}
+     */
+    listMarkerText({ numId, level, format, lvlText, bullet, picture }, running, { caps, lang }) {
+        if (format === 'bullet') {
+            // A private use character has no meaning outside its own font
+            const drawn = !picture && bullet.trim() !== '' && !/[\uE000-\uF8FF]/.test(bullet);
+            return { text: drawn ? bullet : BULLET_TYPES.BULLET_TYPE_ELLIPSE[0], lost: !drawn };
         }
-        const numbered = format !== undefined && format !== 'bullet';
-        if (numbered) {
-            const begins = !group.running.has(level);
-            const restarted = level > 0 && restarts.has(level) && firstAtLevel && !begins;
-            if ((begins && start !== undefined && start !== 1) || restarted) group.outOfStep.add(level);
+        const levels = this.numbering[numId];
+        let lost = false;
+        const text = lvlText.replace(/%([1-9])/g, (_, number) => {
+            const definition = levels[number - 1] || { format: 'decimal', start: 1 };
+            const value = running.has(number - 1) ? running.get(number - 1) : definition.start;
+            const shown = listNumberText(value, shownNumberFormat(definition, levels[level].legal), definition.pattern, lang);
+            if (!shown.exact) lost = true;
+            return shown.text;
+        });
+        if (!caps) return { text, lost };
+        return { text: !lang || lang.toLowerCase().startsWith('tr') ? text.toLocaleUpperCase('tr-TR') : text.toUpperCase(), lost };
+    }
+
+    /**
+     * Divide a part's list items into the groups the UDF counts (ListId), adding to each item its marker
+     * (see countListItem) and its group. The items of one Word count (its lists are one list to the
+     * reader) make one group, until the count starts at level 0 again (Restart at), or a count
+     * starts at 1 that the group would go on with, as under an unnumbered heading, which the UDF doesn't see:
+     * a new ListId then starts at 1 too, unless a shallower numbered item of the group is still counting.
+     * Whether a bulleted item starts the numbers below it again in the editor is unverified, so both
+     * readings are counted (counts: it does; numbers: it doesn't) and a number has to be right in each.
+     * An item without a marker is in no group, nor is a level without a number (numFmt none), whose
+     * text is always written as text. exact says whether the UDF draws every marker of a group as Word
+     * does: its number, and its form (see listNumberType and bulletType). Letters past z are
+     * doubled in Word (aa, bb), which isn't known of the editor, so they aren't exact.
+     * @param {Array<{paragraph: Object, numbering: Object, place: Object}>} items - In the order written
+     */
+    groupListItems(items) {
+        const counts = emptyListCounts();
+        const groups = new Map();
+        for (const item of items) {
+            const { numbering, place } = item;
+            const { level, format, numId } = numbering;
+            const marker = this.countListItem(numbering, place, counts);
+            item.marker = marker;
+            if (marker.text === '' || format === 'none') continue;
+
+            const numbered = format !== 'bullet';
+            let group = groups.get(marker.counter);
+            const reachesOne = group && advanceCounts(group.counts, level) === 1 && advanceCounts(group.numbers, level) === 1;
+            const again = numbered && marker.begins && marker.value === 1 && group && !reachesOne && ![...group.numbers.keys()].some(other => other < level);
+            if (!group || again || (marker.restarted && level === 0)) {
+                group = { numId, counts: new Map(), numbers: new Map(), exact: true };
+                groups.set(marker.counter, group);
+            }
+            item.group = group;
+            const number = advanceCounts(group.counts, level, true);
+            if (!numbered) {
+                // A bullet that can't be drawn either way keeps its list
+                if (!marker.lost && bulletType(numbering.bullet) === null) group.exact = false;
+                continue;
+            }
+            const drawn = advanceCounts(group.numbers, level, true) === marker.value && number === marker.value;
+            const letters = format === 'lowerLetter' || format === 'upperLetter';
+            // A number format that isn't known is written as decimal
+            const type = listNumberType(marker.lost ? { ...numbering, format: 'decimal' } : numbering);
+            if (!drawn || (format !== undefined && type === null) || (letters && number > LETTER_COUNT)) group.exact = false;
         }
-        group.running.add(level);
-        return { listId: group.id, outOfStep: numbered && group.outOfStep.has(level) };
+    }
+
+    /**
+     * Write a list item's marker as groupListItems decided, and report it
+     * @param {{paragraph: Object, numbering: Object, place: Object, marker: Object, group: ?Object}} item
+     */
+    writeListMarker({ paragraph, numbering, place, marker, group }) {
+        const text = paragraphText(paragraph);
+        const automatic = group && group.exact;
+        if (automatic) {
+            if (group.id === undefined) group.id = this.newListId(group.numId);
+            numbering.listId = group.id;
+        } else {
+            numbering.asText = true;
+            paragraph.marker = this.placeTextMarker(paragraph, marker, place);
+        }
+        if (marker.lost) this.addFinding('listMarkers', shortExample(text), place.location);
+        else if (!automatic && marker.text) {
+            this.addFinding('listNumbersAsText', shortExample(`${marker.text} ${text}`), place.location);
+        }
+    }
+
+    /**
+     * Lay a list paragraph out for a marker written as text, and give the marker's items: the
+     * marker, then what Word puts after it (w:suff), a tab to the hanging indent, a space or nothing. A
+     * space takes a tab's place where a tab wouldn't reach the hanging indent: in a centered or right-aligned
+     * paragraph, and in one whose stops are its positional tabs' (see placePositionalTabs).
+     * A marker the level aligns to end, or be centered, where the first line starts (w:lvlJc) starts
+     * that much further left, by its estimated width.
+     * Without a marker, the first line starts where the tab would have brought it, except at a level
+     * without a number (numFmt none), whose first line hangs like a body paragraph's.
+     * @param {Object} layout - The parsed paragraph or note layout, given the indents and tab stops
+     *   of a paragraph that isn't an automatic list item
+     * @param {{text: string}} marker - See countListItem
+     * @param {{layout: Object, run: Object, definition: ?Object}} place - See listPlaces
+     * @returns {?Array<Object>} Parsed items, null when Word shows no marker
+     */
+    placeTextMarker(layout, marker, { layout: { tabStops, ...indents }, run, definition }) {
+        const { suffix, justify, format } = definition || { suffix: 'tab' };
+        for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent']) delete layout[key];
+        Object.assign(layout, indents);
+        const aligned = ['center', 'right', 'end'].includes(layout.alignment === 'justify' ? '' : layout.alignment);
+        const tab = suffix === 'tab' && !aligned && !layout.positionalTabStops;
+        if (layout.firstLineIndent < 0) {
+            const width = marker.text.length * (run.item.fontSize || 12) * MARKER_CHARACTER_WIDTH;
+            const share = ['right', 'end'].includes(justify) ? 1 : justify === 'center' ? 0.5 : 0;
+            layout.firstLineIndent -= Math.round(width * share);
+            if (marker.text === '' && tab && !run.hidden && format !== 'none') layout.firstLineIndent = 0;
+        }
+        if (!layout.positionalTabStops) {
+            delete layout.tabStops;
+            if (tabStops.length > 0) layout.tabStops = [...tabStops];
+        }
+        this.hangingIndent(layout);
+        if (marker.text === '') return null;
+        const text = suffix === 'space' || (suffix === 'tab' && !tab) ? `${marker.text} ` : marker.text;
+        return [{ ...run.item, text }, ...(tab ? [{ type: 'tab' }] : [])];
     }
 
     /**
@@ -6056,13 +6388,14 @@ class DocxParser {
      * Any other paragraph keeps it, clamped so that the first line starts no further left than
      * the margin, and gets the tab stop Word implies at the left indent: a left stop without a
      * leader, unless one of its own stops lies past the first line's start and up to the left indent.
-     * List paragraphs are those with numbering whose level is a list (format other than none).
+     * List paragraphs are those with numbering whose level is a list (format other than none) and
+     * whose marker isn't written as text.
      * @param {Object} paragraph - The parsed paragraph, with its numbering and tabStops resolved
      */
     hangingIndent(paragraph) {
         if (!(paragraph.firstLineIndent < 0)) return;
         const numbering = paragraph.numbering;
-        if (numbering && numbering.format !== 'none') {
+        if (numbering && numbering.format !== 'none' && !numbering.asText) {
             paragraph.firstLineIndent = 0;
             return;
         }
