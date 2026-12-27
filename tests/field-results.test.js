@@ -192,15 +192,17 @@ test('a field in a footnote is reported once per reference to the note', async (
     ]);
 });
 
-test('header and footer fields are left out and noted as headersFooters, not fieldResults', async () => {
+test('a header\'s date is written and reported there; a page number is left out and noted as headersFooters', async () => {
     const parts = [
         { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Tarih ') + field(' DATE ', r('01.12.2026'))) },
         { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1', inner: p(r('Sayfa ') + simple(' PAGE ', r('1'))) }
     ];
     const sectPr = '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>';
     const { content, parsed } = await convertBody(p(r('Gövde')), { parts, sectPr });
-    assert.ok(!content.includes('01.12.2026'));
-    assert.deepEqual(plain(parsed.findings).map(f => f.code), ['headersFooters']);
+    assert.equal(content, 'Tarih 01.12.2026Gövde');
+    assert.deepEqual(plain(parsed.findings).map(f => [f.code, f.examples, f.occurrences[0].location]), [
+        ['headersFooters', [], { kind: 'document' }], ['fieldResults', ['DATE → 01.12.2026'], { kind: 'header' }]
+    ]);
 });
 
 test('a field in a branch of mc:AlternateContent that isn\'t read is not reported', async () => {

@@ -180,16 +180,17 @@ test('a footnote\'s fields are reported once per reference to the note', async (
     assert.deepEqual(occurrences(parsed, 'fieldNumbering').map(o => o.location), [at(1), at(2)]);
 });
 
-test('in the header and footer nothing changes: the fields are left out and noted as headersFooters', async () => {
+test('in the header and footer the fields are written and reported there, as in the body', async () => {
     const parts = [
         { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Başlık ') + bare(MACROBUTTON) + simple(GOTOBUTTON)) },
         { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1', inner: p(bare(LISTNUM) + simple(' MACROBUTTON NoMacro [Alt] ') + r(' Alt')) }
     ];
     const sectPr = '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>';
     const { content, parsed } = await convertBody(p(r('Gövde')), { parts, sectPr });
-    assert.ok(content.includes('Başlık'), content);
-    assert.ok(!content.includes(PROMPT) && !content.includes('Ek-1') && !content.includes('[Alt]'), content);
-    assert.deepEqual(codes(parsed), ['headersFooters']);
+    assert.equal(content, `Başlık ${PROMPT}Ek-1Gövde[Alt] Alt`);
+    assert.deepEqual(occurrences(parsed, 'placeholderText').map(o => o.location), [{ kind: 'header' }, { kind: 'footer' }]);
+    assert.deepEqual(occurrences(parsed, 'fieldNumbering').map(o => o.location), [{ kind: 'footer' }]);
+    assert.ok(!codes(parsed).includes('headersFooters'));
 });
 
 test('deleted, moved-away and instruction-nested fields are neither written nor reported', async () => {

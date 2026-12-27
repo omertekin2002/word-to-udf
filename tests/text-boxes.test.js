@@ -89,13 +89,14 @@ test('a text box whose text is all hidden, deleted or empty gives no note', asyn
     }
 });
 
-test('a text box in the header gives no textBoxes note: headersFooters covers it', async () => {
-    const { parsed } = await convertBody(p(r('Gövde')), {
+test('a text box in the header is written after the paragraph anchoring it, once, and reported there', async () => {
+    const { content, parsed } = await convertBody(p(r('Gövde')), {
         sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
         parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Büro') + alternateBox(p(r(STAMP)))) }]
     });
-    assert.ok(!codes(parsed).includes('textBoxes'), JSON.stringify(plain(parsed.findings)));
-    assert.ok(codes(parsed).includes('headersFooters'));
+    assert.equal(content, `Büro${STAMP}Gövde`);
+    assert.deepEqual(plain(parsed.findings), [{ code: 'textBoxes', count: 1, examples: [STAMP],
+        occurrences: [{ example: STAMP, location: { kind: 'header' } }] }]);
 });
 
 test('a text box nested in another is reported on its own, and the outer one only when it shows text of its own', async () => {

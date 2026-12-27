@@ -71,8 +71,6 @@ const textBox = '<w:r><mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>
     '</a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice>' +
     `<mc:Fallback><w:pict><v:shape><v:textbox><w:txbxContent>${p(r('Kutu metni'))}</w:txbxContent></v:textbox></v:shape></w:pict></mc:Fallback>` +
     '</mc:AlternateContent></w:r>';
-const table = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
-    `<w:tr><w:tc>${p(r('Tablo hücresi'))}</w:tc></w:tr></w:tbl>`;
 
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -253,34 +251,117 @@ test('a footer holding only a page number field writes no footer, and is noted',
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
 });
 
-for (const [name, inner] of [['a text box', p(r(HEADER_TEXT) + textBox)], ['a table', table + p(r(HEADER_TEXT))],
-    ['a table holding a picture', table.replace('Tablo hücresi</w:t></w:r>', `Tablo hücresi</w:t></w:r>${picture}`) + p(r(HEADER_TEXT))]]) {
-    test(`${name} in the converted header is left out and noted; the header's paragraphs are kept`, async () => {
-        const { doc, content, parsed } = await convertBody(p(r('Gövde')), {
-            sectPr: reference('header'),
-            parts: [part('header', inner, 1, LOGO_RELS)],
-            files: LOGO
-        });
-        const headerEl = topLevel(doc)[0];
-        assert.equal(headerEl.localName, 'header');
-        assert.deepEqual(texts(headerEl, content), [HEADER_TEXT]);
-        assert.equal(doc.querySelectorAll('image').length, 0);
-        assert.ok(!content.includes('Kutu metni') && !content.includes('Tablo hücresi'));
-        assert.deepEqual(plain(parsed.images), {}, 'a picture left out is not decoded');
-        assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
-    });
+test('a text box in a header follows the paragraph anchoring it; one that anchors it alone adds no line', async () => {
+    for (const [inner, expected] of [[p(r(HEADER_TEXT) + textBox), [HEADER_TEXT, 'Kutu metni']], [p(textBox) + p(r(HEADER_TEXT)), ['Kutu metni', HEADER_TEXT]]]) {
+        const { doc, content, parsed } = await convertBody(p(r('Gövde')), { sectPr: reference('header'), parts: [part('header', inner)] });
+        assert.deepEqual(lines(topLevel(doc)[0], content), expected);
+        assert.deepEqual(plain(parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['Kutu metni'],
+            occurrences: [{ example: 'Kutu metni', location: { kind: 'header' } }] }]);
+    }
+});
+
+/** The text of each paragraph under a root */
+const lines = (root, content) => [...root.querySelectorAll('paragraph')].map(el => texts(el, content).join(''));
+
+const jc = value => `<w:jc w:val="${value}"/>`;
+/** A table of rows of cells (each its paragraphs' XML, or [tcPr, XML]), with the column widths in twips */
+const grid = (widths, rows, tblPr = '') => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid>${widths.map(w => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>` +
+    rows.map(row => `<w:tr>${row.map(cell => Array.isArray(cell) ? cell : ['', cell]).map(([tcPr, inner]) =>
+        `<w:tc><w:tcPr>${tcPr}</w:tcPr>${inner}</w:tc>`).join('')}</w:tr>`).join('') + '</w:tbl>';
+const A4 = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708"/>';
+/** Convert a header, and give its written paragraphs, the document's content and its findings */
+async function convertHeader(inner, options = {}) {
+    const result = await convertBody(p(r('Gövde')), { sectPr: reference('header') + A4, parts: [part('header', inner, 1, LOGO_RELS)], files: LOGO, ...options });
+    const headerEl = result.doc.querySelector('header');
+    return { ...result, headerEl, headerLines: headerEl ? lines(headerEl, result.content) : null };
 }
 
-test('tabs and line breaks in a header are kept; a page break is not', async () => {
+test('a table in a header is written as a line a row, its cells at tab stops, with its pictures and page fields handled as elsewhere', async () => {
+    const { headerEl, headerLines, parsed } = await convertHeader(
+        grid([3000, 3000, 3072], [[p(picture), p(r('AD SOYAD'), jc('center')), p(r('Tel: 0000'), jc('right'))]]) + p(''));
+    assert.deepEqual(headerLines, ['￼\tAD SOYAD\tTel: 0000']);
+    assert.equal(headerEl.querySelectorAll('table').length, 0, 'a header holds paragraphs only');
+    assert.deepEqual(imagesIn(headerEl), [logo(72, 36)]);
+    // The first column starts the line; the others stand at their column's middle and right edge
+    const stops = headerEl.firstElementChild.getAttribute('TabSet').split(',').map(stop => stop.split(':').map(Number));
+    assert.deepEqual(stops.map(([, alignment]) => alignment), [1, 2]);
+    assert.ok(Math.abs(stops[0][0] - 225) < 5 && Math.abs(stops[1][0] - 453) < 5, JSON.stringify(stops));
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }], 'the layout is noted');
+});
+
+test('the paragraphs of a header table\'s cells share lines one by one, and empty cells and merged continuations add none', async () => {
+    const { headerLines } = await convertHeader(grid([4500, 4572], [
+        [['<w:vMerge w:val="restart"/>', p(r('Büro'))], p(r('Adres')) + p(r('Telefon'))],
+        [['<w:vMerge/>', p('')], p(r('Faks'))],
+        [p(''), p('')]
+    ]) + p(r('Alt satır')));
+    assert.deepEqual(headerLines, ['Büro\tAdres', '\tTelefon', 'Faks', 'Alt satır']);
+});
+
+test('a header table cell too wide for one line keeps the cells as paragraphs indented to their columns', async () => {
+    const long = 'Örnek Mahallesi Uzun Örnek Sokağı No: 0 Kat: 0 Daire: 0 Örnek İlçesi Ankara Türkiye';
+    const { headerEl, headerLines } = await convertHeader(grid([4536, 4536], [[p(r('Büro')), p(r(long))]]) + p(''));
+    assert.deepEqual(headerLines, ['Büro', long]);
+    const [first, second] = headerEl.querySelectorAll('paragraph');
+    assert.equal(first.getAttribute('LeftIndent'), '0.0');
+    assert.ok(Math.abs(Number(second.getAttribute('LeftIndent')) - 227) <= 1);
+});
+
+test('a page number in a header table or text box goes, and leaves no empty line', async () => {
+    const box = textBox.replaceAll(r('Kutu metni'), r('Sayfa ') + complexField('PAGE', '1'));
+    const { headerLines } = await convertHeader(
+        grid([4536, 4536], [[p(r('Adres')), p(r('Sayfa ') + complexField('PAGE', '1') + r(' / ') + simpleField('NUMPAGES', '3'))]]) + p(r('Büro') + box));
+    assert.deepEqual(headerLines, ['Adres', 'Büro']);
+});
+
+test('the words around a page number go with it when they say nothing else on that side of a tab', async () => {
+    const page = complexField('PAGE', '1');
+    const pages = simpleField('NUMPAGES', '3');
+    const tab = '<w:r><w:tab/></w:r>';
+    for (const [inner, expected] of [
+        [p(r('Sayfa ') + page + r(' / ') + pages), null],
+        [p(r('- ') + page + r(' -')), null],
+        [p(r('Page ') + page + r(' of ') + pages), null],
+        [p(r('Toplam ') + pages + r(' sayfanın ') + page + r('. sayfası')), null],
+        [p(r('Örnek Büro') + tab + r('Sayfa ') + page), ['Örnek Büro\t']],
+        // Any other word or number beside it keeps the whole text
+        [p(r('Dosya No: 2026/1 - Sayfa ') + page), ['Dosya No: 2026/1 - Sayfa ']],
+        [p(r('Sayfa ') + page + r(' / 3')), ['Sayfa  / 3']],
+        // No page number, nothing goes; an empty paragraph of the author's own stays
+        [p(r('Sayfa')) + p('') + p(r('- -')), ['Sayfa', '\u200B', '- -']]
+    ]) {
+        const { headerLines } = await convertHeader(inner);
+        assert.deepEqual(headerLines, expected, inner);
+    }
+});
+
+test('other fields keep the result Word shows, a field with a page number in its code does not', async () => {
+    const nested = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> IF </w:instrText></w:r>' + complexField('PAGE', '1') +
+        '<w:r><w:instrText> = 1 "" "Devam"</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>' + r('Devam') +
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>';
+    const { headerLines, parsed } = await convertHeader(p(r('E-posta: ') + complexField('HYPERLINK "mailto:ad@ornek.example"', 'ad@ornek.example')) +
+        p(simpleField('DOCPROPERTY Dosya', '2026/0')) + p(complexField('STYLEREF "Heading 1"', 'DİLEKÇE')) + p(r('Büro ') + nested));
+    assert.deepEqual(headerLines, ['E-posta: ad@ornek.example', '2026/0', 'DİLEKÇE', 'Büro ']);
+    assert.deepEqual(plain(parsed.findings).map(({ code, occurrences }) => [code, occurrences[0].location.kind]),
+        [['headersFooters', 'document'], ['fieldResults', 'header']]);
+});
+
+test('a page field that never ends takes only its number, not the text after it', async () => {
+    const open = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>';
+    const { headerLines } = await convertHeader(p(open + r('1') + r(' Örnek Büro')) + p(r('Adres')));
+    assert.deepEqual(headerLines, [' Örnek Büro', 'Adres']);
+});
+
+test('tabs and line breaks in a header are kept; a page break is a line break between two texts, else nothing', async () => {
     const { doc, content } = await convertBody(p(r('Gövde')), {
         sectPr: reference('header'),
         parts: [part('header', p(r('Sol') + '<w:r><w:tab/></w:r>' + r('Sağ') + '<w:r><w:br/></w:r>' + r('Alt satır') +
-            '<w:r><w:br w:type="page"/></w:r>'))]
+            '<w:r><w:br w:type="page"/></w:r>' + r('Son') + '<w:r><w:br w:type="page"/></w:r>'))]
     });
     const headerEl = topLevel(doc)[0];
-    assert.deepEqual(texts(headerEl, content), ['Sol', '\t', 'Sağ', '\n', 'Alt satır']);
+    assert.deepEqual(texts(headerEl, content), ['Sol', '\t', 'Sağ', '\n', 'Alt satır', '\n', 'Son']);
     assert.equal(doc.querySelectorAll('page-break').length, 0);
-    assert.ok(content.startsWith('Sol\tSağ\nAlt satır'));
+    assert.ok(content.startsWith('Sol\tSağ\nAlt satır\nSon'));
 });
 
 test('header text with CDATA and markup characters stays well-formed and unchanged', async () => {
@@ -530,15 +611,11 @@ test('a GIF logo in a header is embedded as-is and gives unsupportedImage; a cha
     ]);
 });
 
-test('a picture in a header field\'s result is left out with the field, and not decoded', async () => {
-    const { doc, parsed } = await convertBody(p(r('Gövde')), {
-        sectPr: reference('header'),
-        parts: [part('header', p(r(HEADER_TEXT) + complexField('INCLUDEPICTURE "logo.png"', 'x').replace(r('x'), picture)), 1, LOGO_RELS)],
-        files: LOGO
-    });
-    assert.equal(doc.querySelectorAll('image').length, 0);
-    assert.deepEqual(plain(parsed.images), {});
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'headersFooters', count: 1, examples: [] }]);
+test('a picture in a header field\'s result (INCLUDEPICTURE) is written', async () => {
+    const { headerEl, headerLines, parsed } = await convertHeader(p(r(HEADER_TEXT) + complexField('INCLUDEPICTURE "logo.png"', 'x').replace('<w:r><w:t>x</w:t></w:r>', picture)));
+    assert.deepEqual(headerLines, [HEADER_TEXT + '￼']);
+    assert.deepEqual(imagesIn(headerEl), [logo(72, 36)]);
+    assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
 test('a watermark in the header is left out and noted, and its picture is not decoded', async () => {

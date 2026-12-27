@@ -630,8 +630,12 @@ const TAB_POSITION_PRECISION = 6;
 // Line rules (w:spacing w:lineRule) lineSpacing() can't express, so their paragraphs get single spacing
 const LOST_LINE_RULES = ['exact', 'atLeast'];
 
-// Run items a header or footer paragraph keeps: page breaks and note references have no place there
+// Run items a header or footer paragraph keeps: page breaks (see headerFooterItems) and note references have no place there
 const HEADER_FOOTER_RUN_TYPES = ['text', 'tab', 'break', 'image'];
+
+// Points kept free between a right-aligned table column's text and the column after it, when a header's
+// table is written as lines (see sharedLines): about Word's own cell margin
+const CELL_TEXT_GAP = 5;
 
 // Start of the VML shape id Word gives a watermark it inserts in a header (Design › Watermark):
 // a picture watermark, and a text one (a WordArt shape). The UDF's page background (<bgImage>)
@@ -832,6 +836,16 @@ const DRAWN_FIELDS = ['EQ', 'SYMBOL'];
 // them, links and form fields (reported on their own), and IF, whose choice may be empty
 const SILENT_FIELDS = ['XE', 'TC', 'TA', 'RD', 'SET', 'ASK', 'ADVANCE', 'PRIVATE', 'PRINT', 'DATA', 'COMPARE', 'IF', 'HYPERLINK',
     'BIDIOUTLINE', 'FORMTEXT', 'FORMCHECKBOX', 'FORMDROPDOWN', 'MACROBUTTON', 'GOTOBUTTON', 'EMBED', 'SHAPE', 'ADDIN'];
+
+// Fields that show the number of a page or section, or how many there are, which differ from page to
+// page: in a header or footer, written once for every page, their results are left out (see dropPageFields)
+const PAGE_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION'];
+
+// Words that only introduce a page number or count, in small letters: "Sayfa 1 / 3", "Page 1 of 3",
+// "Toplam 3 sayfanın 1. sayfası". Any character of PAGE_LABEL_OTHER beside them, a digit say, is text of its own.
+const PAGE_WORDS = ['sayfa', 'sayfanın', 'sayfadan', 'sayfası', 'sahife', 'no', 'nu', 'numarası', 's', 'sf', 'sh', 'syf', 'toplam', 'bölüm',
+    'page', 'pages', 'p', 'pg', 'pp', 'of'];
+const PAGE_LABEL_OTHER = /[^\p{L}\s\u00AD\u200B./\\|:,;()[\]{}<>\-\u2010-\u2015~*•·«»=]/u;
 
 // Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
 // store as a result (ECMA-376 Part 1, 17.16.5.31 LISTNUM), reported as fieldNumbering
@@ -3797,6 +3811,176 @@ function levelLayout(properties) {
 }
 
 /**
+ * Take the fields that show a page number or count out of a header or footer: those in PAGE_FIELDS, and
+ * any with one of them in its code, such as { IF { PAGE } = 1 "" "Devam" }. A complex field's content, its code
+ * and result, goes; its w:fldChar begin stays as a mark of where it stood (w:fldCharType
+ * "pageField", see parseRun), and a w:fldSimple becomes a run holding such a mark. A page field that
+ * never ends (a damaged file) loses only its code and a number right after it, not the text that follows.
+ * @param {Document} doc - The part's document; it is changed
+ * @returns {boolean} Whether there was one
+ */
+function dropPageFields(doc) {
+    // The complex fields open at this point in each story, innermost last (see findPartFields)
+    const stories = new Map();
+    const openIn = element => {
+        let box = null;
+        for (let el = element.parentElement; el && !box; el = el.parentElement) {
+            if (el.namespaceURI === WORD_NS && el.localName === 'txbxContent') box = el;
+        }
+        if (!stories.has(box)) stories.set(box, []);
+        return stories.get(box);
+    };
+    const complete = [];
+    const simple = [];
+    const isPageField = field => PAGE_FIELDS.includes(fieldCode(field.instruction)) || field.pageInCode;
+    for (const el of Array.from(doc.getElementsByTagNameNS(WORD_NS, '*'))) {
+        const isSimple = el.localName === 'fldSimple';
+        if (!isSimple && (!runHolding(el) || el.localName === 'rPr') || !fieldCharCounts(el)) continue;
+        const open = openIn(el);
+        const outer = open[open.length - 1];
+        if (isSimple) {
+            if (!PAGE_FIELDS.includes(fieldCode(el.getAttribute('w:instr') || ''))) continue;
+            simple.push(el);
+            if (outer && !outer.separated) outer.pageInCode = true;
+            continue;
+        }
+        for (const field of open) field.content.push(el);
+        if (el.localName === 'instrText' && outer && !outer.separated) outer.instruction += el.textContent || '';
+        if (el.localName !== 'fldChar') continue;
+        const type = el.getAttribute('w:fldCharType');
+        if (type === 'begin') open.push({ begin: el, instruction: '', separated: false, pageInCode: false, content: [] });
+        else if (type === 'separate' && outer) outer.separated = true;
+        else if (type === 'end' && outer) {
+            open.pop();
+            if (!isPageField(outer)) continue;
+            complete.push(outer);
+            const parent = open[open.length - 1];
+            if (parent && !parent.separated) parent.pageInCode = true;
+        }
+    }
+    for (const field of [...stories.values()].flat().filter(isPageField)) {
+        const result = field.content.find(el => el.localName === 't');
+        const number = result && /^\s*\d+\s*$/.test(result.textContent || '') ? [result] : [];
+        complete.push({ begin: field.begin, content: [...field.content.filter(el => ['instrText', 'fldChar'].includes(el.localName)), ...number] });
+    }
+
+    for (const { begin, content } of complete) {
+        begin.setAttribute('w:fldCharType', 'pageField');
+        for (const el of content) el.remove();
+    }
+    for (const el of simple) {
+        const qualified = name => el.prefix ? `${el.prefix}:${name}` : name;
+        const run = doc.createElementNS(WORD_NS, qualified('r'));
+        const mark = doc.createElementNS(WORD_NS, qualified('fldChar'));
+        mark.setAttributeNS(WORD_NS, 'w:fldCharType', 'pageField');
+        run.appendChild(mark);
+        el.replaceWith(run);
+    }
+    return complete.length > 0 || simple.length > 0;
+}
+
+/**
+ * Take the marks of dropped page fields (see dropPageFields) out of a paragraph's items, with the words around them
+ * that say nothing without the number: "Sayfa  / ", "- -". Between two tabs or line breaks such a
+ * text goes only when all of it is page words (PAGE_WORDS) and separators; a text
+ * with anything else, such as a file number, is kept whole.
+ * @param {Array<Object>} items - The paragraph's parsed items; it is changed
+ * @returns {boolean} Whether a mark was taken out and the paragraph shows nothing now
+ */
+function dropPageLabels(items) {
+    if (!items.some(item => item.type === 'pageField')) return false;
+    const kept = [];
+    let segment = [];
+    const settle = () => {
+        const isText = item => item.type === 'text';
+        const text = segment.filter(isText).map(item => item.text).join(' ').toLocaleLowerCase('tr-TR');
+        const label = segment.some(item => item.type === 'pageField') && !PAGE_LABEL_OTHER.test(text) &&
+            (text.match(/\p{L}+/gu) || []).every(word => PAGE_WORDS.includes(word));
+        append(kept, segment.filter(item => item.type !== 'pageField' && !(label && isText(item))));
+        segment = [];
+    };
+    for (const item of items) {
+        if (!['tab', 'break', 'pageBreak'].includes(item.type)) {
+            segment.push(item);
+            continue;
+        }
+        settle();
+        kept.push(item);
+    }
+    settle();
+    items.splice(0, items.length, ...kept);
+    return !items.some(item => showsContent(item) || (item.type === 'tab' && item.underline));
+}
+
+/**
+ * The items of a header or footer paragraph as they are written: those of HEADER_FOOTER_RUN_TYPES, with a
+ * page break between two texts, which would join their words, as a line break
+ * @param {Array<Object>} items - Parsed items
+ * @returns {Array<Object>}
+ */
+function headerFooterItems(items) {
+    return items.map((item, i) => item.type === 'pageBreak' && items.slice(0, i).some(showsContent) && items.slice(i + 1).some(showsContent)
+        ? { ...item, type: 'break' } : item).filter(item => HEADER_FOOTER_RUN_TYPES.includes(item.type));
+}
+
+/**
+ * Set the cells of a table row side by side on lines with tab stops (see DocxParser.tableLines): the first line of each
+ * cell on one line, then the second of each. A cell set to the bottom or middle of its row starts lower.
+ * @param {Array<{left: number, right: number, paragraphs: Array<Object>, vAlign: string}>} cells - The
+ *   cells that show something, each with its edges in points
+ * @param {number} room - The width the table stands in, in points
+ * @returns {Array<Object>|null} Parsed paragraphs; null when a cell's text can't be set that way
+ */
+function sharedLines(cells, room) {
+    const columns = [];
+    for (const { left, right, paragraphs, vAlign } of cells) {
+        const lines = [];
+        for (const paragraph of paragraphs) {
+            if (paragraph.numbering || paragraph.runs.some(item => item.type === 'tab')) return null;
+            const indent = Math.max((paragraph.leftIndent || 0) + (paragraph.firstLineIndent || 0), 0);
+            let line = { paragraph, indent, items: [] };
+            lines.push(line);
+            for (const item of paragraph.runs) {
+                if (item.type === 'break') lines.push(line = { paragraph, indent: Math.max(paragraph.leftIndent || 0, 0), items: [] });
+                else line.items.push(item);
+            }
+        }
+        const fits = ({ items, indent }) => indent + items.reduce((sum, item) => sum + estimatedWidth(item).least, 0) <= right - left;
+        if (!lines.every(fits)) return null;
+        columns.push({ left, right, vAlign, lines });
+    }
+
+    const count = Math.max(...columns.map(({ lines }) => lines.length));
+    return Array.from({ length: count }, (_, i) => {
+        const items = [];
+        const stops = [];
+        const paragraphs = [];
+        for (const { left, right, vAlign, lines } of columns) {
+            // A picture beside text stays at the top: lower down it would push the text above it apart
+            const picture = lines.some(line => line.items.some(item => item.type === 'image'));
+            const down = picture ? 0 : vAlign === 'bottom' ? count - lines.length : vAlign === 'center' ? Math.floor((count - lines.length) / 2) : 0;
+            const line = lines[i - down];
+            if (!line || line.items.length === 0) continue;
+            const { paragraph } = line;
+            const alignment = { center: 1, right: 2 }[paragraph.alignment] || 0;
+            const edge = Math.min(right, room) - (right < room ? CELL_TEXT_GAP : 0) - Math.max(paragraph.rightIndent || 0, 0);
+            const position = Math.round((alignment === 1 ? (left + line.indent + edge) / 2 : alignment === 2 ? edge : left + line.indent) * 10) / 10;
+            if (position > 0) {
+                stops.push({ position, alignment, leader: 0 });
+                const { fontFamily, fontSize } = line.items[0].type === 'text' ? line.items[0] : paragraph.markRun || {};
+                items.push({ type: 'tab', fontFamily, fontSize });
+            }
+            append(items, line.items);
+            paragraphs.push(paragraph);
+        }
+        const [first = columns[0].lines[0].paragraph] = paragraphs;
+        const { tabStops, ...layout } = first;
+        return { ...layout, alignment: 'left', leftIndent: 0, rightIndent: 0, firstLineIndent: 0, runs: items,
+            ...(stops.length > 0 ? { tabStops: stops, positionalTabStops: true } : {}) };
+    });
+}
+
+/**
  * The w:sectPr of a section break: the one in a paragraph's w:pPr, which ends a section there
  * @param {Element} para - The w:p element
  * @returns {Element|null}
@@ -4622,6 +4806,10 @@ class DocxParser {
         // Each parsed paragraph holding a positional tab, with where it is, settled once the
         // paragraph is known as written, joins included (see settlePositionalTabs)
         this.positionalTabPlaces = new WeakMap();
+        // Whether a header or footer part is being parsed, and its paragraphs that showed only a page
+        // number, which aren't written (see parseHeaderFooterPart)
+        this.inHeaderFooter = false;
+        this.pageNumberParagraphs = new WeakSet();
         // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
         this.textWidth = writtenTextWidth({});
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
@@ -4700,6 +4888,8 @@ class DocxParser {
             this.autoSpacing = new WeakMap();
             this.marginIndentNotes = new WeakMap();
             this.positionalTabPlaces = new WeakMap();
+            this.inHeaderFooter = false;
+            this.pageNumberParagraphs = new WeakSet();
             this.listItems = new WeakMap();
             this.htmlAutoSpacing = true;
             this.endnotesMoved = false;
@@ -5268,7 +5458,6 @@ class DocxParser {
                 lost = lost || dropped;
             } finally {
                 this.location = { kind: 'document' };
-                this.partRelationships = null;
             }
         }
 
@@ -5338,15 +5527,17 @@ class DocxParser {
     }
 
     /**
-     * Parse the top-level paragraphs of a header or footer part like body paragraphs, pictures
-     * included: they resolve through the part's own relationships, and only the ones it shows
-     * are decoded. Fields, text boxes, watermarks and tables are left out: a field's displayed
-     * result is dropped, not kept as static text.
+     * Parse a header or footer part like body content, pictures, fields and text boxes included: they
+     * resolve through the part's own relationships, and only the pictures it shows are decoded.
+     * The UDF's <header> and <footer> hold paragraphs, so a table is written as lines with tab
+     * stops at its columns (see tableLines) and a text box's paragraphs follow the one it is anchored
+     * in. Fields that show a page count or number would be wrong on every page but one, so they are left out, with
+     * the words that only introduce them (see dropPageLabels), and so are watermarks.
      * @param {string} path - The part's name
      * @param {'header'|'footer'} kind - Which part it is: its root is w:hdr or w:ftr
      * @returns {Promise<{paragraphs: Array<Object>|null, dropped: boolean}>} paragraphs is null
-     *   when the part is missing, unreadable or has no non-whitespace text or picture left;
-     *   dropped says whether any content was left out
+     *   when the part is missing, unreadable or shows no text or picture; dropped says whether any
+     *   content or a table's layout was left out
      */
     async parseHeaderFooterPart(path, kind) {
         const file = this.partFile(path);
@@ -5355,134 +5546,136 @@ class DocxParser {
         if (!root) return { paragraphs: null, dropped: false };
         const relationships = await this.readRelationships(file.name);
         await this.prepareDrawings(root, relationships);
+        this.addDisplayFieldResults(root.ownerDocument);
         await this.refreshBoundControls(root.ownerDocument);
-
-        let dropped = false;
-        const blocks = this.contentChildren(root);
-        const hasContent = element => PICTURE_ELEMENTS.some(name => element.getElementsByTagNameNS(WORD_NS, name).length > 0) ||
-            Array.from(element.getElementsByTagNameNS(WORD_NS, 't')).some(t => (t.textContent || '').trim() !== '');
-        if (blocks.some(block => block.localName === 'tbl' && hasContent(block))) dropped = true;
-        // Embedded content from another program (w:altChunk) isn't converted
-        if (blocks.some(block => block.localName === 'altChunk')) dropped = true;
-        const paragraphs = blocks.filter(block => block.localName === 'p');
-        // What stands in a field's code, before the fields are taken out (see markInFieldInstruction)
+        // What stands in a field's code, before page fields are taken out (see markInFieldInstruction)
         inFieldInstruction(root);
+        // Embedded content from another program (w:altChunk) isn't converted
+        let dropped = dropPageFields(root.ownerDocument) || root.getElementsByTagNameNS(WORD_NS, 'altChunk').length > 0;
 
-        // Simple fields, with the result runs inside them, and watermarks
-        const remove = elements => {
-            for (const element of elements) {
+        const isWatermark = element => Array.from(element.getElementsByTagNameNS(VML_NS, '*'))
+            .some(shape => WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || ''));
+        for (const name of PICTURE_ELEMENTS) {
+            for (const element of Array.from(root.getElementsByTagNameNS(WORD_NS, name)).filter(isWatermark)) {
                 dropped = true;
                 element.remove();
             }
-        };
-        const isWatermark = element => Array.from(element.getElementsByTagNameNS(VML_NS, '*'))
-            .some(shape => WATERMARK_SHAPE_IDS.test(shape.getAttribute('id') || ''));
-        for (const para of paragraphs) {
-            remove(Array.from(para.getElementsByTagNameNS(WORD_NS, 'fldSimple')));
-            for (const name of PICTURE_ELEMENTS) remove(Array.from(para.getElementsByTagNameNS(WORD_NS, name)).filter(isWatermark));
-            // A text box's paragraphs aren't parsed (see parseParagraph); a picture beside it in
-            // the same drawing still is (see parseDrawing)
-            if (para.getElementsByTagNameNS(WORD_NS, 'txbxContent').length > 0) dropped = true;
         }
 
-        // Complex fields: everything from a w:fldChar begin to its matching end, the field
-        // instructions and result included, run content in document order. Text in the same
-        // run before the begin or after the end is kept. A field can span paragraphs.
-        let depth = 0;
-        for (const para of paragraphs) {
-            for (const run of this.paragraphRuns(para)) {
-                for (const child of readChildren(run)) {
-                    const isFldChar = child.namespaceURI === WORD_NS && child.localName === 'fldChar';
-                    if (isFldChar) {
-                        const type = child.getAttribute('w:fldCharType');
-                        if (type === 'begin') depth++;
-                        else if (type === 'end' && depth > 0) depth--;
-                        remove([child]);
-                    } else if (depth > 0 && !(child.namespaceURI === WORD_NS && child.localName === 'rPr')) {
-                        remove([child]);
-                    }
-                }
-            }
-        }
-
-        // What isn't recognised, outside the fields left out, is reported even when nothing is left to write
-        const unrecognized = [...this.unrecognizedBlocks(blocks), ...paragraphs.flatMap(para =>
-            this.unrecognizedInline(para, this.paragraphStyle(childElement(para, 'pPr')).run))];
-        for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
-
-        const hasText = paragraphs.some(para => this.paragraphRuns(para)
-            .some(run => run.namespaceURI === MATH_NS ? this.mathText(run).trim() !== ''
-                : readChildren(run).some(child => isExtendedSymbol(child) || (child.namespaceURI === WORD_NS &&
-                    (child.localName === 'sym' || (child.localName === 't' && (child.textContent || '').trim() !== ''))))));
-        // The runs the paragraphs show: not deleted or moved away (see paragraphRuns), nor hidden
-        const shownRuns = paragraphs.flatMap(para => {
+        // The pictures shown by runs that aren't deleted or moved away (see paragraphRuns), nor hidden,
+        // through the part's own relationships: a header's r:embed ids name entries of its
+        // _rels/header1.xml.rels, not of the document's. A text box's paragraphs are among them.
+        const shownRuns = Array.from(root.getElementsByTagNameNS(WORD_NS, 'p')).filter(para => this.isInReadBranch(para)).flatMap(para => {
             const styleRun = this.paragraphStyle(childElement(para, 'pPr')).run;
             return this.paragraphRuns(para)
                 .filter(run => run.namespaceURI === MATH_NS || !this.parseRunFormatting(run, styleRun).hidden);
         });
-        const hasPicture = shownRuns.some(run => PICTURE_ELEMENTS.some(name => Array.from(run.getElementsByTagNameNS(WORD_NS, name))
-            .some(element => this.isInReadBranch(element) && !this.isInTextBox(element, run))));
-        if (!hasText && !hasPicture) {
-            // Nothing is left to parse, but a part emptied by unaccepted deletions still has changes to report
-            for (const para of paragraphs) {
-                if (this.hasRevisions(para)) this.addFinding('trackedChanges');
-            }
-            return { paragraphs: null, dropped };
-        }
+        // What isn't recognised beside the paragraphs is reported even when nothing is left to write
+        const unrecognized = this.unrecognizedBlocks(this.contentChildren(root));
+        for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
+        for (const block of unrecognized) block.remove();
 
-        // The pictures those runs show, through the part's own relationships: a header's r:embed
-        // ids name entries of its _rels/header1.xml.rels, not of the document's
         this.partRelationships = relationships;
-        await this.extractImages(shownRuns, this.partRelationships, true);
-
-        // Every paragraph is written, as in a table cell (see paragraphIsWritten), except one
-        // Word's Accept All removes (see parseParagraphBlocks). A table, which isn't converted,
-        // still separates the paragraphs on either side of it for contextual spacing. A paragraph
-        // whose mark is hidden is joined to the next one, as in the body (see parseParagraphAt).
-        const parsed = [];
-        const sequence = [];
-        // A paragraph whose mark is hidden, waiting for the paragraph it is joined to, and whether
-        // it holds a join already: a chain of joins is reported once, when it is written
-        let carried = null;
-        let joined = false;
-        // Whether that mark is only a field code's (see markInFieldInstruction), which isn't reported
-        let quiet = false;
-        const write = paragraph => {
-            if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
-            this.reportMarginIndents(paragraph);
-            this.settlePositionalTabs(paragraph);
-            carried = null;
-            joined = false;
-            parsed.push(paragraph);
-            sequence.push(paragraph);
-        };
-        for (const block of blocks) {
-            // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
-            if (JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) continue;
-            if (block.localName !== 'p') {
-                if (carried) write(carried);
-                if (block.localName === 'tbl' || block.localName === 'altChunk') sequence.push(null);
-                continue;
-            }
-            let paragraph = this.parseParagraph(block, this.paragraphRuns(block), true);
-            if (paragraphMarkDeleted(block) && nothingLeft(paragraph.runs)) continue;
-            paragraph.runs = paragraph.runs.filter(run => HEADER_FOOTER_RUN_TYPES.includes(run.type));
-            // One that shows nothing else adds nothing
-            if (carried && !showsNothing(carried.runs)) {
-                paragraph = this.joinParagraphs(carried, paragraph);
-                if (!quiet) joined = true;
-            }
-            carried = null;
-            quiet = markInFieldInstruction(block);
-            if (this.paragraphMarkHidden(block)) carried = paragraph;
-            else write(paragraph);
+        this.inHeaderFooter = true;
+        try {
+            await this.extractImages(shownRuns, relationships, true);
+            const blocks = this.parseBlocks(root, true);
+            if (blocks.some(block => block.type === 'table' && !blocksShowNothing(this.flattenToParagraphs([block])))) dropped = true;
+            const paragraphs = this.headerFooterParagraphs(blocks);
+            // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
+            return { paragraphs: paragraphs.some(paragraph => paragraph.runs.some(showsContent)) ? paragraphs : null, dropped };
+        } finally {
+            this.inHeaderFooter = false;
+            this.partRelationships = null;
         }
-        if (carried) write(carried);
-        this.applyAutoSpacing(sequence);
-        this.applyContextualSpacing(sequence);
-        // A part whose only text is hidden (w:vanish), or whose pictures are all missing, shows nothing
-        if (!parsed.some(paragraph => paragraph.runs.some(showsContent))) return { paragraphs: null, dropped };
-        return { paragraphs: parsed, dropped };
+    }
+
+    /**
+     * The paragraphs a header's or footer's parsed blocks are written as: every paragraph, as in a table
+     * cell (see paragraphIsWritten), but one that held only a page number or anchors a text box, and each table as
+     * lines (see tableLines). The empty paragraph Word needs after a table that ends the part isn't kept.
+     * @param {Array<Object>} blocks - Parsed paragraphs and tables
+     * @returns {Array<Object>}
+     */
+    headerFooterParagraphs(blocks) {
+        const paragraphs = [];
+        blocks.forEach((block, i) => {
+            if (block.type === 'table') {
+                append(paragraphs, this.tableLines(block, this.textWidth));
+                return;
+            }
+            if (this.pageNumberParagraphs.has(block)) return;
+            // The text of a text box takes the line of an empty paragraph that only anchors it
+            if (blocks[i + 1] && this.textBoxBlocks.has(blocks[i + 1]) && !this.textBoxBlocks.has(block) && !block.numbering &&
+                showsNothing(block.runs.filter(item => item.type !== 'image' || item.data))) return;
+            const previous = blocks[i - 1];
+            if (i === blocks.length - 1 && previous && previous.type === 'table' && !block.numbering && showsNothing(block.runs)) return;
+            block.runs = headerFooterItems(block.runs);
+            paragraphs.push(block);
+        });
+        return paragraphs;
+    }
+
+    /**
+     * Write a table as paragraphs, for a place where the UDF holds no table: a header or footer. Cells side by side share
+     * a line, each at its column: a tab leads to a stop at the column's left edge, middle or right edge,
+     * by the cell's alignment. A row with text in one cell only, or with a cell whose
+     * text can't be set on one line that way (it would run into the next column, is a list
+     * item or has tabs of its own), gives its cells' paragraphs one after another, each indented to its column.
+     * A cell that continues a merge from the row above, and an empty one, adds nothing.
+     * @param {Object} table - The parsed table
+     * @param {number} room - The width it stands in, in points
+     * @returns {Array<Object>} Parsed paragraphs
+     */
+    tableLines(table, room) {
+        const total = table.columnWidths.reduce((sum, width) => sum + width, 0);
+        const { jc, ind } = table.placement || {};
+        const free = Math.max(room - total, 0);
+        const start = ['right', 'end'].includes(jc) ? free : jc === 'center' ? free / 2
+            : ind && ind.type === 'dxa' ? Math.min(Math.max(ind.w / 20, 0), free) : 0;
+        const lines = [];
+        for (const row of table.rows) {
+            let column = row.gridBefore || 0;
+            const cells = [];
+            for (const cell of row.cells) {
+                const left = Math.min(start + table.columnWidths.slice(0, column).reduce((sum, width) => sum + width, 0), room);
+                const right = Math.min(left + table.columnWidths.slice(column, column += cell.colspan).reduce((sum, width) => sum + width, 0), room);
+                if (cell.vMergeContinue) continue;
+                const paragraphs = this.headerFooterCell(cell, right - left);
+                if (paragraphs.some(paragraph => paragraph.runs.some(showsContent))) cells.push({ left, right, paragraphs, vAlign: cell.vAlign });
+            }
+            const sideBySide = cells.length > 1 ? sharedLines(cells, room) : null;
+            append(lines, sideBySide || cells.flatMap(({ left, right, paragraphs }) => paragraphs.map(paragraph => {
+                if (left >= 1) {
+                    paragraph.leftIndent = (paragraph.leftIndent || 0) + Math.round(left);
+                    if (paragraph.tabStops) paragraph.tabStops = paragraph.tabStops.map(stop => ({ ...stop, position: stop.position + left }));
+                }
+                if (room - right >= 1) paragraph.rightIndent = (paragraph.rightIndent || 0) + Math.round(room - right);
+                return paragraph;
+            })));
+        }
+        return lines;
+    }
+
+    /**
+     * The paragraphs of a header's or footer's table cell, without the empty ones at its ends
+     * @param {Object} cell - A parsed cell
+     * @param {number} width - Its width in points
+     * @returns {Array<Object>}
+     */
+    headerFooterCell(cell, width) {
+        const paragraphs = cell.blocks.flatMap(block => {
+            if (block.type === 'table') return this.tableLines(block, width);
+            if (this.pageNumberParagraphs.has(block)) return [];
+            block.runs = headerFooterItems(block.runs);
+            // The cell's fill isn't written: its light text has to stay readable without it
+            markBackdrop(block.runs, cell.bgColor);
+            return [block];
+        });
+        const empty = paragraph => paragraph && !paragraph.numbering && nothingLeft(paragraph.runs);
+        while (empty(paragraphs[0])) paragraphs.shift();
+        while (empty(paragraphs[paragraphs.length - 1])) paragraphs.pop();
+        return paragraphs;
     }
 
     /**
@@ -7687,6 +7880,8 @@ class DocxParser {
         const location = this.marginIndentNotes.get(paragraph);
         if (!location) return;
         this.marginIndentNotes.delete(paragraph);
+        // In a header's or footer's table, written as lines, it only reaches into the cell's own margin
+        if (this.inHeaderFooter && this.tableDepth > 0) return;
         this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
     }
 
@@ -8237,6 +8432,7 @@ class DocxParser {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
+        if (dropPageLabels(paragraph.runs) && !paragraph.numbering) this.pageNumberParagraphs.add(paragraph);
 
         // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
         if (settleRaisedText(paragraph.runs)) lost.characterSpacing = true;
@@ -8335,7 +8531,7 @@ class DocxParser {
             if (this.hasParagraphShading(style.paragraph, own, table)) {
                 this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
             }
-            if (frame === 'frame') this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
+            if (frame === 'frame' && !this.pageNumberParagraphs.has(paragraph)) this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
             if (LOST_LINE_RULES.includes(paragraph.lineRule)) {
                 this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)));
             }
@@ -9197,18 +9393,18 @@ class DocxParser {
     }
 
     /**
-     * Note a field met in the body, a table cell or a text box, where it is (this.location), for
+     * Note a field met in the body, a table cell, a text box, a header or a footer, where it is (this.location), for
      * reportBodyFields. Nothing is noted in a cell the generator writes empty, nor in a note's
      * paragraphs, whose findings noteText records.
      * @param {Element} element - The field's w:fldChar begin, or its w:fldSimple
      */
     meetBodyField(element) {
-        if (this.inDiscardedCell || this.parsingNote || element.ownerDocument !== this.document) return;
+        if (this.inDiscardedCell || this.parsingNote) return;
         this.bodyFields.push({ element, location: copyLocation(this.location) });
     }
 
     /**
-     * Report the body's fields where each was met (see partFields): those Word recalculates
+     * Report the fields of the body, header and footer where each was met (see partFields): those Word recalculates
      * (fieldResults), MACROBUTTON type-over prompts (placeholderText), mail-merge fields (mergeFields),
      * EQ formulas (equations), fields that store no result (emptyFields) and field numbering with no
      * stored number (fieldNumbering, with the text of the paragraph the field begins in as the
@@ -9217,8 +9413,8 @@ class DocxParser {
      * the cell holding them.
      */
     reportBodyFields() {
-        const { recalculated, prompts, numbering, merge, equations, empty } = this.partFields(this.document);
         for (const { element, location, paragraphText: text = '' } of this.bodyFields) {
+            const { recalculated, prompts, numbering, merge, equations, empty } = this.partFields(element.ownerDocument);
             if (recalculated.has(element)) this.addFinding('fieldResults', recalculated.get(element), location);
             if (prompts.has(element)) this.addFinding('placeholderText', prompts.get(element), location);
             if (merge.has(element)) this.addFinding('mergeFields', merge.get(element), location);
@@ -9739,7 +9935,9 @@ class DocxParser {
                 // longer fillable (see formFieldContent). A check box is a fixed glyph, which All
                 // Caps doesn't change; a text field's value is its result runs, written as they are.
                 const field = formField(child);
-                if (field) {
+                // Where a header's or footer's page number stood (see dropPageFields)
+                if (child.getAttribute('w:fldCharType') === 'pageField') items.push({ type: 'pageField' });
+                else if (field) {
                     const { text, example } = formFieldContent(child, field);
                     addText(text, field.code === 'FORMCHECKBOX');
                     this.addFinding('formFields', example);
@@ -10020,6 +10218,8 @@ class DocxParser {
      * @param {Element} altChunk - The w:altChunk element
      */
     reportEmbeddedChunk(altChunk) {
+        // A header's or footer's is headersFooters (see parseHeaderFooterPart)
+        if (this.inHeaderFooter) return;
         this.embeddedChunks++;
         const id = altChunk.getAttributeNS(RELATIONSHIPS_NS, 'id');
         const relationship = id && Object.prototype.hasOwnProperty.call(this.relationships, id) ? this.relationships[id] : null;
@@ -10606,7 +10806,8 @@ class DocxParser {
      * MAX_TABLE_DEPTH levels, nested in a cell or not, is written as a table: the generator
      * writes a cell that continues the vertical merge above it empty, so nothing in such a cell
      * is recorded as a finding. A table nested deeper is flattened into its cell's paragraphs
-     * instead (see parseCellBlocks), those cells included, and its borders aren't written.
+     * instead (see parseCellBlocks), those cells included, and its borders aren't written. Nor is a
+     * header's or footer's table written as one (see tableLines): the notes on a table's layout are left out.
      * @param {Element} tbl - The table element
      * @param {function(number, number): void} [enterCell] - Called with a cell's 1-based row and
      *   w:tc position in that row before its content is parsed (see parseBodyBlocks)
@@ -10621,7 +10822,8 @@ class DocxParser {
      */
     parseTable(tbl, enterCell = null, bodyLevel = false) {
         const depth = this.tableDepth + 1;
-        const flattened = depth > MAX_TABLE_DEPTH;
+        const tooDeep = depth > MAX_TABLE_DEPTH;
+        const flattened = tooDeep || this.inHeaderFooter;
         const table = {
             type: 'table',
             rows: [],
@@ -10716,6 +10918,11 @@ class DocxParser {
             reportOmitted(omittedRows[0]);
             return null;
         }
+        // Written as lines, it still stands where Word puts it (see tableLines)
+        if (this.inHeaderFooter) {
+            const style = this.resolvedTableStyle(tblPr);
+            table.placement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
+        }
         const narrow = this.settleColumns(table, tblGrid, tblPr, rowProperties, cellElements);
 
         // Each cell's table style formatting, conditional formats included: its shading where the
@@ -10768,14 +10975,14 @@ class DocxParser {
             table.rows.forEach((row, i) => {
                 reportOmitted(omittedRows[i]);
                 row.cells.forEach((cell, j) => {
-                    const discarded = !flattened && merges[i][j].joinsAbove;
+                    const discarded = !tooDeep && merges[i][j].joinsAbove;
                     // A cell of a nested table may be in a cell written empty: that stays so
                     const wasDiscarded = this.inDiscardedCell;
                     if (discarded) this.inDiscardedCell = true;
-                    // A flattened table's cells and their shading aren't written, so its text keeps
+                    // A table too deep's cells and their shading aren't written, so its text keeps
                     // only the whole-table layer, as a table in a note does (see noteTableRun)
-                    this.tableRun = flattened ? wholeTableRun : formats[i][j].run;
-                    this.tableParagraph = flattened ? wholeTableParagraph : formats[i][j].paragraph;
+                    this.tableRun = tooDeep ? wholeTableRun : formats[i][j].run;
+                    this.tableParagraph = tooDeep ? wholeTableParagraph : formats[i][j].paragraph;
                     this.tableSpace = cellSpaces[i][j];
                     try {
                         // Each w:tc's content, located at its own position. A cell joined by

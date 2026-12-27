@@ -200,15 +200,16 @@ test('a merge field in a branch of mc:AlternateContent that isn\'t read is not r
     assert.equal(examples(parsed).length, 1);
 });
 
-test('header and footer merge fields are left out and noted as headersFooters, not mergeFields', async () => {
+test('header and footer merge fields are written as Word shows them and reported there', async () => {
     const parts = [
         { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Dosya ') + field(' MERGEFIELD Dosya ', r('«Dosya»'))) },
         { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1', inner: p(simple(' MERGEFIELD Borçlu ', r('«Borçlu»'))) }
     ];
     const sectPr = '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>';
     const { content, parsed } = await convertBody(p(r('Gövde')), { parts, sectPr });
-    assert.ok(!content.includes('«Dosya»'));
-    assert.deepEqual(plain(parsed.findings).map(f => f.code), ['headersFooters']);
+    assert.equal(content, 'Dosya «Dosya»Gövde«Borçlu»');
+    assert.deepEqual(plain(parsed.findings).map(f => [f.code, f.occurrences.map(o => o.location)]),
+        [['mergeFields', [{ kind: 'header' }, { kind: 'footer' }]]]);
 });
 
 test('REF, MACROBUTTON and HYPERLINK fields give no mergeFields note, and keep their own', async () => {
