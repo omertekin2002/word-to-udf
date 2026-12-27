@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { convertBody, textOf } = require('./helpers');
 
 const p = (runs, pPr = '') => `<w:p>${pPr}${runs}</w:p>`;
-const r = text => `<w:r><w:t>${text}</w:t></w:r>`;
+const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
 const tbl = rows => '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>' +
     rows.map(cells => `<w:tr>${cells.map(c => `<w:tc>${c}</w:tc>`).join('')}</w:tr>`).join('') +
     '</w:tbl>';

@@ -1232,12 +1232,68 @@ function symbolFontText(text, formatting) {
  * inside w:t, as templating and mail-merge tools sometimes leave, doesn't break the line in Word
  * and LibreOffice shows it as a space, so it is read as one. A literal CR LF in the file reaches
  * here as a line feed (XML normalises line ends). A carriage return (U+000D, only reachable as
- * &#13;) is left as written, a line break, as LibreOffice shows it; a tab stays a tab.
+ * &#13;), with or without a line feed after it, is a line break, as LibreOffice shows it, and is
+ * read as the one character a line break is written as. One left at the end of a line, as a program
+ * leaves that splits CR LF text at its line feeds, belongs to that line's own end (see endsLine),
+ * and adds no second one. A tab stays a tab.
+ * Without xml:space="preserve" the white space at both ends isn't shown, in Word or LibreOffice,
+ * and is left out: it is mostly the indentation of XML a program wrote line by line. A
+ * non-breaking space isn't white space here.
  * @param {Element} t - The w:t element
  * @returns {string}
  */
 function wordText(t) {
-    return (t.textContent || '').replace(/\n/g, ' ');
+    let text = t.textContent || '';
+    if (/\r\n?$/.test(text) && endsLine(t)) text = text.replace(/\r\n?$/, '');
+    if (/^[ \t\r\n]|[ \t\r\n]$/.test(text) && !preservesSpace(t)) {
+        text = text.replace(/^[ \t\r\n]+/, '');
+        let end = text.length;
+        while (end > 0 && ' \t\r\n'.includes(text[end - 1])) end--;
+        text = text.slice(0, end);
+    }
+    return text.replace(/\r\n?|\n/g, end => end === '\n' ? ' ' : '\n');
+}
+
+/**
+ * Whether the line a w:t stands in ends right after it: a line break (w:br, w:cr) follows, in its
+ * run or the next one, or nothing more of the paragraph does
+ * @param {Element} t - The w:t element
+ * @returns {boolean}
+ */
+function endsLine(t) {
+    const isRun = el => el.namespaceURI === WORD_NS && el.localName === 'r';
+    const firstShown = run => Array.from(run.children).find(child => child.localName !== 'rPr');
+    const isMarkup = el => el.namespaceURI === WORD_NS && (['proofErr', ...RANGE_MARKUP_ELEMENTS].includes(el.localName) ||
+        (isRun(el) && !firstShown(el)));
+    for (let el = t; el && !(el.namespaceURI === WORD_NS && el.localName === 'p'); el = el.parentElement) {
+        let next = el.nextElementSibling;
+        while (next && isMarkup(next)) next = next.nextElementSibling;
+        if (next && isRun(next)) next = firstShown(next);
+        if (next) return next.namespaceURI === WORD_NS && (next.localName === 'br' || next.localName === 'cr');
+    }
+    return true;
+}
+
+/**
+ * Whether the white space at the ends of an element's text counts: the nearest xml:space, on the
+ * element or around it, as some programs set it once for the whole part, is preserve
+ * @param {Element} element
+ * @returns {boolean}
+ */
+function preservesSpace(element) {
+    for (let el = element; el; el = el.parentElement) {
+        if (el.hasAttribute('xml:space')) return el.getAttribute('xml:space') === 'preserve';
+    }
+    return false;
+}
+
+/**
+ * A text the format has no line breaks in (an equation's, a drop-down's entry), on one line
+ * @param {string} text
+ * @returns {string}
+ */
+function oneLine(text) {
+    return text.replace(/\r\n?|\n/g, ' ');
 }
 
 /**
@@ -1543,7 +1599,7 @@ function formField(fldChar) {
     }
     const ddList = childElement(ffData, 'ddList');
     if (ddList) {
-        const entries = childElements(ddList, 'listEntry').map(entry => entry.getAttribute('w:val') || '');
+        const entries = childElements(ddList, 'listEntry').map(entry => oneLine(entry.getAttribute('w:val') || ''));
         const chosen = ['result', 'default'].map(name => childElement(ddList, name)).find(el => el && el.hasAttribute('w:val'));
         const index = chosen ? Number(chosen.getAttribute('w:val').trim() || NaN) : 0;
         return { code: 'FORMDROPDOWN', value: Number.isInteger(index) && index >= 0 && index < entries.length ? entries[index] : '' };
@@ -7241,7 +7297,7 @@ class DocxParser {
 
         switch (name) {
             case 't':
-                return element.textContent || '';
+                return oneLine(element.textContent || '');
             case 'f': {
                 const properties = childElement(element, 'fPr', MATH_NS);
                 const type = properties && childElement(properties, 'type', MATH_NS);
