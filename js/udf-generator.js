@@ -57,8 +57,24 @@ function noteStart(value) {
     return Number.isInteger(value) && value > 0 ? value : 1;
 }
 
+// The longest content.xml that can be made: the longest string Chromium and Edge allow. A picture is
+// written in full wherever it is shown, so one repeated on hundreds of pages can pass it.
+const MAX_XML_LENGTH = 0x1FFFFFE8;
+
+/**
+ * The failure of a document whose UDF would be too large, which the page explains
+ * @returns {Error}
+ */
+function outputTooLarge() {
+    const error = new Error('The document is too large to convert: its content.xml would pass the size limit.');
+    error.code = 'tooLarge';
+    return error;
+}
+
 class UdfGenerator {
     constructor() {
+        this.maxXmlLength = MAX_XML_LENGTH; // Tests lower it instead of building huge documents
+        this.imageLength = 0; // How much picture data has been written, in characters
         this.content = '';
         this.pageSetup = {};
         this.defaultTabStop = FALLBACK_TAB_INTERVAL; // Points between the default tab stops (see withDefaultTabStops)
@@ -81,10 +97,12 @@ class UdfGenerator {
      * Generate UDF file from parsed document
      * @param {Object} document - Parsed document from DocxParser
      * @returns {Promise<Blob>} UDF file as Blob
+     * @throws {Error} With code 'tooLarge' when the content.xml would be longer than maxXmlLength
      */
     async generate(document) {
         // Reset state
         this.content = '';
+        this.imageLength = 0;
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = [];
@@ -189,7 +207,7 @@ class UdfGenerator {
                 this.currentOffset += 1;
             } else if (run.type === 'image') {
                 if (run.data) {
-                    paraElements.push(`<image startOffset="${this.currentOffset}" length="1" imageData="${run.data}" width="${run.width}" height="${run.height}" />`);
+                    paraElements.push(this.imageElement(run));
                     paraContent.push('\uFFFC'); // Object replacement character
                     this.currentOffset += 1;
                 }
@@ -389,7 +407,7 @@ class UdfGenerator {
                     } else if (item.type === 'break') {
                         write('\n', `<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(item)} />`);
                     } else if (item.type === 'image' && item.data) {
-                        write('\uFFFC', `<image startOffset="${this.currentOffset}" length="1" imageData="${item.data}" width="${item.width}" height="${item.height}" />`);
+                        write('\uFFFC', this.imageElement(item));
                     }
                 }
 
@@ -745,6 +763,18 @@ class UdfGenerator {
     }
 
     /**
+     * The <image> element of a picture, at the current offset
+     * @param {{data: string, width: number, height: number}} image - A parsed picture
+     * @returns {string}
+     * @throws {Error} With code 'tooLarge' when the pictures alone pass maxXmlLength
+     */
+    imageElement({ data, width, height }) {
+        this.imageLength += data.length;
+        if (this.imageLength > this.maxXmlLength) throw outputTooLarge();
+        return `<image startOffset="${this.currentOffset}" length="1" imageData="${data}" width="${width}" height="${height}" />`;
+    }
+
+    /**
      * Content of a cell that holds no text: one paragraph covering no characters
      * @returns {string} Cell content elements
      */
@@ -790,7 +820,7 @@ class UdfGenerator {
                     this.content += '\n';
                     this.currentOffset += 1;
                 } else if (run.type === 'image' && run.data) {
-                    paraElements.push(`<image startOffset="${this.currentOffset}" length="1" imageData="${run.data}" width="${run.width}" height="${run.height}" />`);
+                    paraElements.push(this.imageElement(run));
                     this.content += '\uFFFC';
                     this.currentOffset += 1;
                 } else if (run.type === 'footnoteRef' || run.type === 'endnoteRef') {
@@ -861,6 +891,9 @@ class UdfGenerator {
      * @returns {string} Complete XML content
      */
     generateXml() {
+        const length = this.elements.reduce((sum, element) => sum + element.length + 1, this.content.length);
+        // The rest of the document takes under a thousandth of this
+        if (length > this.maxXmlLength - Math.min(10000, this.maxXmlLength / 1000)) throw outputTooLarge();
         const template = `<?xml version="1.0" encoding="UTF-8" ?>
 <template format_id="1.8">
 <content>${cdata(this.content)}</content>

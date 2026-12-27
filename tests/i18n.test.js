@@ -318,6 +318,15 @@ for (const [what, key, build] of NAMED_FAILURES) {
     });
 }
 
+test('a .docx whose UDF would be too large gets error.tooLarge, not the general message', async () => {
+    const { window, document, strings, run } = await loadPage({ app: true });
+    run('UdfGenerator.prototype.generate = async () => { throw outputTooLarge(); }');
+    window.app.processFile(fileOf('dilekce.docx', await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>')));
+    await window.app.handleConvert();
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    assert.equal(document.getElementById('errorText').textContent, strings.tr['error.tooLarge']);
+});
+
 test('an upper-case .DOCX name downloads as .udf', async () => {
     const { window } = await loadPage({ app: true });
     window.app.processFile(fileOf('DILEKCE.DOCX', 'not converted here'));

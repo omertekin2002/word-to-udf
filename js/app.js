@@ -632,8 +632,8 @@ class WordToUdfApp {
             console.error('Conversion error:', error);
             // Damaged, password-protected, .doc, Strict Open XML and too-large files get a message saying what to do
             let failureKey = isParsing ? SOURCE_TYPE_KEYS[type] : 'error.generic';
-            if (isParsing && error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
-                failureKey = PARSE_FAILURE_KEYS[error.code];
+            if (error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
+                failureKey = PARSE_FAILURE_KEYS[!isParsing && type === 'pdf' && error.code === 'tooLarge' ? 'pdfTooLarge' : error.code];
             }
             this.progressContainer.classList.add('hidden');
             this.convertBtn.classList.remove('hidden');
