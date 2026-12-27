@@ -117,7 +117,8 @@ test('a page number field, a table or a text box in the converted header or foot
     };
     for (const [name, [kind, inner]] of Object.entries(cases)) {
         const findings = await findingsOf(p(r('Gövde')), {
-            sectPr: headerRefs,
+            // Only the reference its part exists for: one to a missing part is a finding of its own
+            sectPr: headerRefs.match(new RegExp(`<w:${kind}Reference[^>]*/>`))[0],
             parts: [kind === 'header' ? header('header1.xml', 'rIdHeader1', inner) : header('footer1.xml', 'rIdFooter1', inner, 'footer')]
         });
         assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: [] }], name);
@@ -332,9 +333,9 @@ test('each footnote reference gives notesMoved with the note text, also in a tab
     }]);
 });
 
-test('a reference to a missing footnote, and footnotes no paragraph references, give no finding', async () => {
+test('a reference to a missing footnote gives damagedParts; footnotes no paragraph references give no finding', async () => {
     const findings = await findingsOf(p(r('Metin') + footnoteRef(9)), { footnotes: { 1: p(r('Kullanılmayan')) } });
-    assert.deepEqual(findings, []);
+    assert.deepEqual(findings, [{ code: 'damagedParts', count: 1, examples: ['footnotes.xml'] }]);
 });
 
 test('endnotes at the end of the document with continuous numbering give no finding', async () => {

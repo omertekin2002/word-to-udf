@@ -330,17 +330,21 @@ const ENCRYPTION_INFO_STREAM = 'EncryptionInfo';
 const COMPOUND_END_OF_CHAIN = 0xFFFFFFFE;
 const COMPOUND_NO_STREAM = 0xFFFFFFFF;
 
-// Relationship from the package to its main part: transitional, then Strict OOXML
-const OFFICE_DOCUMENT_RELATIONSHIPS = [
-    'http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument',
-    'http://purl.oclc.org/ooxml/officeDocument/relationships/officeDocument'
-];
-
-// Relationship types from the main document part to the supporting parts read here
+// Start of the relationship types read here, from the package to its main part and from the main
+// document part to the supporting ones
 const PART_RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
 
-// WordprocessingML namespace of a document saved as Strict Open XML (ECMA-376 Part 1, Strict)
-const STRICT_WORD_NS = 'http://purl.oclc.org/ooxml/wordprocessingml/main';
+// A namespace or relationship type of a document saved as Strict Open XML (ECMA-376 Part 1, Strict),
+// and where every one of them starts (see transitionalName)
+const STRICT_NAME = /^http:\/\/purl\.oclc\.org\/ooxml\/(wordprocessingml|drawingml|officeDocument)\//;
+const STRICT_NAME_START = 'http://purl.oclc.org/ooxml/';
+
+// The markup of an XML text, piece by piece: comments, CDATA sections, processing instructions and tags
+const XML_MARKUP = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:[^"'<>]|"[^"]*"|'[^']*')*>/g;
+
+// What makes an XML text malformed though its structure is whole: an "&" that starts no reference, and
+// characters XML doesn't allow, written as they are or as a reference. CDATA sections are matched to be skipped.
+const XML_TEXT_FAULTS = /<!\[CDATA\[[\s\S]*?\]\]>|&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)|&#(?:\d+|x[0-9a-f]+);|[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/gi;
 
 // Messages for the parse failures the app explains; error.code tells them apart
 const PARSE_FAILURES = {
@@ -348,7 +352,6 @@ const PARSE_FAILURES = {
     encrypted: 'The Word document is password-protected.',
     embeddedOnly: 'The Word document has no text of its own: its content is embedded by another program (w:altChunk).',
     legacyDoc: 'The file is a Word 97-2003 document (.doc), not a .docx.',
-    strict: 'The Word document is saved as Strict Open XML, which is not supported.',
     tooLarge: 'The Word document is too large to convert: its parts decompress past the size limit.'
 };
 
@@ -360,7 +363,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
@@ -1771,7 +1774,7 @@ function addDisplayFieldResults(doc) {
     const create = (like, name) => doc.createElementNS(WORD_NS, qualified(like, name));
     const resultContent = (like, text) => {
         const separate = create(like, 'fldChar');
-        separate.setAttributeNS(WORD_NS, qualified(like, 'fldCharType'), 'separate');
+        separate.setAttributeNS(WORD_NS, 'w:fldCharType', 'separate');
         const t = create(like, 't');
         t.textContent = text;
         return [separate, t];
@@ -2314,12 +2317,171 @@ function parseFailure(code) {
  * @returns {string}
  */
 function resolvePartName(sourcePart, target) {
-    const segments = target.startsWith('/') ? [] : sourcePart.split('/').slice(0, -1);
-    for (const segment of target.split('/')) {
+    const path = target.replace(/\\/g, '/');
+    const segments = path.startsWith('/') ? [] : sourcePart.split(/[/\\]/).slice(0, -1);
+    for (const segment of path.split('/')) {
         if (segment === '..') segments.pop();
         else if (segment && segment !== '.') segments.push(segment);
     }
     return segments.join('/');
+}
+
+/**
+ * The form of a part name two equivalent names share: part names that differ only in the case of
+ * ASCII letters name one part (ECMA-376 Part 2), and some programs percent-encode a name on one
+ * side only, or store it with backslashes. Only A-Z are folded, so a Turkish locale's I changes nothing.
+ * @param {string} name
+ * @returns {string}
+ */
+function foldPartName(name) {
+    let folded = name.replace(/\\/g, '/').replace(/^\/+/, '');
+    try {
+        folded = decodeURIComponent(folded);
+    } catch {
+        // A "%" that encodes nothing is part of the name
+    }
+    return folded.replace(/[A-Z]/g, letter => letter.toLowerCase());
+}
+
+/**
+ * The transitional form of a namespace or relationship type: the names of Strict Open XML
+ * (http://purl.oclc.org/ooxml/wordprocessingml/main) differ from the ones read here only in how
+ * they start. Any other name is returned as it is.
+ * @param {string} name
+ * @returns {string}
+ */
+function transitionalName(name) {
+    return name.replace(STRICT_NAME, 'http://schemas.openxmlformats.org/$1/2006/');
+}
+
+/**
+ * An XML text with the namespaces it declares in their transitional form (see transitionalName), so
+ * a Strict document is read as any other. Only namespace declarations change: the same words in the
+ * document's text, or in another attribute, stay.
+ * @param {string} xml
+ * @returns {string}
+ */
+function transitionalNamespaces(xml) {
+    if (!xml.includes(STRICT_NAME_START)) return xml;
+    return xml.replace(XML_MARKUP, markup => /^<[!?]/.test(markup) || !markup.includes(STRICT_NAME_START) ? markup
+        : markup.replace(/([^\s"'=<>]+)(\s*=\s*)("[^"]*"|'[^']*')/g, (attribute, name, equals, value) =>
+            !/^xmlns(?::|$)/.test(name) ? attribute
+                : name + equals + value[0] + transitionalName(value.slice(1, -1).trim()) + value[0]));
+}
+
+/**
+ * Give every WordprocessingML attribute of a parsed part the prefix w, which attributes are read by.
+ * A prefix is the writer's choice (Python's ElementTree writes ns0:), and may be declared anywhere in
+ * the part. An attribute named w: that belongs to another namespace gets another prefix, so it isn't
+ * read as Word's. Elements are read by namespace and stay as they are. A part that binds w, and only w, to
+ * WordprocessingML, as Word writes, isn't walked.
+ * @param {Document} doc - The parsed part, which is changed
+ * @param {string} xml - Its text
+ */
+function normalizeWordAttributes(doc, xml) {
+    let usual = true;
+    for (const [, prefix, double, single] of xml.matchAll(/\sxmlns:([^\s=]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
+        if ((prefix === 'w') !== ((double ?? single) === WORD_NS)) usual = false;
+    }
+    if (usual) return;
+    for (const element of doc.getElementsByTagName('*')) {
+        for (const attribute of Array.from(element.attributes)) {
+            const { namespaceURI, prefix, localName, value } = attribute;
+            if ((prefix === 'w') === (namespaceURI === WORD_NS)) continue;
+            // Removed first: setting it under a new name alone would keep the old one
+            element.removeAttributeNode(attribute);
+            element.setAttributeNS(namespaceURI, `${namespaceURI === WORD_NS ? 'w' : 'not-w'}:${localName}`, value);
+        }
+    }
+}
+
+/**
+ * Whether a parsed XML text wasn't well-formed: it parses to a parsererror document instead of
+ * throwing (or, in Chromium, keeps a partial document with a parsererror inside)
+ * @param {Document} doc
+ * @returns {boolean}
+ */
+function isMalformed(doc) {
+    return !doc.documentElement || doc.getElementsByTagName('parsererror').length > 0;
+}
+
+/**
+ * An XML text without the faults in XML_TEXT_FAULTS: a bare "&" becomes the character it stands
+ * for, and what XML doesn't allow is left out
+ * @param {string} xml
+ * @returns {string}
+ */
+function withoutTextFaults(xml) {
+    return xml.replace(XML_TEXT_FAULTS, fault => {
+        if (fault.startsWith('<')) return fault;
+        if (fault === '&') return '&amp;';
+        const code = /^&#x/i.test(fault) ? parseInt(fault.slice(3), 16) : /^&#/.test(fault) ? parseInt(fault.slice(2), 10) : 0;
+        const allowed = code === 9 || code === 10 || code === 13 || (code >= 0x20 && code <= 0xD7FF) ||
+            (code >= 0xE000 && code <= 0xFFFD) || (code >= 0x10000 && code <= 0x10FFFF);
+        return allowed ? fault : '';
+    });
+}
+
+/**
+ * The start of an XML text up to where its structure breaks (a tag that is cut off, or closes
+ * another element than the open one), with the elements open there closed
+ * @param {string} xml
+ * @param {boolean} whole - End after the last child of the root that is whole: half a style is no style
+ * @returns {string}
+ */
+function wellNestedStart(xml, whole) {
+    const open = [];
+    let end = 0;
+    let wholeEnd = 0;
+    for (const { 0: markup, index } of xml.matchAll(XML_MARKUP)) {
+        // A "<" that starts no markup
+        if (xml.slice(end, index).includes('<')) break;
+        if (markup.startsWith('</')) {
+            if (open[open.length - 1] !== markup.slice(2, -1).trim()) break;
+            open.pop();
+        } else if (/^<[^!?]/.test(markup) && !markup.endsWith('/>')) {
+            open.push(/^<([^\s>]*)/.exec(markup)[1]);
+        }
+        end = index + markup.length;
+        if (open.length === 1) wholeEnd = end;
+        // The root is closed: whatever follows isn't part of the document
+        if (open.length === 0 && /^<[^!?]/.test(markup)) break;
+    }
+    if (whole && open.length > 0) return `${xml.slice(0, wholeEnd)}</${open[0]}>`;
+    const text = open.length > 0 ? /^[^<]*/.exec(xml.slice(end))[0] : '';
+    return xml.slice(0, end) + text + open.reverse().map(name => `</${name}>`).join('');
+}
+
+/**
+ * What can be read of an XML text that isn't well-formed: all of it when only characters in its text
+ * are at fault, else what comes before the place where its structure breaks
+ * @param {string} xml
+ * @param {'start'|'children'|'none'} partial - What to keep of a broken structure: everything before
+ *   the break, for text; the root's whole children, for definitions; or nothing
+ * @returns {Document|null} null when nothing can be read
+ */
+function repairedXml(xml, partial) {
+    const text = withoutTextFaults(xml);
+    const whole = parseXml(text);
+    if (!isMalformed(whole)) return whole;
+    if (partial === 'none') return null;
+    const start = parseXml(wellNestedStart(text, partial === 'children'));
+    if (!isMalformed(start)) return start;
+    if (partial === 'children') return null;
+    // Chromium keeps what comes before any other fault, with its message inside
+    const doc = parseXml(text);
+    for (const message of Array.from(doc.getElementsByTagName('parsererror'))) message.remove();
+    return doc.documentElement && doc.documentElement.namespaceURI ? doc : null;
+}
+
+/**
+ * Add items to the end of an array, however many there are: push(...items) passes each as an
+ * argument, and more than about a hundred thousand overflow the stack
+ * @param {Array} array
+ * @param {Array} items
+ */
+function append(array, items) {
+    for (const item of items) array.push(item);
 }
 
 /**
@@ -2426,18 +2588,43 @@ function inflatePart(file, limit, declared) {
 
 /**
  * Decode an XML part's bytes as text. A package part may be UTF-8 or UTF-16 (ECMA-376
- * Part 2), told apart by its byte order mark or, without one, by how the leading "<" is encoded
+ * Part 2), told apart by its byte order mark or, without one, by how the leading "<" is encoded.
+ * A part that isn't valid UTF-8 is read in the encoding its XML declaration names, such as
+ * windows-1254, which some programs write; one that is valid UTF-8 is UTF-8, whatever it declares.
  * @param {Uint8Array} bytes - The part
- * @returns {string}
+ * @returns {{text: string, damaged: boolean}} damaged: some bytes stand for no character, and are U+FFFD
  */
-function decodeXmlPart(bytes) {
+function decodeXml(bytes) {
     let encoding = 'utf-8';
     if ((bytes[0] === 0xFF && bytes[1] === 0xFE) || (bytes[0] === 0x3C && bytes[1] === 0x00)) {
         encoding = 'utf-16le';
     } else if ((bytes[0] === 0xFE && bytes[1] === 0xFF) || (bytes[0] === 0x00 && bytes[1] === 0x3C)) {
         encoding = 'utf-16be';
     }
-    return new TextDecoder(encoding).decode(bytes);
+    const strictly = label => {
+        try {
+            return new TextDecoder(label, { fatal: true }).decode(bytes);
+        } catch {
+            // Bytes the encoding doesn't have, or an encoding the browser doesn't know
+            return null;
+        }
+    };
+    let text = strictly(encoding);
+    if (text === null && encoding === 'utf-8') {
+        const start = new TextDecoder('latin1').decode(bytes.subarray(0, 200));
+        const declared = /^\s*<\?xml\s[^>]*?\sencoding\s*=\s*["']([\w.:-]+)["']/.exec(start);
+        if (declared && !/^utf-?(?:8|16)/i.test(declared[1])) text = strictly(declared[1]);
+    }
+    return text === null ? { text: new TextDecoder(encoding).decode(bytes), damaged: true } : { text, damaged: false };
+}
+
+/**
+ * The text of an XML part (see decodeXml)
+ * @param {Uint8Array} bytes - The part
+ * @returns {string}
+ */
+function decodeXmlPart(bytes) {
+    return decodeXml(bytes).text;
 }
 
 /**
@@ -2508,6 +2695,12 @@ function compoundRootStreams(bytes) {
 class DocxParser {
     constructor() {
         this.zip = null;
+        // The package's parts by folded name (see partFile), made when a name isn't found as it is
+        this.partIndex = null;
+        // The names of the parts reported as damaged or missing (see reportDamagedPart), and of the
+        // pictures that couldn't be decompressed
+        this.damagedParts = new Set();
+        this.unreadableImages = new Set();
         this.documentPath = 'word/document.xml';
         this.document = null;
         this.relationships = {};
@@ -2621,6 +2814,9 @@ class DocxParser {
     async parse(file) {
         try {
             // Reset state: the app reuses one parser for every file
+            this.partIndex = null;
+            this.damagedParts = new Set();
+            this.unreadableImages = new Set();
             this.relationships = {};
             this.partRelationships = null;
             this.images = {};
@@ -2691,24 +2887,15 @@ class DocxParser {
             // How paragraphs with HTML auto spacing are spaced (see applyAutoSpacing)
             this.htmlAutoSpacing = await this.readHtmlAutoSpacing();
 
-            // Parse the main document content. A malformed part parses to a parsererror
-            // document instead of throwing (or, in Chromium, keeps a partial w:document with a
-            // parsererror inside), and would convert to a blank UDF
-            const documentFile = this.zip.file(this.documentPath);
-            if (!documentFile) throw parseFailure('corrupt');
-            this.document = parseXml(await this.readXmlPart(documentFile));
-            const root = this.document.documentElement;
-            if (!root || this.document.getElementsByTagName('parsererror').length > 0) {
+            // Parse the main document content. A malformed one isn't read in part, as the other parts are
+            // (see readXmlDocument): what a petition would be missing couldn't be told
+            const documentFile = this.partFile(this.documentPath);
+            this.document = documentFile && await this.readXmlDocument(documentFile, { repair: false });
+            const root = this.document && this.document.documentElement;
+            if (!root || root.namespaceURI !== WORD_NS || root.localName !== 'document') {
                 throw parseFailure('corrupt');
             }
             this.addDisplayFieldResults(this.document);
-            // A well-formed Strict Open XML document is not damaged, just in a namespace not read here
-            if (root.namespaceURI === STRICT_WORD_NS && root.localName === 'document') {
-                throw parseFailure('strict');
-            }
-            if (root.namespaceURI !== WORD_NS || root.localName !== 'document') {
-                throw parseFailure('corrupt');
-            }
 
             // Column breaks start a new page in a document with no multi-column section (see parseRun)
             this.columnBreaksPage = !this.bodySections().some(sectPr => sectPr && hasColumns(sectPr));
@@ -2804,17 +2991,44 @@ class DocxParser {
      * @returns {Promise<string>}
      */
     async findMainDocument() {
-        const relsFile = this.zip.file('_rels/.rels');
-        if (relsFile) {
-            const relsDoc = parseXml(await this.readXmlPart(relsFile));
-            for (const rel of relsDoc.getElementsByTagName('Relationship')) {
-                if (!OFFICE_DOCUMENT_RELATIONSHIPS.includes(rel.getAttribute('Type'))) continue;
-                // Targets in _rels/.rels are relative to the package root
-                const path = resolvePartName('', rel.getAttribute('Target') || '');
-                if (this.zip.file(path)) return path;
+        for (const { type, path } of Object.values(await this.readRelationships(''))) {
+            const file = type === PART_RELATIONSHIP_TYPE + 'officeDocument' && this.partFile(path);
+            if (file) return file.name;
+        }
+        const usual = this.partFile('word/document.xml');
+        return usual ? usual.name : 'word/document.xml';
+    }
+
+    /**
+     * The package's part with this name, or with an equivalent one when no part has exactly this name
+     * (see foldPartName). Two parts whose names are equivalent are told apart only by the exact name.
+     * @param {string|null} name
+     * @returns {JSZipObject|null}
+     */
+    partFile(name) {
+        if (!name) return null;
+        const exact = this.zip.file(name);
+        if (exact) return exact;
+        if (!this.partIndex) {
+            this.partIndex = new Map();
+            for (const file of Object.values(this.zip.files)) {
+                if (file.dir) continue;
+                const folded = foldPartName(file.name);
+                this.partIndex.set(folded, this.partIndex.has(folded) ? null : file);
             }
         }
-        return 'word/document.xml';
+        return this.partIndex.get(foldPartName(name)) || null;
+    }
+
+    /**
+     * Report a part that is missing, though the document refers to it, or that couldn't be read whole
+     * (damagedParts), once per part and where it is met: at this.location
+     * @param {string} name - The part's name; its file name is the finding's example
+     */
+    reportDamagedPart(name) {
+        if (this.damagedParts.has(name)) return;
+        this.damagedParts.add(name);
+        this.addFinding('damagedParts', name.split(/[/\\]/).pop());
     }
 
     /**
@@ -2827,40 +3041,44 @@ class DocxParser {
     /**
      * Read a part's relationships, each with the name of the part it targets (path), resolved
      * relative to that part, or null for an external target such as a hyperlink
-     * @param {string} partPath - The part's name, e.g. word/header1.xml
+     * @param {string} partPath - The part's name, e.g. word/header1.xml, or '' for the package itself
      * @returns {Promise<Object<string, {target: string, type: string, path: string|null}>>} Keyed
      *   by relationship id; empty when the part has no relationships
      */
     async readRelationships(partPath) {
         const relationships = {};
         // A part's relationships live in _rels/<part name>.rels next to it
-        const relsFile = this.zip.file(partPath.replace(/[^/]*$/, name => `_rels/${name}.rels`));
-        if (!relsFile) return relationships;
+        const relsFile = this.partFile(partPath.replace(/[^/\\]*$/, name => `_rels/${name}.rels`));
+        const relsDoc = relsFile && await this.readXmlDocument(relsFile);
+        if (!relsDoc) return relationships;
 
-        const relsXml = await this.readXmlPart(relsFile);
-        const relsDoc = parseXml(relsXml);
-
-        for (const rel of relsDoc.getElementsByTagName('Relationship')) {
+        for (const rel of relsDoc.getElementsByTagNameNS('*', 'Relationship')) {
             const id = rel.getAttribute('Id');
             const target = rel.getAttribute('Target');
-            const type = rel.getAttribute('Type');
-            const path = rel.getAttribute('TargetMode') === 'External' || !target
+            const type = transitionalName(rel.getAttribute('Type') || '');
+            let path = rel.getAttribute('TargetMode') === 'External' || !target
                 ? null : resolvePartName(partPath, target);
+            // The name the package stores the part under, which what is read of it is keyed by
+            const file = this.partFile(path);
+            if (file) path = file.name;
             relationships[id] = { target, type, path };
         }
         return relationships;
     }
 
     /**
-     * Name of the supporting part the main document part relates to with this
-     * relationship type, or where Word puts it when the document has no such relationship
+     * The supporting part the main document part relates to with this relationship type, or the
+     * one where Word puts it when the document has no such relationship, or one to a missing part
      * @param {string} type - The relationship type, after PART_RELATIONSHIP_TYPE
      * @param {string} fallback - The part's usual name
-     * @returns {string}
+     * @param {boolean} [reported] - Report a part the document relates to but doesn't hold
+     * @returns {JSZipObject|null}
      */
-    relatedPart(type, fallback) {
+    relatedPart(type, fallback, reported = true) {
         const rel = Object.values(this.relationships).find(rel => rel.type === PART_RELATIONSHIP_TYPE + type && rel.path);
-        return rel ? rel.path : fallback;
+        const file = (rel && this.partFile(rel.path)) || this.partFile(fallback);
+        if (rel && !file && reported) this.reportDamagedPart(rel.path);
+        return file;
     }
 
     /**
@@ -2876,19 +3094,71 @@ class DocxParser {
         const limit = Math.min(this.limits.part, this.limits.total - (this.bytesRead - counted));
         const declared = declaredSize(file);
         if (declared !== null && declared > limit) throw partReadFailure('tooLarge');
-        const bytes = await inflatePart(file, limit, declared);
-        this.bytesRead += bytes.length - counted;
-        this.partBytes.set(file.name, bytes.length);
-        return bytes;
+        const count = length => {
+            this.bytesRead += length - counted;
+            this.partBytes.set(file.name, length);
+        };
+        try {
+            const bytes = await inflatePart(file, limit, declared);
+            count(bytes.length);
+            return bytes;
+        } catch (error) {
+            // Damaged data was decompressed too, up to the damage: at most what it declares
+            count(Math.max(counted, declared || 0));
+            throw error;
+        }
     }
 
     /**
-     * Read an XML part as text, within the decompression limits
+     * Read and parse an XML part, within the decompression limits, in the form the rest of the parser
+     * reads: transitional namespaces (see transitionalNamespaces) and Word's attributes named w: (see
+     * normalizeWordAttributes). A damaged part, whose data can't be decompressed, whose bytes aren't
+     * text or whose XML isn't well-formed, is read as far as it can be (see repairedXml), and reported.
      * @param {JSZipObject} file - The part
-     * @returns {Promise<string>}
+     * @param {{repair?: boolean, partial?: string}} [options] - repair false: XML that isn't
+     *   well-formed gives null, unreported. partial: see repairedXml
+     * @returns {Promise<Document|null>} null when nothing of the part can be read
      */
-    async readXmlPart(file) {
-        return decodeXmlPart(await this.readPart(file));
+    async readXmlDocument(file, { repair = true, partial = 'start' } = {}) {
+        let part;
+        try {
+            part = decodeXml(await this.readPart(file));
+        } catch (error) {
+            rethrowFatal(error);
+            console.warn(`Could not read ${file.name}:`, error);
+            if (repair) this.reportDamagedPart(file.name);
+            return null;
+        }
+        const xml = transitionalNamespaces(part.text);
+        let doc = parseXml(xml);
+        if (isMalformed(doc)) {
+            if (!repair) return null;
+            console.warn(`${file.name} is not well-formed XML`);
+            part.damaged = true;
+            doc = repairedXml(xml, partial);
+        }
+        if (part.damaged) this.reportDamagedPart(file.name);
+        if (doc) normalizeWordAttributes(doc, xml);
+        return doc;
+    }
+
+    /**
+     * The root element of an XML part (see readXmlDocument)
+     * @param {JSZipObject|null} file - The part
+     * @param {string} localName - The root its kind of part has, e.g. 'styles'
+     * @param {{namespace?: string, partial?: string}} [options] - The root's namespace, and what to
+     *   keep of a damaged part (see repairedXml): the definitions that are whole by default
+     * @returns {Promise<Element|null>} null without the part, or for one that can't be read or has
+     *   another root, which is reported
+     */
+    async readPartRoot(file, localName, { namespace = WORD_NS, partial = 'children' } = {}) {
+        const doc = file && await this.readXmlDocument(file, { partial });
+        if (!doc) return null;
+        const root = doc.documentElement;
+        if (root.namespaceURI === namespace && root.localName === localName) return root;
+        console.warn(`${file.name} is not a ${localName} part`);
+        this.reportDamagedPart(file.name);
+        return null;
     }
 
     /**
@@ -2918,11 +3188,20 @@ class DocxParser {
         for (const id of embeds) {
             if (!Object.prototype.hasOwnProperty.call(relationships, id)) continue;
             const { type, path } = relationships[id];
-            if (type !== PART_RELATIONSHIP_TYPE + 'image' || !path || this.images[path]) continue;
-            const file = this.zip.file(path);
+            if (type !== PART_RELATIONSHIP_TYPE + 'image' || !path || this.images[path] || this.unreadableImages.has(path)) continue;
+            const file = this.partFile(path);
             if (!file) continue;
 
-            const data = await this.readPart(file);
+            let data;
+            try {
+                data = await this.readPart(file);
+            } catch (error) {
+                // One damaged picture is left out, and reported where it stands (see embedPicture)
+                rethrowFatal(error);
+                console.warn(`Could not read ${path}:`, error);
+                this.unreadableImages.add(path);
+                continue;
+            }
             this.images[path] = arrayBufferToBase64(data);
             this.imageFormats[path] = imageFormat(data);
         }
@@ -2976,18 +3255,12 @@ class DocxParser {
      * @returns {Promise<boolean>} false for a missing or unreadable part
      */
     async partHasContent(path) {
-        const file = path && this.zip.file(path);
-        if (!file) return false;
-        try {
-            const doc = parseXml(await this.readXmlPart(file));
-            return PICTURE_ELEMENTS.some(name => doc.getElementsByTagNameNS(WORD_NS, name).length > 0) ||
-                [WORD_NS, MATH_NS].some(namespace => Array.from(doc.getElementsByTagNameNS(namespace, 't'))
-                    .some(t => (t.textContent || '').trim() !== ''));
-        } catch (error) {
-            rethrowFatal(error);
-            console.warn(`Could not read ${path}:`, error);
-            return false;
-        }
+        const file = this.partFile(path);
+        const doc = file && await this.readXmlDocument(file);
+        if (!doc) return false;
+        return PICTURE_ELEMENTS.some(name => doc.getElementsByTagNameNS(WORD_NS, name).length > 0) ||
+            [WORD_NS, MATH_NS].some(namespace => Array.from(doc.getElementsByTagNameNS(namespace, 't'))
+                .some(t => (t.textContent || '').trim() !== ''));
     }
 
     /**
@@ -3041,6 +3314,8 @@ class DocxParser {
         for (const kind of ['header', 'footer']) {
             const reference = this.inheritedHeaderFooterReference(sections, kind, 'default');
             if (reference) converted[kind] = reference.path;
+            // A reference to no part at all
+            if (reference && !reference.path) this.addFinding('damagedParts', '', { kind });
         }
 
         const result = { header: null, footer: null };
@@ -3135,19 +3410,10 @@ class DocxParser {
      *   dropped says whether any content was left out
      */
     async parseHeaderFooterPart(path, kind) {
-        const file = this.zip.file(path);
-        if (!file) return { paragraphs: null, dropped: false };
-        let root;
-        try {
-            root = parseXml(await this.readXmlPart(file)).documentElement;
-        } catch (error) {
-            rethrowFatal(error);
-            console.warn(`Could not read ${path}:`, error);
-            return { paragraphs: null, dropped: false };
-        }
-        if (!root || root.namespaceURI !== WORD_NS || root.localName !== (kind === 'header' ? 'hdr' : 'ftr')) {
-            return { paragraphs: null, dropped: false };
-        }
+        const file = this.partFile(path);
+        if (!file) this.reportDamagedPart(path);
+        const root = await this.readPartRoot(file, kind === 'header' ? 'hdr' : 'ftr', { partial: 'start' });
+        if (!root) return { paragraphs: null, dropped: false };
 
         let dropped = false;
         const blocks = this.contentChildren(root);
@@ -3276,18 +3542,13 @@ class DocxParser {
      * comments part (word/comments.xml)
      */
     async detectComments() {
-        const commentsFile = this.zip.file(this.relatedPart('comments', 'word/comments.xml'));
-        if (!commentsFile) return;
-        try {
-            const commentsDoc = parseXml(await this.readXmlPart(commentsFile));
-            for (const comment of commentsDoc.getElementsByTagNameNS(WORD_NS, 'comment')) {
-                const hasText = Array.from(comment.getElementsByTagNameNS(WORD_NS, 't'))
-                    .some(t => (t.textContent || '').trim() !== '');
-                if (hasText) this.addFinding('comments', '', { kind: 'document' });
-            }
-        } catch (error) {
-            rethrowFatal(error);
-            console.warn('Could not read comments:', error);
+        const commentsFile = this.relatedPart('comments', 'word/comments.xml', false);
+        const commentsDoc = commentsFile && await this.readXmlDocument(commentsFile);
+        if (!commentsDoc) return;
+        for (const comment of commentsDoc.getElementsByTagNameNS(WORD_NS, 'comment')) {
+            const hasText = Array.from(comment.getElementsByTagNameNS(WORD_NS, 't'))
+                .some(t => (t.textContent || '').trim() !== '');
+            if (hasText) this.addFinding('comments', '', { kind: 'document' });
         }
     }
 
@@ -3340,28 +3601,22 @@ class DocxParser {
      * The findings of each note's text (its symbols and hidden text) and pictures go into
      * noteFindings, and its formatted paragraphs into noteParagraphs. The pictures a note shows are
      * decoded through the notes part's own relationships, as a header's are, and cropped and turned
-     * as body pictures are.
+     * as body pictures are. A missing part is reported at the references to its notes (see parseRun).
      * @param {'footnote'|'endnote'} type - The note element's local name
      * @returns {Promise<Object<string, string>>}
      */
     async parseNotes(type) {
         const notes = {};
-        const notesFile = this.zip.file(this.relatedPart(`${type}s`, `word/${type}s.xml`));
-        if (!notesFile) return notes;
+        const notesFile = this.relatedPart(`${type}s`, `word/${type}s.xml`, false);
+        const notesDoc = notesFile && await this.readXmlDocument(notesFile);
+        if (!notesDoc) return notes;
 
         try {
-            const notesDoc = parseXml(await this.readXmlPart(notesFile));
             this.addDisplayFieldResults(notesDoc);
             // The notes' links and pictures resolve through the notes part's own relationships. Notes
             // whose relationships can't be read are still converted; their links go unreported and
             // their pictures are missingImage.
-            let relationships = {};
-            try {
-                relationships = await this.readRelationships(notesFile.name);
-            } catch (error) {
-                rethrowFatal(error);
-                console.warn(`Could not read the ${type}s' relationships:`, error);
-            }
+            const relationships = await this.readRelationships(notesFile.name);
 
             for (const note of notesDoc.getElementsByTagNameNS(WORD_NS, type)) {
                 const id = note.getAttribute('w:id');
@@ -3395,6 +3650,7 @@ class DocxParser {
         } catch (error) {
             rethrowFatal(error);
             console.warn(`Could not parse ${type}s:`, error);
+            this.reportDamagedPart(notesFile.name);
         }
         return notes;
     }
@@ -3976,23 +4232,18 @@ class DocxParser {
      * A list whose abstract numbering has no w:lvl of its own but a w:numStyleLink takes its levels
      * from the list style it names (see listStyleLevels). A link that can't be resolved leaves the
      * list without levels, so its paragraphs are reported as listMarkers.
-     * A numbering part that can't be read sets this.numberingUnreadable: a list missing from
+     * A numbering part that can't be read, or only in part, sets this.numberingUnreadable: a list missing from
      * this.numbering may then exist, so its paragraphs are still written as lists (see parseParagraph).
      */
     async parseNumbering() {
-        const numberingFile = this.zip.file(this.relatedPart('numbering', 'word/numbering.xml'));
+        const numberingFile = this.relatedPart('numbering', 'word/numbering.xml');
         if (!numberingFile) return;
 
+        // Lists number on from each other, so a part that breaks off isn't read in part
+        const root = await this.readPartRoot(numberingFile, 'numbering', { partial: 'none' });
+        this.numberingUnreadable = this.damagedParts.has(numberingFile.name);
+        if (!root) return;
         try {
-            const numberingDoc = parseXml(await this.readXmlPart(numberingFile));
-            const root = numberingDoc.documentElement;
-            // A malformed part parses to a parsererror document instead of throwing (or, in
-            // Chromium, keeps a partial w:numbering with a parsererror inside)
-            if (!root || numberingDoc.getElementsByTagName('parsererror').length > 0 ||
-                root.namespaceURI !== WORD_NS || root.localName !== 'numbering') {
-                throw new Error('The numbering part is not a well-formed w:numbering part');
-            }
-
             const abstracts = {};
             for (const abstractNum of childElements(root, 'abstractNum')) {
                 const levels = {};
@@ -4085,11 +4336,8 @@ class DocxParser {
      */
     async readListStyles() {
         const listStyles = new Map();
-        const stylesFile = this.zip.file(this.relatedPart('styles', 'word/styles.xml'));
-        if (!stylesFile) return listStyles;
-
-        const root = parseXml(await this.readXmlPart(stylesFile)).documentElement;
-        if (!root || root.namespaceURI !== WORD_NS || root.localName !== 'styles') return listStyles;
+        const root = await this.readPartRoot(this.relatedPart('styles', 'word/styles.xml'), 'styles');
+        if (!root) return listStyles;
         for (const style of childElements(root, 'style')) {
             const id = style.getAttribute('w:styleId');
             if (style.getAttribute('w:type') !== 'numbering' || !id || listStyles.has(id)) continue;
@@ -4212,14 +4460,10 @@ class DocxParser {
 
     /**
      * The w:settings element of the settings part (word/settings.xml)
-     * @returns {Promise<Element|null>} null without a settings part, or for a malformed one
+     * @returns {Promise<Element|null>} null without a settings part, or for one that can't be read
      */
     async settingsRoot() {
-        const settingsFile = this.zip.file(this.relatedPart('settings', 'word/settings.xml'));
-        if (!settingsFile) return null;
-
-        const root = parseXml(await this.readXmlPart(settingsFile)).documentElement;
-        return root && root.namespaceURI === WORD_NS && root.localName === 'settings' ? root : null;
+        return this.readPartRoot(this.relatedPart('settings', 'word/settings.xml'), 'settings');
     }
 
     /**
@@ -4280,30 +4524,18 @@ class DocxParser {
     /**
      * Read the theme part's (word/theme/theme1.xml) major and minor Latin typefaces
      * (a:fontScheme a:majorFont / a:minorFont a:latin@typeface), which a w:rFonts
-     * w:asciiTheme names. Without a theme part, or with a malformed one, both stay null,
+     * w:asciiTheme names. Without a theme part, or with one that can't be read, both stay null,
      * and a w:asciiTheme that names them is ignored (see readRunProperties).
      */
     async parseThemeFonts() {
-        const themeFile = this.zip.file(this.relatedPart('theme', 'word/theme/theme1.xml'));
-        if (!themeFile) return;
-
-        try {
-            const root = parseXml(await this.readXmlPart(themeFile)).documentElement;
-            if (!root || root.namespaceURI !== DRAWING_NS || root.localName !== 'theme') {
-                throw new Error('The theme part is not a well-formed a:theme part');
-            }
-            const themeElements = childElement(root, 'themeElements', DRAWING_NS);
-            const fontScheme = themeElements && childElement(themeElements, 'fontScheme', DRAWING_NS);
-            for (const slot of ['major', 'minor']) {
-                const font = fontScheme && childElement(fontScheme, `${slot}Font`, DRAWING_NS);
-                const latin = font && childElement(font, 'latin', DRAWING_NS);
-                const typeface = latin && (latin.getAttribute('typeface') || '').trim();
-                this.themeFonts[slot] = typeface || null;
-            }
-        } catch (error) {
-            rethrowFatal(error);
-            this.themeFonts = { major: null, minor: null };
-            console.warn('Could not parse the theme:', error);
+        const root = await this.readPartRoot(this.relatedPart('theme', 'word/theme/theme1.xml'), 'theme', { namespace: DRAWING_NS });
+        const themeElements = root && childElement(root, 'themeElements', DRAWING_NS);
+        const fontScheme = themeElements && childElement(themeElements, 'fontScheme', DRAWING_NS);
+        for (const slot of ['major', 'minor']) {
+            const font = fontScheme && childElement(fontScheme, `${slot}Font`, DRAWING_NS);
+            const latin = font && childElement(font, 'latin', DRAWING_NS);
+            const typeface = latin && (latin.getAttribute('typeface') || '').trim();
+            this.themeFonts[slot] = typeface || null;
         }
     }
 
@@ -4315,16 +4547,10 @@ class DocxParser {
      * on first use (see resolveStyle and resolvedTableStyle).
      */
     async parseStyles() {
-        const stylesFile = this.zip.file(this.relatedPart('styles', 'word/styles.xml'));
-        if (!stylesFile) return;
+        const root = await this.readPartRoot(this.relatedPart('styles', 'word/styles.xml'), 'styles');
+        if (!root) return;
 
         try {
-            const root = parseXml(await this.readXmlPart(stylesFile)).documentElement;
-            // A malformed part parses to a parsererror document instead of throwing
-            if (root.namespaceURI !== WORD_NS || root.localName !== 'styles') {
-                throw new Error('The styles part is not a well-formed w:styles part');
-            }
-
             const docDefaults = childElement(root, 'docDefaults');
             if (docDefaults) {
                 const rPrDefault = childElement(docDefaults, 'rPrDefault');
@@ -4854,7 +5080,7 @@ class DocxParser {
                 if (paragraph && paras.some(para => this.bodyPageBreakBefore(para))) {
                     elements.push({ type: 'pageBreak' });
                 }
-                elements.push(...blocks);
+                append(elements, blocks);
                 const sectPr = sectionBreakOf(last);
                 if (paragraph && sectPr) {
                     const start = sectionStart(nextSection.get(sectPr));
@@ -4997,14 +5223,14 @@ class DocxParser {
         for (const child of container.children) {
             if (child.namespaceURI === MARKUP_COMPATIBILITY_NS && child.localName === 'AlternateContent') {
                 const branch = this.alternateContentBranch(child);
-                if (branch) children.push(...this.contentChildren(branch));
+                if (branch) append(children, this.contentChildren(branch));
             } else if (child.namespaceURI !== WORD_NS) {
                 continue;
             } else if (child.localName === 'customXml') {
-                children.push(...this.contentChildren(child));
+                append(children, this.contentChildren(child));
             } else if (child.localName === 'sdt') {
                 const sdtContent = childElement(child, 'sdtContent');
-                if (sdtContent) children.push(...this.contentChildren(sdtContent));
+                if (sdtContent) append(children, this.contentChildren(sdtContent));
             } else {
                 children.push(child);
             }
@@ -5036,7 +5262,7 @@ class DocxParser {
                 const { paragraph, blocks, next } = this.parseParagraphAt(children, i, inCell);
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
-                elements.push(...blocks);
+                append(elements, blocks);
             } else if (localName === 'tbl') {
                 sequence.push(null);
                 const table = this.parseTable(child);
@@ -5206,7 +5432,7 @@ class DocxParser {
                 this.location = location;
                 next = parsed.next;
                 if (parsed.paragraph) rest = parsed;
-                else skipped.push(...parsed.blocks);
+                else append(skipped, parsed.blocks);
                 if (!rest && sectionBreakOf(parsed.last)) break;
             }
             if (!rest) {
@@ -5354,7 +5580,7 @@ class DocxParser {
      * @returns {Object} first
      */
     joinParagraphs(first, second) {
-        first.runs.push(...second.runs);
+        append(first.runs, second.runs);
         if (second.spaceAfter === undefined) delete first.spaceAfter;
         else first.spaceAfter = second.spaceAfter;
         first.markRun = second.markRun;
@@ -5500,7 +5726,7 @@ class DocxParser {
                     const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
                     if (shown) this.addFinding('textBoxes', shortExample(text));
                     for (const block of boxBlocks) this.textBoxBlocks.add(block);
-                    blocks.push(...boxBlocks);
+                    append(blocks, boxBlocks);
                 }
             }
         } finally {
@@ -6797,7 +7023,9 @@ class DocxParser {
                 const kind = localName === 'footnoteReference' ? 'footnote' : 'endnote';
                 const notes = kind === 'footnote' ? this.footnotes : this.endnotes;
                 const id = child.getAttribute('w:id');
-                // A note with no text is still a note; a reference to a missing one adds nothing
+                // A note with no text is still a note; a reference to a missing one adds nothing, and is
+                // reported by the part the note should be in
+                if (!id || !Object.prototype.hasOwnProperty.call(notes, id)) this.addFinding('damagedParts', `${kind}s.xml`);
                 if (id && Object.prototype.hasOwnProperty.call(notes, id)) {
                     // The formatted paragraphs go with a note that has text or a picture; an empty one
                     // keeps its placeholder
@@ -7481,7 +7709,7 @@ class DocxParser {
     async transformPicture(path, format, crop, turn, color = null) {
         try {
             // Already read once, so this doesn't count against the decompression limits again
-            const bytes = await this.readPart(this.zip.file(path));
+            const bytes = await this.readPart(this.partFile(path));
             const result = await this.cropImage(bytes, format, { ...(crop || { left: 0, top: 0, right: 0, bottom: 0 }) },
                 { ...(turn || NO_TURN) }, color ? { ...color } : null);
             const visible = new Uint8Array(result || []);
@@ -7659,7 +7887,7 @@ class DocxParser {
                             if (enterCell) enterCell(rowNumbers[i], cellPositions[i][j][k] + 1);
                             const blocks = this.parseCellBlocks(tc);
                             const paragraphs = this.flattenToParagraphs(blocks);
-                            if (k === 0 || !blocksShowNothing(blocks)) cell.blocks.push(...blocks);
+                            if (k === 0 || !blocksShowNothing(blocks)) append(cell.blocks, blocks);
                             // An inserted, deleted or merged cell, or a cell formatting change
                             const tcPr = childElement(tc, 'tcPr');
                             if (tcPr && CELL_REVISION_ELEMENTS.some(name => childElement(tcPr, name))) {
@@ -8652,7 +8880,7 @@ class DocxParser {
             const paragraphs = this.flattenToParagraphs([block]);
             const firstText = paragraphs.map(paragraphText).find(text => text.trim() !== '');
             this.addFinding('nestedTables', shortExample(firstText || ''));
-            blocks.push(...paragraphs);
+            append(blocks, paragraphs);
         }
         return blocks;
     }
@@ -8672,7 +8900,7 @@ class DocxParser {
                 for (const row of block.rows) {
                     for (const cell of row.cells) {
                         // Cell paragraphs are already flattened, nested tables included
-                        paragraphs.push(...cell.paragraphs);
+                        append(paragraphs, cell.paragraphs);
                     }
                 }
             }

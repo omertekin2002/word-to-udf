@@ -16,7 +16,6 @@ const PARSE_FAILURE_KEYS = {
     embeddedOnly: 'error.embeddedOnly',
     encrypted: 'error.encrypted',
     legacyDoc: 'error.legacyDoc',
-    strict: 'error.strict',
     tooLarge: 'error.tooLarge',
     pdfCorrupt: 'error.pdfCorrupt',
     pdfEncrypted: 'error.pdfEncrypted',
@@ -55,6 +54,7 @@ function refusedTypeKey(filename) {
 
 // Messages for the conversion findings DocxParser and PdfParser (pdf...) report, by finding code
 const FINDING_KEYS = {
+    damagedParts: 'notes.damagedParts',
     headersFooters: 'notes.headersFooters',
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
@@ -140,6 +140,7 @@ const FINDING_KEYS = {
 // NOTE_TIERS order. A code missing here is shown with `content`, so a new finding is never
 // listed lower than it may belong.
 const FINDING_TIERS = {
+    damagedParts: 'content',
     headersFooters: 'content',
     comments: 'content',
     hiddenText: 'content',
