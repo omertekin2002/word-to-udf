@@ -19,6 +19,7 @@ const PARSE_FAILURE_KEYS = {
     tooLarge: 'error.tooLarge',
     pdfCorrupt: 'error.pdfCorrupt',
     pdfEncrypted: 'error.pdfEncrypted',
+    pdfProtected: 'error.pdfProtected',
     pdfLibrary: 'error.pdfLibrary',
     pdfTooLarge: 'error.pdfTooLarge'
 };
@@ -56,6 +57,7 @@ function refusedTypeKey(filename) {
 const FINDING_KEYS = {
     damagedParts: 'notes.damagedParts',
     headersFooters: 'notes.headersFooters',
+    pageNumbers: 'notes.pageNumbers',
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
@@ -71,11 +73,13 @@ const FINDING_KEYS = {
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
     noteNumbering: 'notes.noteNumbering',
+    noteRestarts: 'notes.noteRestarts',
     noteTables: 'notes.noteTables',
     lineSpacing: 'notes.lineSpacing',
     tabStops: 'notes.tabStops',
     positionalTabs: 'notes.positionalTabs',
     marginIndents: 'notes.marginIndents',
+    rightToLeft: 'notes.rightToLeft',
     symbols: 'notes.symbols',
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
@@ -101,6 +105,7 @@ const FINDING_KEYS = {
     listMarkerFormatting: 'notes.listMarkerFormatting',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
+    paragraphBoxes: 'notes.paragraphBoxes',
     textFrames: 'notes.textFrames',
     textBoxes: 'notes.textBoxes',
     floatingImages: 'notes.floatingImages',
@@ -122,6 +127,7 @@ const FINDING_KEYS = {
     unrecognizedContent: 'notes.unrecognizedContent',
     pdfXfaForm: 'notes.pdfXfaForm',
     pdfLostPages: 'notes.pdfLostPages',
+    pdfDamagedPages: 'notes.pdfDamagedPages',
     pdfMissingText: 'notes.pdfMissingText',
     pdfLostPictures: 'notes.pdfLostPictures',
     pdfCoveredText: 'notes.pdfCoveredText',
@@ -135,6 +141,7 @@ const FINDING_KEYS = {
     pdfTurkishLetters: 'notes.pdfTurkishLetters',
     pdfLetterOrder: 'notes.pdfLetterOrder',
     pdfSignature: 'notes.pdfSignature',
+    pdfPageNumberWritten: 'notes.pdfPageNumberWritten',
     pdfPageNumbers: 'notes.pdfPageNumbers',
     pdfRotatedText: 'notes.pdfRotatedText',
     pdfOverlaps: 'notes.pdfOverlaps',
@@ -154,6 +161,7 @@ const FINDING_KEYS = {
     pdfPageSetup: 'notes.pdfPageSetup',
     pdfTables: 'notes.pdfTables',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
+    pdfVerticalText: 'notes.pdfVerticalText',
     pdfDropCaps: 'notes.pdfDropCaps',
     pdfFonts: 'notes.pdfFonts',
     pdfSubscript: 'notes.pdfSubscript'
@@ -167,6 +175,8 @@ const FINDING_KEYS = {
 const FINDING_TIERS = {
     damagedParts: 'content',
     headersFooters: 'content',
+    // Its words and the total go, and it may stand elsewhere
+    pageNumbers: 'content',
     comments: 'content',
     hiddenText: 'content',
     missingImage: 'content',
@@ -193,6 +203,7 @@ const FINDING_TIERS = {
     hyperlinks: 'content',
     symbols: 'content',
     noteNumbering: 'content',
+    noteRestarts: 'content',
     // The list's number text, such as "MADDE 1:" or "(1)", can change, like noteNumbering's
     listMarkers: 'content',
     headerFooterOnEveryPage: 'layout',
@@ -208,6 +219,8 @@ const FINDING_TIERS = {
     listNumbersAsText: 'layout',
     // The paragraph's lines may wrap differently once it no longer reaches into the margin
     marginIndents: 'layout',
+    // Tabs, first lines and mixed words run from the left in the UDF
+    rightToLeft: 'layout',
     tablePlacement: 'layout',
     tableWidth: 'layout',
     tableStyleConditional: 'layout',
@@ -235,6 +248,8 @@ const FINDING_TIERS = {
     listMarkerFormatting: 'formatting',
     paragraphBorders: 'formatting',
     paragraphShading: 'formatting',
+    // The text is now in a table's cells
+    paragraphBoxes: 'layout',
     characterSpacing: 'formatting',
     characterBorders: 'formatting',
     textEffects: 'formatting',
@@ -242,6 +257,7 @@ const FINDING_TIERS = {
     pictureEffects: 'formatting',
     pdfXfaForm: 'content',
     pdfLostPages: 'content',
+    pdfDamagedPages: 'content',
     pdfMissingText: 'content',
     pdfLostPictures: 'content',
     pdfCoveredText: 'content',
@@ -256,6 +272,7 @@ const FINDING_TIERS = {
     pdfTurkishLetters: 'content',
     pdfLetterOrder: 'content',
     pdfSignature: 'content',
+    pdfPageNumberWritten: 'content',
     pdfPageNumbers: 'content',
     pdfRotatedText: 'content',
     pdfOverlaps: 'content',
@@ -275,6 +292,7 @@ const FINDING_TIERS = {
     pdfPageSetup: 'layout',
     pdfTables: 'layout',
     pdfPicturePlacement: 'layout',
+    pdfVerticalText: 'layout',
     pdfDropCaps: 'formatting',
     pdfFonts: 'formatting',
     pdfSubscript: 'formatting'
@@ -301,11 +319,11 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
+const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
-    'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
+    'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
@@ -394,6 +412,7 @@ class WordToUdfApp {
         this.fileIcon = document.getElementById('fileIcon');
         this.fileName = document.getElementById('fileName');
         this.fileSize = document.getElementById('fileSize');
+        this.fileNote = document.getElementById('fileNote');
         this.removeFile = document.getElementById('removeFile');
         this.convertBtn = document.getElementById('convertBtn');
         this.progressContainer = document.getElementById('progressContainer');
@@ -499,7 +518,15 @@ class WordToUdfApp {
         const files = e.dataTransfer.files;
         if (files.length > 0) {
             this.processFile(files[0]);
+            // One that can't be converted has its own message
+            if (files.length > 1 && this.selectedFile === files[0]) setTranslatedText(this.fileNote, 'file.onlyOne', { name: files[0].name });
         }
+    }
+
+    /** Take away the message that the other files of a drop weren't taken */
+    clearFileNote() {
+        delete this.fileNote.dataset.i18n;
+        this.fileNote.textContent = '';
     }
 
     handleFileSelect(e) {
@@ -517,6 +544,7 @@ class WordToUdfApp {
         }
 
         this.cancelConversion();
+        this.clearFileNote();
         this.selectedFile = file;
         this.outputFilename = toUdfFilename(file.name);
 
@@ -539,6 +567,7 @@ class WordToUdfApp {
      */
     handleRemoveFile() {
         this.cancelConversion();
+        this.clearFileNote();
         this.selectedFile = null;
         this.fileInput.value = '';
         this.fileInfo.classList.add('hidden');
@@ -663,6 +692,7 @@ class WordToUdfApp {
             // out of the converter while it ran
             this.progressContainer.classList.add('hidden');
             this.fileInfo.classList.add('hidden');
+            this.clearFileNote();
             const convertedAt = Date.now();
             const findings = document.findings || [];
             this.showSource(source, convertedAt, { sourceHash, outputHash });

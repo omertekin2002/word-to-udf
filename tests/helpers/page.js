@@ -12,7 +12,7 @@ const { JSDOM, VirtualConsole } = require('jsdom');
 const ROOT = path.resolve(__dirname, '..', '..');
 const HTML = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
 const PAGE_URL = 'https://word-to-udf.test/';
-const APP_SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js',
+const APP_SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-file.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-tables.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js',
     'js/i18n.js', 'js/editor-checks.js', 'js/receipt.js', 'js/app.js', 'js/merge-app.js'];
 
 /**

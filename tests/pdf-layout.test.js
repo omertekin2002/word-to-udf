@@ -70,7 +70,11 @@ test('page numbers in their usual forms go, with nothing left of them', async ()
     for (const form of forms) {
         const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => page.centered(805, form(i + 1), { size: 10 }))));
         assert.equal(parsed.footer, null, form(1));
-        assert.deepEqual(examples(parsed, 'pdfPageNumbers'), [1, 2, 3].map(n => `${n}:${form(n)}`));
+        // Written as the UDF's own, but for Roman ones, which it doesn't have
+        const isRoman = form(1) === 'i';
+        assert.equal(Boolean(parsed.pageNumber), !isRoman, form(1));
+        assert.deepEqual(examples(parsed, 'pdfPageNumberWritten'), isRoman ? [] : [`1:${form(1)}`]);
+        assert.deepEqual(examples(parsed, 'pdfPageNumbers'), isRoman ? ['1:i', '2:ii', '3:iii'] : []);
         assert.equal(texts(parsed.elements).length, 1, `${form(1)}: the paragraph goes on over the pages`);
     }
 });
@@ -80,7 +84,7 @@ test('a footer or header of several lines goes there whole, the page number besi
         .centered(796, 'Örnek Hukuk Bürosu - Örnek Mah. No: 1', { size: 8 }).centered(807, 'Tel: 000 000 00 00', { size: 8 }).right(523, 807, String(i + 1), { size: 8 }))));
     assert.deepEqual(texts(footer.parsed.footer), ['Örnek Hukuk Bürosu - Örnek Mah. No: 1', 'Tel: 000 000 00 00']);
     assert.equal(texts(footer.parsed.elements).length, 1);
-    assert.equal(finding(footer.parsed, 'pdfPageNumbers').count, 3);
+    assert.equal(footer.parsed.pageNumber.fontSize, 8);
 
     const lines = ['T.C.', 'ÖRNEK BAKANLIĞI', 'Örnek Genel Müdürlüğü', 'Hukuk Dairesi', 'Örnek Şubesi', 'Örnek Mah. No: 1', 'Tel: 000', 'ornek@ornek.example'];
     const tall = await convertPdf(buildPdf(runningPages(2, page => lines.forEach((line, i) => page.centered(30 + i * 11, line, { size: 9 })), { top: 140 })));
@@ -94,7 +98,7 @@ test('a table that heads or ends every page is written once, as lines with tabs'
     assert.deepEqual(texts(parsed.header), ['ÖRNEK A.Ş.→GİZLİLİK FORMU→ÖR.001', 'Yayın 2024→Rev 2']);
     assert.ok(!parsed.elements.some(element => element.type === 'table'));
     assert.equal(texts(parsed.elements).length, 1);
-    assert.equal(finding(parsed, 'pdfPageNumbers').count, 3);
+    assert.ok(parsed.pageNumber);
     assert.equal(content.split('ÖRNEK A.Ş.').length, 2);
 });
 
@@ -116,7 +120,7 @@ test('the changing names of chapters in the margin don\'t cut the text that runs
     const written = texts(parsed.elements);
     assert.deepEqual(written.filter(text => names.includes(text)), names);
     assert.equal(written.length, 4);
-    assert.equal(finding(parsed, 'pdfPageNumbers').count, 3);
+    assert.ok(parsed.pageNumber);
 });
 
 test('a heading and a signature that only some of the pages have stay on those', async () => {
@@ -268,8 +272,10 @@ test('a heading that would have fitted, and what follows an empty page, start a 
     const plainPage = new PdfPage();
     plainPage.paragraph(80, prose('Devam', 60), { leading: 14 });
     const blank = await convertPdf(buildPdf([full(760), new PdfPage(), plainPage]));
-    assert.ok(texts(blank.parsed.elements).join('|').includes('Son kısa satır.|<break>|Devam'));
-    assert.deepEqual(finding(blank.parsed, 'pdfBlankPages').occurrences.map(({ location }) => location.page), [2]);
+    assert.ok(texts(blank.parsed.elements).join('|').includes('Son kısa satır.|<break>|<break>|Devam'));
+    assert.equal(finding(blank.parsed, 'pdfBlankPages'), null);
+    const ends = await convertPdf(buildPdf([new PdfPage(), plainPage, new PdfPage()]));
+    assert.deepEqual(finding(ends.parsed, 'pdfBlankPages').occurrences.map(({ location }) => location.page), [1, 3]);
 });
 
 test('each slide starts a page, however full the one before', async () => {

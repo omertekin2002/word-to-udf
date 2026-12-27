@@ -345,10 +345,10 @@ for (const lang of ['tr', 'en']) {
 test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
-    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-        'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
+    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+        'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
         'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
+        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
         'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
         'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'emptyFields', 'boundControls', 'underlinedTabs', 'phoneticGuides', 'unrecognizedContent']);
     const keys = run('FINDING_KEYS');
@@ -380,10 +380,10 @@ async function docxWithFindings() {
         '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     const comment = (id, text) => `<w:comment w:id="${id}" w:author="Yazar">${p(r(text))}</w:comment>`;
     return buildDocx(p(r('Dilekçe metni')) + tbl([p(r('Dış')) + tbl([tbl([tbl([p(r('&lt;img src=x&gt; iç tablo'))])])])]) + p(picture), {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:titlePg/>',
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
         media: { 'image1.gif': Buffer.from('GIF89a', 'latin1') },
         parts: [
-            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Üst bilgi')) },
+            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Üst bilgi ') + `<w:fldSimple w:instr=" PAGE ">${r('1')}</w:fldSimple>`) },
             { name: 'comments.xml', root: 'comments', type: 'comments', id: 'rIdComments', inner: comment(0, 'Bir') + comment(1, 'İki') }
         ]
     });
@@ -419,7 +419,7 @@ test('a conversion with findings lists them under the download button, translate
     // The header and comments are document-wide, so they list no place. The content notes come
     // first, so the unsupported picture is listed before the flattened table, whose layout changed
     const expected = lang => [
-        { code: 'headersFooters', text: strings[lang]['notes.headersFooters'], count: null, examples: [] },
+        { code: 'pageNumbers', text: strings[lang]['notes.pageNumbers'], count: null, examples: [] },
         { code: 'comments', text: strings[lang]['notes.comments'], count: strings[lang]['notes.count'].replace('{count}', '2'), examples: [] },
         { code: 'unsupportedImage', text: strings[lang]['notes.unsupportedImage'], count: null,
             examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], 'GIF')] },

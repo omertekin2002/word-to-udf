@@ -1,5 +1,5 @@
 // Paper size: the UDF documents only A4 (<pageFormat mediaSizeName="1">), so the generator always
-// writes A4. A final section whose page isn't A4, either way round, is reported once for the whole
+// writes A4. A document whose main section's page isn't A4, either way round, is reported once for the whole
 // document (paperSize), and the <pageFormat> written stays exactly as it was.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -80,15 +80,15 @@ test('no w:pgSz, or one without a readable width or height, gives no paperSize n
     assert.deepEqual(paperSizeFindings(parsed), []);
 });
 
-test('an earlier Letter section before a final A4 one gives only its sectionLayout note', async () => {
-    const body = p(r('Birinci'), `<w:sectPr>${pgSz(12240, 15840)}${MARGINS}</w:sectPr>`) + p(r('İkinci'));
+test('a short Letter section before a longer A4 one gives only its sectionLayout note', async () => {
+    const body = p(r('Birinci'), `<w:sectPr>${pgSz(12240, 15840)}${MARGINS}</w:sectPr>`) + p(r('İkinci bölümün daha uzun metni'));
     const { parsed, xml } = await convertBody(body, { sectPr: pgSz(11906, 16838) + MARGINS });
     assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'sectionLayout', count: 1, examples: ['Birinci'] }]);
     assert.equal(pageFormatOf(xml), PORTRAIT_PAGE_FORMAT);
 });
 
-test('an earlier A4 section before a final Letter one gives both notes', async () => {
-    const body = p(r('Birinci'), `<w:sectPr>${pgSz(11906, 16838)}${MARGINS}</w:sectPr>`) + p(r('İkinci'));
+test('a short A4 section before a longer Letter one gives both notes', async () => {
+    const body = p(r('Birinci'), `<w:sectPr>${pgSz(11906, 16838)}${MARGINS}</w:sectPr>`) + p(r('İkinci bölümün daha uzun metni'));
     const { parsed } = await convertBody(body, { sectPr: pgSz(12240, 15840) + MARGINS });
     assert.deepEqual(findingSummaries(parsed.findings), [
         { code: 'sectionLayout', count: 1, examples: ['Birinci'] },

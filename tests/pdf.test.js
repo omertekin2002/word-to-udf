@@ -92,7 +92,7 @@ test('labels and their text keep their columns with tab stops', async () => {
     assert.deepEqual(stops, [98, 113]);
 });
 
-test('lines repeated on the pages become the header and footer, and page numbers are left out and reported', async () => {
+test('lines repeated on the pages become the header and footer, and page numbers the UDF\'s own', async () => {
     const pages = Array.from({ length: 3 }, (_, i) => {
         const page = new PdfPage();
         page.centered(40, 'ÖRNEK HUKUK BÜROSU', { size: 9 });
@@ -108,9 +108,40 @@ test('lines repeated on the pages become the header and footer, and page numbers
     assert.deepEqual(texts(result.parsed.footer), ['Örnek Caddesi No: 0']);
     assert.equal(result.content.split('ÖRNEK HUKUK BÜROSU').length - 1, 1, 'written once');
     assert.doesNotMatch(result.content, /Sayfa \d/);
-    assert.deepEqual(finding(result.parsed, 'pdfPageNumbers').occurrences.map(({ example, location }) => [example, location.page]),
-        [['Sayfa 1 / 3', 1], ['Sayfa 2 / 3', 2], ['Sayfa 3 / 3', 3]]);
+    assert.match(result.xml, /<footer pageNumber-spec="BSP32_40" [^>]*pageNumber-fontSize="9"/);
+    assert.deepEqual(finding(result.parsed, 'pdfPageNumberWritten').occurrences.map(({ example, location }) => [example, location.page]), [['Sayfa 1 / 3', 1]]);
+    assert.ok(!result.codes.includes('pdfPageNumbers'));
     assert.ok(result.codes.includes('pdfHeadersFooters'));
+});
+
+test('page numbers that don\'t count from 1, or that few pages have, are left out and reported', async () => {
+    const numbered = numbers => buildPdf(numbers.map((number, i) => {
+        const page = new PdfPage();
+        page.paragraph(90, `${'ABCDEFGH'[i]} metni. ${LONG}`, { indent: 36, justify: true });
+        if (number) page.centered(810, `- ${number} -`, { size: 9 });
+        return page;
+    }));
+    for (const numbers of [[5, 6, 7], [1, 2, 0, 0, 0, 0]]) {
+        const { xml, content, parsed, codes } = await convertPdf(numbered(numbers));
+        assert.doesNotMatch(xml, /pageNumber-/);
+        assert.doesNotMatch(content, /- \d -/);
+        assert.equal(finding(parsed, 'pdfPageNumbers').occurrences.length, numbers.filter(Boolean).length);
+        assert.ok(!codes.includes('pdfPageNumberWritten'));
+    }
+    // An annex's number or a date's day that happens to go up with the pages isn't a page number
+    for (const label of [i => `EK-${i}`, i => `Tebliğ Tarihi: 0${i}.01.2026`]) {
+        const { xml } = await convertPdf(buildPdf([1, 2, 3].map(i => {
+            const page = new PdfPage();
+            page.centered(40, label(i));
+            page.paragraph(120, `${'ABC'[i - 1]} metni. ${LONG}`);
+            return page;
+        })));
+        assert.doesNotMatch(xml, /pageNumber-/, label(1));
+    }
+    // A first page without its number still leaves the others counting from 1
+    const { xml, codes } = await convertPdf(numbered([0, 2, 3]));
+    assert.match(xml, /<footer pageNumber-spec="BSP32_40"/);
+    assert.ok(codes.includes('pdfPageNumberWritten') && !codes.includes('pdfPageNumbers'));
 });
 
 test('a full line on a page that ends early isn\'t joined to the next page\'s paragraph', async () => {

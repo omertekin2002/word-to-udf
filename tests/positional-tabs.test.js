@@ -121,7 +121,7 @@ test('relativeTo="indent" measures between the paragraph\'s written indents', as
     assert.deepEqual(codes(result.parsed), ['marginIndents']);
 });
 
-test('a dot, hyphen or middle-dot leader is kept as the w:tab leaders are; an underscore leader is dropped with the tabStops note', async () => {
+test('a dot, hyphen or middle-dot leader is kept as the w:tab leaders are; an underscore leader is dashed with the tabStops note', async () => {
     const result = await convertBody(
         p(r('Noktalı') + ptab('right', 'margin', 'dot') + r('1')) +
         p(r('Tireli') + ptab('right', 'margin', 'hyphen') + r('2')) +
@@ -132,7 +132,7 @@ test('a dot, hyphen or middle-dot leader is kept as the w:tab leaders are; an un
     assert.equal(tabSetOf(result, 'Noktalı'), '453.6:2:1');
     assert.equal(tabSetOf(result, 'Tireli'), '453.6:2:2');
     assert.equal(tabSetOf(result, 'Orta nokta'), '453.6:2:1');
-    assert.equal(tabSetOf(result, 'Alt çizgi'), '453.6:2:0');
+    assert.equal(tabSetOf(result, 'Alt çizgi'), '453.6:2:2');
     assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'tabStops', count: 1, examples: ['Alt çizgi4'] }]);
 });
 

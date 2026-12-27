@@ -11,7 +11,7 @@
  */
 
 // The most checks a result lists
-const MAX_EDITOR_CHECKS = 9;
+const MAX_EDITOR_CHECKS = 10;
 
 /** Elements named `name` anywhere in the document */
 const elementsNamed = (doc, name) => Array.from(doc.getElementsByTagName(name));
@@ -48,6 +48,13 @@ const EDITOR_CHECKS = [
         covers: [],
         counted: false,
         count: doc => elementsNamed(doc, 'header').length + elementsNamed(doc, 'footer').length
+    },
+    {
+        // Whether the editor draws the picture behind the text, at its place and size
+        id: 'pageBackground',
+        covers: [],
+        counted: false,
+        count: doc => elementsNamed(doc, 'bgImage').length
     },
     {
         id: 'hangingIndent',
