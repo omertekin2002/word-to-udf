@@ -20,6 +20,8 @@ const TURKISH = { 'Ğ': [0xD0, 'Gbreve'], 'İ': [0xDD, 'Idotaccent'], 'Ş': [0xD
 // A few Hebrew and Arabic letters, at codes WinAnsiEncoding has punctuation at
 const RIGHT_TO_LEFT = Object.fromEntries(Array.from('אבגדםشركة', (char, i) =>
     [char, [0x82 + i, `uni${char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`]]));
+// The hyphen browsers write where they split a word
+const HYPHEN = { '\u2010': [0x95, 'uni2010'] };
 const FONTS = { T: 'Times-Roman', B: 'Times-Bold', I: 'Times-Italic', H: 'Helvetica' };
 
 const latin1 = text => Buffer.from(text, 'latin1');
@@ -27,7 +29,7 @@ const latin1 = text => Buffer.from(text, 'latin1');
 /** A string's bytes in the fonts below, as a PDF hex string */
 function encode(text) {
     const codes = Array.from(text, char => {
-        const named = TURKISH[char] || RIGHT_TO_LEFT[char];
+        const named = TURKISH[char] || RIGHT_TO_LEFT[char] || HYPHEN[char];
         if (named) return named[0];
         const code = char.codePointAt(0);
         if (code > 0xFF) throw new Error(`No code for ${char}`);
@@ -54,6 +56,18 @@ class PdfPage {
         // Each word placed on its own when the spaces are stretched, as word processors do
         this.operators.push(`BT /${font} ${size} Tf ${mode} Tr ${color || '0 0 0'} rg ${wordSpacing} Tw ` +
             `${cos} ${sin} ${-sin} ${cos} ${x} ${this.height - y} Tm ${encode(text)} Tj ET`);
+        return this;
+    }
+
+    /**
+     * Words with no space characters, `gap` apart, and letters `spacing` apart: how many programs
+     * write condensed, justified or letter-spaced text. `spaces` draws the space characters too
+     */
+    spread(x, y, text, { gap = 3, spacing = 0, spaces = false, size = 12, ...options } = {}) {
+        for (const char of text) {
+            if (char !== ' ' || spaces) this.text(x, y, char, { size, ...options });
+            x += char === ' ' ? gap : widthOf(char, size) + spacing;
+        }
         return this;
     }
 
@@ -141,7 +155,7 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {})
     add(''); // The catalog and the page tree, written once their references are known
     add('');
     const widths = Array.from({ length: 224 }, (_, i) => (i === 0 ? SPACE : LETTER) * 1000).join(' ');
-    const differences = [...Object.values(RIGHT_TO_LEFT), ...Object.values(TURKISH)].map(([code, name]) => `${code} /${name}`).join(' ');
+    const differences = [...Object.values(RIGHT_TO_LEFT), ...Object.values(HYPHEN), ...Object.values(TURKISH)].map(([code, name]) => `${code} /${name}`).join(' ');
     for (const [name, base] of Object.entries(FONTS)) {
         const encoding = misread ? '/WinAnsiEncoding' : `<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [${differences}] >>`;
         fontIds[name] = add(`<< /Type /Font /Subtype /Type1 /BaseFont /${base} /FirstChar 32 /LastChar 255 /Widths [${widths}] /Encoding ${encoding} >>`);

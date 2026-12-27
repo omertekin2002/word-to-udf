@@ -104,20 +104,21 @@ test('a list paragraph written without its marker doesn\'t restart or start a gr
     const inCell = await convertBody(item('önce', 1) + merged + item('sonra', 1) + item('yeni', 3), { numbering: PROBE_NUMBERING });
     assert.deepEqual(listIds(inCell, ['önce', 'sonra', 'yeni']), { 'önce': '1', sonra: '1', yeni: '3' });
 
-    // A list paragraph holding only a page break is written as the break alone
+    // A list paragraph holding only a page break is an empty numbered item before the break, as in Word
     const pageBreak = p('<w:r><w:br w:type="page"/></w:r>', numPr(3));
     const broken = await convertBody(item('önce', 1) + pageBreak + item('sonra', 1) + item('yeni', 3), { numbering: PROBE_NUMBERING });
-    assert.deepEqual(listIds(broken, ['önce', 'sonra', 'yeni']), { 'önce': '1', sonra: '1', yeni: '3' });
+    assert.deepEqual(listIds(broken, ['önce', 'sonra', 'yeni']), { 'önce': '1', sonra: '3', yeni: '3' });
 });
 
-test('a marker that isn\'t written counts nothing: a level without a number, a paragraph joined by a hidden mark', async () => {
+test('a level without a number counts at its level, and a paragraph joined by a hidden mark counts nothing', async () => {
     // List 2 replaces level 0 with a level without a number (numFmt none)
     const none = `<w:lvlOverride w:ilvl="0">${lvl(0, 'none', '')}</w:lvlOverride>`;
     const unnumbered = await convertBody(item('bir', 1) + item('numarasız', 2) + item('iki', 1), {
         numbering: abstract(10) + num(1, 10) + num(2, 10, none)
     });
-    assert.deepEqual(listIds(unnumbered, ['bir', 'iki']), { bir: '1', iki: '1' });
-    assert.equal(paragraphOf(unnumbered.doc, unnumbered.content, 'bir').nextElementSibling.getAttribute('ListId'), null);
+    // Word counts it (MS-DOC 2.4.6.4), so the item after it is 3., which a UDF list can't show
+    assert.equal(unnumbered.content, '1.\tbirnumarasız3.\tiki');
+    assert.equal(unnumbered.doc.querySelector('paragraph[ListId]'), null);
 
     // A hidden paragraph mark joins the first item of restarting list 3 to list 1's item, which keeps
     // list 1's marker: list 3 restarts at its first written item
@@ -154,7 +155,7 @@ test('a numId too long for a safe integer doesn\'t hold up new ListIds', async (
 });
 
 test('a level its list doesn\'t define counts on its own, apart from the abstract numbering\'s count', async () => {
-    // Abstract 10 defines only level 0; list 3's level-1 paragraph is written by the numId guess
+    // Abstract 10 defines only level 0; list 3's level-1 paragraph is numbered on its own
     const result = await convertBody(item('bir', 1) + item('iki', 3) + item('tahmin', 3, 1) + item('üç', 1), {
         numbering: abstract(10, lvl(0)) + num(1, 10) + num(3, 10)
     });
@@ -172,27 +173,29 @@ test('a malformed numId that names an object property converts like any list mis
     assert.equal(paragraphOf(result.doc, result.content, 'iki').getAttribute('ListId'), '1');
 });
 
-test('a level override that replaces level 0 restarts like a start override', async () => {
+test('a level override that replaces level 0 changes its look and doesn\'t restart it', async () => {
     const replace = `<w:lvlOverride w:ilvl="0">${lvl(0)}</w:lvlOverride>`;
     const result = await convertBody(item('bir', 1) + item('yeni', 2) + item('devam', 1), {
         numbering: abstract(10) + num(1, 10) + num(2, 10, replace)
     });
-    assert.deepEqual(listIds(result, ['bir', 'yeni', 'devam']), { bir: '1', yeni: '2', devam: '2' });
+    assert.deepEqual(listIds(result, ['bir', 'yeni', 'devam']), { bir: '1', yeni: '1', devam: '1' });
 });
 
-test('a restart only at a deeper level keeps the group and reports the restarted paragraphs', async () => {
+test('a restart only at a deeper level the UDF can\'t show is written as text, with the whole group', async () => {
     // LibreOffice: 1. a. b. / a. 2. / 3. — list 2's level 1 restarts while level 0 continues
     const numbering = abstract(10) + num(1, 10) + num(2, 10, startOverride(1));
     const result = await convertBody(item('A1', 1) + item('a-sub', 1, 1) + item('a-sub2', 1, 1) + plain('x') +
         item('B-sub', 2, 1) + item('B2', 2) + plain('x') + item('A3', 1), { numbering });
-    assert.deepEqual(listIds(result, ['A1', 'a-sub', 'B-sub', 'B2', 'A3']), { A1: '1', 'a-sub': '1', 'B-sub': '1', B2: '1', A3: '1' });
-    assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'listMarkers', count: 1, examples: ['B-sub'] }]);
+    assert.equal(result.content, '1.\tA1a.\ta-subb.\ta-sub2xa.\tB-sub2.\tB2x3.\tA3');
+    assert.equal(result.doc.querySelector('paragraph[ListId]'), null);
+    assert.deepEqual(findingSummaries(result.parsed.findings),
+        [{ code: 'listNumbersAsText', count: 6, examples: ['1. A1', 'a. a-sub', 'b. a-sub2'] }]);
 
     // List 1 reaches b. at level 1, list 2 restarts that level at a., and list 1 goes on at level 1:
-    // LibreOffice shows b. there, the UDF group's count d., until a level-0 item restarts level 1 in both
+    // LibreOffice shows b. there
     const continued = await convertBody(item('A1', 1) + item('a-sub', 1, 1) + item('b-sub', 1, 1) +
         item('B-sub', 2, 1) + item('c-sub', 1, 1) + item('A2', 1) + item('a-again', 1, 1), { numbering });
-    assert.deepEqual(findingSummaries(continued.parsed.findings), [{ code: 'listMarkers', count: 2, examples: ['B-sub', 'c-sub'] }]);
+    assert.equal(continued.content, '1.\tA1a.\ta-subb.\tb-suba.\tB-subb.\tc-sub2.\tA2a.\ta-again');
 
     // Right after a level-0 item, level 1 starts at a. anyway, so the restart changes nothing
     const afterItem = await convertBody(item('A1', 1) + item('a-sub', 1, 1) + item('B1', 2) + item('B-sub', 2, 1), { numbering });
@@ -279,8 +282,8 @@ test('lists not continued keep their behavior: numId 0, a numId naming no list, 
     assert.equal(paragraphOf(result.doc, result.content, 'yok').getAttribute('ListId'), null);
     assert.equal(paragraphOf(result.doc, result.content, 'var').getAttribute('ListId'), '1');
 
-    // The numId guess: each list is its own group, with its numId, and is reported as before
+    // Each list is its own group, with its numId, and is reported
     const unreadable = await convertBody(item('bir', 1) + item('iki', 2), { numbering: '<w:abstractNum' });
     assert.deepEqual(listIds(unreadable, ['bir', 'iki']), { bir: '1', iki: '2' });
-    assert.deepEqual(findingSummaries(unreadable.parsed.findings), [{ code: 'listMarkers', count: 2, examples: ['bir', 'iki'] }]);
+    assert.deepEqual(findingSummaries(unreadable.parsed.findings), [{ code: 'damagedParts', count: 1, examples: ['numbering.xml'] }, { code: 'listMarkers', count: 2, examples: ['bir', 'iki'] }]);
 });

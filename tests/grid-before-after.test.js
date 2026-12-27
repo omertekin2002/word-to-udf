@@ -174,21 +174,21 @@ test('without a w:tblGrid, columnCount covers the widest row including later gri
     const { doc, content } = await convertBody(noGrid);
     const tableEl = doc.querySelector('elements > table');
     assert.equal(tableEl.getAttribute('columnCount'), '3');
-    assert.deepEqual(columnsOf(tableEl), [1, 2, 3]);
+    assert.deepEqual(columnsOf(tableEl), [3, 3, 3]);
     assert.deepEqual(rowsOf(tableEl, content), [
-        [{ text: 'Üst' }],
-        [GAP, { text: 'Alt' }],
+        [{ text: 'Üst' }, { ...GAP, colspan: '2' }],
+        [GAP, { text: 'Alt' }, GAP],
         [GAP, { colspan: '2', text: 'Geniş' }]
     ]);
 
-    // Without gridBefore/gridAfter, a gridless table keeps its existing first-row columnCount
+    // Without gridBefore/gridAfter too, the widest row counts, not the first one
     const plainRagged = table({
         grid: [],
         rows: [{ cells: [[p(r('Tek'))]] }, { cells: [[p(r('Sol'))], [p(r('Sağ'))]] }]
     }).replace('<w:tblGrid></w:tblGrid>', '');
     const raggedEl = (await convertBody(plainRagged)).doc.querySelector('elements > table');
-    assert.equal(raggedEl.getAttribute('columnCount'), '1');
-    assert.equal(raggedEl.getAttribute('columnSpans'), '300');
+    assert.equal(raggedEl.getAttribute('columnCount'), '2');
+    assert.deepEqual(columnsOf(raggedEl), [2, 2]);
 });
 
 test('a table without w:gridBefore/w:gridAfter, or with them 0, writes exactly the same XML', async () => {

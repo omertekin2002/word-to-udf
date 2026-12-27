@@ -26,6 +26,21 @@ const VERTICAL_ALIGN = new Map([
     ['bottom', 'bottom']
 ]);
 
+// The left and right margins of a table cell together, in points (Word's default, 0.19 cm each),
+// which its text can't use
+const CELL_SIDE_MARGINS = 10.8;
+
+// How a row's text is measured without the fonts (see estimatedTextHeight): the width of a letter and
+// of a bold or capital one, the height of a single line, all as shares of the font size and all on
+// the large side, so a row is never taken to have more empty space than it has
+const LETTER_WIDTH = 0.55;
+const WIDE_LETTER_WIDTH = 0.7;
+const LINE_HEIGHT = 1.2;
+
+// The least empty space of a row that is written, in points: about a line. Less than that may be only
+// the space the editor itself leaves in a cell.
+const MIN_ROW_SPACE = 12;
+
 // <cell borderSpec> edge bits
 const BORDER_TOP = 1;
 const BORDER_RIGHT = 2;
@@ -33,20 +48,92 @@ const BORDER_BOTTOM = 4;
 const BORDER_LEFT = 8;
 const BORDER_ALL = 15; // top, right, bottom and left
 
+// The TabSet alignment code of a decimal stop
+const DECIMAL_TAB = 3;
+
 // Line that sets the footnote and endnote sections off from the text above them
 const NOTE_SEPARATOR = '────────────────────';
 
 // Font size of the note numbers and of note text without formatting, in points
 const NOTE_TEXT_SIZE = 10;
 
-// Roman numeral digits, largest first
-const ROMAN_NUMERALS = [
-    [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
-    [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']
-];
+/**
+ * The smallest font size a parsed cell's text, or an empty paragraph's mark, has
+ * @param {Object} cell - Parsed cell
+ * @returns {number|null} Points; null when nothing in it has a size
+ */
+function smallestTextSize(cell) {
+    const sizes = cell.paragraphs.flatMap(paragraph => {
+        const texts = [...(paragraph.marker || []), ...paragraph.runs].filter(run => run.text && run.fontSize);
+        return texts.length > 0 ? texts.map(run => run.fontSize) : [paragraph.markRun && paragraph.markRun.fontSize];
+    }).filter(Boolean);
+    return sizes.length > 0 ? sizes.reduce((least, size) => Math.min(least, size)) : null;
+}
 
-// Word's chicago note number format: these marks, then each one doubled, tripled, ...
-const CHICAGO_MARKS = ['*', '\u2020', '\u2021', '\u00A7'];
+/**
+ * Whether a parsed cell shows nothing: paragraphs without text, pictures or a list marker
+ * @param {Object} cell - Parsed cell
+ * @returns {boolean}
+ */
+function cellIsBlank(cell) {
+    return (cell.blocks || cell.paragraphs).every(block => block.type !== 'table' && !block.numbering &&
+        block.runs.every(run => run.type === 'text' && run.text.trim() === ''));
+}
+
+/**
+ * Whether Word lines a paragraph of a table cell up at a decimal tab stop though it holds no tab: it
+ * is left-aligned, its first stop is a decimal one, after where its first line starts and inside the
+ * cell, and it has text, as a column of amounts lined up at the comma. The UDF needs a tab for it.
+ * @param {Object} paragraph - Parsed paragraph of a cell
+ * @param {number} width - The cell's width in points
+ * @returns {boolean}
+ */
+function alignsAtDecimalStop(paragraph, width) {
+    const [stop] = paragraph.tabStops || [];
+    const start = (paragraph.leftIndent || 0) + (paragraph.firstLineIndent || 0);
+    return Boolean(stop) && stop.alignment === DECIMAL_TAB && stop.position > start && stop.position < width && (paragraph.alignment || 'left') === 'left' && !paragraph.numbering &&
+        !paragraph.runs.some(run => run.type === 'tab') && paragraph.runs.some(run => run.type === 'text' && run.text.trim() !== '');
+}
+
+/**
+ * About how tall a paragraph is, in points, rather more than less: its text's width is guessed from
+ * the number of letters, as there are no fonts to measure it with
+ * @param {Object} paragraph - Parsed paragraph
+ * @param {number} width - The width its lines have, its indents included
+ * @returns {number}
+ */
+function estimatedTextHeight(paragraph, width) {
+    const room = Math.max(CELL_SIDE_MARGINS, width - (paragraph.leftIndent || 0) - (paragraph.rightIndent || 0) -
+        (paragraph.numbering && !paragraph.numbering.asText ? 18 : 0));
+    let size = 0;
+    let pictures = 0;
+    let lines = 0;
+    let used = 0;
+    const endLine = () => {
+        // Words don't fill a line to its end
+        lines += used <= room ? 1 : Math.ceil(used * 1.15 / room);
+        used = 0;
+    };
+    // A list marker written as text is the start of the text
+    for (const run of [...(paragraph.marker || []), ...paragraph.runs]) {
+        const runSize = run.fontSize || 12;
+        if (run.type === 'text') {
+            const wide = run.bold || run.text === run.text.toLocaleUpperCase('tr');
+            size = Math.max(size, runSize);
+            used += run.text.length * runSize * (wide ? WIDE_LETTER_WIDTH : LETTER_WIDTH);
+        } else if (run.type === 'tab') {
+            used += FALLBACK_TAB_INTERVAL;
+        } else if (run.type === 'break' || run.type === 'pageBreak') {
+            size = Math.max(size, runSize);
+            endLine();
+        } else if (run.type === 'image') {
+            pictures += run.height || 0;
+        }
+    }
+    endLine();
+    const lineHeight = (size || (paragraph.markRun && paragraph.markRun.fontSize) || 12) * LINE_HEIGHT * Math.max(1, paragraph.lineSpacing || 1);
+    return lines * lineHeight + pictures + (paragraph.spaceBefore || 0) + (paragraph.spaceAfter || 0);
+}
 
 /**
  * A note start value as the generator uses it: a positive integer, else 1
@@ -333,8 +420,12 @@ class UdfGenerator {
      * @param {Object} paragraph - Parsed paragraph
      */
     processParagraph(paragraph) {
-        // Page breaks and nothing that becomes text: only the breaks are written
-        if (!paragraphIsWritten(paragraph)) {
+        // Page breaks and nothing that becomes text: only the breaks are written, after the empty
+        // list item Word numbers there, if it is one
+        if (holdsOnlyPageBreaks(paragraph)) {
+            if (paragraphIsWritten(paragraph)) {
+                this.processParagraph({ ...paragraph, runs: paragraph.runs.filter(run => run.type !== 'pageBreak') });
+            }
             for (const run of paragraph.runs) {
                 if (run.type === 'pageBreak') this.writePageBreak();
             }
@@ -348,7 +439,7 @@ class UdfGenerator {
         let paraProps = paragraph;
 
         // Process runs
-        for (const run of this.drawnRuns(paragraph.runs, paragraph)) {
+        for (const run of this.drawnRuns(this.runsWithMarker(paragraph), paragraph)) {
             if (run.type === 'text') {
                 const text = run.text;
                 const attrs = this.buildContentAttrs(run);
@@ -412,6 +503,20 @@ class UdfGenerator {
 
         this.content += paraContent.join('');
         this.elements.push(this.buildParagraphElement(paraProps, paraElements));
+    }
+
+    /**
+     * A paragraph's runs, with its list marker's (see DocxParser.assignListGroups) before them when
+     * the marker is written as text. It stays with the item's text: after a page break the paragraph
+     * starts with, which in a table cell is only a line break inside the item.
+     * @param {Object} paragraph - Parsed paragraph
+     * @param {boolean} [inCell] - Whether the paragraph is in a table cell
+     * @returns {Array<Object>}
+     */
+    runsWithMarker({ runs, marker }, inCell = false) {
+        if (!marker) return runs;
+        const start = inCell ? 0 : Math.max(runs.findIndex(run => run.type !== 'pageBreak'), 0);
+        return [...runs.slice(0, start), ...marker, ...runs.slice(start)];
     }
 
     /**
@@ -487,27 +592,7 @@ class UdfGenerator {
      * @returns {string}
      */
     formatNoteNumber(number, format) {
-        if (format === 'chicago') {
-            // Word's Chicago Manual of Style marks: *, †, ‡, §, then each doubled, tripled, ...
-            return CHICAGO_MARKS[(number - 1) % CHICAGO_MARKS.length].repeat(Math.ceil(number / CHICAGO_MARKS.length));
-        }
-        if (format === 'lowerRoman' || format === 'upperRoman') {
-            let roman = '';
-            let rest = number;
-            for (const [value, digits] of ROMAN_NUMERALS) {
-                while (rest >= value) {
-                    roman += digits;
-                    rest -= value;
-                }
-            }
-            return format === 'upperRoman' ? roman.toUpperCase() : roman;
-        }
-        if (format === 'lowerLetter' || format === 'upperLetter') {
-            // Word's letters run a-z, then aa-zz, aaa-zzz: the letter repeats
-            const letter = String.fromCharCode(97 + (number - 1) % 26).repeat(Math.ceil(number / 26));
-            return format === 'upperLetter' ? letter.toUpperCase() : letter;
-        }
-        return String(number);
+        return formatNumber(number, format); // The shared helper in utils.js
     }
 
     /**
@@ -520,7 +605,8 @@ class UdfGenerator {
      * gets its own layout (alignment, indents, spacing and tab stops, see
      * DocxParser.noteParagraphLayout), written as a body paragraph's is. A note without parsed
      * paragraphs (an empty one's placeholder) is its plain text, in a left-aligned paragraph without indents.
-     * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object}>}>} notes
+     * A list item's marker (see DocxParser.assignNoteMarkers) comes before its items, after the note's number.
+     * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object, marker?: Array<Object>}>}>} notes
      *   Footnotes or endnotes in reference order
      */
     appendNotesSection(notes) {
@@ -535,11 +621,12 @@ class UdfGenerator {
         this.currentOffset += NOTE_SEPARATOR.length;
 
         for (const note of notes) {
-            const paragraphs = note.paragraphs && note.paragraphs.some(({ items }) => items.length > 0)
+            const paragraphs = note.paragraphs && note.paragraphs.some(({ items, marker }) => items.length > 0 || marker)
                 ? note.paragraphs
                 : [{ items: [{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }], layout: { alignment: 'left' } }];
 
-            paragraphs.forEach(({ items, layout }, index) => {
+            paragraphs.forEach(({ items: ownItems, layout, marker = [] }, index) => {
+                const items = [...marker, ...ownItems];
                 const paraElements = [];
                 const write = (text, element) => {
                     paraElements.push(element);
@@ -688,58 +775,28 @@ class UdfGenerator {
 
     /**
      * Build the list attributes of a list paragraph. A bullet level gets the documented BulletType
-     * that draws its bullet character (see bulletType), or BULLET_TYPE_ELLIPSE when none does.
-     * The ListId is the paragraph's list group (listId, see DocxParser.listGroup), or its numId
+     * that draws its bullet character (see bulletType), or BULLET_TYPE_ELLIPSE when none does; a
+     * numbered level the NumberType that draws its marker (see listNumberType). A level with no
+     * definition (its abstract numbering, list style link or level is missing, or numbering.xml
+     * couldn't be read; the parser reports these as listMarkers) is numbered 1., 2., as LibreOffice
+     * draws it. The ListId is the paragraph's list group (listId, see DocxParser.assignListGroups), or its numId
      * when the parser gives none.
      * @param {Object} numbering - Paragraph numbering (level, numId, listId and, if numbering.xml
-     *   defines it, format, lvlText and bullet)
-     * @returns {string} Attributes string, with a leading space, or '' if the level isn't a list
+     *   defines it, format, lvlText, bullet and picture; asText when its marker is written as text
+     *   or it shows none)
+     * @returns {string} Attributes string, with a leading space, or '' if the paragraph isn't written as a list item
      */
     buildListAttrs(numbering) {
         const { level, numId, format } = numbering;
+        if (numbering.asText || format === 'none') return '';
         const list = ` ListLevel="${level}" ListId="${escapeXml(numbering.listId ?? numId)}"`;
-
-        if (format === undefined) {
-            // A list whose level has no definition (its abstract numbering, list style link or level
-            // is missing, or numbering.xml couldn't be read; the parser reports these as listMarkers):
-            // guess from the numId as before
-            return parseInt(numId) % 2 === 0
-                ? ` Bulleted="true" BulletType="BULLET_TYPE_ELLIPSE"${list}`
-                : ` Numbered="true" NumberType="NUMBER_TYPE_NUMBER_TRE"${list}`;
-        }
-
-        if (format === 'none') return '';
         if (format === 'bullet') {
             const type = (!numbering.picture && bulletType(numbering.bullet)) || 'BULLET_TYPE_ELLIPSE';
             return ` Bulleted="true" BulletType="${type}"${list}`;
         }
-        return ` Numbered="true" NumberType="${this.numberType(numbering)}"${list}`;
-    }
-
-    /**
-     * UDF NumberType for a numbered list level
-     * @param {Object} numbering - Paragraph numbering with format and lvlText
-     * @returns {string} NUMBER_TYPE_* value
-     */
-    numberType({ level, format, lvlText }) {
-        const families = {
-            'decimal': 'NUMBER',
-            'lowerLetter': 'CHAR_SMALL',
-            'upperLetter': 'CHAR_BIG',
-            'lowerRoman': 'ROMAN_SMALL',
-            'upperRoman': 'ROMAN_BIG'
-        };
-        const family = families[format];
-        if (!family) return 'NUMBER_TYPE_NUMBER_DOT';
-
-        // The character after this level's placeholder, e.g. ")" in "%2)"
-        const placeholder = `%${level + 1}`;
-        const at = lvlText.lastIndexOf(placeholder);
-        const suffix = at >= 0 ? lvlText.charAt(at + placeholder.length) : '';
-
-        if (suffix === ')') return `NUMBER_TYPE_${family}_PARENTHESIS`;
-        if (suffix === '-' && family === 'NUMBER') return 'NUMBER_TYPE_NUMBER_TRE';
-        return `NUMBER_TYPE_${family}_DOT`;
+        // A number format that isn't known is written as decimal, with its own "." or ")" after it
+        const type = listNumberType(numbering) || listNumberType({ ...numbering, format: 'decimal' });
+        return ` Numbered="true" NumberType="${type || 'NUMBER_TYPE_NUMBER_DOT'}"${list}`;
     }
 
     /**
@@ -773,7 +830,7 @@ class UdfGenerator {
         const left = layout.leftIndent || 0;
         const right = width - (layout.rightIndent || 0);
         // How far the line reaches at least and at most. Once the text may wrap, that isn't known.
-        let least = left + (layout.numbering ? 0 : layout.firstLineIndent || 0) + markWidth;
+        let least = left + (layout.numbering && !layout.numbering.asText ? 0 : layout.firstLineIndent || 0) + markWidth;
         let most = least;
         let known = true;
         const drawn = [];
@@ -874,37 +931,11 @@ class UdfGenerator {
      * @param {Object} table - Parsed table
      * @param {?string} [backdrop] - The fill of the cell a nested table sits in, which shows
      *   through its cells that have no fill of their own
-     * @param {number} [width] - The width it is laid out in, in points
+     * @param {number} [space] - The width it can take, in points: the text's, or that of the cell it is in
      * @returns {string} The element
      */
-    tableElement(table, backdrop = null, width = this.textWidth()) {
-        const firstRow = table.rows[0];
-        const hasGridSkips = table.rows.some(row => row.gridBefore > 0 || row.gridAfter > 0);
-        const columnCount = table.columnWidths.length || (hasGridSkips
-            ? table.rows.reduce((max, row) => {
-                const spanned = (row.gridBefore || 0) +
-                    row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0) +
-                    (row.gridAfter || 0);
-                // Cap spanned width to Word's 63-column table limit so an unbounded gridSpan can't blow up columnSpans
-                return Math.max(max, row.cells.length, Math.min(63, spanned));
-            }, 1)
-            : (firstRow ? firstRow.cells.length : 1));
-
-        // Calculate column spans as proportional values
-        let columnSpans;
-        if (table.columnWidths.length > 0) {
-            const total = table.columnWidths.reduce((a, b) => a + b, 0);
-            columnSpans = table.columnWidths.map(w => Math.round((w / total) * 300)).join(',');
-        } else {
-            // Equal widths
-            const equalWidth = Math.round(300 / columnCount);
-            columnSpans = Array(columnCount).fill(equalWidth).join(',');
-        }
-
-        const gridWidth = table.columnWidths.reduce((a, b) => a + b, 0);
-        const cellWidth = (from, span) => (gridWidth > 0
-            ? table.columnWidths.slice(from, from + Math.max(1, span || 1)).reduce((a, b) => a + b, 0) / gridWidth
-            : Math.max(1, span || 1) / columnCount) * width;
+    tableElement(table, backdrop = null, space = this.textWidth()) {
+        const widths = this.writtenColumnWidths(table, space);
 
         const merges = verticalMerges(table);
         // The edges each cell draws; the cells of a vertical merge are joined by dropping the edges between them
@@ -917,19 +948,29 @@ class UdfGenerator {
         const border = specs.some(row => row.some(spec => spec !== 0)) ? 'borderCell' : 'borderNone';
         // The grid columns a row leaves out before or after its cells (w:gridBefore, w:gridAfter)
         // keep their place with one empty cell, where Word draws no cell. It adds nothing to the content.
-        const gap = span => {
+        const gap = (span, size) => {
             let attrs = span > 1 ? ` colspan="${span}"` : '';
             if (border === 'borderCell') attrs += ' border="borderNone"';
-            return `<cell${attrs}>${this.emptyCellContent()}</cell>`;
+            return `<cell${attrs}>${this.emptyCellContent(size)}</cell>`;
         };
         const rowElements = [];
 
         for (let i = 0; i < table.rows.length; i++) {
             const row = table.rows[i];
             const cellElements = [];
-            // Where the cell starts in the grid, for the width its lines have
+            // An empty cell is no taller than the row's smallest text, so it doesn't raise the row
+            const sizes = row.cells.filter((cell, j) => !merges[i][j].joinsAbove).map(smallestTextSize).filter(Boolean);
+            const smallest = sizes.reduce((min, size) => Math.min(min, size), Infinity);
+            const emptySize = cell => {
+                const size = Math.min(smallest, (cell && smallestTextSize(cell)) || Infinity);
+                return Number.isFinite(size) ? size : undefined;
+            };
+            if (row.gridBefore > 0) cellElements.push(gap(row.gridBefore, emptySize()));
+            // Each cell's width: that of the columns it spans
             let column = row.gridBefore || 0;
-            if (row.gridBefore > 0) cellElements.push(gap(row.gridBefore));
+            const cellWidths = row.cells.map(cell => widths.slice(column, column += Math.max(1, cell.colspan || 1))
+                .reduce((sum, width) => sum + width, 0));
+            const extra = this.rowSpace(row, merges[i], cellWidths);
 
             for (let j = 0; j < row.cells.length; j++) {
                 const cell = row.cells[j];
@@ -940,9 +981,8 @@ class UdfGenerator {
                 // A continued vertical merge keeps its grid column with an empty cell,
                 // since the format has no rowspan. It adds nothing to the content.
                 const cellContent = merge.joinsAbove
-                    ? this.emptyCellContent()
-                    : this.processTableCell(cell, fill || backdrop, cellWidth(column, cell.colspan));
-                column += Math.max(1, cell.colspan || 1);
+                    ? this.emptyCellContent(emptySize(cell))
+                    : this.processTableCell(cell, fill || backdrop, cellWidths[j], extra && extra.cell === cell ? extra : null);
 
                 let cellAttrs = '';
                 if (cell.colspan > 1) {
@@ -973,14 +1013,72 @@ class UdfGenerator {
 
                 cellElements.push(`<cell${cellAttrs}>${cellContent}</cell>`);
             }
-            if (row.gridAfter > 0) cellElements.push(gap(row.gridAfter));
+            if (row.gridAfter > 0) cellElements.push(gap(row.gridAfter, emptySize()));
 
             // A row Word repeats at the top of each page is Docs.md's header row ("Satır": rowType)
             const rowType = row.header ? 'headerRow' : 'dataRow';
             rowElements.push(`<row rowName="row${i + 1}" rowType="${rowType}">${cellElements.join('')}</row>`);
         }
 
-        return `<table tableName="Table" columnCount="${columnCount}" columnSpans="${columnSpans}" border="${border}">${rowElements.join('')}</table>`;
+        return `<table tableName="Table" columnCount="${widths.length}" columnSpans="${widths.join(',')}" border="${border}">${rowElements.join('')}</table>`;
+    }
+
+    /**
+     * The widths a table's columns are written with (columnSpans), in whole points, which is what
+     * Docs.md gives them in; an editor that takes them as shares reads the same proportions. A table
+     * wider than its room is scaled to it, and no column is written with less than a point. A column
+     * without a width takes an average one, and a table without any is as wide as its room.
+     * @param {Object} table - Parsed table
+     * @param {number} space - The width it can take, in points
+     * @returns {number[]} One per column: as many as columnWidths has, or as the widest row needs
+     */
+    writtenColumnWidths(table, space) {
+        const count = table.rows.reduce((most, row) => Math.max(most, (row.gridBefore || 0) + (row.gridAfter || 0) +
+            row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0)), Math.max(1, table.columnWidths.length));
+        const usable = width => width > 0 && Number.isFinite(width);
+        const given = table.columnWidths.filter(usable);
+        const average = given.length > 0 ? given.reduce((sum, width) => sum + width, 0) / given.length : space / count;
+        const widths = Array.from({ length: count }, (_, c) => (usable(table.columnWidths[c]) ? table.columnWidths[c] : average));
+        const total = widths.reduce((sum, width) => sum + width, 0);
+        const scale = total > space ? space / total : 1;
+        return widths.map(width => Math.max(1, Math.round(width * scale)));
+    }
+
+    /**
+     * The empty space a row's height leaves around its text, and the cell it is written in. Docs.md
+     * names <row height>, but not whether the editor takes it as an exact height, which would cut off
+     * text added to the row, so the height is kept as space above and below a cell's text. The
+     * text is measured generously (see estimatedCellHeight), and a row it may fill gets none.
+     * An empty cell takes the space if there is one, else the cell with the most text; one that isn't
+     * merged with the row below goes first. The space goes under the text, above it, or both, by the
+     * cell's vertical alignment.
+     * @param {Object} row - Parsed row; height is its height in points, if it has one
+     * @param {Array<{joinsAbove: boolean, joinsBelow: boolean}>} merges - Its cells' vertical merges
+     * @param {number[]} widths - Its cells' widths in points
+     * @returns {{cell: Object, above: number, below: number}|null}
+     */
+    rowSpace(row, merges, widths) {
+        if (!(row.height > 0)) return null;
+        const cells = row.cells.map((cell, j) => ({ cell, merge: merges[j], height: merges[j].joinsAbove ? 0 : this.estimatedCellHeight(cell, widths[j]) }));
+        if (!cells.every(({ height }) => row.height - height >= MIN_ROW_SPACE)) return null;
+        const rank = ({ cell, merge }) => (merge.joinsBelow ? 0 : 2) + (cellIsBlank(cell) ? 1 : 0);
+        const [best] = cells.filter(({ cell, merge }) => !merge.joinsAbove && (cell.blocks || cell.paragraphs).length > 0)
+            .sort((a, b) => rank(b) - rank(a) || b.height - a.height);
+        if (!best) return null;
+        const space = Math.floor((row.height - best.height) * 10) / 10;
+        const above = { center: Math.floor(space * 5) / 10, bottom: space }[best.cell.vAlign] || 0;
+        return { cell: best.cell, above, below: Math.round((space - above) * 10) / 10 };
+    }
+
+    /**
+     * About how tall a cell's content is, in points, rather more than less
+     * @param {Object} cell - Parsed cell
+     * @param {number} width - The cell's width in points
+     * @returns {number} Infinity for a cell with a nested table, which isn't measured
+     */
+    estimatedCellHeight(cell, width) {
+        return (cell.blocks || cell.paragraphs).reduce((sum, block) => sum +
+            (block.type === 'table' ? Infinity : estimatedTextHeight(block, width - CELL_SIDE_MARGINS)), 0);
     }
 
     /**
@@ -999,10 +1097,11 @@ class UdfGenerator {
 
     /**
      * Content of a cell that holds no text: one paragraph covering no characters
+     * @param {number} [size] - Its font size, which sets the height of its line
      * @returns {string} Cell content elements
      */
-    emptyCellContent() {
-        return `<paragraph Alignment="0" LeftIndent="0.0" RightIndent="0.0"><content startOffset="${this.currentOffset}" length="0" family="Times New Roman" size="12" /></paragraph>`;
+    emptyCellContent(size = 12) {
+        return `<paragraph Alignment="0" LeftIndent="0.0" RightIndent="0.0"><content startOffset="${this.currentOffset}" length="0" family="Times New Roman" size="${size}" /></paragraph>`;
     }
 
     /**
@@ -1010,24 +1109,34 @@ class UdfGenerator {
      * @param {Object} cell - Parsed cell: its blocks (paragraphs and tables), else its paragraphs
      * @param {?string} [backdrop] - The fill its text is drawn on: its own, else that of the cell
      *   its table is nested in
-     * @param {number} [width] - The width of its lines, in points
+     * @param {number} [width] - The cell's width in points, the room of its lines and of a table nested in it
+     * @param {?{above: number, below: number}} [extra] - Space to add above and below its text (see rowSpace)
      * @returns {string} Cell content elements
      */
-    processTableCell(cell, backdrop = null, width = this.textWidth()) {
+    processTableCell(cell, backdrop = null, width = this.textWidth(), extra = null) {
         const cellElements = [];
-        const blocks = cell.blocks || cell.paragraphs;
+        const blocks = [...(cell.blocks || cell.paragraphs)];
+        if (extra) {
+            const last = blocks.length - 1;
+            const add = (space, more) => Math.round(((space || 0) + more) * 10) / 10;
+            blocks[0] = { ...blocks[0], spaceBefore: add(blocks[0].spaceBefore, extra.above) };
+            blocks[last] = { ...blocks[last], spaceAfter: add(blocks[last].spaceAfter, extra.below) };
+        }
 
         for (let i = 0; i < blocks.length; i++) {
             // A nested table's cells add their own text; no line break follows the table
             if (blocks[i].type === 'table') {
-                cellElements.push(this.tableElement(blocks[i], backdrop, width));
+                cellElements.push(this.tableElement(blocks[i], backdrop, Math.max(1, width - CELL_SIDE_MARGINS)));
                 continue;
             }
 
             const paragraph = blocks[i];
             const paraElements = [];
+            // Never both: a list item isn't lined up at a decimal stop
+            const { fontFamily, fontSize } = paragraph.runs.find(run => run.type === 'text') || {};
+            const runs = alignsAtDecimalStop(paragraph, width) ? [{ type: 'tab', fontFamily, fontSize }, ...paragraph.runs] : this.runsWithMarker(paragraph, true);
 
-            for (const run of this.drawnRuns(paragraph.runs, paragraph, { width })) {
+            for (const run of this.drawnRuns(runs, paragraph, { width: width - CELL_SIDE_MARGINS })) {
                 if (run.type === 'text') {
                     const text = run.text;
                     const attrs = this.buildContentAttrs(run, backdrop);

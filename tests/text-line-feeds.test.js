@@ -73,9 +73,8 @@ test('a line feed typed inside w:t is a space in table cells, headers, footers, 
 test('a carriage return typed as &#13; is still a line break, and a tab still a tab', async () => {
     const { doc, content, parsed } = await convertBody(p(r('Ankara 12.&#13;Asliye')) + p(r('DAVACI\t: Ali')));
 
-    // The parser keeps the carriage return; content.xml carries it, and an XML reader (this one and
-    // the UYAP editor's) reads it back as a line end, a line break
-    assert.equal(runs(parsed).map(run => run.text).join(''), 'Ankara 12.\rAsliye');
+    // One line feed, as an XML reader would read a carriage return in content.xml
+    assert.equal(runs(parsed).map(run => run.text).join(''), 'Ankara 12.\nAsliye');
     assert.deepEqual(bodyParagraphs(doc, content), ['Ankara 12.\nAsliye', 'DAVACI\t: Ali']);
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
@@ -119,4 +118,46 @@ test('no finding example carries a line feed typed inside w:t', async () => {
         for (const example of finding.examples) assert.equal(example.includes('\n'), false, `${finding.code}: ${example}`);
     }
     for (const { example } of occurrences) assert.equal(String(example || '').includes('\n'), false, example);
+});
+
+/** Every offset stands: the paragraphs after the first are whole, and content.xml has no carriage return */
+const assertUnshifted = ({ doc, content, xml }, first) => {
+    assert.deepEqual(bodyParagraphs(doc, content), [first, 'Kalın paragraf', 'Son']);
+    assert.equal(xml.includes('\r'), false);
+};
+const AFTER = p(r('Kalın paragraf', '<w:b/>')) + p(r('Son'));
+
+test('a carriage return at the end of a line is that line\'s own end, and shifts nothing', async () => {
+    const br = '<w:r><w:br/></w:r>';
+    assertUnshifted(await convertBody(p(r('Birinci satır&#13;') + br + r('İkinci satır')) + AFTER), 'Birinci satır\nİkinci satır');
+    assertUnshifted(await convertBody(p('<w:r><w:t xml:space="preserve">Bir&#13;</w:t><w:cr/><w:t>İki</w:t></w:r>') + AFTER), 'Bir\nİki');
+    assertUnshifted(await convertBody(p(r('Adres&#13;') + '<w:bookmarkEnd w:id="0"/>') + AFTER), 'Adres');
+    assertUnshifted(await convertBody(p(r('Bir&#13;&#10;') + br + r('İki')) + AFTER), 'Bir\nİki');
+    // With text after it, over an empty run too, it breaks the line
+    assertUnshifted(await convertBody(p(r('Bir&#13;') + '<w:r><w:rPr><w:b/></w:rPr></w:r>' + r('İki')) + AFTER), 'Bir\nİki');
+    assertUnshifted(await convertBody(p(r('Bir&#13;&#10;İki')) + AFTER), 'Bir\nİki');
+});
+
+test('a carriage return in a header, equation, drop-down or cell shifts nothing', async () => {
+    const header = await convertBody(p(r('Gövde')) + AFTER, {
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [part('header', p(r('Üst&#13;&#10;') + '<w:r><w:br/></w:r>' + r('Bilgi')))]
+    });
+    assertUnshifted(header, 'Gövde');
+    assertUnshifted(await convertBody(p('<m:oMath><m:r><m:t>a&#13;&#10;b</m:t></m:r></m:oMath>' + r(' sonra')) + AFTER), 'a b sonra');
+    assertUnshifted(await convertBody(p('<w:r><w:fldChar w:fldCharType="begin"><w:ffData><w:ddList><w:listEntry w:val="bir&#13;&#10;iki"/></w:ddList></w:ffData>' +
+        '</w:fldChar></w:r><w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>') + AFTER), 'bir iki');
+    const { doc, content } = await convertBody(tbl([p(r('Adres&#13;')) + p(r('Şehir')), p(r('Telefon'))]) + AFTER);
+    assert.deepEqual([...doc.querySelectorAll('cell content')].map(el => textOf(el, content)).filter(text => text.trim()), ['Adres', 'Şehir', 'Telefon']);
+    assert.deepEqual(bodyParagraphs(doc, content), ['Kalın paragraf', 'Son']);
+});
+
+test('white space at the ends of a w:t counts only with xml:space="preserve", on it or around it', async () => {
+    const { doc, content } = await convertBody(
+        p(bare('\n      Dava dilekçesidir.\n    ')) +
+        p(bare('Sayın ') + bare(' ') + bare('Mahkeme')) +
+        p(bare('Sayın') + '<w:r><w:t xml:space="preserve"> </w:t></w:r>' + bare('Mahkeme')) +
+        p(bare('\u00A0Av.\u00A0')) +
+        `<w:p xml:space="preserve">${bare(' miras ')}<w:r><w:t xml:space="default"> yok </w:t></w:r></w:p>`);
+    assert.deepEqual(bodyParagraphs(doc, content), ['Dava dilekçesidir.', 'SayınMahkeme', 'Sayın Mahkeme', '\u00A0Av.\u00A0', ' miras yok']);
 });

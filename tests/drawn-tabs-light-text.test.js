@@ -149,3 +149,27 @@ test('white text in a filled text box gets the fill behind it, and loses its col
         assert.deepEqual([run.getAttribute('foreground'), run.getAttribute('background')], [foreground, background], body.slice(0, 900));
     }
 });
+
+const LIST = level => ({ numbering: `<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>${level}</w:lvl></w:abstractNum>` +
+    '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' });
+const NUMBERED = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+
+test('a list number written as text is as readable on dark shading as the text after it', async () => {
+    const item = p(r('Başlık', WHITE), `${NUMBERED}${shaded('1F3864')}`);
+    const { doc, content } = await convertBody(item + p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), {
+        ...LIST(`<w:lvlText w:val="MADDE %1:"/><w:rPr>${WHITE}</w:rPr>`), footnotes: { 1: item }
+    });
+    const markers = paragraphs(doc).flatMap(paragraph => partsOf(paragraph, content)).filter(([text]) => text.startsWith('MADDE'));
+    assert.deepEqual(markers.map(([, el]) => [el.getAttribute('foreground'), el.getAttribute('background')]),
+        [['-1', '-14731164'], ['-1', '-14731164']]);
+});
+
+test('the line of an underlined tab starts after a list number written as text', async () => {
+    const { doc, content } = await convertBody(p(r('İmza:') + tab(U), NUMBERED + stops(['left', 200])),
+        LIST('<w:lvlText w:val="MADDE %1:"/><w:suff w:val="space"/>'));
+    const parts = partsOf(paragraphs(doc)[0], content);
+    assert.deepEqual(parts.map(([text]) => text.trim() || text[0]), ['MADDE 1:', 'İmza:', ' ', '\t']);
+    // From about 85 pt to 200 pt, a space being 3 pt wide
+    const line = parts[2][0].length * 3;
+    assert.ok(line > 75 && line < 120, `${line}`);
+});

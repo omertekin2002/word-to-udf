@@ -125,3 +125,16 @@ test('thousands of fields in one paragraph without properties are read in linear
     await parser.parse(await buildDocx(p(Array.from({ length: 300 }, (_, i) => field(i)).join(''))));
     assert.ok(lookups < 50, `the paragraph's style was looked up ${lookups} times`);
 });
+
+test('a list number written as text gets the theme color its level names', async () => {
+    const { doc, content } = await convertBody(p(r('Konu'), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'), {
+        theme: THEME,
+        numbering: '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="MADDE %1:"/>' +
+            '<w:rPr><w:color w:val="auto" w:themeColor="accent2"/><w:sz w:val="18"/></w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    });
+    const marker = Array.from(doc.querySelectorAll('elements content')).find(el => content.slice(Number(el.getAttribute('startOffset'))).startsWith('MADDE'));
+    assert.equal(marker.getAttribute('foreground'), String(0xFFC00000 | 0));
+    // The tab after it has its size, so it doesn't raise the line
+    assert.equal(marker.nextElementSibling.localName, 'tab');
+    assert.equal(marker.nextElementSibling.getAttribute('size'), '9');
+});

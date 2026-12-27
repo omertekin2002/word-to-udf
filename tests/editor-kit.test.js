@@ -20,7 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
-const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
+const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'table-width', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
     'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent',
     'tabs-justified', 'page-number'];
 // The samples whose .udf is the generator's output with the kit's own edit
@@ -120,6 +120,17 @@ test('column-widths: a 2-column table whose columnSpans are 1:3, each cell namin
     assert.equal(right, left * 3);
     const cells = [...table.querySelector('row').children].map(cell => textOf(cell.querySelector('content'), content));
     assert.deepEqual(cells, ['Sol sütun: payı 1/4 (%25)', 'Sağ sütun: payı 3/4 (%75)']);
+});
+
+test('table-width: a 240 pt wide table between reference marks at 240 pt, less than half the text width', () => {
+    const parsed = parse(samples['table-width'].xml);
+    const table = parsed.doc.querySelector('elements > table');
+    assert.equal(table.getAttribute('columnSpans'), '120,120');
+    const marks = bodyParagraphs(parsed).slice(3);
+    assert.deepEqual(marks.map(({ el, text }) => [text, el.getAttribute('LeftIndent')]),
+        [['| ← 240 pt (başvuru / reference)', '240.0'], ['| ← 240 pt (başvuru / reference)', '240.0']]);
+    // One mark right above the table, one right below it
+    assert.deepEqual([table.previousElementSibling, table.nextElementSibling], marks.map(({ el }) => el));
 });
 
 test('utf16-offsets: a non-BMP character before a bold run that covers exactly the bold word in UTF-16 units', () => {
@@ -273,17 +284,17 @@ test('list-numbering: one ListId across both lists of a shared numbering and an 
     assert.match(numbering, /<w:num w:numId="3"><w:abstractNumId w:val="1"\/>/);
 });
 
-test('list-level-indent: level 0 and 1 items written at LeftIndent 0 though their levels indent them, one at its own 36 pt, between 36 and 72 pt marks', async () => {
+test('list-level-indent: level 0 and 1 items written at the 36 and 72 pt their levels indent them, one at its own 0, under 36 and 72 pt marks', async () => {
     const paragraphs = bodyParagraphs(parse(samples['list-level-indent'].xml)).slice(3);
     assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('ListLevel'),
         el.hasAttribute('FirstLineIndent')]), [
         ['| ← 36 pt (başvuru / reference)', '36.0', null, false],
         ['| ← 72 pt (başvuru / reference)', '72.0', null, false],
-        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '0.0', '0', false],
-        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '0.0', '1', false],
-        ['düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt', '36.0', '0', false]
+        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '36.0', '0', false],
+        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '72.0', '1', false],
+        ['düzey 0, paragraf girintisi 0 / level 0, paragraph indent 0 — Word: 0 pt', '0.0', '0', false]
     ]);
-    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items Word shows there don't repeat
+    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items themselves don't repeat
     assert.equal(new Set(paragraphs.slice(2).map(({ el }) => el.getAttribute('ListId'))).size, 1);
     const zip = await JSZip.loadAsync(samples['list-level-indent'].docx);
     const numbering = await zip.file('word/numbering.xml').async('string');

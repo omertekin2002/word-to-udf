@@ -110,7 +110,7 @@ const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xm
 const cell = (text, tcPr = '') => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(r(text))}</w:tc>`;
 const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 const level = (ilvl, numFmt, lvlText) =>
-    `<w:lvl w:ilvl="${ilvl}"><w:numFmt w:val="${numFmt}"/><w:lvlText w:val="${lvlText}"/></w:lvl>`;
+    `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="${numFmt}"/><w:lvlText w:val="${lvlText}"/></w:lvl>`;
 const numPr = numId => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>`;
 const borders = (tag, val, ...edges) =>
     `<w:${tag}>${edges.map(edge => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:${tag}>`;
@@ -206,7 +206,7 @@ const FEATURES = [
         }
     },
     {
-        // numId 3's abstract numbering isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
+        // numId 3's abstract numbering isn't in numbering.xml, so its items are numbered 1., 2.; numId 4's level is numFmt none
         name: 'bulleted, numbered, undefined and unnumbered lists',
         body: p(r('Bullet'), numPr(1)) + p(r('Number'), numPr(2)) + p(r('Guessed'), numPr(3)) + p(r('None'), numPr(4)),
         options: {
@@ -222,7 +222,7 @@ const FEATURES = [
     {
         // Every other documented NumberType and BulletType, one list each (Docs.md's "Numara
         // Türleri" and "Madde İşareti Türleri" tables), a `1-` list, an undocumented bullet, and
-        // a list whose abstract numbering is missing and whose even numId makes it a guessed bullet list
+        // a list whose abstract numbering is missing and is numbered 1., 2.
         name: 'every documented number and bullet type',
         body: LIST_TYPES.map(([, , text], i) => p(r(text), numPr(10 + i))).join('') + p(r('Guessed bullet'), numPr(8)),
         options: {

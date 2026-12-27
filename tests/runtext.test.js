@@ -189,7 +189,7 @@ test('All Caps applies in table cells and the header too', async () => {
 test('a non-breaking hyphen between two w:t elements becomes a hyphen-minus; a soft hyphen stays dropped', async () => {
     const { doc, content, parsed } = await convertBody(
         p('<w:r><w:t>2024</w:t><w:noBreakHyphen/><w:t>123</w:t></w:r>') +
-        p('<w:r><w:t>Esas </w:t></w:r><w:r><w:noBreakHyphen/></w:r><w:r><w:t>No</w:t></w:r>') +
+        p('<w:r><w:t xml:space="preserve">Esas </w:t></w:r><w:r><w:noBreakHyphen/></w:r><w:r><w:t>No</w:t></w:r>') +
         p('<w:r><w:t>hukuk</w:t><w:softHyphen/><w:t>çu</w:t></w:r>'));
 
     assert.deepEqual(bodyParagraphs(doc, content), ['2024-123', 'Esas -No', 'hukukçu']);

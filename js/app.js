@@ -16,7 +16,6 @@ const PARSE_FAILURE_KEYS = {
     embeddedOnly: 'error.embeddedOnly',
     encrypted: 'error.encrypted',
     legacyDoc: 'error.legacyDoc',
-    strict: 'error.strict',
     tooLarge: 'error.tooLarge',
     pdfCorrupt: 'error.pdfCorrupt',
     pdfEncrypted: 'error.pdfEncrypted',
@@ -55,6 +54,7 @@ function refusedTypeKey(filename) {
 
 // Messages for the conversion findings DocxParser and PdfParser (pdf...) report, by finding code
 const FINDING_KEYS = {
+    damagedParts: 'notes.damagedParts',
     headersFooters: 'notes.headersFooters',
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
@@ -78,8 +78,10 @@ const FINDING_KEYS = {
     symbols: 'notes.symbols',
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
+    tableWidth: 'notes.tableWidth',
     tableStyleConditional: 'notes.tableStyleConditional',
     rowHeights: 'notes.rowHeights',
+    rowPageBreaks: 'notes.rowPageBreaks',
     cellLayout: 'notes.cellLayout',
     tableShading: 'notes.tableShading',
     verticalText: 'notes.verticalText',
@@ -94,6 +96,8 @@ const FINDING_KEYS = {
     doubleStrikethrough: 'notes.doubleStrikethrough',
     underlineStyles: 'notes.underlineStyles',
     listMarkers: 'notes.listMarkers',
+    listNumbersAsText: 'notes.listNumbersAsText',
+    listMarkerFormatting: 'notes.listMarkerFormatting',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
     textFrames: 'notes.textFrames',
@@ -123,17 +127,22 @@ const FINDING_KEYS = {
     pdfSignature: 'notes.pdfSignature',
     pdfPageNumbers: 'notes.pdfPageNumbers',
     pdfRotatedText: 'notes.pdfRotatedText',
+    pdfOverlaps: 'notes.pdfOverlaps',
     pdfDrawings: 'notes.pdfDrawings',
     pdfComments: 'notes.pdfComments',
     pdfAttachments: 'notes.pdfAttachments',
     pdfLinks: 'notes.pdfLinks',
     pdfHyphenation: 'notes.pdfHyphenation',
+    pdfFractions: 'notes.pdfFractions',
+    pdfLineNumbers: 'notes.pdfLineNumbers',
     pdfLayout: 'notes.pdfLayout',
     pdfHeadersFooters: 'notes.pdfHeadersFooters',
     pdfFootnotes: 'notes.pdfFootnotes',
     pdfColumns: 'notes.pdfColumns',
     pdfPageSetup: 'notes.pdfPageSetup',
+    pdfTables: 'notes.pdfTables',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
+    pdfDropCaps: 'notes.pdfDropCaps',
     pdfFonts: 'notes.pdfFonts'
 };
 
@@ -143,6 +152,7 @@ const FINDING_KEYS = {
 // NOTE_TIERS order. A code missing here is shown with `content`, so a new finding is never
 // listed lower than it may belong.
 const FINDING_TIERS = {
+    damagedParts: 'content',
     headersFooters: 'content',
     comments: 'content',
     hiddenText: 'content',
@@ -180,11 +190,15 @@ const FINDING_TIERS = {
     tabStops: 'layout',
     // The text after a positional tab may not line up where Word aligns it
     positionalTabs: 'layout',
+    // The markers read as in Word; only the automatic list is gone
+    listNumbersAsText: 'layout',
     // The paragraph's lines may wrap differently once it no longer reaches into the margin
     marginIndents: 'layout',
     tablePlacement: 'layout',
+    tableWidth: 'layout',
     tableStyleConditional: 'layout',
     rowHeights: 'layout',
+    rowPageBreaks: 'layout',
     cellLayout: 'layout',
     // Shading Word draws behind a table's or a row's cells, left out
     tableShading: 'layout',
@@ -204,6 +218,7 @@ const FINDING_TIERS = {
     underlineStyles: 'formatting',
     // The line of an underlined tab is drawn with spaces, and may be a little shorter
     underlinedTabs: 'formatting',
+    listMarkerFormatting: 'formatting',
     paragraphBorders: 'formatting',
     paragraphShading: 'formatting',
     characterSpacing: 'formatting',
@@ -219,17 +234,22 @@ const FINDING_TIERS = {
     pdfSignature: 'content',
     pdfPageNumbers: 'content',
     pdfRotatedText: 'content',
+    pdfOverlaps: 'content',
     pdfDrawings: 'content',
     pdfComments: 'content',
     pdfAttachments: 'content',
     pdfLinks: 'content',
     pdfHyphenation: 'content',
+    pdfFractions: 'content',
+    pdfLineNumbers: 'content',
     pdfLayout: 'layout',
     pdfHeadersFooters: 'layout',
     pdfFootnotes: 'layout',
     pdfColumns: 'layout',
     pdfPageSetup: 'layout',
+    pdfTables: 'layout',
     pdfPicturePlacement: 'layout',
+    pdfDropCaps: 'formatting',
     pdfFonts: 'formatting'
 };
 
@@ -255,10 +275,10 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+    'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
