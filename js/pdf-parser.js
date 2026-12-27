@@ -420,7 +420,7 @@ class PdfParser {
         const isSlanted = page.slanted > MAX_SCAN_LETTERS && page.slanted > letters.length;
         const isUnreadable = isSlanted || share > 0.95 || (share > MAX_UNREAD_SHARE && unread.lines > 3);
         const draw = (box, dpi, parts) => this.drawPicture(library, source, page, box, dpi, parts);
-        const lostArea = Math.max(0, ...mergeTouchingBoxes(page.lost, 1).map(boxArea)) / boxArea(pageBox);
+        const lostArea = most(mergeTouchingBoxes(page.lost, 1).map(boxArea), 0) / boxArea(pageBox);
         if (lostArea > 0.5 && letters.length === 0 && page.images.length === 0 && page.drawings.length === 0) {
             this.addFinding('pdfLostPages', '', number);
             return { ...page, chars: [], lost: true };
@@ -571,7 +571,7 @@ class PdfParser {
         }
         return [...shows.values()].map(chars => ({
             box: {
-                x0: Math.min(...chars.map(char => char.x0)) - 2, x1: Math.max(...chars.map(char => char.x1)) + 2,
+                x0: least(chars.map(char => char.x0)) - 2, x1: most(chars.map(char => char.x1)) + 2,
                 y0: chars[0].y - chars[0].size - 1, y1: chars[0].y + chars[0].size * 0.25
             },
             chars: new Set(chars),
@@ -645,7 +645,7 @@ class PdfParser {
         const isPicture = page.images.length > 0 && page.chars.length + page.drawings.length + page.fills.length + page.rules.length === 0;
         // A4 itself is a little larger than what fits inside its margins
         const dpi = PAGE_PICTURE_DPI * (shown > 0.9 ? 1 : shown);
-        return isPicture && shown < 0.9 ? Math.min(dpi, Math.max(...page.images.map(image => image.dpi))) : dpi;
+        return isPicture && shown < 0.9 ? Math.min(dpi, most(page.images.map(image => image.dpi))) : dpi;
     }
 
     /**
@@ -756,7 +756,7 @@ class PdfParser {
 
         if (letterCount <= MAX_SCAN_LETTERS) {
             const sketch = this.sketchedTable(page, drawings);
-            const area = Math.max(0, ...[...drawings, ...sketch].map(boxArea));
+            const area = most([...drawings, ...sketch].map(boxArea), 0);
             if (area > pageArea * 0.5) return { ...result, isDrawing: 'pdfScannedPages' };
             if (drawings.length > MAX_SEPARATE_DRAWINGS) return { ...result, isDrawing: 'pdfUnreadableText' };
         }
@@ -909,7 +909,7 @@ class PdfParser {
             rows.get(key).chars.push(char);
         }
         for (const { cover, chars } of rows.values()) {
-            const own = { x0: Math.min(...chars.map(char => char.x0)), x1: Math.max(...chars.map(char => char.x1)) };
+            const own = { x0: least(chars.map(char => char.x0)), x1: most(chars.map(char => char.x1)) };
             const isPlain = !cover.contains && cover.y1 - cover.y0 < chars[0].size * 2.5;
             place(isPlain ? cover : own, cover.color, chars[0]);
         }
@@ -921,7 +921,7 @@ class PdfParser {
                 place(fill, fill.color, this.letterBeside(page, fill));
             }
         }
-        page.chars.push(...bars);
+        page.chars = page.chars.concat(bars);
         // Once a page: how much is hidden is no one's business either
         if (page.hidden.length > 0) this.addFinding('pdfCoveredText', '', page.number);
         page.hidden = [];
@@ -1073,7 +1073,7 @@ class PdfParser {
         for (const piece of pieces.sort((a, b) => a.x0 - b.x0)) {
             const shared = before ? before.x1 - piece.x0 : 0;
             if (shared > 0 && piece.x1 > before.x1 && shared < piece.size * 1.2 && shared < Math.min(piece.x1 - piece.x0, before.x1 - before.x0) * 0.5) {
-                const end = Math.max(...before.chars.map(placeOf));
+                const end = most(before.chars.map(placeOf));
                 piece.chars.forEach((char, i) => { if (char.x0 <= end) char.after = end + (i + 1) / 1000; });
             }
             if (!before || piece.x1 > before.x1) before = piece;
@@ -1260,7 +1260,7 @@ class PdfParser {
             else this.placePiece(index, piece);
             return;
         }
-        const startOf = row => Math.min(...row.pieces.map(other => other.x0));
+        const startOf = row => least(row.pieces.map(other => other.x0));
         const leads = beside.every(row => startOf(row) > piece.x0);
         const row = leads ? beside[0]
             : beside.reduce((a, b) => (Math.abs(b.y - piece.y) < Math.abs(a.y - piece.y) ? b : a));
@@ -1302,7 +1302,7 @@ class PdfParser {
         }
         for (const row of [...index.rows]) {
             if (row.joined || length(row) > 40) continue;
-            const [x0, x1] = [Math.min(...row.pieces.map(piece => piece.x0)), Math.max(...row.pieces.map(piece => piece.x1))];
+            const [x0, x1] = [least(row.pieces.map(piece => piece.x0)), most(row.pieces.map(piece => piece.x1))];
             const reach = row.size * 0.7;
             for (const line of index.near(row)) {
                 if (line === row || Math.abs(line.y - row.y) > row.size * 0.75 || isLarger(row, line) || length(line) <= length(row)) continue;
@@ -1550,7 +1550,7 @@ class PdfParser {
         for (let from = 0; from <= gaps.length; from++) {
             let to = from;
             while (to < gaps.length && gaps[to] <= size * 1.5) to++;
-            thresholds.push(...this.gapsOfText(gaps.slice(from, to), between.slice(from, to), size));
+            for (const threshold of this.gapsOfText(gaps.slice(from, to), between.slice(from, to), size)) thresholds.push(threshold);
             if (to < gaps.length) thresholds.push(size * 0.18);
             from = to;
         }
@@ -1598,7 +1598,7 @@ class PdfParser {
     }
 
     lineOf(words, y, size) {
-        return { words, x0: words[0].x0, x1: Math.max(...words.map(word => word.x1)), y, size, text: words.map(word => word.text).join(' ') };
+        return { words, x0: words[0].x0, x1: most(words.map(word => word.x1)), y, size, text: words.map(word => word.text).join(' ') };
     }
 
     // ---- Fractions, line numbers and split words -------------------------------------------------
@@ -1677,7 +1677,7 @@ class PdfParser {
             const start = heaviestGroup(numbered.map(({ line }) => [line.words[0].x0, 1]), 1.5);
             const isAligned = ({ line }) => (edge.weight >= start.weight ? Math.abs(line.words[0].x1 - edge.value) : Math.abs(line.words[0].x0 - start.value)) <= 1.5;
             const column = numbered.filter(isAligned);
-            const right = Math.max(...column.map(({ line }) => line.words[0].x1));
+            const right = most(column.map(({ line }) => line.words[0].x1));
             const text = column.filter(({ line }) => line.words.length > 1);
             if (text.length < 5) continue;
             const numberedLines = new Set(column.map(({ line }) => line));
@@ -1685,7 +1685,7 @@ class PdfParser {
             const counts = column.slice(1).filter(({ number, at }, i) => number - column[i].number === step && at - column[i].at === step).length;
             // They stand beside lines that carry on a sentence from a full line before, unlike a list's or a
             // table's rows, and nothing else is out there
-            const end = Math.max(...page.lines.map(line => line.x1));
+            const end = most(page.lines.map(line => line.x1));
             const isFull = line => line.x1 > end - (end - right) * 0.2 && end > page.width * 0.7 &&
                 line.words.slice(numberedLines.has(line) ? 2 : 1).every(word => word.gap < line.size * 1.5);
             const goesOn = text.filter(({ line, at }) => at > 0 && /^\p{Ll}/u.test(line.words[1].text) && isFull(page.lines[at - 1])).length;
@@ -2026,14 +2026,14 @@ class PdfParser {
             // The left margin is where most lines start, unless some, hanging out of it, start before
             const starts = heaviestGroup(lines.map(line => [line.x0, 1]), SAME_POSITION);
             let left = starts.weight > 0 ? starts.value : DEFAULT_PDF_MARGIN;
-            for (const line of long) {
-                if (line.x0 < left - SAME_POSITION && lines.filter(other => Math.abs(other.x0 - line.x0) <= SAME_POSITION).length >
-                    Math.max(1, lines.length * 0.05)) left = line.x0;
+            for (const x0 of new Set(long.map(line => line.x0))) {
+                if (x0 < left - SAME_POSITION && lines.filter(other => Math.abs(other.x0 - x0) <= SAME_POSITION).length >
+                    Math.max(1, lines.length * 0.05)) left = x0;
             }
-            if (left > width * 0.4) left = Math.min(...lines.map(line => line.x0));
+            if (left > width * 0.4) left = least(lines.map(line => line.x0));
             // The right margin is where justified lines end, else the furthest any line reaches
             const ends = heaviestGroup(long.map(line => [line.x1, 1]), 1.5);
-            const furthest = Math.max(left + 1, ...long.map(line => line.x1));
+            const furthest = most(long.map(line => line.x1), left + 1);
             const justified = ends.weight >= Math.max(3, long.length * 0.25);
             let right = justified && lines.filter(line => line.x1 > ends.value + 3).length <= lines.length * 0.05 ? ends.value : furthest;
             // Too few long lines to tell: a page with equal margins
@@ -2047,13 +2047,19 @@ class PdfParser {
                     (pitch[key] ||= []).push([below.y - above.y, 1]);
                 }
             }
+            // Asked for every line, and mostly for the same few sizes
+            const pitches = new Map();
             const pitchOf = lineSize => {
+                if (!pitches.has(lineSize)) pitches.set(lineSize, findPitch(lineSize));
+                return pitches.get(lineSize);
+            };
+            const findPitch = lineSize => {
                 const entries = (pitch[Math.round(lineSize)] || []).filter(([value]) => value > lineSize * 0.9 && value < lineSize * 2.6);
                 const usual = heaviestGroup(entries, 0.6);
                 return usual.weight >= 2 || entries.length === 1 ? usual.value : lineSize * SINGLE_LINE;
             };
-            const top = Math.min(...all.map(line => line.y - line.size), group[0].height);
-            const bottom = Math.max(...all.map(line => line.y + line.size * 0.25), 0);
+            const top = least(all.map(line => line.y - line.size), group[0].height);
+            const bottom = most(all.map(line => line.y + line.size * 0.25), 0);
             // Lines of uneven length don't show the right margin well; the middle of the page does as well
             const middle = !justified && Math.abs((left + right - width) / 2) < 12 ? width / 2 : null;
             const area = { left, right, middle, size, justified, pitchOf, top, bottom, ...this.reachOfPictures(group, { left, right, top, bottom }) };
@@ -2133,7 +2139,7 @@ class PdfParser {
         }
 
         const { blocks, notes: pageNotes } = this.pageBlocks(page);
-        notes.push(...pageNotes);
+        for (const note of pageNotes) notes.push(note);
         if (blocks.length === 0) return; // An empty sheet
         const { area } = page;
         const last = elements[elements.length - 1];
@@ -2182,7 +2188,7 @@ class PdfParser {
             above = block;
         });
         const lastBlock = blocks[blocks.length - 1] || last;
-        this.lastPage = { page, bottom: Math.max(lastBlock.bottom || 0, ...blocks.map(block => block.bottom)), picture: false };
+        this.lastPage = { page, bottom: most(blocks.map(block => block.bottom), lastBlock.bottom || 0), picture: false };
     }
 
     /**
@@ -2193,7 +2199,7 @@ class PdfParser {
         const pictures = blocks.filter(block => (block.runs || []).some(run => run.type === 'image')).length;
         const { area } = page;
         if (pictures === 0 || area.pageBottom === undefined || area.pageBottom <= area.bottom) return 0;
-        const [bottom, top] = [Math.max(...blocks.map(block => block.bottom)), Math.max(MIN_PDF_MARGIN, area.pageTop)];
+        const [bottom, top] = [most(blocks.map(block => block.bottom)), Math.max(MIN_PDF_MARGIN, area.pageTop)];
         return Math.max(0, bottom - blocks[0].top + pictures * 8 - (page.height - MIN_PDF_MARGIN - top) + Math.max(0, blocks[0].top - top));
     }
 
@@ -2271,7 +2277,7 @@ class PdfParser {
                 const middle = { x: (line.x0 + line.x1) / 2, y: line.y - line.size / 3 };
                 if (middle.x <= table.x0 || middle.x >= table.x1 || middle.y <= table.y0 || middle.y >= table.y1) continue;
                 overlays.delete(line);
-                content.push(...line.words.map(word => ({ word, middle })));
+                for (const word of line.words) content.push({ word, middle });
             }
             blocks.push(this.tableOf(table, content, page));
         }
@@ -2286,7 +2292,7 @@ class PdfParser {
         for (const group of groups.values()) {
             for (const region of this.splitColumns(group, area, page)) {
                 this.markTabs(region.lines, region.area);
-                blocks.push(...this.paragraphs(region.lines, region.area, page, region.order));
+                for (const block of this.paragraphs(region.lines, region.area, page, region.order)) blocks.push(block);
             }
         }
         // Columns are read one after the other, so their blocks keep the order they were found in
@@ -2336,7 +2342,8 @@ class PdfParser {
             after.get(host).push({ ...paragraph, top: at, bottom: at });
         }
         const placed = [...(after.get(null) || []), ...blocks.flatMap(block => [block, ...(after.get(block) || [])])];
-        blocks.splice(0, blocks.length, ...placed);
+        blocks.length = 0;
+        for (const block of placed) blocks.push(block);
     }
 
     /**
@@ -2365,7 +2372,7 @@ class PdfParser {
         const text = value => ({ type: 'text', text: value, fontFamily: 'Times New Roman', fontSize: 10 });
         elements.push({ type: 'paragraph', runs: [], alignment: 'left' });
         elements.push({ type: 'paragraph', runs: [text('────────────────────')], alignment: 'left' });
-        elements.push(...notes.map(note => ({ ...note, spaceBefore: 0 })));
+        for (const note of notes) elements.push({ ...note, spaceBefore: 0 });
     }
 
     /**
@@ -2441,14 +2448,16 @@ class PdfParser {
             // sides' lines needn't be level: columns can be set a few points apart
             let run = [];
             const consider = () => {
+                if (run.length < 5 || (best && run.length <= best.count)) return;
                 const starts = [line => line.x0 < x, line => line.x1 > x].map(isOn => run.filter(isOn));
                 const [from, to] = [Math.max(...starts.map(half => (half[0] || line0).y)), Math.min(...starts.map(half => (half[half.length - 1] || line0).y))];
-                const shared = run.filter(line => line.y >= from - line.size * 0.9 && line.y <= to + line.size * 0.9);
-                const count = Math.min(...starts.map(half => half.filter(line => shared.includes(line)).length));
+                const isShared = line => line.y >= from - line.size * 0.9 && line.y <= to + line.size * 0.9;
+                const shared = run.filter(isShared);
+                const count = Math.min(...starts.map(half => half.filter(isShared).length));
                 if (count < 5 || (best && count <= best.count)) return;
                 // Below where both columns run, only lines that start where a column does belong to them
-                const edges = [Math.min(...shared.map(line => line.x0)),
-                    Math.min(...shared.flatMap(line => line.words.filter(word => word.x0 >= x).slice(0, 1).map(word => word.x0)))];
+                const edges = [least(shared.map(line => line.x0)),
+                    least(shared.flatMap(line => line.words.filter(word => word.x0 >= x).slice(0, 1).map(word => word.x0)))];
                 let end = run.indexOf(shared[shared.length - 1]) + 1;
                 while (end < run.length && edges.some(edge => Math.abs(run[end].x0 - edge) <= SAME_POSITION)) end++;
                 best = { x, run: run.slice(run.indexOf(shared[0]), end), count };
@@ -2470,7 +2479,7 @@ class PdfParser {
             return words.length > 0 ? this.lineOf(words, line.y, line.size) : null;
         }).filter(Boolean);
         const sides = [side(word => word.x1 <= best.x), side(word => word.x0 >= best.x)];
-        const areas = sides.map(half => ({ ...area, left: Math.min(...half.map(line => line.x0)), right: Math.max(...half.map(line => line.x1)) }));
+        const areas = sides.map(half => ({ ...area, left: least(half.map(line => line.x0)), right: most(half.map(line => line.x1)) }));
         const isProse = sides.every((half, i) => {
             const width = areas[i].right - areas[i].left;
             const full = half.filter(line => line.x1 - line.x0 > width * 0.75 && line.words.length > 2);
@@ -2506,7 +2515,7 @@ class PdfParser {
             const between = gaps.length > 1 && LIST_MARKER.test(line.words[0].text) ? gaps.slice(1) : gaps;
             line.usualGap = median(between.filter(gap => gap < line.size * 1.2)) || line.size * 0.25;
             // A justified line of few words stretches its spaces, all alike
-            line.isStretched = gaps.length > 1 && Math.abs(line.x1 - area.right) <= SAME_POSITION && Math.min(...gaps) > Math.max(...gaps) * 0.6;
+            line.isStretched = gaps.length > 1 && Math.abs(line.x1 - area.right) <= SAME_POSITION && least(gaps) > most(gaps) * 0.6;
             line.isFlush = area.justified && Math.abs(line.x1 - area.right) <= SAME_POSITION;
             if (line.isStretched) continue;
             for (const word of line.words.slice(1)) {
@@ -2585,7 +2594,7 @@ class PdfParser {
                     from = next;
                 }
             }
-            const isCentered = Math.max(...block.map(other => other.x0)) - Math.min(...block.map(other => other.x0)) > 1.5;
+            const isCentered = most(block.map(other => other.x0)) - least(block.map(other => other.x0)) > 1.5;
             if (isCentered) {
                 const reach = Math.min(center - area.left, area.right - center);
                 result.area = { ...area, block: { left: center - reach, right: center + reach } };
@@ -2677,7 +2686,7 @@ class PdfParser {
             paragraph.alignment = 'right';
         } else {
             paragraph.alignment = isJustified || isWideSingle ? 'justify' : 'left';
-            const start = rest.length > 0 ? Math.min(...rest.map(line => line.x0)) : first.x0;
+            const start = rest.length > 0 ? least(rest.map(line => line.x0)) : first.x0;
             const indent = value => (value > SAME_POSITION ? Math.round(value) : 0);
             paragraph.leftIndent = indent(start - area.left);
             const firstLine = Math.round(first.x0 - area.left) - paragraph.leftIndent;
@@ -2842,12 +2851,12 @@ class PdfParser {
     spacesBefore(word, line) {
         // Some programs stretch a justified line by adding spaces, most of its gaps alike
         const wide = line.words.map(other => other.spaces || 0).filter(count => count > 1 && count <= 5);
-        const isPadded = wide.length > 2 && wide.length > line.words.length * 0.4 && Math.max(...wide) - Math.min(...wide) <= 1 &&
+        const isPadded = wide.length > 2 && wide.length > line.words.length * 0.4 && most(wide) - least(wide) <= 1 &&
             line.words.some(other => other.chars.length > 1);
         const isStretched = line.isStretched || line.isFlush || isPadded;
         // A blank to fill in stands out even there
         const others = line.words.filter(other => other !== word).map(other => other.spaces || 0);
-        if (isStretched && !(word.spaces > 5 && word.spaces > Math.max(...others) * 2 && word.gap > line.size * 2)) return 1;
+        if (isStretched && !(word.spaces > 5 && word.spaces > most(others) * 2 && word.gap > line.size * 2)) return 1;
         if (word.spaces > 0) return Math.min(word.spaces, MAX_SPACES);
         // Without space characters the gap tells
         const usual = Math.max(line.usualGap || 0, line.size * 0.25);
@@ -2896,7 +2905,7 @@ class PdfParser {
                 // Longer words are other text in a smaller size, such as what a form is filled in with
                 if (isLow.every(Boolean) && (before.length === 0 || chars.length > MAX_SUBSCRIPT_WORD)) return;
                 const orders = [...before, ...chars].map(char => char.order);
-                if (Math.max(...orders) - Math.min(...orders) > orders.length + 2) return;
+                if (most(orders) - least(orders) > orders.length + 2) return;
                 const text = chars.map(char => char.text).join('');
                 if (chars.some((char, i) => isLow[i] && !char.subscript)) found.push(text);
                 chars.forEach((char, i) => { if (isLow[i]) char.subscript = true; });
@@ -2959,10 +2968,17 @@ class PdfParser {
         const find = i => (parent[i] === i ? i : (parent[i] = find(parent[i])));
         const meets = (h, v) => v.at >= h.from - RULE_JOIN && v.at <= h.to + RULE_JOIN && h.at >= v.from - RULE_JOIN && h.at <= v.to + RULE_JOIN;
         const across = rules.map((rule, i) => ({ rule, i })).filter(({ rule }) => rule.horizontal);
-        const down = rules.map((rule, i) => ({ rule, i })).filter(({ rule }) => !rule.horizontal);
+        const down = rules.map((rule, i) => ({ rule, i })).filter(({ rule }) => !rule.horizontal).sort((a, b) => a.rule.at - b.rule.at);
         for (const h of across) {
-            for (const v of down) {
-                if (meets(h.rule, v.rule)) parent[find(h.i)] = find(v.i);
+            // Only the lines down that stand within the line across: a plan can have tens of thousands
+            let [first, end] = [0, down.length];
+            while (first < end) {
+                const middle = (first + end) >> 1;
+                if (down[middle].rule.at < h.rule.from - RULE_JOIN) first = middle + 1;
+                else end = middle;
+            }
+            for (let k = first; k < down.length && down[k].rule.at <= h.rule.to + RULE_JOIN; k++) {
+                if (meets(h.rule, down[k].rule)) parent[find(h.i)] = find(down[k].i);
             }
         }
         const groups = new Map();
@@ -3125,7 +3141,7 @@ class PdfParser {
         const lines = all.filter(line => !line.overlay);
         if (lines.length === 0) return [{ type: 'paragraph', runs: [], markRun: { fontFamily: 'Times New Roman', fontSize: halfPoint(page.area.size) } }];
         // The space inside the cell's edges, as its fullest line leaves it
-        const padding = Math.max(0, Math.min(8, Math.min(...lines.map(line => line.x0)) - cell.x0, cell.x1 - Math.max(...lines.map(line => line.x1))));
+        const padding = Math.max(0, Math.min(8, least(lines.map(line => line.x0)) - cell.x0, cell.x1 - most(lines.map(line => line.x1))));
         const inset = Math.min(5.4, Math.max(padding, 1.5));
         const area = { ...page.area, left: cell.x0 + inset, right: cell.x1 - inset, justified: false };
         this.markTabs(lines, area);
@@ -3140,7 +3156,7 @@ class PdfParser {
             const result = { ...paragraph, spaceBefore: 0 };
             const width = area.right - area.left;
             const [slackLeft, slackRight] = [
-                Math.min(...paragraph.lines.map(line => line.x0)) - cell.x0, cell.x1 - Math.max(...paragraph.lines.map(line => line.x1))];
+                least(paragraph.lines.map(line => line.x0)) - cell.x0, cell.x1 - most(paragraph.lines.map(line => line.x1))];
             if (result.alignment === 'left' && !result.tabStops) {
                 if (Math.abs(slackLeft - slackRight) <= 3 && slackLeft > 8) result.alignment = 'center';
                 else if (slackRight <= 7 && slackLeft > Math.max(12, width * 0.2) && paragraph.lines.length === 1) result.alignment = 'right';
@@ -3178,7 +3194,7 @@ class PdfParser {
             table.rows[0].header = true;
             next.rows.shift();
         }
-        table.rows.push(...next.rows);
+        for (const row of next.rows) table.rows.push(row);
         table.bottom = next.bottom;
     }
 
@@ -3257,7 +3273,7 @@ class PdfParser {
             };
         }
         const { lines, top, bottom, order, page, ...paragraph } = element;
-        const tallest = Math.max(0, ...paragraph.runs.map(run => (run.type === 'image' ? run.height : 0)));
+        const tallest = most(paragraph.runs.map(run => (run.type === 'image' ? run.height : 0)), 0);
         if (tallest <= height) return paragraph;
         const scale = height / tallest;
         return {

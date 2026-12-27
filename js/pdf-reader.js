@@ -158,11 +158,20 @@ function mapPoint(m, x, y) {
     return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
 }
 
+/** The least and the most of some numbers, however many: Math.min and Math.max take only so many at once */
+const least = (values, start = Infinity) => values.reduce((a, b) => Math.min(a, b), start);
+const most = (values, start = -Infinity) => values.reduce((a, b) => Math.max(a, b), start);
+
 /** The box around some [x, y] points */
 function boxAround(points) {
-    const xs = points.map(point => point[0]);
-    const ys = points.map(point => point[1]);
-    return { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+    const box = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity };
+    for (const [x, y] of points) {
+        box.x0 = Math.min(box.x0, x);
+        box.y0 = Math.min(box.y0, y);
+        box.x1 = Math.max(box.x1, x);
+        box.y1 = Math.max(box.y1, y);
+    }
+    return box;
 }
 
 /** The box a matrix maps a rectangle's box to */
@@ -197,6 +206,27 @@ const isInBox = (box, x, y) => x > box.x0 && x < box.x1 && y > box.y0 && y < box
 /** Whether two boxes touch or overlap, allowing a gap between them */
 function boxesTouch(a, b, gap = 0) {
     return a.x0 <= b.x1 + gap && b.x0 <= a.x1 + gap && a.y0 <= b.y1 + gap && b.y0 <= a.y1 + gap;
+}
+
+/**
+ * Look up boxes by their top left corner, so each of many isn't compared with all the others
+ * @returns {function(Object): Array<Object>} The boxes whose corner is at most `distance` from a box's
+ *   across and down, and some a little further, in their own order
+ */
+function nearbyBoxes(boxes, distance) {
+    const cells = new Map();
+    const cellOf = ({ x0, y0 }) => [Math.floor(x0 / distance), Math.floor(y0 / distance)];
+    boxes.forEach((box, i) => {
+        const key = cellOf(box).join(' ');
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push(i);
+    });
+    return box => {
+        const [column, row] = cellOf(box);
+        const found = [];
+        for (let i = 0; i < 9; i++) for (const index of cells.get(`${column + i % 3 - 1} ${row + Math.floor(i / 3) - 1}`) || []) found.push(index);
+        return found.sort((a, b) => a - b).map(index => boxes[index]);
+    };
 }
 
 /** The box of a horizontal or vertical line */
@@ -1227,11 +1257,13 @@ class PdfPageInterpreter {
             }
         }
         // One rectangle just inside another in the same path is a frame drawn as an area
+        const nearby = nearbyBoxes(rectangles, MAX_RULE_THICKNESS);
         for (const box of rectangles) {
-            const inner = rectangles.find(other => other !== box && other.x0 >= box.x0 && other.x1 <= box.x1 &&
+            const near = nearby(box);
+            const inner = near.find(other => other !== box && other.x0 >= box.x0 && other.x1 <= box.x1 &&
                 other.y0 >= box.y0 && other.y1 <= box.y1 && other.x0 - box.x0 <= MAX_RULE_THICKNESS &&
                 box.x1 - other.x1 <= MAX_RULE_THICKNESS && other.y0 - box.y0 <= MAX_RULE_THICKNESS && box.y1 - other.y1 <= MAX_RULE_THICKNESS);
-            const isInner = rectangles.some(other => other !== box && boxArea(other) > boxArea(box) &&
+            const isInner = near.some(other => other !== box && boxArea(other) > boxArea(box) &&
                 Math.abs(other.x0 - box.x0) <= MAX_RULE_THICKNESS && Math.abs(other.y1 - box.y1) <= MAX_RULE_THICKNESS &&
                 Math.abs(other.x1 - box.x1) <= MAX_RULE_THICKNESS && Math.abs(other.y0 - box.y0) <= MAX_RULE_THICKNESS);
             if (inner && !isInner) {
