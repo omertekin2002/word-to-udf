@@ -25,8 +25,8 @@ let seed = 0;
 const prose = (name, count = 60) => [name, ...Array.from({ length: count - 2 }, (_, i) => WORDS[(seed = (seed * 7 + i + 3) % 1009) % WORDS.length]), 'sonu.'].join(' ');
 
 /** Pages full of running text, one paragraph over all of them, each with what `extra` draws on it */
-function runningPages(count, extra, { top = 90, bottom = 760 } = {}) {
-    const words = prose('Başlangıç', 1500).split(' ');
+function runningPages(count, extra, { top = 90, bottom = 760, length = 1500 } = {}) {
+    const words = prose('Başlangıç', length).split(' ');
     return Array.from({ length: count }, (_, i) => {
         const page = new PdfPage();
         extra(page, i);
@@ -221,6 +221,20 @@ test('a paragraph that goes on at the top of the next column is one', async () =
     assert.equal(texts(parsed.elements).length, 1);
 });
 
+test('the heading of a column doesn\'t join the last words of the one before', async () => {
+    const page = new PdfPage();
+    const claim = 'Davacı sözleşmenin feshini istemiş ve noterden bildirimde bulunmuştur';
+    const answer = 'Fesih haksız olup sözleşmenin ilgili maddesine açıkça aykırıdır efendim';
+    [['İddia', claim], ['Cevap', answer]].forEach(([title, text], i) => {
+        const column = { left: 72 + i * 228, right: 270 + i * 253, size: 11, leading: 14 };
+        page.text(column.left, 80, title, { size: 11 });
+        for (let row = 0; row < 3; row++) page.paragraph(100 + row * 34, `${text} ${title}`, column);
+    });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const written = texts(parsed.elements);
+    assert.ok(written.includes('Cevap'), String(written));
+});
+
 test('columns with lines a little apart keep their own baselines and sizes', async () => {
     const page = new PdfPage();
     page.paragraph(80, prose('A', 90), { ...LEFT, size: 11, leading: 13.5 });
@@ -313,4 +327,99 @@ test('tab stops of a landscape page are scaled to the width of the page written'
     assert.deepEqual(Array.from(rows, textOf), [0, 1, 2, 3].map(i => `Ad ${i}→Görev ${i}→Tarih ${i}→Tutar ${i}`));
     const { leftMargin, rightMargin } = result.parsed.pageSetup;
     for (const row of rows) for (const { position } of row.tabStops) assert.ok(position <= 595.28 - leftMargin - rightMargin + 1, String(position));
+});
+
+test('the signature under a short text stays below it, however alike the pages end', async () => {
+    const pages = [0, 1, 2].map(i => {
+        const page = new PdfPage().centered(80, `ÖRNEK ${i + 1}. MAHKEMESİNE`);
+        page.paragraph(120, prose(`Talep${i}`, 60));
+        return page.right(523, 340, 'Av. Ad Soyad');
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(parsed.footer, null);
+    assert.equal(texts(parsed.elements).filter(text => text === 'Av. Ad Soyad').length, 3);
+});
+
+test('a table of signatures to be filled in on every page stays a table', async () => {
+    const pages = [0, 1, 2].map(i => {
+        const page = new PdfPage().table([72, 300, 523], [740, 760, 800], [['KİRAYA VEREN', 'KİRACI'], ['', '']], { size: 10 });
+        page.paragraph(80, prose(`Metin${i}`, 300));
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(parsed.footer, null);
+    assert.equal(parsed.elements.filter(element => element.type === 'table').length, 3);
+});
+
+test('a number beside its label counts the thing it names, not the pages', async () => {
+    const drawn = [
+        [(page, n) => page.table([72, 300, 523], [40, 60, 80], [['Form Adı', 'Teslim Tutanağı'], ['Sıra', String(n)]]), n => `[Form Adı | Teslim Tutanağı | Sıra | ${n}]`],
+        [(page, n) => page.text(72, 770, 'Toplam adet').right(523, 770, String(n)), n => `Toplam adet→${n}`],
+        [(page, n) => page.text(72, 770, `${n}.`).text(100, 770, 'Taraflar anlaşmıştır'), n => `${n}.→Taraflar anlaşmıştır`],
+        [(page, n) => page.text(72, 40, 'EK', { size: 10 }).right(523, 40, String(n), { size: 10 }), n => `EK→${n}`],
+        [(page, n) => page.text(72, 60, `Sayfa ${n} de yazan hüküm geçerlidir`), n => `Sayfa ${n} de yazan hüküm geçerlidir`]
+    ];
+    for (const [draw, written] of drawn) {
+        const pages = [1, 2, 3].map(n => {
+            const page = new PdfPage();
+            draw(page, n);
+            page.paragraph(110, prose(`Metin${n}`, 250));
+            return page;
+        });
+        const { parsed } = await convertPdf(buildPdf(pages));
+        const all = texts(parsed.elements);
+        for (const n of [1, 2, 3]) assert.ok(all.includes(written(n)), `${written(n)}: ${all.map(text => text.slice(0, 60))}`);
+        assert.deepEqual([parsed.header, parsed.footer], [null, null]);
+    }
+    // A name and the page number at either end of a line in the margin
+    const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => page.text(72, 796, 'Örnek Hukuk Bürosu').right(523, 796, String(i + 1)), { bottom: 740 })));
+    assert.deepEqual(texts(parsed.footer), ['Örnek Hukuk Bürosu']);
+    const table = await convertPdf(buildPdf(runningPages(3, (page, i) => page.table([72, 300, 480, 523], [30, 50], [['ÖRNEK A.Ş.', 'KİRA SÖZLEŞMESİ', String(i + 1)]], { size: 9 }))));
+    assert.deepEqual(texts(table.parsed.header), ['ÖRNEK A.Ş.→KİRA SÖZLEŞMESİ']);
+});
+
+test('rows of names and amounts side by side stay rows, however even their widths', async () => {
+    const page = new PdfPage();
+    const names = ['Asıl alacak tutarı olan', 'İşlemiş faiz tutarı', 'İhtarname gideri bedeli', 'Vekalet ücreti bedeli', 'Harç ve masraf tutarı', 'Genel toplam tutarı'];
+    names.forEach((name, i) => page.text(72, 80 + i * 16, name).text(330, 80 + i * 16, `${i + 1}.000,00 TL olarak hesaplanmıştır`));
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), names.map((name, i) => `${name}→${i + 1}.000,00 TL olarak hesaplanmıştır`));
+    assert.equal(finding(parsed, 'pdfColumns'), null);
+});
+
+test('names with what each of them is stay rows', async () => {
+    const page = new PdfPage();
+    const names = Array.from('ABCDEFG', letter => `Ad Soyad ${letter} kişisi`);
+    names.forEach((name, i) => page.text(72, 80 + i * 16, name).text(260, 80 + i * 16, 'davacı tanığı olarak dinlendi'));
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements), names.map(name => `${name}→davacı tanığı olarak dinlendi`));
+});
+
+test('the name of a chapter in the margin of its own pages isn\'t the header of the others', async () => {
+    const names = ['Birinci Bölüm', 'Birinci Bölüm', 'İkinci Bölüm', 'İkinci Bölüm', 'İkinci Bölüm'];
+    const { parsed } = await convertPdf(buildPdf(runningPages(5, (page, i) => page.text(72, 45, names[i], { size: 9 }), { length: 2600 })));
+    assert.equal(parsed.header, null);
+    const written = texts(parsed.elements);
+    assert.deepEqual(written.filter(text => names.includes(text)), names);
+    assert.equal(written.length, 6, 'the text runs on over the pages');
+});
+
+test('a page that ends early is followed by a page break, also before a long paragraph', async () => {
+    const pages = [0, 1].map(i => {
+        const page = new PdfPage();
+        page.paragraph(80, prose(`Metin${i}`, 250));
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(texts(parsed.elements)[1], '<break>');
+});
+
+test('a signature on the page after footnotes that have ended isn\'t one of them', async () => {
+    const pages = runningPages(2, (page, i) => {
+        page.line(72, 700, 216, 700);
+        page.text(72, 714, i === 0 ? '1 Dipnot burada biter.' : 'Kiracı (imza)', { size: 10 });
+    }, { bottom: 680 });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(finding(parsed, 'pdfFootnotes').count, 1);
+    assert.match(texts(parsed.elements).at(-1), /^1 Dipnot/);
 });
