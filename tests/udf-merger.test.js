@@ -242,6 +242,7 @@ test('a file that can\'t be merged stops the merge, and is named', async () => {
     const cases = [
         ['word.udf', Object.assign(await buildDocx('<w:p/>'), { name: 'word.udf' }), 'notUdf'],
         ['metin.udf', Object.assign(Buffer.from('düz metin'), { name: 'metin.udf' }), 'notUdf'],
+        ['pdf.udf', Object.assign(Buffer.from('%PDF-1.7\n%\xE2\xE3\xCF\xD3', 'latin1'), { name: 'pdf.udf' }), 'notUdf'],
         ['baska.udf', await udfFile('baska.udf', '<other/>'), 'notUdf'],
         ['kesik.udf', await udfFile('kesik.udf', udfXml({ body: ['Bir'] }).slice(0, 200)), 'damaged'],
         ['zip.udf', Object.assign(good.subarray(0, 60), { name: 'zip.udf' }), 'damaged'],
@@ -319,6 +320,43 @@ test('files whose offsets count an emoji as one character keep their text, besid
     }
 });
 
+test('offsets counting characters are recognized whichever way a file writes the ends of its paragraphs', async () => {
+    const file = (lines, { separator = '', end = '' } = {}) => {
+        let count = 0;
+        const paragraphs = lines.map(line => {
+            const length = Array.from(line).length;
+            const xml = `<paragraph><content startOffset="${count}" length="${length}" /></paragraph>`;
+            count += length + separator.length;
+            return xml;
+        }).join('');
+        return `<template format_id="1.8"><content><![CDATA[${lines.join(separator)}${end}]]></content><properties /><elements>${paragraphs}</elements><styles /></template>`;
+    };
+    for (const [name, lines, ends] of [
+        ['a last paragraph that is empty', ['Not 😀 ek', 'Talep', '\u200B'], {}],
+        ['the same with a line break at the end', ['Not 😀 ek', 'Talep', '\u200B'], { end: '\n' }],
+        ['a last cell with a blank', ['Not 😀 ek', 'Talep', ' '], {}],
+        ['line breaks in the elements', ['Not 😀 ek\n', 'Talep\n', 'Sonuç\n'], {}],
+        ['line breaks between them', ['Not 😀 ek', 'Talep', '\u200B'], { separator: '\n', end: '\n' }]
+    ]) {
+        const result = await merge([await udfFile('a.udf', file(lines, ends)), await udfFile('b.udf', udfXml({ body: ['Son'] }))]);
+        assert.deepEqual(runs(result), [...lines, 'Son'], name);
+    }
+});
+
+test('an empty last paragraph past the end of the pool keeps its line break', async () => {
+    const xml = udfXml({ body: ['Bir', '<paragraph>{?}</paragraph>'] }).replace('?]]>', ']]>');
+    const result = await merge([await udfFile('a.udf', xml), await udfFile('b.udf', udfXml({ body: ['Son'] }))]);
+    assert.deepEqual(runs(result), ['Bir', '\n', 'Son']);
+});
+
+test('the first file\'s pool isn\'t added to when a body element points into its header', async () => {
+    const pointing = '<page-break><paragraph><content startOffset="0" length="1" /></paragraph></page-break>';
+    const first = udfXml({ header: ['Büro A'], body: ['Bir', pointing, 'İki'], footer: ['Alt'] });
+    const result = await merge([await udfFile('a.udf', first), await udfFile('b.udf', udfXml({ body: ['Son'] }))]);
+    assert.equal(result.content, 'Büro A\nBir\nİki\nSon\nAlt\n');
+    assert.deepEqual(runs(result), ['Büro A', 'Bir', 'B', 'İki', 'Son', 'Alt']);
+});
+
 test('the first file\'s header and footer keep their text wherever the pool has it', async () => {
     const pool = 'Gövde bir\nAlt\nÜST BİLGİ\n';
     const at = text => `<content startOffset="${pool.indexOf(text)}" length="${text.length}" />`;
@@ -385,6 +423,11 @@ test('text whose file gives it no font or size doesn\'t take the first file\'s, 
         assert.deepEqual([run.getAttribute('family'), run.getAttribute('size')], [family, size]);
         assert.deepEqual(findings, [{ code: 'mergeDefaultFont', files: ['b.udf'] }]);
     }
+    // Also when the merge gives the style called "default" another name, because text names it
+    const renamed = udfXml({ body: ['<paragraph resolver="default">{x}</paragraph>', 'b'], styles: plain }).replace(' resolver="hvl-default"', '');
+    const other = await udfFile('a.udf', udfXml({ body: ['a'], styles: '<style name="default" family="Verdana" size="9" /><style name="hvl-default" family="Arial" size="16" />' }));
+    const last = Array.from((await merge([other, await udfFile('b.udf', renamed)])).doc.querySelectorAll('paragraph > content')).pop();
+    assert.deepEqual([last.getAttribute('family'), last.getAttribute('size')], ['Dialog', '12']);
     // Nothing is assumed where the text says it itself, or where neither file says it
     const own = await udfFile('b.udf', udfXml({ body: ['b'], attributes: { run: ' family="Calibri" size="10"' } }));
     assert.deepEqual((await merge([first, own])).findings, []);

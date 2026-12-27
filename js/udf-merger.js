@@ -160,8 +160,9 @@ class UdfMerger {
             text = await this.readZip(buffer, document);
         } else {
             if (bytes.length > MAX_PART_BYTES) throw mergeFailure('tooLarge', name);
+            // Another kind of file, such as a renamed PDF, isn't a damaged UDF, whatever its bytes
+            if (!/^\uFEFF?\s*</.test(decodeXml(bytes.subarray(0, 1024)).text)) throw mergeFailure('notUdf', name);
             text = decodeUdfXml(bytes, name);
-            if (!/^\uFEFF?\s*</.test(text)) throw mergeFailure('notUdf', name);
         }
 
         this.totalBytes += text.length;
@@ -180,6 +181,8 @@ class UdfMerger {
             properties: childrenNamed(template, 'properties')[0] || null,
             styles: childrenNamed(template, 'styles')[0] || null
         });
+        // Kept as an element, since the merge may give the style another name
+        document.plainStyle = (document.styles && childrenNamed(document.styles, 'style').find(style => style.getAttribute('name') === 'default')) || null;
         this.normalizeOffsets(document);
         return document;
     }
@@ -237,13 +240,13 @@ class UdfMerger {
 
         for (const document of documents) {
             const { body } = this.partsOf(document);
-            const text = this.textOf(document);
+            const text = this.textOf(document, document === first);
             this.renumberLists(document, body, listIds);
             if (document === first) {
                 const header = this.append(document, text.header);
                 const own = this.append(document, text.body);
                 this.moveOffsets(headers, [header, own]);
-                this.moveOffsets(body, [own]);
+                this.moveOffsets(body, [own, header]);
                 write(headers);
                 footerText = { stretches: text.footer, homes: [own, header] };
             } else {
@@ -301,10 +304,11 @@ ${elements.join('\n')}
     /**
      * Which text of a file's pool is its header's, its body's and its footer's, wherever it stands.
      * What no element points at stays with the body, except blanks after a header's or footer's
-     * text, such as the line break that ends its paragraph. Text the body points at too is the body's.
+     * text, such as the line break that ends its paragraph. Text the body points at too is the body's,
+     * unless the header is written (keepsHeader) and holds all of it.
      * @returns {{header: Array, body: Array, footer: Array}} Stretches ({ start, end }), in order
      */
-    textOf(document) {
+    textOf(document, keepsHeader) {
         const { pool } = document;
         const spansOf = elements => {
             const spans = [];
@@ -330,9 +334,11 @@ ${elements.join('\n')}
             const holder = stretchAt(home, start);
             return holder && end <= holder.end;
         }));
-        const cut = joinedSpans(withBlanks(withoutSpans(joinedSpans([...header, ...footer]), body)));
+        const written = joinedSpans(withBlanks(outside(header, body)));
+        const own = keepsHeader ? outside(body, written) : body;
+        const cut = joinedSpans(withBlanks(withoutSpans(joinedSpans([...header, ...footer]), own)));
         return {
-            header: joinedSpans(withBlanks(outside(header, body))),
+            header: written,
             body: withoutSpans([{ start: 0, end: pool.length }], cut),
             footer: joinedSpans(withBlanks(outside(footer, body, header)))
         };
@@ -407,7 +413,9 @@ ${elements.join('\n')}
         const countsCharacters = wide.length > 0 &&
             this.misfits(pool, spans, asCharacters) < this.misfits(pool, spans, asUnits);
         const unitsOf = countsCharacters ? asCharacters : asUnits;
-        const inPool = position => Math.min(Math.max(position, 0), pool.length);
+        // An empty paragraph at the very end may stand for a line break the pool leaves out
+        if (spans.some(({ start, length }) => length > 0 && unitsOf(start) === pool.length)) document.pool += '\n';
+        const inPool = position => Math.min(Math.max(position, 0), document.pool.length);
         for (const { item, start, length } of spans) {
             const from = inPool(unitsOf(start));
             const size = Math.max(inPool(unitsOf(start + length)) - from, 0);
@@ -418,20 +426,26 @@ ${elements.join('\n')}
 
     /**
      * How badly elements fit the pool for one way of counting: how many reach past its end, start or
-     * end at half a character or are a tab or picture over another one, and how many parts of the
-     * text no element shows
+     * end at half a character, are a tab or picture over another one, or start a paragraph with the
+     * line break that ends the one before, and how many parts of the text no element shows. Only the
+     * line breaks between paragraphs may have no element, in a file whose elements don't take them in:
+     * every other blank has one, such as the zero-width space of an empty paragraph.
      */
     misfits(pool, spans, unitsOf) {
         const isInside = position => /[\uD800-\uDBFF]/.test(pool[position - 1] || '') && /[\uDC00-\uDFFF]/.test(pool[position] || '');
         const placed = spans.filter(({ length }) => length > 0)
-            .map(({ item, start, length }) => ({ tagName: item.tagName, start: unitsOf(start), end: unitsOf(start + length) }));
-        const misplaced = placed.filter(({ tagName, start, end }) => {
+            .map(({ item, start, length }) => ({ item, start: unitsOf(start), end: unitsOf(start + length) }));
+        const misplaced = placed.filter(({ item, start, end }) => {
             if (start < 0 || end > pool.length || isInside(start) || isInside(end)) return true;
+            const { tagName, parentElement: parent } = item;
+            // A line break of the paragraph's own is alone in its element, or stands at the element's end
+            if (pool[start] === '\n' && end - start > 1 && parent.tagName === 'paragraph' && parent.firstElementChild === item) return true;
             if (tagName !== 'tab' && tagName !== 'image') return false;
             return pool.slice(start, end) !== (tagName === 'tab' ? '\t' : '\uFFFC');
         });
+        const takeBreaks = placed.some(({ start, end }) => end - start > 1 && pool[end - 1] === '\n');
         const unseen = withoutSpans([{ start: 0, end: pool.length }], joinedSpans(placed))
-            .filter(({ start, end }) => !BLANK.test(pool.slice(start, end)));
+            .filter(({ start, end }) => takeBreaks || /[^\n]/.test(pool.slice(start, end)));
         return misplaced.length + unseen.length;
     }
 
@@ -540,8 +554,7 @@ ${elements.join('\n')}
     /** The family or size of text no style gives one: that of the style called "default", or the format's own */
     fontOf(document, attribute) {
         if (!DEFAULT_FONT[attribute]) return null;
-        const plain = document.styles && childrenNamed(document.styles, 'style').find(style => style.getAttribute('name') === 'default');
-        return (plain && plain.getAttribute(attribute)) || DEFAULT_FONT[attribute];
+        return (document.plainStyle && document.plainStyle.getAttribute(attribute)) || DEFAULT_FONT[attribute];
     }
 
     /** Report what the merged document doesn't keep of each file */
