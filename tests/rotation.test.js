@@ -163,6 +163,15 @@ test('a rotation that is not a quarter turn is applied, with its flips and crop,
     assert.deepEqual(where(plain.parsed, 'rotatedImages'), [['Kaşe', 1]]);
 });
 
+test('a turn a rounding error away from a quarter turn is that quarter turn, and one that close to none is none', async () => {
+    const { calls, cropImage } = fakeTransformer();
+    const { doc, parsed } = await convertWith(cropImage,
+        p([1, 21599999, 16200001].map(rot => picture('rId_photo', { spPr: xfrm({ rot }) })).join('')), { media: { 'photo.png': PNG } });
+    assert.deepEqual(calls.map(call => call.turn), [turn(270)]);
+    assert.deepEqual(images(doc).map(image => [image.width, image.height]), [['150', '75'], ['150', '75'], ['75', '150']]);
+    assert.deepEqual(parsed.findings, []);
+});
+
 test('a scan as wide as the text, straightened by a degree, stays within the text\'s width', async () => {
     const { cropImage } = fakeTransformer();
     const { doc, parsed } = await convertWith(cropImage,

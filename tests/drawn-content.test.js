@@ -125,6 +125,15 @@ test('an empty box that can be seen, such as a drawn tick box, is reported and a
     }
 });
 
+test('a box holding only an empty table, a note reference or a non-breaking hyphen isn\'t reported as left out', async () => {
+    const table = `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${p('')}</w:tc></w:tr></w:tbl>${p('')}`;
+    for (const [name, inner] of [['table', table], ['note', p(run('<w:footnoteReference w:id="1"/>'))], ['hyphen', p(run('<w:noBreakHyphen/>'))]]) {
+        const { parsed } = await convertBody(p(r('Evet') + run(drawing(WPS, wsp(inner, OUTLINE)))),
+            { ...MEDIA, footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r('Dipnot')) } });
+        assert.ok(!notes(parsed).some(([code]) => code === 'unconvertedDrawing'), name);
+    }
+});
+
 test('objects hidden in the Selection Pane are left out and reported as hidden content', async () => {
     const cases = [
         ['picture', drawing(PICTURE, pic('rId_image1'), ' hidden="1"'), ''],
@@ -191,6 +200,14 @@ test('a VML shape filled with a picture shows it, with its text; a tiled texture
     const off = await convertBody(p(r('Metin') + filled('type="frame"', ' filled="f"')), MEDIA);
     assert.deepEqual(images(off.doc), []);
     assert.deepEqual(notes(off.parsed), [['textBoxes', ['Kutu']]]);
+});
+
+test('pictures and picture fills of one w:pict are written in document order', async () => {
+    const fill = '<v:rect style="width:50pt;height:50pt"><v:fill r:id="rId_image2" type="frame"/></v:rect>';
+    const first = await convertBody(p(run(pict(fill + vmlPicture('rId_image1')))), MEDIA);
+    assert.deepEqual(images(first.doc), [TWO, ONE]);
+    const last = await convertBody(p(run(pict(vmlPicture('rId_image1') + fill))), MEDIA);
+    assert.deepEqual(images(last.doc), [ONE, TWO]);
 });
 
 test('the words of a SmartArt diagram are written in its order, and the diagram is still reported', async () => {

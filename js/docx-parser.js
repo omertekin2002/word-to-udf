@@ -74,6 +74,9 @@ const HIDDEN_CONTENT_ELEMENTS = ['tab', 'ptab', 'br', 'cr', 'noBreakHyphen', 'sy
 // Width and height of a picture whose size the document doesn't give, in points
 const DEFAULT_IMAGE_SIZE = 100;
 
+// Run children that show a character without a w:t
+const SHOWN_WITHOUT_TEXT = ['sym', 'noBreakHyphen', 'footnoteReference', 'endnoteReference'];
+
 // Graphics of a w:drawing that hold several shapes and pictures: a group (wpg:wgp, Insert › Shapes
 // then Group) and a drawing canvas (wpc:wpc, Insert › Shapes › New Drawing Canvas)
 const WORDPROCESSING_GROUP_NS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
@@ -649,6 +652,9 @@ const ORIENTATION_TAG = 0x0112;
 const ANGLE_UNITS = 60000;
 const FULL_TURN = 360 * ANGLE_UNITS;
 const QUARTER_TURN = 90 * ANGLE_UNITS;
+// A hundredth of a degree: conversions between units leave turns this far off (rot="16200001"), and
+// redrawing the picture for them would only blur it
+const TURN_ROUNDING = ANGLE_UNITS / 100;
 
 // A picture that isn't turned or flipped
 const NO_TURN = Object.freeze({ rotation: 0, flipH: false, flipV: false });
@@ -929,13 +935,15 @@ function turnWithin(inner, group) {
 }
 
 /**
- * A turn as queueTransform takes it
+ * A turn as queueTransform takes it. One within TURN_ROUNDING of a quarter turn is that quarter turn.
  * @param {{units: number, flipH: boolean, flipV: boolean}} turn - See xfrmTurn
  * @returns {{rotation: number, quarter: boolean, flipH: boolean, flipV: boolean}|null} rotation in
  *   degrees clockwise, 0 up to 360; quarter when it is 0, 90, 180 or 270; null when nothing is
  *   turned or flipped
  */
-function shownTurn({ units, flipH, flipV }) {
+function shownTurn({ units: exact, flipH, flipV }) {
+    const quarters = Math.round(exact / QUARTER_TURN) * QUARTER_TURN;
+    const units = Math.abs(exact - quarters) <= TURN_ROUNDING ? quarters % FULL_TURN : exact;
     return units || flipH || flipV ? { rotation: units / ANGLE_UNITS, quarter: units % QUARTER_TURN === 0, flipH, flipV } : null;
 }
 
@@ -2474,6 +2482,9 @@ function hideObjects(part) {
         return el;
     };
     const drawingOf = element => holder(element, el => el.namespaceURI === WORD_NS && PICTURE_ELEMENTS.includes(el.localName));
+    // The drawings something was taken out of, with how to tell a shape left in them: looked for once
+    // each, at the end, however many objects a drawing has
+    const changed = new Map();
     const hide = (object, isLeft) => {
         const drawing = object && drawingOf(object);
         if (!drawing || !part.contains(object)) return;
@@ -2481,7 +2492,8 @@ function hideObjects(part) {
         const text = [before && before.text, drawnText(object)].filter(Boolean).join(' ');
         if (object === drawing) while (drawing.firstChild) drawing.firstChild.remove();
         else object.remove();
-        HIDDEN_OBJECTS.set(drawing, { text, whole: !Array.from(drawing.getElementsByTagName('*')).some(isLeft) });
+        HIDDEN_OBJECTS.set(drawing, { text, whole: false });
+        changed.set(drawing, isLeft);
     };
     for (const docPr of Array.from(part.getElementsByTagNameNS(WORDML_DRAWING_NS, 'docPr'))) {
         if (isHidden(docPr)) hide(drawingOf(docPr), () => true);
@@ -2495,6 +2507,9 @@ function hideObjects(part) {
         if (shape.localName !== 'group' && !VML_SHAPE_ELEMENTS.includes(shape.localName)) continue;
         if ((vmlStyleValue(shape, 'visibility') || '').toLowerCase() !== 'hidden') continue;
         hide(shape, el => el.namespaceURI === VML_NS && VML_SHAPE_ELEMENTS.includes(el.localName));
+    }
+    for (const [drawing, isLeft] of changed) {
+        HIDDEN_OBJECTS.get(drawing).whole = !Array.from(drawing.getElementsByTagName('*')).some(isLeft);
     }
 }
 
@@ -8197,12 +8212,13 @@ class DocxParser {
     }
 
     /**
-     * Whether a text box has text or a picture that shows, its nested text boxes' included: not
-     * hidden, deleted or only whitespace
+     * Whether a text box has text, a note reference or a picture that shows, its nested text boxes'
+     * included: not hidden, deleted or only whitespace. A table shows even when its cells are empty.
      * @param {Element} box - A w:txbxContent
      * @returns {boolean}
      */
     textBoxShows(box) {
+        if (Array.from(box.getElementsByTagNameNS(WORD_NS, 'tbl')).some(table => this.isInReadBranch(table))) return true;
         const tableRun = this.tableRun;
         this.tableRun = {};
         try {
@@ -8213,7 +8229,7 @@ class DocxParser {
                     if (run.namespaceURI === MATH_NS) return this.mathText(run).trim() !== '';
                     const { shows, text } = hiddenRunContent(run);
                     // Whitespace alone shows nothing, and neither does a tab or a line break
-                    return shows && (text.trim() !== '' || childElements(run, 'sym').length > 0 ||
+                    return shows && (text.trim() !== '' || SHOWN_WITHOUT_TEXT.some(name => childElements(run, name).length > 0) ||
                         PICTURE_ELEMENTS.some(name => run.getElementsByTagNameNS(WORD_NS, name).length > 0)) &&
                         !this.parseRunFormatting(run, styleRun).hidden;
                 });
@@ -8236,8 +8252,10 @@ class DocxParser {
      * @returns {Array<Object>} Parsed images (see parseDrawing); none when it shows no picture
      */
     parseVmlPicture(element, hidden = null) {
-        const sources = this.pictureSources(element).filter(el => el.namespaceURI === VML_NS &&
+        const shown = this.pictureSources(element).filter(el => el.namespaceURI === VML_NS &&
             el.getAttributeNS(RELATIONSHIPS_NS, 'id') && !this.isInTextBox(el, element) && this.isInReadBranch(el));
+        // Pictures and picture fills are found apart: put them back in document order
+        const sources = shown.sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1));
         const grouped = sources.some(el => isInVmlGroup(el, element));
         const shapes = Array.from(element.getElementsByTagNameNS(VML_NS, '*')).filter(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
             !isVmlCanvasBackground(el) && !this.isInTextBox(el, element) && this.isInReadBranch(el));
