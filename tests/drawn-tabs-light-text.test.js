@@ -61,6 +61,27 @@ test('text after a right stop has its room left free, and a line with an unclear
     assert.equal(spacesBeforeTab(partsOf(paragraphs(wrapped.doc)[0], wrapped.content)).length, 1);
 });
 
+test('the spaces after an underlined label never push its value to the next stop', async () => {
+    // Widths in points at 12 pt, measured in fonts as wide as Times New Roman and Arial
+    const labels = [['DAVACILAR', 'Times New Roman', 70.7], ['DAVALILAR', 'Arial', 66], ['VEKİLLERİ', 'Times New Roman', 62.6], ['KONU', 'Arial', 34.7], ['DAVACI', 'Times New Roman', 49]];
+    const interval = 36;
+    let drawn = 0;
+    for (const [label, font, width] of labels) {
+        const rPr = `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>${U}`;
+        const { doc, content } = await convertBody(p(r(label, rPr) + tab(rPr) + r(': Ad Soyad')));
+        const spaces = spacesBeforeTab(partsOf(paragraphs(doc)[0], content)).map(([text]) => text.length)[0] || 0;
+        const end = width + spaces * 12 * (font === 'Arial' ? 0.278 : 0.25);
+        assert.equal(Math.floor(end / interval), Math.floor(width / interval), `${label} ${spaces}`);
+        if (spaces > 0) drawn++;
+    }
+    assert.ok(drawn >= 2);
+});
+
+test('a tab with white shading, as in text pasted from a web page, draws nothing', async () => {
+    const { content, parsed } = await convertBody(p(r('DAVACI', shaded('FFFFFF')) + tab(shaded('FFFFFF')) + r(': Ad', shaded('FFFFFF'))));
+    assert.deepEqual([content.trim(), codes(parsed)], ['DAVACI\t: Ad', []]);
+});
+
 test('underlined tabs keep their line in table cells, notes and headers', async () => {
     const line = p(r('İmza') + tab(U));
     const { doc, content, parsed } = await convertBody(

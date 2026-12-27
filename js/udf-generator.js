@@ -57,41 +57,83 @@ function noteStart(value) {
     return Number.isInteger(value) && value > 0 ? value : 1;
 }
 
-/**
- * Whether an item is a tab Word draws something along: an underlined, struck or highlighted one
- * @param {Object} item - A parsed item
- * @returns {boolean}
- */
-function isDrawnTab(item) {
-    return item.type === 'tab' && Boolean(item.underline || item.strike || item.background);
-}
-
 // The length in points of a fill-in line drawn where its tab's stop isn't known, and the most spaces one gets
 const SHORT_FILL_LINE = 24;
 const MAX_FILL_SPACES = 500;
 
-// Letter widths of Times New Roman, as fractions of the font size, the bold ones where they are wider:
-// what isn't listed is as wide as a capital
+// Letter widths of the fonts most petitions are written in, in thousandths of the font size: the regular and
+// the bold font's, each width with the characters that have it. They are those of Liberation Serif, Liberation
+// Sans and Carlito, which were made as wide as these fonts.
 const LETTER_WIDTHS = [
-    [/[ .,]/, 0.25], [/[ijlıtf:;/|'’]/, 0.34], [/[rsIİJ()[\]{}"“”!-]/, 0.42], [/[acezçğ]/, 0.5], [/[a-zşöüâîû0-9$₺*+=<>–_?]/u, 0.56],
-    [/[mwMW—@%…]/, 1]
-];
+    [/^(?:times|liberation serif)/i, [
+        {
+            180: "'", 200: '|', 250: ' ,.', 278: '/:;\\ijltıî', 333: '!()-I[]`frİÎ‘’', 350: '•', 389: 'Jsş', 400: '°', 408: '"', 444: '?acezçâ“”',
+            469: '^', 480: '{}', 500: '#$*0123456789_bdghknopquvxyğöüû–§', 541: '~', 556: 'FPSŞ', 564: '+<=>', 611: 'ELTZ', 667: 'BCRÇ',
+            722: 'ADGHKNOQUVXYwĞÖÜÂÛ', 778: '&m₺', 833: '%', 889: 'M', 921: '@', 944: 'W', 1000: '—…'
+        },
+        {
+            220: '|', 250: ' ,.', 278: "'/\\ilıî", 333: '!()-:;[]`fjt‘’', 350: '•', 389: 'IsİşÎ', 394: '{}', 400: '°', 444: 'cerzç',
+            500: '#$*0123456789?J_agovxyğöâ“”–§', 520: '~', 555: '"', 556: 'SbdhknpquŞüû', 570: '+<=>', 581: '^', 611: 'FP', 667: 'BELTZ',
+            722: 'ACDNRUVXYwÇÜÂÛ', 778: 'GHKOQĞÖ₺', 833: '&m', 930: '@', 944: 'M', 1000: '%W—…'
+        }
+    ]],
+    [/^(?:arial$|helvetica$|liberation sans$)/i, [
+        {
+            191: "'", 222: 'ijl‘’', 260: '|', 278: ' !,./:;I[\\]ftİıÎî', 333: '()-`r“”', 334: '{}', 350: '•', 355: '"', 389: '*', 400: '°', 469: '^',
+            500: 'Jcksvxyzçş', 556: '#$0123456789?L_abdeghnopquğöüâû–§', 584: '+<=>~', 611: 'FTZ', 667: '&ABEKPSVXYŞÂ', 722: 'CDHNRUwÇÜÛ',
+            750: '₺', 778: 'GOQĞÖ', 833: 'Mm', 889: '%', 944: 'W', 1000: '—…', 1015: '@'
+        },
+        {
+            238: "'", 278: ' ,./I\\ijlİıÎî‘’', 280: '|', 333: '!()-:;[]`ft', 350: '•', 389: '*r{}', 400: '°', 474: '"', 500: 'z“”',
+            556: '#$0123456789J_aceksvxyçşâ–§', 584: '+<=>^~', 611: '?FLTZbdghnopquğöüû', 667: 'EPSVXYŞ', 722: '&ABCDHKNRUÇÜÂÛ', 750: '₺',
+            778: 'GOQwĞÖ', 833: 'M', 889: '%m', 944: 'W', 975: '@', 1000: '—…'
+        }
+    ]],
+    [/^(?:calibri|carlito)$/i, [
+        {
+            221: "'", 226: ' ', 230: 'ilıî', 239: 'j', 250: ',‘’', 252: '.IİÎ', 268: ':;', 291: '`', 303: '()', 305: 'f', 306: '-', 307: '[]',
+            314: '{}', 319: 'J', 326: '!', 335: 't', 339: '°', 349: 'r', 386: '/\\', 391: 'sş', 395: 'z', 401: '"', 418: '“”', 420: 'L', 423: 'cç',
+            433: 'x', 452: 'v', 453: 'y', 455: 'k', 459: 'FSŞ', 460: '|', 463: '?', 468: 'Z', 471: 'gğ', 479: 'aâ', 487: 'TY', 488: 'E',
+            498: '#*+<=>^_e~–•§', 507: '$0123456789₺', 517: 'P', 519: 'X', 520: 'K', 525: 'bdhnpquüû', 527: 'oö', 533: 'CÇ', 543: 'R', 544: 'B',
+            567: 'V', 579: 'AÂ', 615: 'D', 623: 'H', 631: 'GĞ', 642: 'UÜÛ', 646: 'N', 662: 'OÖ', 673: 'Q', 682: '&', 690: '…', 715: '%w', 799: 'm',
+            855: 'M', 890: 'W', 894: '@', 905: '—'
+        },
+        {
+            226: ' ', 233: "'", 246: 'ilıî', 255: 'j', 258: ',‘’', 267: '.IİÎ', 276: ':;', 300: '`', 306: '-', 312: '()', 316: 'f', 325: '[]',
+            326: '!', 331: 'J', 342: '°', 344: '{}', 347: 't', 355: 'r', 397: 'z', 399: 'sş', 418: 'cç', 423: 'L', 430: '/\\', 435: '“”', 438: '"',
+            459: 'Fx', 463: '?', 473: 'SvŞ', 474: 'gyğ', 475: '|', 478: 'Z', 480: 'k', 488: 'E', 494: 'aâ', 495: 'T', 498: '#*+<=>^_~–•§', 503: 'e',
+            507: '$0123456789₺', 520: 'Y', 529: 'CÇ', 532: 'P', 537: 'bdhnpquüû', 538: 'oö', 547: 'K', 551: 'X', 561: 'B', 563: 'R', 591: 'V',
+            606: 'AÂ', 630: 'D', 631: 'H', 637: 'GĞ', 653: 'UÜÛ', 659: 'N', 676: 'OÖ', 686: 'Q', 705: '&', 711: '…', 729: '%', 745: 'w', 813: 'm',
+            874: 'M', 898: '@', 905: '—', 906: 'W'
+        }
+    ]]
+].map(([name, styles]) => [name, styles.map(widths => new Map(Object.entries(widths)
+    .flatMap(([width, letters]) => Array.from(letters, letter => [letter, Number(width) / 1000]))))]);
 const CAPITAL_WIDTH = 0.74;
 
-// How much wider or narrower the text of other fonts is, and the width of their space. A font not listed
-// may be replaced by any other, so its space is taken as wide.
+// How much wider or narrower than Times New Roman's the text of other fonts is, and the width of their
+// space. A font not listed may be replaced by any other, so its space is taken as wide.
 const FONT_WIDTHS = [
-    [/times|georgia|garamond|cambria|liberation serif/i, { text: 1, space: 0.25 }],
-    [/arial|helvetica|liberation sans|calibri|carlito|segoe/i, { text: 1.1, space: 0.28 }],
-    [/verdana/i, { text: 1.3, space: 0.36 }],
-    [/courier|consolas|mono/i, { text: 1.3, space: 0.61 }]
+    [/georgia|garamond|cambria/i, { text: 1.1, space: 0.25 }],
+    [/arial|helvetica|segoe|tahoma/i, { text: 1.15, space: 0.32 }],
+    [/verdana/i, { text: 1.35, space: 0.36 }],
+    [/courier|consolas|mono/i, { text: 1.35, space: 0.61 }]
 ];
 const OTHER_FONT_WIDTHS = { text: 1.15, space: 0.32 };
 
-/** The font widths of a parsed item (see FONT_WIDTHS) */
+/**
+ * The letter widths of a parsed item's font
+ * @param {Object} item - A parsed item
+ * @returns {{letters: Map<string, number>, text: number, space: number, known: boolean}} known is false for a font
+ *   LETTER_WIDTHS doesn't have, measured as Times New Roman times text
+ */
 function fontWidths(item) {
-    const entry = FONT_WIDTHS.find(([name]) => name.test(item.fontFamily || 'Times New Roman'));
-    return entry ? entry[1] : OTHER_FONT_WIDTHS;
+    const family = (item.fontFamily || 'Times New Roman').trim();
+    const style = item.bold ? 1 : 0;
+    const listed = LETTER_WIDTHS.find(([name]) => name.test(family));
+    if (listed) return { letters: listed[1][style], text: 1, space: listed[1][style].get(' '), known: true };
+    const other = FONT_WIDTHS.find(([name]) => name.test(family));
+    return { letters: LETTER_WIDTHS[0][1][style], ...(other ? other[1] : OTHER_FONT_WIDTHS), known: false };
 }
 
 /**
@@ -104,23 +146,33 @@ function spaceWidth(item) {
 }
 
 /**
- * About how wide an item is on its line, in points, rather too wide than too narrow
+ * How wide an item is on its line, in points, at least and at most: closely for a font in
+ * LETTER_WIDTHS, which the editor's own rounding may still change a little
  * @param {Object} item - A parsed item other than a tab or break
- * @returns {number}
+ * @returns {{least: number, most: number}}
  */
 function estimatedWidth(item) {
-    if (item.type === 'image') return item.data ? Number(item.width) || 0 : 0;
-    if (item.type !== 'text') return 10;
-    let sum = 0;
-    for (const letter of item.text) {
-        const entry = LETTER_WIDTHS.find(([letters]) => letters.test(letter));
-        sum += entry ? entry[1] : CAPITAL_WIDTH;
+    if (item.type === 'image') {
+        const width = item.data ? Number(item.width) || 0 : 0;
+        return { least: width, most: width };
     }
-    return sum * (item.fontSize || 12) * fontWidths(item).text;
+    if (item.type !== 'text') return { least: 0, most: 10 };
+    const { letters, text, known } = fontWidths(item);
+    let sum = 0;
+    let sure = known;
+    for (const letter of item.text) {
+        const width = letters.get(letter);
+        if (width === undefined) sure = false;
+        sum += width ?? CAPITAL_WIDTH;
+    }
+    const width = sum * (item.fontSize || 12) * text;
+    // The editor draws a superscript or subscript smaller
+    const least = item.superscript || item.subscript ? 0.5 : sure ? 0.97 : 0.75;
+    return { least: width * least, most: width * (sure ? 1.03 : 1.05) };
 }
 
 /**
- * How wide the text after each tab is, up to the next tab or line break
+ * How wide the text after each tab is at most, up to the next tab or line break
  * @param {Array<Object>} items - Parsed items
  * @returns {Array<number>} By item, in points
  */
@@ -129,9 +181,34 @@ function widthsToNextTab(items) {
     let width = 0;
     for (let i = items.length - 1; i >= 0; i--) {
         widths[i] = width;
-        width = ['tab', 'break', 'pageBreak'].includes(items[i].type) ? 0 : width + estimatedWidth(items[i]);
+        width = ['tab', 'break', 'pageBreak'].includes(items[i].type) ? 0 : width + estimatedWidth(items[i]).most;
     }
     return widths;
+}
+
+/**
+ * Whether each item is, or stands on its line after, an underlined, struck or highlighted text that has
+ * more text after it on that line: a label such as an underlined DAVACI, whose tabs lead to its
+ * colon or value rather than draw a line to write on
+ * @param {Array<Object>} items - Parsed items
+ * @returns {Array<boolean>} By item
+ */
+function afterLabels(items) {
+    const shows = item => item.type === 'image' || (item.type === 'text' && item.text.trim() !== '');
+    const result = new Array(items.length).fill(false);
+    let labelled = false;
+    items.forEach((item, i) => {
+        if (item.type === 'break' || item.type === 'pageBreak') labelled = false;
+        else if (shows(item) && (item.underline || item.strike || item.background)) labelled = true;
+        result[i] = labelled;
+    });
+    let followed = false;
+    for (let i = items.length - 1; i >= 0; i--) {
+        if (items[i].type === 'break' || items[i].type === 'pageBreak') followed = false;
+        result[i] = result[i] && followed;
+        if (shows(items[i])) followed = true;
+    }
+    return result;
 }
 
 /**
@@ -682,7 +759,8 @@ class UdfGenerator {
      * the tab's formatting go before it, as many as surely fit in front of its stop, and the
      * tab stays, so what follows it keeps its column. The text before a tab is only estimated
      * (see estimatedWidth): where it isn't clear which of two stops the tab reaches, the spaces go past the
-     * nearer one, so the line shows and what follows stands at the farther one.
+     * nearer one, so the line shows and what follows stands at the farther one. After an underlined label
+     * (see afterLabels) the column matters more than the line: there the tab gets no spaces instead.
      * @param {Array<Object>} items - Parsed items (see DocxParser.parseRun)
      * @param {Object} layout - The paragraph's indents and tab stops, as buildParagraphElement reads them
      * @param {{width?: number, markWidth?: number}} [line] - The width of its lines, and of what the
@@ -700,13 +778,14 @@ class UdfGenerator {
         let known = true;
         const drawn = [];
         const following = widthsToNextTab(items);
+        const labels = afterLabels(items);
         items.forEach((item, i) => {
             if (item.type === 'break' || item.type === 'pageBreak') {
                 [least, most, known] = [left, left, true];
             } else if (item.type !== 'tab') {
                 const estimate = estimatedWidth(item);
-                least += estimate * 0.86;
-                most += estimate;
+                least += estimate.least;
+                most += estimate.most;
                 if (most > right) known = false;
             } else {
                 const stop = known ? stops.find(({ position }) => position > most) : null;
@@ -716,18 +795,22 @@ class UdfGenerator {
                 let spaces = 0;
                 if (isDrawnTab(item)) {
                     const space = spaceWidth(item);
+                    // The nearest stop the tab may reach, where that isn't clear, is one the spaces mustn't pass after a label
+                    const clear = stop && stops.find(({ position }) => position > least) === stop;
+                    const gap = stop && (clear || !labels[i]) ? (end - most) * 0.96 : 0;
                     // Nowhere to measure to, or hardly any room: a short line rather than none
-                    const gap = stop ? (end - most) * 0.96 : 0;
-                    const count = Math.min(gap >= space ? Math.floor(gap / space) : Math.ceil(SHORT_FILL_LINE / space), MAX_FILL_SPACES);
-                    drawn.push({ ...item, type: 'text', text: ' '.repeat(count) });
+                    const short = labels[i] ? 0 : Math.ceil(SHORT_FILL_LINE / space);
+                    const count = Math.min(gap >= space ? Math.floor(gap / space) : short, MAX_FILL_SPACES);
+                    if (count > 0) drawn.push({ ...item, type: 'text', text: ' '.repeat(count) });
                     spaces = count * space;
                 }
                 if (stop && end > most && stops.find(({ position }) => position > least + spaces) === stop) {
                     least = most = end;
                 } else if (stop) {
                     // One of the stops from here to the one after it
+                    const nearest = stops.find(({ position }) => position > least + spaces);
                     most = Math.max(stop.position, most + spaces);
-                    least = Math.min(least + spaces, most);
+                    least = Math.min(nearest && nearest.alignment === 0 ? nearest.position : least + spaces, most);
                 } else {
                     known = false;
                 }

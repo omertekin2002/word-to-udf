@@ -243,6 +243,18 @@ function hexToRgbInt(hex) {
 }
 
 /**
+ * Whether an item is a tab Word draws a line or color along: an underlined, struck or highlighted one, as
+ * fill-in and signature lines are made. White shading, which text pasted from a web page brings, doesn't
+ * show on the page, so it draws nothing.
+ * @param {Object} item - A parsed item (see DocxParser.parseRun)
+ * @returns {boolean}
+ */
+function isDrawnTab(item) {
+  return item.type === 'tab' && Boolean(item.underline || item.strike ||
+    (item.background && item.background.toUpperCase() !== '#FFFFFF'));
+}
+
+/**
  * The relative luminance of a color (WCAG 2.x, sRGB), 0 for black to 1 for white
  * @param {?string} hex - '#RRGGBB' or 'RRGGBB'
  * @returns {number} NaN for a missing color or one that isn't 6 hex digits

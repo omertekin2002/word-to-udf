@@ -159,3 +159,28 @@ test('a tab typed in an equation is a tab', async () => {
     const math = '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>a\tb</m:t></m:r></m:oMath>';
     assert.equal((await convertBody(p(math))).doc.querySelectorAll('tab').length, 1);
 });
+
+test('brackets in an EQ field keep the separators in them, however deep they are', async () => {
+    const eq = code => `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> EQ ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+    const result = await convertBody(p(eq('\\f(Toplam (100,50),2)')) + p(eq('\\f((a;b);2,5)')));
+    assert.deepEqual(linesOf(result), ['(Toplam (100,50))/2', '((a;b))/2,5']);
+    const deep = '('.repeat(30000);
+    assert.ok((await convertBody(p(eq(`\\f(${deep}1;2)`)))).content.includes(deep));
+});
+
+test('a symbol code XML cannot hold or the code page leaves empty is not written', async () => {
+    const field = code => `<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> SYMBOL ${code} </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>`;
+    const result = await convertBody(p(r('a') + field('65535 \\u') + field('129') + r('b')));
+    assert.deepEqual(linesOf(result), ['ab']);
+    assert.deepEqual(summary(result.parsed), [['emptyFields', ['SYMBOL']]]);
+    const symEx = '<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="w16se"><w16se:symEx xmlns:w16se="http://schemas.microsoft.com/office/word/2015/wordml/symex" w16se:char="FFFF"/></mc:Choice></mc:AlternateContent></w:r>';
+    assert.deepEqual(linesOf(await convertBody(p(symEx + r('x')))), ['x']);
+});
+
+test('document properties that cannot be read, or a language tag that cannot, do not stop the conversion', async () => {
+    const options = store('<d:tarih>2026-03-05</d:tarih>');
+    options.files['docProps/core.xml'] = Buffer.from('<cp:core');
+    const date = '<w:date><w:dateFormat w:val="d MMMM yyyy"/><w:lid w:val="tr_TR_x"/></w:date>';
+    const result = await convertBody(p(control('/ns0:dosya/ns0:tarih', date, r('1 Ocak 2020'))), options);
+    assert.deepEqual(linesOf(result), ['5 Mart 2026']);
+});

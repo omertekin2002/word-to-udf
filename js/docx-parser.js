@@ -1552,7 +1552,17 @@ function symbolText(sym, runFont = '') {
 function extendedSymbolText(symEx) {
     const char = (symEx.getAttributeNS(EXTENDED_SYMBOL_NS, 'char') || '').trim();
     const code = /^[0-9A-Fa-f]{1,6}$/.test(char) ? parseInt(char, 16) : 0;
-    return code >= 0x20 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF) ? String.fromCodePoint(code) : '';
+    return isWritableCode(code) ? String.fromCodePoint(code) : '';
+}
+
+/**
+ * Whether a character code taken from a symbol or field is one the UDF can hold and a reader can see: not a
+ * control character, half of a surrogate pair or U+FFFE and U+FFFF, which XML doesn't allow
+ * @param {number} code - NaN for an unreadable one
+ * @returns {boolean}
+ */
+function isWritableCode(code) {
+    return code >= 0x20 && code <= 0x10FFFF && !(code >= 0xD800 && code <= 0xDFFF) && code !== 0xFFFE && code !== 0xFFFF;
 }
 
 /**
@@ -1907,11 +1917,20 @@ function isRaised(formatting) {
 function settleRaisedText(items) {
     if (!items.some(item => item.raised)) return false;
     const texts = items.filter(item => item.type === 'text' && item.text.trim() !== '');
+    // The text on the baseline after each text, then the one before it, which counts first
+    const after = new Array(texts.length);
+    for (let i = texts.length - 1, next = null; i >= 0; i--) {
+        after[i] = next;
+        if (!texts[i].raised && !texts[i].superscript) next = texts[i];
+    }
+    let before = null;
     let left = false;
     texts.forEach((item, i) => {
-        if (!item.raised) return;
-        const beside = texts.slice(0, i).reverse().find(other => !other.raised && !other.superscript) ||
-            texts.slice(i + 1).find(other => !other.raised && !other.superscript);
+        if (!item.raised) {
+            if (!item.superscript) before = item;
+            return;
+        }
+        const beside = before || after[i];
         if (beside && item.fontSize <= beside.fontSize * RAISED_TEXT_SIZE) {
             item.superscript = true;
             item.fontSize = beside.fontSize;
@@ -1945,7 +1964,16 @@ function controlText(kind, value) {
     const [year, month, day] = match.slice(1).map(Number);
     const lid = childElement(kind, 'lid');
     const date = new Date(Date.UTC(year, month - 1, day));
-    const name = options => date.toLocaleDateString((lid && lid.getAttribute('w:val')) || 'tr-TR', { ...options, timeZone: 'UTC' });
+    const language = (lid && lid.getAttribute('w:val')) || 'tr-TR';
+    const name = options => {
+        const settings = { ...options, timeZone: 'UTC', calendar: 'gregory' };
+        try {
+            return date.toLocaleDateString(language, settings);
+        } catch {
+            // A language tag the browser can't read
+            return date.toLocaleDateString('tr-TR', settings);
+        }
+    };
     const two = number => String(number).padStart(2, '0');
     let readable = true;
     const text = pattern.replace(/'([^']*)'|d+|M+|y+|[A-Za-zğüşıöçĞÜŞİÖÇ]+/g, (token, quoted) => {
@@ -1966,16 +1994,6 @@ function controlText(kind, value) {
         return token;
     });
     return readable && date.getUTCDate() === day ? text : null;
-}
-
-/**
- * Whether an item is a tab Word draws a line or color along: an underlined, struck or highlighted one,
- * as fill-in and signature lines are made
- * @param {Object} item - A parsed item (see parseRun)
- * @returns {boolean}
- */
-function isDecoratedTab(item) {
-    return item.type === 'tab' && Boolean(item.underline || item.strike || item.background);
 }
 
 /**
@@ -2428,7 +2446,7 @@ function displayFieldText(instruction) {
 function symbolFieldContent(instruction) {
     const match = /^\s*SYMBOL\s+"?(0x[0-9A-Fa-f]+|\d+)"?/i.exec(instruction);
     const code = match ? Number(match[1]) : NaN;
-    if (!(code >= 0x20 && code <= 0x10FFFF) || (code >= 0xD800 && code <= 0xDFFF)) return null;
+    if (!isWritableCode(code)) return null;
     const named = /\\f\s*(?:"([^"]*)"|([^\s\\]+))/i.exec(instruction);
     const font = named ? (named[1] ?? named[2]).trim() : '';
     const sized = /\\s\s*"?(\d+(?:[.,]\d+)?)/i.exec(instruction);
@@ -2437,7 +2455,9 @@ function symbolFieldContent(instruction) {
         return { sym: { font, char: (0xF000 | (code & 0xFF)).toString(16).toUpperCase() }, font: '', size };
     }
     const unicode = /\\u/i.test(instruction) || code > 0xFF;
-    return { text: unicode ? String.fromCodePoint(code) : new TextDecoder('windows-1254').decode(new Uint8Array([code])), font, size };
+    const text = unicode ? String.fromCodePoint(code) : new TextDecoder('windows-1254').decode(new Uint8Array([code]));
+    // A code the code page leaves empty decodes to a control character
+    return /[\u007F-\u009F]/.test(text) ? null : { text, font, size };
 }
 
 /**
@@ -2531,14 +2551,15 @@ function equationFieldText(instruction) {
     };
     const readText = depth => {
         let text = '';
+        // The brackets open here that belong to the text itself: a separator in them, as in (100,50), is text
+        let own = 0;
         while (at < formula.length) {
             const character = formula[at];
-            if (depth > 0 && (character === ')' || character === separator)) break;
+            if (depth > 0 && own === 0 && (character === ')' || character === separator)) break;
             at++;
-            if (character === '(' && depth > 0) {
-                // Brackets that belong to the text itself
-                text += `(${readText(depth + 1)})`;
-                at++;
+            if (depth > 0 && (character === '(' || character === ')')) {
+                own += character === '(' ? 1 : -1;
+                text += character;
             } else if (character !== '\\') {
                 text += character;
             } else {
@@ -4756,7 +4777,7 @@ class DocxParser {
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
                 if (marginIndents) layoutFindings.push(['marginIndents', example()]);
-                if (items.some(isDecoratedTab)) layoutFindings.push(['underlinedTabs', example()]);
+                if (items.some(isDrawnTab)) layoutFindings.push(['underlinedTabs', example()]);
                 paragraphs.push({ items, layout });
             }
         } finally {
@@ -6872,7 +6893,7 @@ class DocxParser {
         }
 
         // Underlined, struck and highlighted tabs, which the generator draws with spaces (see decoratedTabs)
-        if (paragraph.runs.some(isDecoratedTab)) this.addFinding('underlinedTabs', shortExample(paragraphText(paragraph)));
+        if (paragraph.runs.some(isDrawnTab)) this.addFinding('underlinedTabs', shortExample(paragraphText(paragraph)));
 
         // Character borders, text effects and emphasis marks, which aren't written (see parseRun)
         if (lost.characterBorder) this.addFinding('characterBorders', shortExample(paragraphText(paragraph)));
@@ -7485,7 +7506,14 @@ class DocxParser {
                 console.warn(`Could not read ${path}:`, error);
             }
         }
-        for (const [path, id] of Object.entries(PROPERTY_STORES)) await read(path, id);
+        for (const [path, id] of Object.entries(PROPERTY_STORES)) {
+            try {
+                await read(path, id);
+            } catch (error) {
+                rethrowFatal(error);
+                console.warn(`Could not read ${path}:`, error);
+            }
+        }
         return stores;
     }
 
