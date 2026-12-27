@@ -340,13 +340,11 @@ class UdfGenerator {
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = []; // Store footnotes to append at end
-        this.footnoteCounter = 0; // How many automatically numbered footnotes have been written
-        this.footnoteFormat = 'decimal';
-        this.footnoteStart = 1;
+        // The next automatic footnote's number (null before the first), the section of the last one, and the
+        // document's numbering, for a reference without its section's; endnotes are numbered on their own
+        this.footnoteCount = { next: null, section: 0, document: { format: 'decimal', start: 1 } };
+        this.endnoteCount = { next: null, section: 0, document: { format: 'lowerRoman', start: 1 } };
         this.collectedEndnotes = []; // Endnotes, appended after everything else
-        this.endnoteCounter = 0; // Endnotes are numbered on their own
-        this.endnoteFormat = 'lowerRoman';
-        this.endnoteStart = 1;
         this.pendingPageBreak = false; // A section break or page break before waiting for what follows it
         this.bodyStart = 0; // How many elements come before the body's (the header)
         this.xml = null; // The content.xml the last generate() zipped, for the editor checks (js/editor-checks.js)
@@ -365,13 +363,9 @@ class UdfGenerator {
         this.elements = [];
         this.currentOffset = 0;
         this.collectedFootnotes = [];
-        this.footnoteCounter = 0;
         this.collectedEndnotes = [];
-        this.endnoteCounter = 0;
-        this.footnoteFormat = document.footnoteFormat || 'decimal';
-        this.footnoteStart = noteStart(document.footnoteStart);
-        this.endnoteFormat = document.endnoteFormat || 'lowerRoman';
-        this.endnoteStart = noteStart(document.endnoteStart);
+        this.footnoteCount = { next: null, section: 0, document: { format: document.footnoteFormat || 'decimal', start: document.footnoteStart } };
+        this.endnoteCount = { next: null, section: 0, document: { format: document.endnoteFormat || 'lowerRoman', start: document.endnoteStart } };
         this.pageSetup = document.pageSetup || {};
         this.defaultTabStop = document.defaultTabStop >= 1 / 20 ? document.defaultTabStop : FALLBACK_TAB_INTERVAL;
 
@@ -499,11 +493,11 @@ class UdfGenerator {
                     paraProps = { ...paragraph, numbering: null, firstLineIndent: 0, spaceBefore: 0 };
                 }
             } else if (run.type === 'footnoteRef' || run.type === 'endnoteRef') {
-                // Only the superscript mark goes in the text; the note is appended later.
+                // Only the superscript mark goes in the text, in its run's formatting; the note is appended later.
                 // A custom-marked note has none: its mark is the run that follows.
                 const mark = this.collectNote(run);
                 if (mark) {
-                    paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" family="Times New Roman" size="10" superscript="true" />`);
+                    paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" ${this.buildContentAttrs(run)} />`);
                     paraContent.push(mark);
                     this.currentOffset += mark.length;
                 }
@@ -582,8 +576,9 @@ class UdfGenerator {
     /**
      * Number a footnote or endnote reference and keep its text and paragraphs for the notes section.
      * Footnotes and endnotes are numbered separately, in reference order (w:id can be
-     * non-contiguous), each from the document's start value in its number format (by default
-     * footnotes 1, 2, 3 and endnotes i, ii, iii). A custom-marked reference (customMark) gets no
+     * non-contiguous), from the start value of the first note's section, each in its section's number
+     * format (by default footnotes 1, 2, 3 and endnotes i, ii, iii). Footnotes start again in a section
+     * whose numbering says so (eachSection); endnotes are all together at the end, so theirs go on. A custom-marked reference (customMark) gets no
      * number and doesn't advance the count, as in Word: its mark is the body's following run,
      * and its note's text starts with the mark the note holds.
      * @param {Object} run - A footnoteRef or endnoteRef item
@@ -593,9 +588,11 @@ class UdfGenerator {
         const endnote = run.type === 'endnoteRef';
         let mark = '';
         if (!run.customMark) {
-            mark = endnote
-                ? this.formatNoteNumber(this.endnoteStart + this.endnoteCounter++, this.endnoteFormat)
-                : this.formatNoteNumber(this.footnoteStart + this.footnoteCounter++, this.footnoteFormat);
+            const count = endnote ? this.endnoteCount : this.footnoteCount;
+            const { format, start, eachSection, section } = run.numbering || count.document;
+            if (count.next === null || (!endnote && eachSection && section !== count.section)) count.next = noteStart(start);
+            count.section = section;
+            mark = this.formatNoteNumber(count.next++, format);
         }
         (endnote ? this.collectedEndnotes : this.collectedFootnotes)
             .push({ number: mark, text: run.content, paragraphs: run.paragraphs });
@@ -614,15 +611,40 @@ class UdfGenerator {
     }
 
     /**
+     * A note's number in front of its text, as the superscript "<number>. ": without the space
+     * before the note's own tab, or when nothing follows. It takes the formatting of the note's own mark, or
+     * without one the font of its first text. None for a custom-marked note, whose text starts with its
+     * mark, nor for one that shows its number in its text: at Word's own mark, or typed at its start.
+     * @param {{number: string, paragraphs: Array<Object>}} note - See appendNotesSection
+     * @returns {Array<Object>} A text item, or none
+     */
+    leadingNumber({ number, paragraphs }) {
+        const [{ items, marker = [], mark }] = paragraphs;
+        if (!number) return [];
+        const text = items.find(item => item.type === 'text') || {};
+        if (!mark) {
+            if (paragraphs.some(paragraph => paragraph.items.some(item => item.type === 'noteMark'))) return [];
+            const end = items.findIndex(item => item.type !== 'text');
+            const typed = (end === -1 ? items : items.slice(0, end)).map(item => item.text).join('').replace(/^[[(]/, '');
+            const after = typed.slice(number.length);
+            if (typed.startsWith(number) && !/^[\p{L}\p{N}]/u.test(after) && !after.startsWith(number[0])) return [];
+        }
+        const next = [...marker, ...items][0];
+        return [{
+            fontFamily: text.fontFamily, fontSize: text.fontSize || NOTE_TEXT_SIZE, ...mark,
+            type: 'text', text: !next || next.type === 'tab' ? `${number}.` : `${number}. `, superscript: true
+        }];
+    }
+
+    /**
      * Append a notes section: an empty line, the separator line, then each note's paragraphs.
-     * The first starts with the superscript "<mark>. " (or "<mark>." when the note starts with its
-     * own tab), unless the note is custom-marked (an empty number): its own text already starts
-     * with its mark, as Word shows it. Text keeps its run formatting, tabs
+     * The first starts with the note's number (see leadingNumber), and one that stands elsewhere in
+     * the note is written there. Text keeps its run formatting, tabs
      * become <tab>, line breaks the body's newline, and a picture with data an <image> covering one
      * U+FFFC, as in body paragraphs; anything else a parsed item holds is skipped. Each paragraph
      * gets its own layout (alignment, indents, spacing and tab stops, see
      * DocxParser.noteParagraphLayout), written as a body paragraph's is. A note without parsed
-     * paragraphs (an empty one's placeholder) is its plain text, in a left-aligned paragraph without indents.
+     * paragraphs is its plain text, in a left-aligned paragraph without indents.
      * A list item's marker (see DocxParser.assignNoteMarkers) comes before its items, after the note's number.
      * @param {Array<{number: string, text: string, paragraphs: ?Array<{items: Array<Object>, layout: Object, marker?: Array<Object>}>}>} notes
      *   Footnotes or endnotes in reference order
@@ -639,12 +661,16 @@ class UdfGenerator {
         this.currentOffset += NOTE_SEPARATOR.length;
 
         for (const note of notes) {
-            const paragraphs = note.paragraphs && note.paragraphs.some(({ items, marker }) => items.length > 0 || marker)
+            const paragraphs = note.paragraphs && note.paragraphs.length > 0
                 ? note.paragraphs
                 : [{ items: [{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }], layout: { alignment: 'left' } }];
 
             paragraphs.forEach(({ items: ownItems, layout, marker = [] }, index) => {
-                const items = [...marker, ...ownItems];
+                const front = index === 0 ? this.leadingNumber({ ...note, paragraphs }) : [];
+                const items = [...front, ...marker, ...ownItems.flatMap(item => {
+                    if (item.type !== 'noteMark') return [item];
+                    return note.number ? [{ ...item, type: 'text', text: note.number }] : [];
+                })];
                 const paraElements = [];
                 const write = (text, element) => {
                     paraElements.push(element);
@@ -652,14 +678,7 @@ class UdfGenerator {
                     this.currentOffset += text.length;
                 };
 
-                // Superscript number (omit the trailing space when the note starts with its own tab)
-                if (index === 0 && note.number) {
-                    const numPart = items[0] && items[0].type === 'tab' ? `${note.number}.` : `${note.number}. `;
-                    write(numPart, `<content startOffset="${this.currentOffset}" length="${numPart.length}" family="Times New Roman" size="${NOTE_TEXT_SIZE}" superscript="true" />`);
-                }
-
-                const markWidth = index === 0 ? (note.number.length + 2) * NOTE_TEXT_SIZE / 2 : 0;
-                for (const item of this.drawnRuns(items, layout, { markWidth })) {
+                for (const item of this.drawnRuns(items, layout)) {
                     if (item.type === 'text' && item.text) {
                         write(item.text, `<content startOffset="${this.currentOffset}" length="${item.text.length}" ${this.buildContentAttrs(item)} />`);
                     } else if (item.type === 'tab') {
@@ -838,17 +857,16 @@ class UdfGenerator {
      * (see afterLabels) the column matters more than the line: there the tab gets no spaces instead.
      * @param {Array<Object>} items - Parsed items (see DocxParser.parseRun)
      * @param {Object} layout - The paragraph's indents and tab stops, as buildParagraphElement reads them
-     * @param {{width?: number, markWidth?: number}} [line] - The width of its lines, and of what the
-     *   writer puts before its first item, in points
+     * @param {{width?: number}} [line] - The width of its lines, in points
      * @returns {Array<Object>}
      */
-    drawnRuns(items, layout, { width = this.textWidth(), markWidth = 0 } = {}) {
+    drawnRuns(items, layout, { width = this.textWidth() } = {}) {
         if (!items.some(isDrawnTab)) return items;
         const stops = layout.positionalTabStops ? layout.tabStops || [] : this.withDefaultTabStops(layout.tabStops || []);
         const left = layout.leftIndent || 0;
         const right = width - (layout.rightIndent || 0);
         // How far the line reaches at least and at most. Once the text may wrap, that isn't known.
-        let least = left + (layout.numbering && !layout.numbering.asText ? 0 : layout.firstLineIndent || 0) + markWidth;
+        let least = left + (layout.numbering && !layout.numbering.asText ? 0 : layout.firstLineIndent || 0);
         let most = least;
         let known = true;
         const drawn = [];
@@ -1189,7 +1207,7 @@ class UdfGenerator {
                 } else if (run.type === 'footnoteRef' || run.type === 'endnoteRef') {
                     const mark = this.collectNote(run);
                     if (mark) {
-                        paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" family="Times New Roman" size="10" superscript="true" />`);
+                        paraElements.push(`<content startOffset="${this.currentOffset}" length="${mark.length}" ${this.buildContentAttrs(run, backdrop)} />`);
                         this.content += mark;
                         this.currentOffset += mark.length;
                     }

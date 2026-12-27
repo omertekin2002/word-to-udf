@@ -180,7 +180,7 @@ const SEPARATOR_NOTE_TYPES = ['separator', 'continuationSeparator', 'continuatio
 const NOTE_WHITESPACE_ELEMENTS = ['tab', 'ptab', 'br', 'cr'];
 
 // Parsed run items a note paragraph keeps: page breaks and note references have no place there
-const NOTE_RUN_TYPES = ['text', 'tab', 'break', 'image'];
+const NOTE_RUN_TYPES = ['text', 'tab', 'break', 'image', 'noteMark'];
 
 // Font size of note text, in points, when neither the document defaults nor a style or the run gives one
 const NOTE_FONT_SIZE = 10;
@@ -802,7 +802,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
+    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -2560,7 +2560,7 @@ function controlText(kind, value) {
 function markBackdrop(items, backdrop) {
     if (backdrop === null || backdrop === undefined) return;
     for (const item of items) {
-        if ((item.type === 'text' || item.type === 'tab') && item.color && !item.background) item.backdrop = backdrop;
+        if (['text', 'tab', 'footnoteRef', 'endnoteRef', 'noteMark'].includes(item.type) && item.color && !item.background) item.backdrop = backdrop;
     }
 }
 
@@ -3860,6 +3860,43 @@ function hasColumns(sectPr) {
 }
 
 /**
+ * What a note's paragraph shows, with each page break in it a line break, as in a table cell: a note
+ * has no page of its own to end. One before or after everything the paragraph shows adds nothing.
+ * @param {Array<Object>} items - The paragraph's parsed items
+ * @returns {Array<Object>}
+ */
+function breakNotePages(items) {
+    if (!items.some(item => item.type === 'pageBreak')) return items;
+    const first = items.findIndex(showsContent);
+    const last = items.findLastIndex(showsContent);
+    return items.flatMap((item, i) => {
+        if (item.type !== 'pageBreak') return [item];
+        return first !== -1 && i > first && i < last ? [{ ...item, type: 'break' }] : [];
+    });
+}
+
+/**
+ * Take the mark a note starts with, Word's automatic number (w:footnoteRef, w:endnoteRef), out of
+ * its first paragraph's items, with the spaces before and after it. A mark anywhere else stays where it stands.
+ * @param {Array<Object>} items - The first written paragraph's items, changed in place
+ * @returns {?Object} The mark's item, with its run formatting; null when the note doesn't start with one
+ */
+function takeLeadingMark(items) {
+    const trim = () => {
+        while (items.length > 0 && items[0].type === 'text' && items[0].text.startsWith(' ')) {
+            const rest = items[0].text.replace(/^ +/, '');
+            if (rest) items[0] = { ...items[0], text: rest };
+            else items.shift();
+        }
+    };
+    trim();
+    if (items.length === 0 || items[0].type !== 'noteMark') return null;
+    const mark = items.shift();
+    trim();
+    return mark;
+}
+
+/**
  * Whether a footnote or endnote is written with its formatted paragraphs (see parseNoteParagraphs)
  * rather than an empty note's placeholder: it has text, or a paragraph that shows content
  * @param {string} text - The note's plain text (see noteText)
@@ -3868,6 +3905,19 @@ function hasColumns(sectPr) {
  */
 function noteShows(text, paragraphs) {
     return Boolean(text) || Boolean(paragraphs && paragraphs.some(({ items }) => items.some(showsContent)));
+}
+
+/**
+ * The file name of the part an embedded chunk names, as an embeddedContent example
+ * @param {Element} altChunk - The w:altChunk element
+ * @param {Object} relationships - Those of the part it is in (see readRelationships)
+ * @returns {string} Empty when it names none
+ */
+function embeddedChunkName(altChunk, relationships) {
+    const id = altChunk.getAttributeNS(RELATIONSHIPS_NS, 'id');
+    const relationship = id && Object.prototype.hasOwnProperty.call(relationships, id) ? relationships[id] : null;
+    const target = relationship ? (relationship.path || relationship.target || '') : '';
+    return shortExample(target.split('/').pop());
 }
 
 /**
@@ -4194,7 +4244,7 @@ function markBlockRevision(element, deleted) {
         for (const child of Array.from(element.children)) {
             if (!child.localName.endsWith('Pr') && child.localName !== 'tblGrid') markBlockRevision(child, deleted);
         }
-    } else if (deleted && !BLOCK_CONTENT_ELEMENTS.includes(name)) {
+    } else if (deleted && (name === 'altChunk' || !BLOCK_CONTENT_ELEMENTS.includes(name))) {
         element.remove();
     }
 }
@@ -5083,6 +5133,12 @@ class DocxParser {
         // How each kind of note is numbered (see parseNoteNumbering), and the kinds whose
         // unsupported number format has been reported
         this.noteNumbering = { footnote: null, endnote: null };
+        // The section the body is being read in, for its notes' numbers (see sectionNoteNumbering), the settings
+        // part they are read from after it, and the automatic footnotes met so far (see meetFootnoteNumber)
+        this.noteSection = null;
+        this.noteSettings = null;
+        this.footnotesMet = { count: 0, section: 0 };
+        this.noteRestartsReported = false;
         this.noteNumberingReported = new Set();
         // Whether a column break (w:br w:type="column") starts a new page: when no section of the
         // document has more than one column, as Word has no next column to move to (see parseRun)
@@ -5154,6 +5210,10 @@ class DocxParser {
             this.displayMathAlignment = 'centerGroup';
             this.endnotesMoved = false;
             this.noteNumbering = { footnote: null, endnote: null };
+            this.noteSection = null;
+            this.noteSettings = null;
+            this.footnotesMet = { count: 0, section: 0 };
+            this.noteRestartsReported = false;
             this.noteNumberingReported = new Set();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
@@ -5223,9 +5283,11 @@ class DocxParser {
 
             // How footnotes and endnotes are numbered; an automatic reference in a format the
             // generator can't write gets a finding
+            this.noteSettings = settings;
+            const finalSection = this.bodySections().pop() || null;
             this.noteNumbering = {
-                footnote: await this.parseNoteNumbering('footnote'),
-                endnote: await this.parseNoteNumbering('endnote')
+                footnote: this.parseNoteNumbering('footnote', finalSection, settings),
+                endnote: this.parseNoteNumbering('endnote', finalSection, settings)
             };
 
             // Decode the pictures the document shows, then extract document elements
@@ -6322,6 +6384,9 @@ class DocxParser {
         // The pictures shown runs show: not in a text box below the run, and decoded (see parseNotes)
         const shownPictures = new Set();
         for (const example of this.noteUnrecognized(note)) findings.push(['unrecognizedContent', example]);
+        for (const altChunk of note.getElementsByTagNameNS(WORD_NS, 'altChunk')) {
+            if (this.isInReadBranch(altChunk) && !isDeletedRun(altChunk, note)) findings.push(['embeddedContent', embeddedChunkName(altChunk, relationships)]);
+        }
         for (const para of this.noteParagraphElements(note)) {
             this.tableRun = this.noteTableRun(para, note);
             const start = text.length;
@@ -6527,9 +6592,10 @@ class DocxParser {
      * noteParagraphLayout). Runs are parsed as in the body, through the
      * document defaults and the paragraph and character styles (e.g. FootnoteText), so hidden
      * text, All Caps, symbols and non-breaking hyphens behave as they do there. Word's note mark
-     * (w:footnoteRef, w:endnoteRef) adds nothing, and leading spaces after it at the start of the
-     * first paragraph are dropped; a tab after it stays so hanging layouts align to their stop.
-     * Page breaks and nested note references are left out. A run whose size nothing sets is
+     * (w:footnoteRef, w:endnoteRef) at the start of the note goes into the first paragraph's mark, and
+     * leading spaces after it are dropped; a tab after it stays so hanging layouts align to their stop.
+     * Anywhere else the mark is a noteMark item, the note's number where Word draws it.
+     * A page break is a line break (see breakNotePages), and nested note references are left out. A run whose size nothing sets is
      * NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
@@ -6544,7 +6610,7 @@ class DocxParser {
      *   pictures' [code, example] findings and their crops and turns
      * @param {Array<[string, string]>} [layoutFindings] - Receives the [code, example] findings of the
      *   paragraphs' layout
-     * @returns {Array<{items: Array<Object>, layout: Object, numbering?: Object, place?: Object}>} One per
+     * @returns {Array<{items: Array<Object>, layout: Object, mark?: Object, numbering?: Object, place?: Object}>} One per
      *   written paragraph, in document order; a list item's with its numbering and what its marker
      *   needs (see listItem and listPlaces), for assignNoteMarkers
      */
@@ -6575,8 +6641,8 @@ class DocxParser {
                 markBackdrop(parsed, backdrop);
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
                 // what was joined to it goes on to the paragraph after it
-                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
-                const own = removed ? [] : parsed.filter(item => NOTE_RUN_TYPES.includes(item.type));
+                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed.filter(item => item.type !== 'noteMark'));
+                const own = removed ? [] : breakNotePages(parsed).filter(item => NOTE_RUN_TYPES.includes(item.type));
                 const before = carried.get(para);
                 const items = [...(before ? before.items : []), ...own];
                 const list = this.listItem(pPr, style);
@@ -6618,18 +6684,8 @@ class DocxParser {
             this.notePictures = notePictures;
         }
 
-        // Leading spaces after the note mark; a tab stays so hanging layouts align to their stop
-        const first = paragraphs.length > 0 ? paragraphs[0].items : [];
-        while (first.length > 0) {
-            const item = first[0];
-            if (item.type === 'text' && item.text.startsWith(' ')) {
-                const rest = item.text.replace(/^ +/, '');
-                if (rest) first[0] = { ...item, text: rest };
-                else first.shift();
-            } else {
-                break;
-            }
-        }
+        const mark = paragraphs.length > 0 ? takeLeadingMark(paragraphs[0].items) : null;
+        if (mark) paragraphs[0].mark = mark;
 
         // Positional tabs, placed as in the body (see settlePositionalTabs)
         for (const { items, layout, lostTabStops, measurable } of positionalParagraphs) {
@@ -6642,17 +6698,20 @@ class DocxParser {
     }
 
     /**
-     * How the automatic reference marks of footnotes or endnotes are numbered: the number format
-     * (w:footnotePr/w:numFmt or w:endnotePr/w:numFmt) and the first number (w:numStart), each
-     * read from the body's final w:sectPr, then from the settings part. Word's default format is
+     * How the automatic reference marks of a section's footnotes or endnotes are numbered: the number
+     * format (w:footnotePr/w:numFmt or w:endnotePr/w:numFmt), the first number (w:numStart) and
+     * where the numbers start again (w:numRestart), each read from the section's w:sectPr, then from the settings part. Word's default format is
      * decimal for footnotes and lower-case Roman numerals for endnotes; a format the generator
      * can't write is decimal, and named in unsupported. The default start is 1, and so is a
      * malformed, non-positive or implausibly large (over MAX_NOTE_START) one.
      * @param {'footnote'|'endnote'} kind - The kind of note
-     * @returns {Promise<{format: string, start: number, unsupported: ?string}>} format is a NOTE_FORMATS
-     *   value; unsupported is the document's format when it isn't one, else null
+     * @param {?Element} sectPr - The section's w:sectPr
+     * @param {?Element} settings - The settings part's root (see settingsRoot)
+     * @returns {{format: string, start: number, unsupported: ?string, eachSection: boolean, eachPage: boolean, ownStart: boolean}}
+     *   format is a NOTE_FORMATS value; unsupported is the document's format when it isn't one, else
+     *   null; ownStart: the section itself gives its first number
      */
-    async parseNoteNumbering(kind) {
+    parseNoteNumbering(kind, sectPr, settings) {
         const value = (parent, name) => {
             const notePr = parent && childElement(parent, `${kind}Pr`);
             // Word wraps a custom number format in mc:AlternateContent, as a list level's (see levelContent)
@@ -6660,10 +6719,7 @@ class DocxParser {
             return property && property.hasAttribute('w:val') ? property.getAttribute('w:val') : null;
         };
 
-        const body = this.document.getElementsByTagNameNS(WORD_NS, 'body')[0];
-        const finalSection = body && childElements(body, 'sectPr').pop();
-        const settings = await this.settingsRoot();
-        const read = name => value(finalSection, name) ?? value(settings, name);
+        const read = name => value(sectPr, name) ?? value(settings, name);
 
         const format = read('numFmt');
         const supported = format === null || NOTE_FORMATS.includes(format);
@@ -6672,8 +6728,42 @@ class DocxParser {
         return {
             format: format === null ? DEFAULT_NOTE_FORMATS[kind] : supported ? format : 'decimal',
             start: start >= 1 && start <= MAX_NOTE_START ? start : 1,
-            unsupported: supported ? null : format
+            unsupported: supported ? null : format,
+            eachSection: read('numRestart') === 'eachSect',
+            eachPage: read('numRestart') === 'eachPage',
+            ownStart: value(sectPr, 'numStart') !== null
         };
+    }
+
+    /**
+     * How the notes referred to in the section being parsed are numbered (see parseNoteNumbering)
+     * @param {'footnote'|'endnote'} kind - The kind of note
+     * @returns {?Object} null before the body is parsed
+     */
+    sectionNoteNumbering(kind) {
+        const section = this.noteSection;
+        if (!section) return this.noteNumbering[kind];
+        if (!section[kind]) section[kind] = this.parseNoteNumbering(kind, section.sectPr, this.noteSettings);
+        return section[kind];
+    }
+
+    /**
+     * Report, once, that Word may show other footnote numbers than the ones written (noteRestarts):
+     * numbers that start again on each page, which only a page layout can tell, from the second such footnote
+     * on; or a later section that names a first number while its numbering goes on from the section before
+     * @param {?Object} numbering - The numbering of the automatic footnote met (see sectionNoteNumbering)
+     */
+    meetFootnoteNumber(numbering) {
+        if (!numbering || !this.noteSection || this.noteRestartsReported) return;
+        const { index } = this.noteSection;
+        const met = this.footnotesMet;
+        const later = met.count > 0 && index !== met.section;
+        if ((met.count > 0 && numbering.eachPage) || (later && numbering.ownStart && !numbering.eachSection)) {
+            this.noteRestartsReported = true;
+            this.addFinding('noteRestarts', '', { kind: 'document' });
+        }
+        met.count++;
+        met.section = index;
     }
 
     /**
@@ -7732,6 +7822,7 @@ class DocxParser {
         // The body's own paragraphs, for contextual spacing; null where a table or embedded content is.
         // Page breaks and section breaks don't separate paragraphs: Word applies it across them.
         const sequence = [];
+        this.noteSection = { index: 0, sectPr: breaks.length > 0 ? breaks[0] : finalSection };
 
         for (let i = 0; i < children.length; i++) {
             const child = children[i];
@@ -7757,6 +7848,7 @@ class DocxParser {
                 }
                 append(elements, blocks);
                 const sectPr = sectionBreakOf(last);
+                if (sectPr) this.noteSection = { index: this.noteSection.index + 1, sectPr: nextSection.get(sectPr) };
                 if (paragraph && sectPr) {
                     const start = sectionStart(nextSection.get(sectPr));
                     if (PAGE_SECTION_STARTS.includes(start)) elements.push({ type: 'pageBreak' });
@@ -10141,6 +10233,12 @@ class DocxParser {
         // where it is written as a line break (in a table cell, or a column break outside the body)
         const font = { fontFamily: formatting.fontFamily, fontSize: formatting.fontSize };
 
+        // A note's number, in the formatting of the run Word draws it in, always a superscript
+        const markItem = type => {
+            const { subscript, raised, ...own } = formatting;
+            return { ...own, type, superscript: true };
+        };
+
         for (const child of children) {
             const localName = child.localName;
             // Content in a field's instruction, such as the fields nested in an IF field's
@@ -10194,6 +10292,8 @@ class DocxParser {
                     addText(text, field.code === 'FORMCHECKBOX');
                     this.addFinding('formFields', example);
                 }
+            } else if (this.parsingNote && (localName === 'footnoteRef' || localName === 'endnoteRef')) {
+                items.push(markItem('noteMark'));
             } else if (this.parsingNote && (localName === 'footnoteReference' || localName === 'endnoteReference')) {
                 // In a note, nested note references are left out (see parseNoteParagraphs)
                 continue;
@@ -10206,14 +10306,14 @@ class DocxParser {
                 if (!id || !Object.prototype.hasOwnProperty.call(notes, id)) this.addFinding('damagedParts', `${kind}s.xml`);
                 if (id && Object.prototype.hasOwnProperty.call(notes, id)) {
                     // The formatted paragraphs go with a note that has text or a picture; an empty one
-                    // keeps its placeholder
+                    // is its number alone
                     const parsedNote = this.noteParagraphs[kind][id];
-                    const paragraphs = noteShows(notes[id], parsedNote) ? parsedNote : null;
+                    const { mark } = (parsedNote && parsedNote[0]) || {};
                     const item = {
-                        type: `${kind}Ref`,
+                        ...markItem(`${kind}Ref`),
                         id: id,
-                        content: notes[id] || `[Empty ${kind}]`,
-                        paragraphs: paragraphs || null
+                        content: notes[id],
+                        paragraphs: noteShows(notes[id], parsedNote) ? parsedNote : [{ items: [], layout: { alignment: 'left' }, mark }]
                     };
                     // A custom mark (Insert Footnote › Custom mark) is the run after the
                     // reference: Word shows no number for it and doesn't count it
@@ -10222,7 +10322,12 @@ class DocxParser {
                     items.push(item);
                     // An automatic number in a format the generator can't write is written as
                     // decimal, which is a setting of the whole document: reported once per kind
-                    const numbering = this.noteNumbering[kind];
+                    const numbering = this.sectionNoteNumbering(kind);
+                    if (numbering) {
+                        const { format, start, eachSection } = numbering;
+                        item.numbering = { format, start, eachSection, section: this.noteSection.index };
+                    }
+                    if (kind === 'footnote' && !customMark && !this.inDiscardedCell) this.meetFootnoteNumber(numbering);
                     if (!customMark && numbering && numbering.unsupported && !this.inDiscardedCell &&
                         !this.noteNumberingReported.has(kind)) {
                         this.noteNumberingReported.add(kind);
@@ -10550,10 +10655,7 @@ class DocxParser {
      */
     reportEmbeddedChunk(altChunk) {
         this.embeddedChunks++;
-        const id = altChunk.getAttributeNS(RELATIONSHIPS_NS, 'id');
-        const relationship = id && Object.prototype.hasOwnProperty.call(this.relationships, id) ? this.relationships[id] : null;
-        const target = relationship ? (relationship.path || relationship.target || '') : '';
-        this.addFinding('embeddedContent', shortExample(target.split('/').pop()));
+        this.addFinding('embeddedContent', embeddedChunkName(altChunk, this.relationships));
     }
 
     /**

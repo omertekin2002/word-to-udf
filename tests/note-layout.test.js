@@ -202,14 +202,14 @@ test('an exact line height in a note is lineSpacing and a bar tab tabStops, once
     ]);
 });
 
-test('a note that is never referenced, or an empty one written as its placeholder, reports no layout finding', async () => {
+test('a note that is never referenced, or an empty one written as its number alone, reports no layout finding', async () => {
     const exact = '<w:spacing w:line="240" w:lineRule="exact"/>';
     const result = await convertBody(p(r('Metin') + footnoteRef(2)), {
         footnotes: { 1: p(footnoteMark + r('Kullanılmayan'), exact), 2: p(footnoteMark, exact) }
     });
     assert.deepEqual(occurrencesOf(result.parsed, 'lineSpacing'), []);
     const [note] = noteParagraphs(result);
-    assert.equal(note.text, '1. [Empty footnote]');
+    assert.equal(note.text, '1.');
     assert.deepEqual(note.attributes, PLAIN);
 });
 

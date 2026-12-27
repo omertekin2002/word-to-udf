@@ -254,3 +254,43 @@ test('a custom-marked footnote in a table cell and before a page break writes no
     // The page break flushes the custom-marked note and the first numbered one; the next is 2
     assert.ok(content.endsWith(`Sonra1\n${SEPARATOR}* Tabloda1. BirYeni2\n${SEPARATOR}2. İki`), content);
 });
+
+const section = inner => `<w:p><w:pPr><w:sectPr>${inner}</w:sectPr></w:pPr></w:p>`;
+const numRestart = value => `<w:numRestart w:val="${value}"/>`;
+const NOTES = { 1: noteBody('footnote', 'Bir'), 2: noteBody('footnote', 'İki'), 3: noteBody('footnote', 'Üç') };
+const threeSections = (first, second) => p(r('A') + footnoteRef(1)) + section(first) + p(r('B') + footnoteRef(2)) + section(second) + p(r('C') + footnoteRef(3));
+
+test('footnotes that start again in each section do, from the section\'s or the settings\' own properties', async () => {
+    const restart = footnotePr(numRestart('eachSect'));
+    const own = await convertBody(threeSections(restart, footnotePr(numRestart('eachSect') + numStart(4))), { footnotes: NOTES, sectPr: '' });
+    assert.deepEqual(bodyMarks(own.doc, own.content), ['1', '4', '5']);
+    assert.deepEqual(notesTexts(own.doc, own.content).filter(text => /^\d/.test(text)), ['1. Bir', '4. İki', '5. Üç']);
+    assert.ok(!findingCodes(own.parsed).includes('noteRestarts'));
+
+    const settings = await convertBody(threeSections('', ''), { footnotes: NOTES, settings: restart });
+    assert.deepEqual(bodyMarks(settings.doc, settings.content), ['1', '1', '1']);
+});
+
+test('footnotes take their own section\'s number format, in a table cell too', async () => {
+    const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${p(r('A') + footnoteRef(1))}</w:tc></w:tr></w:tbl>`;
+    const { doc, content, parsed } = await convertBody(cell + section(footnotePr(numFmt('lowerLetter'))) + p(r('B') + footnoteRef(2)), { footnotes: NOTES });
+    assert.deepEqual(bodyMarks(doc, content), ['a', '2']);
+    assert.ok(!findingCodes(parsed).includes('noteRestarts'));
+});
+
+test('footnotes that start again on each page go on, with one document-level note from the second footnote on', async () => {
+    const settings = footnotePr(numRestart('eachPage'));
+    const { doc, content, parsed } = await convertBody(p(r('A') + footnoteRef(1) + footnoteRef(2) + footnoteRef(3)), { footnotes: NOTES, settings });
+    assert.deepEqual(bodyMarks(doc, content), ['1', '2', '3']);
+    const finding = parsed.findings.find(item => item.code === 'noteRestarts');
+    assert.deepEqual(JSON.parse(JSON.stringify(finding.occurrences)), [{ example: '', location: { kind: 'document' } }]);
+
+    const single = await convertBody(p(r('A') + footnoteRef(1) + customFootnoteRef(2, '*')), { footnotes: { ...NOTES, 2: customNoteBody('*', 'Not') }, settings });
+    assert.ok(!findingCodes(single.parsed).includes('noteRestarts'));
+});
+
+test('a first number a later section names without starting again is noted, and the numbers go on', async () => {
+    const { doc, content, parsed } = await convertBody(threeSections('', footnotePr(numStart(9))), { footnotes: NOTES });
+    assert.deepEqual(bodyMarks(doc, content), ['1', '2', '3']);
+    assert.ok(findingCodes(parsed).includes('noteRestarts'));
+});

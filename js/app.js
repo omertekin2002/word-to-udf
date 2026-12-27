@@ -71,6 +71,7 @@ const FINDING_KEYS = {
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
     noteNumbering: 'notes.noteNumbering',
+    noteRestarts: 'notes.noteRestarts',
     noteTables: 'notes.noteTables',
     lineSpacing: 'notes.lineSpacing',
     tabStops: 'notes.tabStops',
@@ -191,6 +192,7 @@ const FINDING_TIERS = {
     hyperlinks: 'content',
     symbols: 'content',
     noteNumbering: 'content',
+    noteRestarts: 'content',
     // The list's number text, such as "MADDE 1:" or "(1)", can change, like noteNumbering's
     listMarkers: 'content',
     headerFooterOnEveryPage: 'layout',
