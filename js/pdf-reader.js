@@ -22,6 +22,9 @@ const MIN_PICTURE_SIDE = 4;
 // How far a line may stray from horizontal or vertical, in points
 const RULE_SLANT = 0.6;
 
+// The most a page's text may slant and still be turned back level, in degrees
+const MAX_PAGE_SKEW = 10;
+
 // Resolution limits of the pictures written: dots per inch, and pixels on the longer side
 const PICTURE_MAX_DPI = 300;
 const PICTURE_MIN_DPI = 96;
@@ -602,13 +605,14 @@ class PdfPageInterpreter {
      * @param {Object} viewport - The page's viewport at scale 1
      * @param {Map<string, Object>} fonts - Fonts described so far, by pdf.js's name for them
      * @param {?Object} layers - The document's optional content (layers), or null
+     * @param {Array<number>} [base] - The matrix the page is read with, if not the viewport's
      */
-    constructor(library, objects, viewport, fonts, layers) {
+    constructor(library, objects, viewport, fonts, layers, base = viewport.transform) {
         this.library = library;
         this.objects = objects;
         this.fonts = fonts;
         this.layers = layers;
-        this.base = viewport.transform.slice();
+        this.base = Array.from(base);
         this.pageBox = { x0: 0, y0: 0, x1: viewport.width, y1: viewport.height };
         this.names = new Map(Object.entries(library.OPS).map(([name, code]) => [code, name]));
 
@@ -811,7 +815,10 @@ class PdfPageInterpreter {
         const advance = fontSize * font.matrix[0];
         const hScale = state.hScale * state.direction;
         // The way the line runs, in degrees clockwise on the page
-        const angle = Math.round(Math.atan2(text[1] * hScale, text[0] * hScale) * 180 / Math.PI) + (font.vertical ? 90 : 0);
+        const exactAngle = Math.atan2(text[1] * hScale, text[0] * hScale) * 180 / Math.PI + (font.vertical ? 90 : 0);
+        const angle = Math.round(exactAngle);
+        // Text a little askew on a level page stays on one line: its own height at its start
+        const slope = Math.abs(exactAngle) <= 2 ? Math.tan(exactAngle * Math.PI / 180) : 0;
         const size = fontSize * font.height * Math.hypot(text[2], text[3]);
         // Letters slanted by the matrix rather than by the font
         const slant = Math.abs(text[0] * text[2] + text[1] * text[3]) /
@@ -830,6 +837,7 @@ class PdfPageInterpreter {
         if (font.failed && glyphs.length === 0 && !hidden && !invisible && !isMask) this.missing++;
 
         const scale = Math.hypot(text[0], text[1]) * Math.abs(hScale);
+        const startX = mapPoint(text, state.x, state.y + state.rise)[0];
         const clipped = [];
         let x = 0;
         for (const glyph of glyphs) {
@@ -858,13 +866,13 @@ class PdfPageInterpreter {
                 });
             }
             const char = {
-                text: string === null ? '\uFFFD' : string, unread: string === null, code,
-                x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, angle, show, order: this.drawn++, font,
+                text: string === null ? '\uFFFD' : string, unread: string === null, code, soft: string === '-' && /\u00AD$/.test(glyph.unicode),
+                x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, order: this.drawn++, font,
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
                 color: blendOnWhite(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid,
-                bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+                faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
                 this.maskStack[this.maskStack.length - 1].push(char);
@@ -1110,22 +1118,45 @@ const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObject
     'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask']);
 
 /**
+ * The small angle nearly all of a page's letters share (a page scanned or printed askew), in degrees
+ * clockwise; 0 when it is level, or only some of its text is slanted
+ */
+function commonSkew(chars) {
+    if (chars.length === 0) return 0;
+    const angles = chars.map(char => char.exactAngle).sort((a, b) => a - b);
+    const middle = angles[Math.floor(angles.length / 2)];
+    const share = angles.filter(angle => Math.abs(angle - middle) <= 0.5).length / angles.length;
+    return Math.abs(middle) >= 0.1 && Math.abs(middle) <= MAX_PAGE_SKEW && share > 0.7 ? middle : 0;
+}
+
+/** The matrix that turns a page back by an angle around its middle */
+function levelingMatrix(skew, { width, height }) {
+    const [cos, sin] = [Math.cos(skew * Math.PI / 180), Math.sin(skew * Math.PI / 180)];
+    const [x, y] = [width / 2, height / 2];
+    return [cos, -sin, sin, cos, x - x * cos - y * sin, y + x * sin - y * cos];
+}
+
+/**
  * Read one page: what it draws, turned so its text reads upright, and its annotations
  * @param {Object} library - pdf.js
  * @param {Object} page - pdf.js's page
  * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
  * @param {?Object} layers - The document's optional content, or null
  * @returns {Promise<Object>} chars, invisible, missing, rules, fills, images, drawings (see PdfPageInterpreter);
- *   turned: text that doesn't run left to right, one string per line; repeated: text of a pattern; width, height, rotation;
+ *   turned: text that doesn't run left to right, one string per line; slanted: how many of its
+ *   letters stand askew, not along an edge of the page or in a pale watermark; repeated: text of a
+ *   pattern; width, height, rotation; skew: how far the page was turned to level its text, in
+ *   degrees clockwise;
  *   annotations: see readPdfAnnotations
  */
 async function readPdfPage(library, page, fonts, layers) {
     const operators = await page.getOperatorList({ annotationMode: library.AnnotationMode.ENABLE });
-    const interpret = rotation => {
+    const interpret = (rotation, skew = 0) => {
         const viewport = page.getViewport({ scale: 1, rotation });
-        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers);
+        const base = multiplyMatrix(levelingMatrix(skew, viewport), viewport.transform);
+        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers, base);
         interpreter.run(operators);
-        return { interpreter, viewport, rotation };
+        return { interpreter, viewport, rotation, skew };
     };
 
     let result = interpret(page.rotate);
@@ -1138,6 +1169,9 @@ async function readPdfPage(library, page, fonts, layers) {
         result = interpret(((page.rotate - main) % 360 + 360) % 360);
     }
 
+    const skew = commonSkew(result.interpreter.chars);
+    if (skew !== 0) result = interpret(result.rotation, skew);
+
     const { interpreter, viewport, rotation } = result;
     markUnidentified(interpreter.chars);
     const upright = interpreter.chars.filter(char => Math.abs(char.angle) <= 2);
@@ -1148,8 +1182,11 @@ async function readPdfPage(library, page, fonts, layers) {
         turned.set(key, (turned.get(key) || '') + char.text);
     }
 
+    const isSlanted = ({ angle, faint, color }) => Math.abs(angle - Math.round(angle / 90) * 90) > 2 && !faint && !(color && brightness(color) > 150);
+
     return {
         chars: upright,
+        slanted: interpreter.chars.filter(isSlanted).length,
         turned: [...turned.values()].map(text => text.replace(/\s+/g, ' ').trim()).filter(Boolean),
         repeated: interpreter.repeated,
         invisible: interpreter.invisible,
@@ -1162,6 +1199,7 @@ async function readPdfPage(library, page, fonts, layers) {
         width: viewport.width,
         height: viewport.height,
         rotation,
+        skew,
         annotations: await readPdfAnnotations(page)
     };
 }
@@ -1205,15 +1243,21 @@ async function readPdfAnnotations(page) {
  * @param {Object} options
  * @param {{x0: number, y0: number, x1: number, y1: number}} options.box - The part, in points
  * @param {number} options.rotation - The rotation the page was read at
+ * @param {number} [options.skew] - How far it was turned back then, see readPdfPage
  * @param {number} options.dpi - Resolution
  * @param {boolean} options.whole - Draw everything, not only pictures and drawings
  * @param {boolean} options.unprinted - Whether the page has annotations that show but don't print
  * @returns {Promise<string>} A PNG or JPEG, whichever suits it, in Base64
  */
-async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulings, unprinted }) {
+async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, whole, rulings, unprinted }) {
     const scale = dpi / 72;
     const { OPS } = library;
     const viewport = page.getViewport({ scale, rotation, offsetX: -box.x0 * scale, offsetY: -box.y0 * scale });
+    // The page was read turned back level: turn it back the same way, around where its middle is here
+    const [cos, sin] = [Math.cos(skew * Math.PI / 180), Math.sin(skew * Math.PI / 180)];
+    const { width, height } = page.getViewport({ scale, rotation });
+    const [x, y] = [width / 2 - box.x0 * scale, height / 2 - box.y0 * scale];
+    const transform = skew === 0 ? null : [cos, -sin, sin, cos, x - x * cos - y * sin, y + x * sin - y * cos];
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(boxWidth(box) * scale));
     canvas.height = Math.max(1, Math.round(boxHeight(box) * scale));
@@ -1221,6 +1265,7 @@ async function renderPdfRegion(library, page, { box, rotation, dpi, whole, rulin
         await page.render({
             canvas,
             viewport,
+            transform,
             background: '#FFFFFF',
             // Drawn for the screen, pdf.js waits for animation frames, which a tab in the background
             // doesn't get. Only an annotation that never prints needs that.

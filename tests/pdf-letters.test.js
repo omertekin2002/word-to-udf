@@ -87,6 +87,25 @@ test('a hyphen named U+00AD is a hyphen where the page shows it', async () => {
     assert.deepEqual(texts(result), [text]);
 });
 
+test('a soft hyphen splits a word at the end of a line where its font has a hyphen of its own too', async () => {
+    const first = 'belirtmek ve tedir sözleri ile e-imza burada geçer ve kurul bunu belirtmek\u00AD';
+    const second = 'tedir ve bu satır da sayfanın sonuna kadar gider ve orada biter, sonra';
+    const read = async soft => {
+        const { font, objects } = compositeFont({ ...mapOf(first + second), ...(soft ? {} : { [numberOf('-')]: '\u00AD' }) }, { widths: narrowSpace });
+        const page = new PdfPage().codes(72, 100, numbersOf(first)).codes(72, 114, numbersOf(second));
+        return texts(await convert(page, { fonts: { C: font }, objects })).join(' ');
+    };
+    assert.match(await read(true), /e-imza .* belirtmektedir ve/);
+    // Its only hyphen is no sign of a split word
+    assert.match(await read(false), /e-imza .* belirtmek-tedir ve/);
+});
+
+test('a space that a leader\'s first dot nearly covers stays', async () => {
+    const page = new PdfPage().text(72, 100, 'GÖREVLER ');
+    const result = await convert(page.text(72 + widthOf('GÖREVLER', 12) + 0.2, 100, '....................'));
+    assert.deepEqual(texts(result), ['GÖREVLER ....................']);
+});
+
 test('a character XML can\'t hold is left out and reported', async () => {
     const { font, objects } = compositeFont({ ...mapOf(SENTENCE), 9: '\uFFFE' }, { widths: narrowSpace });
     const page = new PdfPage().codes(72, 100, [9]).codes(90, 100, numbersOf(SENTENCE));
@@ -328,7 +347,7 @@ test('font names are the fonts\' own, and made-up ones are reported', async () =
 test('subscript is written on the line in its size, and reported', async () => {
     const page = new PdfPage().text(72, 100, 'Su H').text(72 + widthOf('Su H', 12), 103, '2', { size: 7 }).text(72 + widthOf('Su H', 12) + 3.5, 100, 'O ve gaz');
     // A word of its own, after a line's
-    page.text(72, 140, 'Metin').text(72 + widthOf('Metin ', 12), 143, 'alt', { size: 7 }).text(130, 140, 'devam');
+    page.text(72, 140, 'Metin').text(72 + widthOf('Metin ', 12), 143, 'alt', { size: 7 }).text(72 + widthOf('Metin ', 12) + widthOf('alt ', 7), 140, 'devam');
     const result = await convert(page);
     assert.deepEqual(texts(result), ['Su H2O ve gaz', 'Metin alt devam']);
     assert.equal(runWith(result, '2').fontSize, 12);

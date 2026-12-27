@@ -273,15 +273,6 @@ async function truncatedDocx() {
     return zip.generateAsync({ type: 'nodebuffer' });
 }
 
-// A Strict Open XML .docx: a well-formed document in the Strict WordprocessingML namespace
-async function strictDocx() {
-    const zip = await JSZip.loadAsync(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'));
-    const documentXml = await zip.file('word/document.xml').async('string');
-    zip.file('word/document.xml', documentXml.replace('http://schemas.openxmlformats.org/wordprocessingml/2006/main',
-        'http://purl.oclc.org/ooxml/wordprocessingml/main'));
-    return zip.generateAsync({ type: 'nodebuffer' });
-}
-
 // A .docx whose word/document.xml declares it decompresses to 200 MiB, past the per-part limit
 async function oversizedDocx() {
     return declareSize(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'), 'word/document.xml', 200 * 1024 * 1024);
@@ -296,7 +287,6 @@ const NAMED_FAILURES = [
     ['a damaged .docx', 'error.corrupt', truncatedDocx],
     ['a password-protected .docx', 'error.encrypted', async () => compoundFile(['EncryptionInfo', 'EncryptedPackage'])],
     ['a .doc renamed to .docx', 'error.legacyDoc', async () => compoundFile(['WordDocument', '1Table'])],
-    ['a Strict Open XML .docx', 'error.strict', strictDocx],
     ['a .docx too large to convert', 'error.tooLarge', oversizedDocx],
     ['a .docx whose only content is embedded by another program', 'error.embeddedOnly', embeddedOnlyDocx]
 ];
@@ -317,6 +307,15 @@ for (const [what, key, build] of NAMED_FAILURES) {
         assert.equal(errorText.textContent, strings.en[key]);
     });
 }
+
+test('a .docx whose UDF would be too large gets error.tooLarge, not the general message', async () => {
+    const { window, document, strings, run } = await loadPage({ app: true });
+    run('UdfGenerator.prototype.generate = async () => { throw outputTooLarge(); }');
+    window.app.processFile(fileOf('dilekce.docx', await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>')));
+    await window.app.handleConvert();
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    assert.equal(document.getElementById('errorText').textContent, strings.tr['error.tooLarge']);
+});
 
 test('an upper-case .DOCX name downloads as .udf', async () => {
     const { window } = await loadPage({ app: true });
@@ -346,12 +345,12 @@ for (const lang of ['tr', 'en']) {
 test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
-    assert.deepEqual([...codes], ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-        'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
-        'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+        'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
+        'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
         'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-        'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent']);
+        'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'emptyFields', 'boundControls', 'underlinedTabs', 'phoneticGuides', 'unrecognizedContent']);
     const keys = run('FINDING_KEYS');
     const pdfCodes = run('PDF_FINDING_CODES');
     assert.ok([...pdfCodes].every(code => code.startsWith('pdf')), 'told apart from the .docx codes');

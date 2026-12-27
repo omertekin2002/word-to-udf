@@ -18,6 +18,12 @@ const table = rows => '<w:tbl><w:tblPr><w:tblW w:w="9000" w:type="dxa"/></w:tblP
 const paragraph = runs => '<w:p>' +
     Array.from({ length: runs }, (_, i) => (i % 2 ? r(`düz ${i} `) : r(`kalın ${i} `, '<w:b/>'))).join('') + '</w:p>';
 
+/** One paragraph with a group of `shapes` lines, all hidden in Word's Selection Pane */
+const hiddenShapes = shapes => '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic>' +
+    '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup"><wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">' +
+    '<wps:wsp><wps:cNvPr id="2" name="Çizgi" hidden="1"/><wps:spPr/></wps:wsp>'.repeat(shapes) +
+    '</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+
 const fldChar = type => `<w:r><w:fldChar w:fldCharType="${type}"/></w:r>`;
 const dateField = '<w:p>' + fldChar('begin') + '<w:r><w:instrText xml:space="preserve"> DATE </w:instrText></w:r>' +
     fldChar('separate') + r('01.12.2026') + fldChar('end') + '</w:p>';
@@ -81,7 +87,7 @@ async function conversionTime(docx) {
     return best;
 }
 
-test('conversion time grows about linearly with a table\'s rows and a paragraph\'s runs', async () => {
+test('conversion time grows about linearly with a table\'s rows, a paragraph\'s runs and a group\'s hidden shapes', async () => {
     // The ratio of two sizes doesn't depend on the machine's speed: four times the length takes at
     // most about 4 times as long when the work is linear (about 3 here, as fixed costs weigh more in
     // the smaller one), and toward 16 times when it is quadratic (9 for the table when this test was
@@ -90,7 +96,8 @@ test('conversion time grows about linearly with a table\'s rows and a paragraph\
     await conversionTime(await buildDocx(table(100) + paragraph(200)));
     const cases = [
         ['table rows', table(400), table(1600)],
-        ['paragraph runs', paragraph(1000), paragraph(4000)]
+        ['paragraph runs', paragraph(1000), paragraph(4000)],
+        ['hidden shapes of a group', hiddenShapes(1500), hiddenShapes(6000)]
     ];
     for (const [what, small, large] of cases) {
         const smallTime = await conversionTime(await buildDocx(small));
@@ -99,4 +106,28 @@ test('conversion time grows about linearly with a table\'s rows and a paragraph\
         assert.ok(ratio < 6, `four times the ${what} took ${ratio.toFixed(1)} times as long ` +
             `(${smallTime.toFixed(0)} ms, then ${largeTime.toFixed(0)} ms)`);
     }
+});
+
+test('a finding\'s place is the nearest text, the one before when as near, found without reading the document again for each', async () => {
+    const { DocxParser } = loadConverter();
+    const text = value => `<w:p><w:r><w:t>${value}</w:t></w:r></w:p>`;
+    const missing = '<w:p><w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic><pic:blipFill><a:blip r:embed="rIdYok"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const parsed = await new DocxParser().parse(await buildDocx(
+        missing + text('Bir') + text('İki') + missing.repeat(3) + text('Üç') + missing));
+    assert.deepEqual(JSON.parse(JSON.stringify(parsed.findings))[0].occurrences.map(({ example }) => example), ['Bir', 'İki', 'İki', 'Üç', 'Üç']);
+
+    let calls = 0;
+    const { paragraphRuns } = DocxParser.prototype;
+    DocxParser.prototype.paragraphRuns = function (...args) {
+        calls++;
+        return paragraphRuns.apply(this, args);
+    };
+    const count = async pictures => {
+        calls = 0;
+        await new DocxParser().parse(await buildDocx(text('Bir') + missing.repeat(pictures)));
+        return calls;
+    };
+    const [few, many] = [await count(50), await count(200)];
+    assert.ok(many < few * 5, `${few} calls for 50 pictures, ${many} for 200`);
 });

@@ -85,12 +85,14 @@ test('EncryptionInfo in a .doc\'s text, outside a directory entry, does not make
     await assertRejects(compoundFile(['WordDocument'], { trailer: text }), 'legacyDoc');
 });
 
-test('a Strict Open XML document is rejected as unsupported, not damaged', async () => {
+test('a document in the Strict Open XML namespace is converted', async () => {
     const zip = await JSZip.loadAsync(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'));
     const documentXml = await zip.file('word/document.xml').async('string');
     zip.file('word/document.xml', documentXml.replace('http://schemas.openxmlformats.org/wordprocessingml/2006/main',
         'http://purl.oclc.org/ooxml/wordprocessingml/main'));
-    await assertRejects(await zip.generateAsync({ type: 'nodebuffer' }), 'strict');
+    const { DocxParser } = loadConverter();
+    const parsed = await new DocxParser().parse(await zip.generateAsync({ type: 'nodebuffer' }));
+    assert.equal(parsed.elements[0].runs[0].text, 'Dilekçe metni');
 });
 
 test('a main document part named in _rels/.rels converts, wherever it is', async () => {

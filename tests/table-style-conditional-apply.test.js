@@ -122,11 +122,11 @@ test('first and last column and last row apply to their cells, a later layer win
     const names = ['bold', 'italic', 'size', 'foreground'];
     assert.deepEqual(runs(result, texts.flat(), names), [
         // The corner cell wins over firstRow, which wins over firstCol
-        ['true', 'true', '12', argb('7030A0')], ['true', null, '12', argb('FFFFFF')], ['true', null, '14', argb('FFFFFF')],
+        ['true', 'true', '10', argb('7030A0')], ['true', null, '10', argb('FFFFFF')], ['true', null, '14', argb('FFFFFF')],
         // A body cell between the first and last column: the vertical band
-        [null, 'true', '12', argb('00B050')], [null, null, '12', argb('0070C0')], [null, null, '14', null],
+        [null, 'true', '10', argb('00B050')], [null, null, '10', argb('0070C0')], [null, null, '14', null],
         // lastRow wins over firstCol and over the band
-        [null, 'true', '12', argb('C00000')], [null, null, '12', argb('C00000')], [null, null, '14', argb('C00000')]
+        [null, 'true', '10', argb('C00000')], [null, null, '10', argb('C00000')], [null, null, '14', argb('C00000')]
     ]);
     assert.deepEqual(fills(result, texts.flat()), [
         argb('000000'), argb('4472C4'), argb('4472C4'),
