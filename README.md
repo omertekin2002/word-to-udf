@@ -88,7 +88,7 @@ The site itself still has no build step; `package.json` holds only the tests and
 
 `tests/libreoffice.test.js` converts `tests/fixtures/libreoffice/dava-dilekcesi.docx`, the same `dava dilekçesi` saved by LibreOffice (DOCX → ODT → DOCX; the commands are in that folder's README), and checks it converts to the same text as the Word-built one, with no content in a symbol font.
 
-`tests/pdf.test.js` converts PDFs written by `tests/helpers/pdf.js`, which puts text, lines and pictures at given positions, and reads them with the page's own copy of pdf.js. Node has no canvas, so these tests check which part of a page is drawn as a picture; the browser smoke test checks the pixels.
+`tests/pdf.test.js` and `tests/pdf-letters.test.js` (letters, fonts and colors) convert PDFs written by `tests/helpers/pdf.js`, which puts text, lines and pictures at given positions, and read them with the page's own copy of pdf.js. Node has no canvas, so these tests check which part of a page is drawn as a picture; the browser smoke test checks the pixels.
 
 ### Editor validation kit
 
@@ -399,17 +399,24 @@ A PDF records letters, lines and pictures at positions on a page, not paragraphs
 - **Footnotes**: small text under a rule at the foot of the page is written at the end of the document.
 - **Columns**: read one after the other.
 - **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
-- **Hebrew and Arabic**: put in reading order, with the numbers and Latin words among them.
-- **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`...) are put right.
+- **Hebrew and Arabic**: put in reading order, with the numbers and Latin words among them. A paragraph that mixes them with Turkish reads the way most of its letters do, or from the side its full stop isn't on. Brackets named by their shape, as browsers do, are turned to open and close.
+- **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`..., or a Mac or Windows code page read as another) are put right. Where a font also has some of them right, only letters that make a Turkish word are changed. Accents drawn as characters of their own are put on their letter.
+- **Letters nothing identifies**: a PDF's font can number its letters without saying which they are, for all of them or a few. A line with such letters in its words is written as a picture, and so is the whole page when many are; a mark that stands alone (a bullet, an icon) is left out. All are reported. ZapfDingbats' marks (`✔`, `✘`, `●`) are written by the font's own table. Replacement text a PDF gives for a stretch of letters (`ActualText`) isn't used, as pdf.js doesn't pass it on.
+- **Colors**: half transparent text gets the color it shows on white. Text a gradient or picture is seen through is written as text, in the editor's own color. Black is written as the editor's text color, with the near-blacks printers use for it; dark grey and navy are kept.
+- **Subscript**: written on the line in its size, as for Word files.
 
 How far this matches the original depends on the PDF: when there is a Word file, converting that is more accurate, and every PDF conversion says so (`pdfLayout`). The other notes, each naming its pages, are:
 
 | Code | Reported when |
 | --- | --- |
 | `pdfLostPages` | A damaged page couldn't be read and is missing |
+| `pdfMissingText` | Text whose font in the PDF couldn't be opened was left out: the font is damaged, or uses an encoding (some Chinese, Japanese and Korean ones) that isn't in the file |
 | `pdfScannedPages` | A scanned page was written as a picture |
 | `pdfUnreadableText` | A page was written as a picture because the PDF doesn't say which letters its text is made of |
+| `pdfUnreadableLines` | A line was written as a picture because the PDF doesn't say which letters some of its words are made of |
 | `pdfSymbols` | A few characters the PDF doesn't identify were left out |
+| `pdfTinyText` | Text of 1 point or less, which can't be seen on the page, was left out |
+| `pdfBarcodes` | A barcode set in a font was written as a picture; the note has its number |
 | `pdfTurkishLetters` | Wrongly named Turkish letters were corrected |
 | `pdfSignature` | The PDF carries an electronic signature, which isn't kept |
 | `pdfPageNumbers` | Page numbers were left out |
@@ -426,6 +433,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfPageSetup` | A page isn't A4, or is turned differently from the others |
 | `pdfPicturePlacement` | A picture beside text was written on its own line |
 | `pdfFonts` | A font was replaced with a similar one |
+| `pdfSubscript` | Subscript was written on the line |
 
 A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`) or is over 200 MiB, or whose pictures come to more than that (`pdfTooLarge`), is refused with a message saying what to do.
 

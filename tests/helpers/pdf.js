@@ -57,6 +57,19 @@ class PdfPage {
         return this;
     }
 
+    /** Text by its codes, in a font of the test's own (see buildPdf); `state` holds operators to set first */
+    codes(x, y, codes, { font = 'C', size = 12, state = '0 g', scale = 1, bytes = 2 } = {}) {
+        const hex = codes.map(code => code.toString(16).padStart(bytes * 2, '0')).join('');
+        this.operators.push(`q ${state} BT /${font} ${size} Tf ${scale} 0 0 1 ${x} ${this.height - y} Tm <${hex}> Tj ET Q`);
+        return this;
+    }
+
+    /** Any operators, in the PDF's own coordinates */
+    draw(operators) {
+        this.operators.push(operators);
+        return this;
+    }
+
     centered(y, text, options = {}) {
         return this.text((this.width - widthOf(text, options.size || 12)) / 2, y, text, options);
     }
@@ -124,6 +137,36 @@ class PdfPage {
     }
 }
 
+/** The code a numbered font has for a character: its place in the font, as TrueType fonts have it */
+const numberOf = char => (char.codePointAt(0) < 0x7F ? char.codePointAt(0) - 29 : 0x120 + char.codePointAt(0) % 0x80);
+const numbersOf = text => Array.from(text, numberOf);
+
+/**
+ * A composite font, whose codes only its ToUnicode map says the letters of
+ * @param {?Object<number, string>} map - Text by code; null for a font without a map
+ * @param {Object} [options]
+ * @param {Object<number, number>} [options.widths] - By code, in thousandths; others are 500
+ * @param {string} [options.name]
+ * @param {string} [options.encoding]
+ * @param {string} [options.more] - More entries of the descendant font
+ * @returns {{font: string, objects: Object}} For buildPdf
+ */
+function compositeFont(map, { widths = {}, name = 'Ornek', encoding = '/Identity-H', more = '' } = {}) {
+    const hex = (value, length = 4) => value.toString(16).padStart(length, '0');
+    const utf16 = text => Array.from({ length: text.length }, (_, i) => hex(text.charCodeAt(i))).join('');
+    const rows = Object.entries(map || {}).map(([code, text]) => `<${hex(Number(code))}> <${utf16(text)}>`);
+    const cmap = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def ` +
+        `1 begincodespacerange <0000> <ffff> endcodespacerange ${rows.length} beginbfchar ${rows.join('\n')} endbfchar endcmap end end`;
+    const ordering = encoding === '/Identity-H' || encoding === '/Identity-V' ? '/Registry (Adobe) /Ordering (Identity)' : '/Registry (Adobe) /Ordering (Japan1)';
+    return {
+        font: `<< /Type /Font /Subtype /Type0 /BaseFont /${name} /Encoding ${encoding} /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 ` +
+            `/BaseFont /${name} /CIDSystemInfo << ${ordering} /Supplement 0 >> /DW 500 /W [${Object.entries(widths).map(([code, width]) => `${code} [${width}]`).join(' ')}] ` +
+            `/FontDescriptor << /Type /FontDescriptor /FontName /${name} /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >> ${more} >>] ` +
+            `${map ? `/ToUnicode @${name}Map` : ''} >>`,
+        objects: map ? { [`${name}Map`]: { dictionary: '', data: cmap } } : {}
+    };
+}
+
 /**
  * Write a PDF
  * @param {Array<PdfPage>} pages
@@ -131,9 +174,13 @@ class PdfPage {
  * @param {boolean} [options.misread] - Leave out what says which Turkish letters the codes are
  * @param {boolean} [options.locked] - Encrypt it, so it asks for a password
  * @param {string} [options.catalog] - More entries of the document catalog
+ * @param {Object<string, string>} [options.fonts] - More fonts, by the name pages use
+ * @param {string} [options.resources] - More entries of every page's resources
+ * @param {Object<string, string|{dictionary: string, data: string}>} [options.objects] - More objects,
+ *   or streams, by name: `@name` in them, in fonts or in resources refers to one
  * @returns {Buffer}
  */
-function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {}) {
+function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts: ownFonts = {}, resources = '', objects: ownObjects = {} } = {}) {
     const objects = [];
     const add = body => objects.push(body);
     const stream = (dictionary, data) => Buffer.concat([latin1(`<< ${dictionary} /Length ${data.length} >>\nstream\n`), data, latin1('\nendstream')]);
@@ -146,6 +193,13 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {})
         const encoding = misread ? '/WinAnsiEncoding' : `<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [${differences}] >>`;
         fontIds[name] = add(`<< /Type /Font /Subtype /Type1 /BaseFont /${base} /FirstChar 32 /LastChar 255 /Widths [${widths}] /Encoding ${encoding} >>`);
     }
+    // Numbered before they are written, as they can refer to each other
+    const ownIds = Object.fromEntries(Object.keys(ownObjects).map(name => [name, add('')]));
+    const resolve = body => body.replace(/@([\w-]+)/g, (reference, name) => `${ownIds[name]} 0 R`);
+    for (const [name, body] of Object.entries(ownObjects)) {
+        objects[ownIds[name] - 1] = typeof body === 'string' ? resolve(body) : stream(resolve(body.dictionary), latin1(body.data));
+    }
+    for (const [name, body] of Object.entries(ownFonts)) fontIds[name] = add(resolve(body));
     const image = add(stream('/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8', Buffer.from([0, 128, 200, 60])));
     const shading = add('<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 600 0] /Extend [true true] ' +
         '/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0.5] /C1 [0 0 0.2] /N 1 >> >>');
@@ -154,7 +208,7 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {})
         const content = add(stream('', latin1(page.operators.join('\n'))));
         const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${dictionary} >>`)} 0 R`);
         return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Rotate ${page.rotate} ` +
-            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> /Shading << /Sh ${shading} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
+            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> /Shading << /Sh ${shading} 0 R >> ${resolve(resources)} >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
     });
     objects[0] = `<< /Type /Catalog /Pages 2 0 R ${catalog} >>`;
     objects[1] = `<< /Type /Pages /Kids [${kids.map(id => `${id} 0 R`).join(' ')}] /Count ${kids.length} >>`;
@@ -217,4 +271,4 @@ async function convertPdf(pdf, options) {
     };
 }
 
-module.exports = { PdfPage, buildPdf, convertPdf, loadLibrary, widthOf };
+module.exports = { PdfPage, buildPdf, compositeFont, convertPdf, loadLibrary, numbersOf, numberOf, widthOf };

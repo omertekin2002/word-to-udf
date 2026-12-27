@@ -113,9 +113,13 @@ const FINDING_KEYS = {
     phoneticGuides: 'notes.phoneticGuides',
     unrecognizedContent: 'notes.unrecognizedContent',
     pdfLostPages: 'notes.pdfLostPages',
+    pdfMissingText: 'notes.pdfMissingText',
     pdfScannedPages: 'notes.pdfScannedPages',
     pdfUnreadableText: 'notes.pdfUnreadableText',
+    pdfUnreadableLines: 'notes.pdfUnreadableLines',
     pdfSymbols: 'notes.pdfSymbols',
+    pdfTinyText: 'notes.pdfTinyText',
+    pdfBarcodes: 'notes.pdfBarcodes',
     pdfTurkishLetters: 'notes.pdfTurkishLetters',
     pdfSignature: 'notes.pdfSignature',
     pdfPageNumbers: 'notes.pdfPageNumbers',
@@ -131,7 +135,8 @@ const FINDING_KEYS = {
     pdfColumns: 'notes.pdfColumns',
     pdfPageSetup: 'notes.pdfPageSetup',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
-    pdfFonts: 'notes.pdfFonts'
+    pdfFonts: 'notes.pdfFonts',
+    pdfSubscript: 'notes.pdfSubscript'
 };
 
 // How much each finding matters to the reader, ranked as the conversion receipt is: `content` when
@@ -204,9 +209,14 @@ const FINDING_TIERS = {
     pageDecorations: 'formatting',
     pictureEffects: 'formatting',
     pdfLostPages: 'content',
+    pdfMissingText: 'content',
     pdfScannedPages: 'content',
     pdfUnreadableText: 'content',
+    pdfUnreadableLines: 'content',
     pdfSymbols: 'content',
+    pdfTinyText: 'content',
+    // A picture of the bars; its number is no longer text
+    pdfBarcodes: 'content',
     pdfTurkishLetters: 'content',
     pdfSignature: 'content',
     pdfPageNumbers: 'content',
@@ -222,7 +232,8 @@ const FINDING_TIERS = {
     pdfColumns: 'layout',
     pdfPageSetup: 'layout',
     pdfPicturePlacement: 'layout',
-    pdfFonts: 'formatting'
+    pdfFonts: 'formatting',
+    pdfSubscript: 'formatting'
 };
 
 // The tiers, in the order the notes list them, with the heading each group of notes gets
@@ -250,7 +261,7 @@ const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'cro
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+    'pdfTinyText', 'pdfBarcodes', 'pdfSubscript', 'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
