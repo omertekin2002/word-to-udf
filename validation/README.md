@@ -86,13 +86,13 @@ Each observation is one record: the sample id, the converter revision (the value
 **Soru:** Tablo sütun genişlikleri (`columnSpans`) korunuyor mu? **Kontrol:** `tableLayout`. **İstisna:** yok.
 
 - `kept` — sol sütun dar, sağ sütun geniş, 1:3: `columnSpans` olduğu gibi kalır. `tableLayout` kontrolü yinelenen başlık satırları (`rowType="headerRow"`) için de var, bu yüzden kaldırılmaz, daraltılır: `js/editor-checks.js` içindeki `count`'u yalnızca `headerRow` satırı olan tabloları sayacak biçimde değiştirin, iki dildeki `checks.tableLayout` iletisinden ve README'deki tablo satırından sütun genişliklerini çıkarın, `tests/editor-checks.test.js` içindeki tablo testini güncelleyin.
-- `equal` — sütunlar eşit: `columnSpans` okunmuyor. Docs.md başka bir genişlik özniteliği vermediği için üreteç yerine yazacak bir şey bilmiyor: `columnSpans` yazılmaya devam eder, `tableLayout` kontrolü kalır ve README'nin "Limitations" bölümüne editörün sütunları eşit gösterdiğini söyleyen bir satır eklenir. Başka bir ölçek (300'lük paylar yerine noktalar gibi) yeni bir örnekle denenecekse bunu bir plan turu kararlaştırır.
+- `equal` — sütunlar eşit: `columnSpans` okunmuyor. Docs.md başka bir genişlik özniteliği vermediği için üreteç yerine yazacak bir şey bilmiyor: `columnSpans` yazılmaya devam eder, `tableLayout` kontrolü kalır ve README'nin "Limitations" bölümüne editörün sütunları eşit gösterdiğini söyleyen bir satır eklenir. Başka bir ölçek (noktalar yerine 300'lük paylar gibi) yeni bir örnekle denenecekse bunu bir plan turu kararlaştırır.
 - `inconclusive` — başka bir oran: hiçbir şeyi değiştirmeyin, yalnızca kaydedin.
 
 **Question:** Are table column widths (`columnSpans`) kept? **Check:** `tableLayout`. **Exception:** none.
 
 - `kept` — left column narrow, right one wide, 1:3: keep `columnSpans`. The `tableLayout` check also stands for repeated header rows (`rowType="headerRow"`), so it is narrowed, not retired: change its `count` in `js/editor-checks.js` to count only tables with a `headerRow` row, take column widths out of the `checks.tableLayout` message in both languages and out of its README table row, and update the table test in `tests/editor-checks.test.js`.
-- `equal` — equal columns: `columnSpans` isn't read. Docs.md gives no other width attribute, so the generator has nothing to write instead: `columnSpans` is still written, the `tableLayout` check stays, and a line saying the editor shows columns equal is added to the README's "Limitations". Whether to try another scale (points instead of shares of 300, say) with a new sample is for a plan turn to decide.
+- `equal` — equal columns: `columnSpans` isn't read. Docs.md gives no other width attribute, so the generator has nothing to write instead: `columnSpans` is still written, the `tableLayout` check stays, and a line saying the editor shows columns equal is added to the README's "Limitations". Whether to try another scale (shares of 300 instead of points, say) with a new sample is for a plan turn to decide.
 - `inconclusive` — any other ratio: change nothing, record it.
 
 ### `utf16-offsets`
