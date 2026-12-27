@@ -44,6 +44,15 @@ const STYLED_FONT_SIZE = 10;
 // run for other text: w:bCs, w:iCs, w:szCs and the w:cs font of w:rFonts (see parseRunFormatting)
 const COMPLEX_SCRIPT_PROPERTIES = { boldCs: 'bold', italicCs: 'italic', fontSizeCs: 'fontSize', fontFamilyCs: 'fontFamily' };
 
+// The ids a content control's w:storeItemID gives the document's own properties, by their parts
+const PROPERTY_STORES = {
+    'docProps/core.xml': '{6C3C8BC8-F283-45AE-878A-BAB7291924A1}',
+    'docProps/app.xml': '{6668398D-A668-4E3E-A5EB-62B293D839F1}'
+};
+
+// How small raised text (w:position) is, of the size of the text beside it, to be a superscript
+const RAISED_TEXT_SIZE = 0.85;
+
 // Letters of the complex scripts Word formats that way: Hebrew, Arabic and their presentation forms
 const COMPLEX_SCRIPT_LETTER = /[\u0590-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFC]/;
 
@@ -103,6 +112,13 @@ const GROUP_SHAPE_ELEMENTS = ['wsp', 'graphicFrame', 'contentPart'];
 
 // VML elements that are a shape of their own inside a v:group
 const VML_SHAPE_ELEMENTS = ['shape', 'rect', 'roundrect', 'oval', 'line', 'polyline', 'curve', 'arc', 'image'];
+
+// The color names a VML fillcolor may use, in place of #RRGGBB
+const VML_COLORS = {
+    black: '000000', silver: 'C0C0C0', gray: '808080', white: 'FFFFFF', maroon: '800000', red: 'FF0000', purple: '800080',
+    fuchsia: 'FF00FF', green: '008000', lime: '00FF00', olive: '808000', yellow: 'FFFF00', navy: '000080', blue: '0000FF',
+    teal: '008080', aqua: '00FFFF', window: 'FFFFFF', windowtext: '000000'
+};
 
 // Points per unit of a CSS length in a VML shape's style (e.g. "width:120pt"); a number
 // without a unit is in pixels, at 96 per inch
@@ -715,7 +731,7 @@ const FINDING_CODES = ['headersFooters', 'headerFooterOnEveryPage', 'comments', 
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-    'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent'];
+    'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'emptyFields', 'boundControls', 'underlinedTabs', 'phoneticGuides', 'unrecognizedContent'];
 
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
@@ -743,6 +759,16 @@ const RECALCULATED_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION', 'PAG
 // when the field stores no result (see addDisplayFieldResults): a type-over prompt (MACROBUTTON
 // NoMacro [Davacı adı]) and a jump to a bookmark (GOTOBUTTON _Ref1 Ek-1)
 const DISPLAY_TEXT_FIELDS = ['MACROBUTTON', 'GOTOBUTTON'];
+
+// Fields Word draws from their code and saves with no result, or an empty one: an EQ formula and a
+// SYMBOL character (see drawnFieldContent)
+const DRAWN_FIELDS = ['EQ', 'SYMBOL'];
+
+// Fields that show nothing in Word when they store no result, so nothing is missing: marks for an index, a
+// table of contents or authorities, fields that only set or ask for a value or move the text after
+// them, links and form fields (reported on their own), and IF, whose choice may be empty
+const SILENT_FIELDS = ['XE', 'TC', 'TA', 'RD', 'SET', 'ASK', 'ADVANCE', 'PRIVATE', 'PRINT', 'DATA', 'COMPARE', 'IF', 'HYPERLINK',
+    'BIDIOUTLINE', 'FORMTEXT', 'FORMCHECKBOX', 'FORMDROPDOWN', 'MACROBUTTON', 'GOTOBUTTON', 'EMBED', 'SHAPE', 'ADDIN'];
 
 // Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
 // store as a result (ECMA-376 Part 1, 17.16.5.31 LISTNUM), reported as fieldNumbering
@@ -1862,6 +1888,110 @@ function hasTextEffects(formatting) {
 }
 
 /**
+ * Whether resolved run formatting raises its text above the baseline by w:position alone
+ * @param {Object} formatting
+ * @returns {boolean}
+ */
+function isRaised(formatting) {
+    return formatting.baselineShift > 0 && !['superscript', 'subscript'].includes(formatting.vertAlign);
+}
+
+/**
+ * Write a paragraph's raised small text as the superscript it is: text raised by w:position whose size is
+ * at most RAISED_TEXT_SIZE of the text beside it, as LibreOffice and others save a superscript, gets
+ * that text's size, as a w:vertAlign superscript has. Raised text of its neighbours' size, or in a
+ * paragraph raised as a whole, stays on the baseline.
+ * @param {Array<Object>} items - The paragraph's parsed items; their raised mark is taken off
+ * @returns {boolean} Whether raised text other than whitespace is left on the baseline
+ */
+function settleRaisedText(items) {
+    if (!items.some(item => item.raised)) return false;
+    const texts = items.filter(item => item.type === 'text' && item.text.trim() !== '');
+    let left = false;
+    texts.forEach((item, i) => {
+        if (!item.raised) return;
+        const beside = texts.slice(0, i).reverse().find(other => !other.raised && !other.superscript) ||
+            texts.slice(i + 1).find(other => !other.raised && !other.superscript);
+        if (beside && item.fontSize <= beside.fontSize * RAISED_TEXT_SIZE) {
+            item.superscript = true;
+            item.fontSize = beside.fontSize;
+        } else {
+            left = true;
+        }
+    });
+    for (const item of items) delete item.raised;
+    return left;
+}
+
+/**
+ * The text a content control shows for the value its data store holds: a list control's entry for
+ * the value, a date written in the control's format, any other value as it is
+ * @param {Element} kind - The control's w:text, w:date, w:dropDownList or w:comboBox
+ * @param {string} value - The stored value
+ * @returns {string|null} null when the control can't show it: a drop-down without that entry, or a
+ *   date or date format that can't be read
+ */
+function controlText(kind, value) {
+    if (value.trim() === '' || kind.localName === 'text') return value;
+    if (kind.localName !== 'date') {
+        const entry = childElements(kind, 'listItem').find(item => (item.getAttribute('w:value') ?? item.getAttribute('w:displayText')) === value);
+        if (entry) return entry.getAttribute('w:displayText') || value;
+        return kind.localName === 'comboBox' ? value : null;
+    }
+    const format = childElement(kind, 'dateFormat');
+    const pattern = format ? format.getAttribute('w:val') || '' : '';
+    const match = /^(\d{4})-(\d\d)-(\d\d)(?:T[\d:.]+(?:Z|[+-]\d\d:\d\d)?)?$/.exec(value.trim());
+    if (!match || !pattern) return null;
+    const [year, month, day] = match.slice(1).map(Number);
+    const lid = childElement(kind, 'lid');
+    const date = new Date(Date.UTC(year, month - 1, day));
+    const name = options => date.toLocaleDateString((lid && lid.getAttribute('w:val')) || 'tr-TR', { ...options, timeZone: 'UTC' });
+    const two = number => String(number).padStart(2, '0');
+    let readable = true;
+    const text = pattern.replace(/'([^']*)'|d+|M+|y+|[A-Za-zğüşıöçĞÜŞİÖÇ]+/g, (token, quoted) => {
+        if (quoted !== undefined) return quoted;
+        switch (token) {
+            case 'd': return String(day);
+            case 'dd': return two(day);
+            case 'ddd': return name({ weekday: 'short' });
+            case 'dddd': return name({ weekday: 'long' });
+            case 'M': return String(month);
+            case 'MM': return two(month);
+            case 'MMM': return name({ month: 'short' });
+            case 'MMMM': return name({ month: 'long' });
+            case 'yy': return two(year % 100);
+            case 'yyyy': return String(year);
+            default: readable = false;
+        }
+        return token;
+    });
+    return readable && date.getUTCDate() === day ? text : null;
+}
+
+/**
+ * Whether an item is a tab Word draws a line or color along: an underlined, struck or highlighted one,
+ * as fill-in and signature lines are made
+ * @param {Object} item - A parsed item (see parseRun)
+ * @returns {boolean}
+ */
+function isDecoratedTab(item) {
+    return item.type === 'tab' && Boolean(item.underline || item.strike || item.background);
+}
+
+/**
+ * Note on a paragraph's colored text the color Word draws behind it and the UDF doesn't: the
+ * generator keeps light text readable with it (see UdfGenerator.buildContentAttrs)
+ * @param {Array<Object>} items - The paragraph's parsed items
+ * @param {string|null|undefined} backdrop - '#RRGGBB'; '' for one that isn't known; nothing without one
+ */
+function markBackdrop(items, backdrop) {
+    if (backdrop === null || backdrop === undefined) return;
+    for (const item of items) {
+        if ((item.type === 'text' || item.type === 'tab') && item.color && !item.background) item.backdrop = backdrop;
+    }
+}
+
+/**
  * Mark in lost what resolved run formatting (see parseRunFormatting) has that the UDF can't keep
  * (see parseRun)
  * @param {Object} formatting
@@ -1871,7 +2001,8 @@ function hasTextEffects(formatting) {
 function recordLostFormatting(formatting, lost) {
     if (formatting.doubleStrike) lost.doubleStrike = true;
     if (hasStyledUnderline(formatting)) lost.underlineStyle = true;
-    if (hasCharacterSpacing(formatting)) lost.characterSpacing = true;
+    // Raised text may still be written as a superscript, and is reported when it isn't (see settleRaisedText)
+    if (hasCharacterSpacing(isRaised(formatting) ? { ...formatting, baselineShift: 0 } : formatting)) lost.characterSpacing = true;
     if (formatting.characterBorder === true) lost.characterBorder = true;
     if (hasTextEffects(formatting)) lost.textEffects = true;
 }
@@ -2167,8 +2298,20 @@ function inFieldInstruction(element) {
 }
 
 /**
+ * Whether a paragraph's mark stands in the instruction of a complex field that ends: Word hides the
+ * whole field code, the marks between its paragraphs included, so what stands before the field and its
+ * result are one paragraph
+ * @param {Element} para - The w:p element
+ * @returns {boolean}
+ */
+function markInFieldInstruction(para) {
+    return inFieldInstruction(para);
+}
+
+/**
  * The run content and simple fields of a document that stand in the instruction of a complex field
- * that ends (see inFieldInstruction), in one pass in document order
+ * that ends (see inFieldInstruction), and the paragraphs whose mark does (see markInFieldInstruction),
+ * in one pass in document order
  * @param {Document} doc - A parsed XML part
  * @returns {Set<Element>}
  */
@@ -2179,7 +2322,8 @@ function fieldInstructionContent(doc) {
     // instruction hadn't ended when it began. Fields end innermost first, so an element is in an
     // instruction of a field that ends when the innermost field whose instruction it is in ends.
     // A story also keeps the fields whose instruction its text box is anchored in, whose content it is.
-    const newStory = (element, anchors) => ({ element, open: [], anchors });
+    const newStory = (element, anchors) => ({ element, open: [], anchors, paragraphs: [] });
+    const marks = [];
     const body = newStory(null, []);
     // The text boxes holding this point, innermost last, under the main story
     const stories = [body];
@@ -2199,6 +2343,7 @@ function fieldInstructionContent(doc) {
             stories.push(newStory(el, anchor ? [anchor, ...story.anchors] : story.anchors));
             continue;
         }
+        if (name === 'p') story.paragraphs.push(el);
         const inRun = Boolean(runHolding(el));
         if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
         const instruction = instructionField(story);
@@ -2208,14 +2353,19 @@ function fieldInstructionContent(doc) {
         const field = story.open[story.open.length - 1];
         if (type === 'begin') {
             // A field begun in another's instruction is part of it (see met above)
-            story.open.push({ inResult: false, ended: false, outer: instruction });
+            story.open.push({ inResult: false, ended: false, outer: instruction, from: story.paragraphs.length - 1, to: -1 });
         } else if (type === 'separate' && field) {
             field.inResult = true;
+            field.to = story.paragraphs.length - 1;
         } else if (type === 'end' && field) {
             story.open.pop().ended = true;
+            // The marks of a field nested in an instruction are the outer field's
+            if (field.outer) continue;
+            const to = field.inResult ? field.to : story.paragraphs.length - 1;
+            marks.push(...story.paragraphs.slice(Math.max(field.from, 0), to));
         }
     }
-    return new Set(met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el));
+    return new Set([...marks, ...met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
 }
 
 /**
@@ -2269,9 +2419,181 @@ function displayFieldText(instruction) {
 }
 
 /**
- * Give each MACROBUTTON and GOTOBUTTON field of a part that stores no result the result Word shows
- * for it, its display text (see displayFieldText), so it is written, located and reported as any
- * field's result is. Word saves these fields with no result: a complex field (w:fldChar begin, its
+ * The character a SYMBOL field draws ({ SYMBOL 254 \f "Wingdings" }): its code, decimal or 0x hex, in
+ * the font its \f names, at the size its \s gives. The code is Unicode with \u, a glyph of a symbol
+ * font (as w:sym's w:char), and else one of the Windows Turkish code page.
+ * @param {string} instruction
+ * @returns {{text?: string, sym?: {font: string, char: string}, font: string, size: number}|null} null for an unreadable code
+ */
+function symbolFieldContent(instruction) {
+    const match = /^\s*SYMBOL\s+"?(0x[0-9A-Fa-f]+|\d+)"?/i.exec(instruction);
+    const code = match ? Number(match[1]) : NaN;
+    if (!(code >= 0x20 && code <= 0x10FFFF) || (code >= 0xD800 && code <= 0xDFFF)) return null;
+    const named = /\\f\s*(?:"([^"]*)"|([^\s\\]+))/i.exec(instruction);
+    const font = named ? (named[1] ?? named[2]).trim() : '';
+    const sized = /\\s\s*"?(\d+(?:[.,]\d+)?)/i.exec(instruction);
+    const size = sized ? Number(sized[1].replace(',', '.')) : 0;
+    if (font && isPictorialFont(font) && (code <= 0xFF || (code >= 0xF000 && code <= 0xF0FF))) {
+        return { sym: { font, char: (0xF000 | (code & 0xFF)).toString(16).toUpperCase() }, font: '', size };
+    }
+    const unicode = /\\u/i.test(instruction) || code > 0xFF;
+    return { text: unicode ? String.fromCodePoint(code) : new TextDecoder('windows-1254').decode(new Uint8Array([code])), font, size };
+}
+
+/**
+ * The linear text of an EQ field's formula, in the form an equation's has (see DocxParser.mathText):
+ * \f(a;b) is a/b, \r(n;x) n√(x), \s\up(x) ^x and \s\do(x) _x, \b(x) the text in its brackets,
+ * \a a matrix, \i an integral, sum or product with its limits, \l a list, and \o and \x the text
+ * they overstrike or box. The parts are separated by ";" or, in a formula without one, by ",". A
+ * character after "\" that isn't a letter is that character.
+ * @param {string} instruction - The field instruction
+ * @returns {string} '' for another field, or one with no text
+ */
+function equationFieldText(instruction) {
+    const code = /^\s*EQ\b/i.exec(instruction);
+    if (!code) return '';
+    const formula = instruction.slice(code[0].length).replace(/\\\*\s*(?:MERGEFORMAT|CHARFORMAT)\b/gi, '').trim();
+    const separator = /(?:^|[^\\]);/.test(formula) ? ';' : ',';
+    const operand = text => (text === '' || SIMPLE_MATH_OPERAND.test(text) ? text : `(${text})`);
+    let at = 0;
+    const skipSpaces = () => {
+        while (formula[at] === ' ') at++;
+    };
+    // The parts in the brackets that follow, or null when none do
+    const readParts = depth => {
+        skipSpaces();
+        if (formula[at] !== '(') return null;
+        at++;
+        const parts = [];
+        for (;;) {
+            parts.push(readText(depth + 1).trim());
+            if (formula[at++] !== separator) return parts;
+        }
+    };
+    // The options before the brackets: \up8, \ac, \co3 and, naming a bracket or operator, \lc\{
+    const readOptions = () => {
+        const options = {};
+        for (;;) {
+            skipSpaces();
+            const match = /^\\(lc|rc|bc|fc|vc)\s*\\(.)|^\\([a-z]+)\s*(-?\d*)/i.exec(formula.slice(at, at + 40));
+            if (!match) return options;
+            at += match[0].length;
+            options[(match[1] || match[3]).toLowerCase()] = match[1] ? match[2] : match[4];
+        }
+    };
+    const draw = (name, depth) => {
+        const start = at;
+        const options = readOptions();
+        const parts = readParts(depth);
+        if (parts === null) {
+            at = start;
+            return '';
+        }
+        const [first = '', second = '', third = ''] = parts;
+        switch (name) {
+            case 'f': return parts.length > 1 ? `${operand(first)}/${operand(second)}` : first;
+            case 'r': return parts.length > 1 ? `${operand(first)}√(${second})` : `√(${first})`;
+            case 's': {
+                const script = 'do' in options ? '_' : 'up' in options ? '^' : '';
+                const own = script ? script + operand(parts.join(' ')) : parts.join(' ');
+                // A subscript may follow its superscript in the same \s
+                skipSpaces();
+                return /^\\(?:up|do|ai|di)\b|^\\(?:up|do|ai|di)\d/i.test(formula.slice(at, at + 12)) ? own + draw('s', depth) : own;
+            }
+            case 'b': {
+                const pairs = { '(': ')', '[': ']', '{': '}', '<': '>' };
+                const both = options.bc;
+                const left = both || options.lc || ('rc' in options ? '' : '(');
+                const right = both ? pairs[both] || both : options.rc || ('lc' in options ? '' : ')');
+                return left + first + right;
+            }
+            case 'a': {
+                const columns = Math.max(1, Number(options.co) || 1);
+                if (columns === 1) return parts.join('; ');
+                const rows = [];
+                for (let i = 0; i < parts.length; i += columns) rows.push(`[${parts.slice(i, i + columns).join(', ')}]`);
+                return `matrix(${rows.join(', ')})`;
+            }
+            case 'i': {
+                const sign = options.fc || options.vc || ('su' in options ? '∑' : 'pr' in options ? '∏' : '∫');
+                return `${sign}${first ? `_${operand(first)}` : ''}${second ? `^${operand(second)}` : ''}${third ? ` ${third}` : ''}`;
+            }
+            case 'l': return parts.join(separator);
+            case 'd': return first || (/^\d+$/.test(options.fo || '') ? ' ' : '');
+            case 'o': {
+                // A number in a circle, as Word's Enclose Characters writes it
+                const ring = parts.length === 2 && /^[○◯]$/.test(first) ? second : '';
+                if (/^(?:[1-9]|1\d|20)$/.test(ring)) return String.fromCharCode(0x245F + Number(ring));
+                return ring ? `(${ring})` : parts.filter(part => !/^[○◯□△◇]$/.test(part)).join('');
+            }
+            default: return parts.join(' ');
+        }
+    };
+    const readText = depth => {
+        let text = '';
+        while (at < formula.length) {
+            const character = formula[at];
+            if (depth > 0 && (character === ')' || character === separator)) break;
+            at++;
+            if (character === '(' && depth > 0) {
+                // Brackets that belong to the text itself
+                text += `(${readText(depth + 1)})`;
+                at++;
+            } else if (character !== '\\') {
+                text += character;
+            } else {
+                const name = /^[a-z]/i.exec(formula.slice(at, at + 1));
+                if (name && depth < 50) {
+                    at++;
+                    text += draw(name[0].toLowerCase(), depth);
+                } else {
+                    text += formula[at] || '';
+                    at++;
+                }
+            }
+        }
+        return text;
+    };
+    return readText(0).trim();
+}
+
+/**
+ * What Word draws for a field that stores no result: a MACROBUTTON's or GOTOBUTTON's display text
+ * (see displayFieldText), an EQ formula's linear text (see equationFieldText) or a SYMBOL's
+ * character (see symbolFieldContent)
+ * @param {string} instruction - The field instruction
+ * @returns {{code: string, start: number, text?: string, sym?: Object, font?: string, size?: number}|null}
+ *   start is where in the instruction the run is whose formatting it takes; null for any other field
+ */
+function drawnFieldContent(instruction) {
+    const code = fieldCode(instruction);
+    const start = Math.max(0, instruction.search(/\S/));
+    if (code === 'EQ') {
+        const text = equationFieldText(instruction);
+        return text ? { code, start, text } : null;
+    }
+    if (code === 'SYMBOL') {
+        const content = symbolFieldContent(instruction);
+        return content && { code, start, ...content };
+    }
+    return displayFieldText(instruction);
+}
+
+/**
+ * A field's code: the first word of its instruction, in capitals. A formula's is its = sign, as in
+ * { = { MERGEFIELD Tutar } * 1,18 }.
+ * @param {string} instruction
+ * @returns {string} '' when it has none
+ */
+function fieldCode(instruction) {
+    const match = /^\s*(=|[A-Za-z]+)/.exec(instruction);
+    return match ? match[1].toUpperCase() : '';
+}
+
+/**
+ * Give each MACROBUTTON, GOTOBUTTON, EQ and SYMBOL field of a part that stores no result the result
+ * Word shows for it (see drawnFieldContent), so it is written, located and reported as any
+ * field's result is. An EQ or SYMBOL whose stored result is empty gets it too. Word saves these fields with no result: a complex field (w:fldChar begin, its
  * w:instrText, end) with no separate, or a simple field (w:fldSimple) with no runs. A complex
  * field gets a separate and a result run, in the formatting of the w:instrText run where the display
  * text starts, just before its end; a simple field gets a result run with no formatting of its own,
@@ -2282,19 +2604,38 @@ function displayFieldText(instruction) {
  * another field's instruction gets its result too, which isn't shown, as no instruction content is
  * (see inFieldInstruction); so call this before anything asks inFieldInstruction about the part.
  * @param {Document} doc - A parsed XML part
- * @returns {Set<Element>} The MACROBUTTON fields given a result, by their w:fldChar begin or
- *   their w:fldSimple
+ * @returns {Map<Element, string>} The code of each field given a result, by its w:fldChar begin or
+ *   its w:fldSimple
  */
 function addDisplayFieldResults(doc) {
-    const prompts = new Set();
+    const drawn = new Map();
     const qualified = (like, name) => like.prefix ? `${like.prefix}:${name}` : name;
     const create = (like, name) => doc.createElementNS(WORD_NS, qualified(like, name));
-    const resultContent = (like, text) => {
-        const separate = create(like, 'fldChar');
-        separate.setAttributeNS(WORD_NS, qualified(like, 'fldCharType'), 'separate');
-        const t = create(like, 't');
-        t.textContent = text;
-        return [separate, t];
+    const createWith = (like, name, attributes) => {
+        const element = create(like, name);
+        for (const [key, value] of Object.entries(attributes)) element.setAttributeNS(WORD_NS, qualified(like, key), value);
+        return element;
+    };
+    // The run holding what a field draws, in the formatting of a run of its instruction
+    const resultRun = (like, display, rPr = null) => {
+        const run = create(like, 'r');
+        const own = rPr ? rPr.cloneNode(true) : create(like, 'rPr');
+        const set = (name, attributes) => {
+            const old = childElement(own, name);
+            if (old) old.remove();
+            own.appendChild(createWith(like, name, attributes));
+        };
+        if (display.font) set('rFonts', { ascii: display.font, hAnsi: display.font });
+        if (display.size > 0) set('sz', { val: String(Math.round(display.size * 2)) });
+        if (own.children.length > 0) run.appendChild(own);
+        if (display.sym) {
+            run.appendChild(createWith(like, 'sym', display.sym));
+        } else {
+            const t = create(like, 't');
+            t.textContent = display.text;
+            run.appendChild(t);
+        }
+        return run;
     };
     // The fields open at this point in each story, innermost last: a text box (w:txbxContent) is a
     // story of its own, as in findPartFields
@@ -2322,10 +2663,12 @@ function addDisplayFieldResults(doc) {
             if (el.getElementsByTagNameNS(WORD_NS, 'r').length === 0) simple.push(el);
             continue;
         }
-        if ((name !== 'fldChar' && name !== 'instrText') || !runHolding(el) || !fieldCharCounts(el)) {
+        if (name === 'rPr' || name === 'r' || name === 'p' || !runHolding(el) || !fieldCharCounts(el)) continue;
+        const open = story(el);
+        if (name !== 'fldChar' && name !== 'instrText') {
+            for (const outer of open) if (outer.separated) outer.filled = true;
             continue;
         }
-        const open = story(el);
         const field = open[open.length - 1];
         if (name === 'instrText') {
             if (field && !field.separated) field.parts.push(el);
@@ -2334,19 +2677,19 @@ function addDisplayFieldResults(doc) {
         const type = el.getAttribute('w:fldCharType');
         if (type === 'begin') {
             nestIn(open);
-            open.push({ begin: el, parts: [], separated: false, nested: false });
+            open.push({ begin: el, parts: [], separated: false, nested: false, filled: false });
         }
         else if (type === 'separate' && field) field.separated = true;
         else if (type === 'end' && field) {
             open.pop();
-            if (!field.separated && !field.nested) complete.push({ ...field, end: el });
+            if (!field.filled && !field.nested) complete.push({ ...field, end: el });
         }
     }
 
-    for (const { begin, parts, end } of complete) {
-        const display = displayFieldText(parts.map(part => part.textContent || '').join(''));
-        if (!display) continue;
-        // The w:instrText where the display text starts gives its formatting
+    for (const { begin, parts, end, separated } of complete) {
+        const display = drawnFieldContent(parts.map(part => part.textContent || '').join(''));
+        if (!display || (separated && !DRAWN_FIELDS.includes(display.code))) continue;
+        // The w:instrText where the display text, or the field code, starts gives its formatting
         let offset = 0;
         const startPart = parts.find(part => {
             offset += (part.textContent || '').length;
@@ -2354,7 +2697,9 @@ function addDisplayFieldResults(doc) {
         });
         // A result run just before the end: the end's run is split there when it holds anything
         // before the end, so the result follows all of the instruction
-        const endRun = end.parentElement;
+        const endRun = runHolding(end);
+        // An end wrapped in mc:AlternateContent can't be split off its run
+        if (end.parentElement !== endRun) continue;
         let before = endRun;
         const ahead = [];
         for (let node = endRun.firstElementChild; node && node !== end; node = node.nextElementSibling) ahead.push(node);
@@ -2370,23 +2715,22 @@ function addDisplayFieldResults(doc) {
             endRun.parentNode.insertBefore(tail, endRun.nextSibling);
             before = tail;
         }
-        const result = create(endRun, 'r');
-        const rPr = childElement(startPart.parentElement, 'rPr');
-        if (rPr) result.appendChild(rPr.cloneNode(true));
-        for (const node of resultContent(endRun, display.text)) result.appendChild(node);
-        before.parentNode.insertBefore(result, before);
-        if (display.code === 'MACROBUTTON') prompts.add(begin);
+        if (!separated) {
+            const separateRun = create(endRun, 'r');
+            separateRun.appendChild(createWith(endRun, 'fldChar', { fldCharType: 'separate' }));
+            before.parentNode.insertBefore(separateRun, before);
+        }
+        before.parentNode.insertBefore(resultRun(endRun, display, childElement(runHolding(startPart), 'rPr')), before);
+        drawn.set(begin, display.code);
     }
 
     for (const fldSimple of simple) {
-        const display = displayFieldText(fldSimple.getAttribute('w:instr') || '');
+        const display = drawnFieldContent(fldSimple.getAttribute('w:instr') || '');
         if (!display) continue;
-        const result = create(fldSimple, 'r');
-        result.appendChild(resultContent(fldSimple, display.text)[1]);
-        fldSimple.appendChild(result);
-        if (display.code === 'MACROBUTTON') prompts.add(fldSimple);
+        fldSimple.appendChild(resultRun(fldSimple, display));
+        drawn.set(fldSimple, display.code);
     }
-    return prompts;
+    return drawn;
 }
 
 /**
@@ -3094,7 +3438,7 @@ class DocxParser {
         // shows, and the body's fields met so far with where they are (see reportBodyFields)
         this.fieldsByPart = new WeakMap();
         // The MACROBUTTON fields given their display text as a result (see addDisplayFieldResults)
-        this.promptFields = new Set();
+        this.drawnFields = new Map();
         this.runShown = new WeakMap();
         this.bodyFields = [];
         // The content controls showing their placeholder text met so far, with where each was first
@@ -3165,6 +3509,9 @@ class DocxParser {
             this.tableDepth = 0;
             this.tableParagraph = {};
             this.tableRun = {};
+            // The fill of the text box being parsed (see textBoxFill), undefined outside one
+            this.boxFill = undefined;
+            this.refreshedControls = new Map();
             this.parsingNote = false;
             this.notePictures = null;
             this.location = { kind: 'document' };
@@ -3172,7 +3519,7 @@ class DocxParser {
             this.documentParagraphs = null;
             this.textBoxBlocks = new WeakSet();
             this.fieldsByPart = new WeakMap();
-            this.promptFields = new Set();
+            this.drawnFields = new Map();
             this.runShown = new WeakMap();
             this.bodyFields = [];
             this.placeholders = new Map();
@@ -3223,6 +3570,7 @@ class DocxParser {
                 throw parseFailure('corrupt');
             }
             this.addDisplayFieldResults(this.document);
+            await this.refreshBoundControls(this.document);
             // A well-formed Strict Open XML document is not damaged, just in a namespace not read here
             if (root.namespaceURI === STRICT_WORD_NS && root.localName === 'document') {
                 throw parseFailure('strict');
@@ -3660,7 +4008,9 @@ class DocxParser {
         if (!file) return { paragraphs: null, dropped: false };
         let root;
         try {
-            root = (await this.parseWordPart(file)).documentElement;
+            const doc = await this.parseWordPart(file);
+            await this.refreshBoundControls(doc);
+            root = doc.documentElement;
         } catch (error) {
             rethrowFatal(error);
             console.warn(`Could not read ${path}:`, error);
@@ -3678,6 +4028,8 @@ class DocxParser {
         // Embedded content from another program (w:altChunk) isn't converted
         if (blocks.some(block => block.localName === 'altChunk')) dropped = true;
         const paragraphs = blocks.filter(block => block.localName === 'p');
+        // What stands in a field's code, before the fields are taken out (see markInFieldInstruction)
+        inFieldInstruction(root);
 
         // Simple fields, with the result runs inside them, and watermarks
         const remove = elements => {
@@ -3756,6 +4108,8 @@ class DocxParser {
         // it holds a join already: a chain of joins is reported once, when it is written
         let carried = null;
         let joined = false;
+        // Whether that mark is only a field code's (see markInFieldInstruction), which isn't reported
+        let quiet = false;
         const write = paragraph => {
             if (joined) this.addFinding('joinedParagraphs', shortExample(paragraphText(paragraph)));
             this.reportMarginIndents(paragraph);
@@ -3779,9 +4133,10 @@ class DocxParser {
             // One that shows nothing else adds nothing
             if (carried && !showsNothing(carried.runs)) {
                 paragraph = this.joinParagraphs(carried, paragraph);
-                joined = true;
+                if (!quiet) joined = true;
             }
             carried = null;
+            quiet = markInFieldInstruction(block);
             if (this.paragraphMarkHidden(block)) carried = paragraph;
             else write(paragraph);
         }
@@ -3874,6 +4229,7 @@ class DocxParser {
         try {
             const notesDoc = await this.parseWordPart(notesFile);
             this.addDisplayFieldResults(notesDoc);
+            await this.refreshBoundControls(notesDoc);
             // The notes' links and pictures resolve through the notes part's own relationships. Notes
             // whose relationships can't be read are still converted; their links go unreported and
             // their pictures are missingImage.
@@ -4117,6 +4473,8 @@ class DocxParser {
         const placeholders = new Map();
         // Where the text of paragraphs joined to a paragraph starts (see parseNoteParagraphs), keyed by that paragraph
         const joinedFrom = new Map();
+        // Those joined only over a field's code, which isn't reported (see markInFieldInstruction)
+        const quietJoins = new Set();
         // The text each paragraph shows, for the examples of its text boxes and tables
         const paragraphTexts = new Map();
         // The text boxes anchored in the runs, in document order
@@ -4143,6 +4501,8 @@ class DocxParser {
                 if (fields.prompts.has(element)) findings.push(['placeholderText', fields.prompts.get(element)]);
                 if (fields.merge.has(element)) findings.push(['mergeFields', fields.merge.get(element)]);
                 if (fields.numbering.has(element)) numberingFields++;
+                if (fields.equations.has(element)) findings.push(['equations', fields.equations.get(element)]);
+                if (fields.empty.has(element)) findings.push(['emptyFields', fields.empty.get(element)]);
             };
             // Runs, and equations in place of the runs inside them. Deleted and moved-away runs
             // are left out, as in the body (see paragraphRuns). A phonetic guide's guide text (w:rt) is
@@ -4256,6 +4616,7 @@ class DocxParser {
                 placeholders.get(sdt).push(shown);
             }
             for (const element of this.simpleFields(para)) meetField(element);
+            for (const example of this.refreshedIn(para)) findings.push(['boundControls', example]);
             for (let i = 0; i < numberingFields; i++) findings.push(['fieldNumbering', shortExample(text.slice(start).trim())]);
             for (const example of this.unshownLinkAddresses(para, this.paragraphRuns(para), style.run, relationships)) {
                 findings.push(['hyperlinks', example]);
@@ -4283,9 +4644,10 @@ class DocxParser {
             if (next) {
                 // A space it shows is kept (see showsNothing)
                 if (from !== null || (!removed && text.length > start)) joinedFrom.set(next, from !== null ? from : start);
+                if ((from === null || quietJoins.has(para)) && markInFieldInstruction(para)) quietJoins.add(next);
                 continue;
             }
-            if (from !== null && (ownText || !removed)) findings.push(['joinedParagraphs', shortExample(text.slice(from).trim())]);
+            if (from !== null && !quietJoins.has(para) && (ownText || !removed)) findings.push(['joinedParagraphs', shortExample(text.slice(from).trim())]);
             text += ' ';
         }
         for (const shown of placeholders.values()) {
@@ -4361,6 +4723,9 @@ class DocxParser {
                 const sized = 'fontSize' in this.styles.defaults.run || 'fontSize' in this.tableRun;
                 const paragraphRun = sized ? style.run : { fontSize: NOTE_FONT_SIZE, ...style.run };
                 const parsed = this.paragraphRuns(para).flatMap(run => this.parseRun(run, paragraphRun));
+                settleRaisedText(parsed);
+                markBackdrop(parsed, this.paragraphShading(style.paragraph, this.readParagraphProperties(pPr),
+                    this.noteTableParagraph(para, note)) || this.boxFillAround(para, note));
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
                 // what was joined to it goes on to the paragraph after it
                 const removed = paragraphMarkDeleted(para) && nothingLeft(parsed);
@@ -4391,6 +4756,7 @@ class DocxParser {
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
                 if (marginIndents) layoutFindings.push(['marginIndents', example()]);
+                if (items.some(isDecoratedTab)) layoutFindings.push(['underlinedTabs', example()]);
                 paragraphs.push({ items, layout });
             }
         } finally {
@@ -5865,7 +6231,8 @@ class DocxParser {
             }
             const shown = !showsNothing(current.paragraph.runs);
             const paragraph = shown ? this.joinParagraphs(current.paragraph, rest.paragraph) : rest.paragraph;
-            if (shown) joined = true;
+            // Word shows a line a field's code runs over as one line, so there's nothing to report
+            if (shown && !markInFieldInstruction(current.last)) joined = true;
             current = {
                 paragraph,
                 blocks: [paragraph, ...current.blocks.slice(1), ...skipped, ...rest.blocks.slice(1)],
@@ -6025,6 +6392,7 @@ class DocxParser {
      * hides it), or w:vanish resolved as a run's is (see parseRunFormatting), with the mark's own
      * w:pPr/w:rPr as the run's w:rPr, through the paragraph style chain, the document defaults
      * and a cell's table style. An explicit w:vanish w:val="0" on the mark turns an inherited one off.
+     * A mark in a field's code is hidden with it (see markInFieldInstruction).
      * @param {Element} para - The w:p element
      * @returns {boolean}
      */
@@ -6032,7 +6400,7 @@ class DocxParser {
         const pPr = childElement(para, 'pPr');
         const rPr = pPr && childElement(pPr, 'rPr');
         const specVanish = rPr && childElement(rPr, 'specVanish');
-        if (specVanish && this.isOn(specVanish)) return true;
+        if ((specVanish && this.isOn(specVanish)) || markInFieldInstruction(para)) return true;
         return this.parseRunFormatting(pPr || para, this.paragraphStyle(pPr).run).hidden === true;
     }
 
@@ -6140,12 +6508,13 @@ class DocxParser {
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
-        const { tableParagraph, tableRun } = this;
+        const { tableParagraph, tableRun, boxFill } = this;
         this.tableParagraph = {};
         this.tableRun = {};
         try {
             for (const run of runs) {
                 for (const textBox of this.findTextBoxes(run)) {
+                    this.boxFill = this.textBoxFill(textBox);
                     const boxBlocks = this.parseBlocks(textBox, inCell);
                     const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
                     if (shown) this.addFinding('textBoxes', shortExample(text));
@@ -6156,6 +6525,7 @@ class DocxParser {
         } finally {
             this.tableParagraph = tableParagraph;
             this.tableRun = tableRun;
+            this.boxFill = boxFill;
         }
         return { paragraph, blocks };
     }
@@ -6394,6 +6764,7 @@ class DocxParser {
         delete paragraph.outlineLevel;
         delete paragraph.pageBreakBefore;
         delete paragraph.borderEdges;
+        const shading = paragraph.shading;
         delete paragraph.shading;
         // A frame isn't positioned: a drop cap is joined to the paragraph after it (see
         // parseParagraphAt), and a text frame is written in reading order and reported below
@@ -6447,10 +6818,15 @@ class DocxParser {
         }
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
 
+        // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
+        if (settleRaisedText(paragraph.runs)) lost.characterSpacing = true;
+        markBackdrop(paragraph.runs, shading || this.boxFill);
+
         // Content controls still showing their placeholder text, written as Word shows it (see
         // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
         const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
         if (!removed) this.meetPlaceholders(para);
+        if (!removed) for (const example of this.refreshedIn(para)) this.addFinding('boundControls', example);
 
         // Where the list paragraph is, for its list group (see assignListGroups)
         if (paragraph.numbering) {
@@ -6494,6 +6870,9 @@ class DocxParser {
         if (lost.characterSpacing && frame !== 'dropCap') {
             this.addFinding('characterSpacing', shortExample(paragraphText(paragraph)));
         }
+
+        // Underlined, struck and highlighted tabs, which the generator draws with spaces (see decoratedTabs)
+        if (paragraph.runs.some(isDecoratedTab)) this.addFinding('underlinedTabs', shortExample(paragraphText(paragraph)));
 
         // Character borders, text effects and emphasis marks, which aren't written (see parseRun)
         if (lost.characterBorder) this.addFinding('characterBorders', shortExample(paragraphText(paragraph)));
@@ -6966,6 +7345,151 @@ class DocxParser {
     }
 
     /**
+     * Write into a part's content controls bound to a data store (w:dataBinding) the value the
+     * store holds, as Word does when it opens the document: a program that fills in a template may
+     * replace only the store, leaving another case's text in the control. Only plain text, date,
+     * drop-down and combo box controls whose content is one run of text or more in one paragraph are
+     * written, in the formatting of their first run, or of the control when that is its placeholder.
+     * A control whose path or store can't be read keeps its text, and so does one whose node is
+     * empty or whose value can't be shown the control's way. Each control whose text and stored value
+     * differ is kept for its boundControls finding (see refreshedIn).
+     * @param {Document} doc - A parsed part, before its runs are read
+     */
+    async refreshBoundControls(doc) {
+        for (const sdt of Array.from(doc.getElementsByTagNameNS(WORD_NS, 'sdt'))) {
+            const properties = childElement(sdt, 'sdtPr');
+            const binding = properties && Array.from(properties.children).find(el => el.localName === 'dataBinding');
+            const kind = properties && ['text', 'date', 'dropDownList', 'comboBox'].map(name => childElement(properties, name)).find(Boolean);
+            const content = childElement(sdt, 'sdtContent');
+            if (!binding || !kind || !content || content.getElementsByTagNameNS(WORD_NS, 'sdt').length > 0) continue;
+            const attribute = name => binding.getAttributeNS(binding.namespaceURI, name) || '';
+            const stored = await this.storedValue(attribute('storeItemID'), attribute('xpath'), attribute('prefixMappings'));
+            if (stored === null) continue;
+
+            const runs = Array.from(content.getElementsByTagNameNS(WORD_NS, 'r')).filter(run => !isDeletedRun(run, content));
+            const plain = run => Array.from(run.children).every(child => child.namespaceURI === WORD_NS && ['rPr', 't', 'br', 'tab'].includes(child.localName));
+            if (runs.length === 0 || !runs.every(plain) || content.getElementsByTagNameNS(WORD_NS, 'p').length > 1) continue;
+            const textOf = nodes => nodes.map(run => Array.from(run.children)
+                .map(child => (child.localName === 't' ? wordText(child) : child.localName === 'rPr' ? '' : ' ')).join('')).join('');
+            const tidy = text => text.replace(/\s+/g, ' ').trim();
+            const shown = textOf(runs);
+            const value = controlText(kind, stored);
+            const placeholder = childElement(properties, 'showingPlcHdr');
+            const isPlaceholder = Boolean(placeholder) && this.isOn(placeholder);
+            if (tidy(value === null ? stored : value) === tidy(shown) || (isPlaceholder && tidy(stored) === '')) continue;
+            const names = [shown, value === null ? stored : value].map(text => shortExample(tidy(text)));
+            // A date the store and the control agree on is only written differently
+            if (value === null && kind.localName === 'date' && stored.slice(0, 10) === (kind.getAttribute('w:fullDate') || '').slice(0, 10)) continue;
+            this.refreshedControls.set(sdt, isPlaceholder ? names[1] : `${names[0]} → ${names[1] || '""'}`);
+            if (value === null || tidy(value) === '') continue;
+
+            const [first, ...others] = runs;
+            for (const child of Array.from(first.children)) if (child.localName !== 'rPr') child.remove();
+            value.split(/\r\n?|\n/).forEach((line, i) => {
+                const create = name => doc.createElementNS(WORD_NS, first.prefix ? `${first.prefix}:${name}` : name);
+                if (i > 0) first.appendChild(create('br'));
+                const t = create('t');
+                t.textContent = line;
+                first.appendChild(t);
+            });
+            for (const run of others) run.remove();
+            if (isPlaceholder) {
+                placeholder.remove();
+                const old = childElement(first, 'rPr');
+                if (old) old.remove();
+                const own = childElement(properties, 'rPr');
+                if (own) first.insertBefore(own.cloneNode(true), first.firstChild);
+            }
+        }
+    }
+
+    /**
+     * The examples of the bound content controls in or around a paragraph whose stored value isn't
+     * the text they showed (see refreshBoundControls), each given once
+     * @param {Element} para - The w:p element
+     * @returns {Array<string>}
+     */
+    refreshedIn(para) {
+        if (this.refreshedControls.size === 0 || this.inDiscardedCell || this.parsingNote) return [];
+        const examples = [];
+        for (const [sdt, example] of this.refreshedControls) {
+            if (!para.contains(sdt) && !sdt.contains(para)) continue;
+            examples.push(example);
+            this.refreshedControls.delete(sdt);
+        }
+        return examples;
+    }
+
+    /**
+     * The text of the node a content control is bound to: in the custom XML part, or the document
+     * properties, its store id names, along a plain path of elements and at most one attribute, such as
+     * /ns0:dosya[1]/ns0:davaci[1]
+     * @param {string} storeId - w:storeItemID; without one, the first store with the node
+     * @param {string} path - w:xpath
+     * @param {string} mappings - w:prefixMappings, e.g. xmlns:ns0='urn:dosya'
+     * @returns {Promise<string|null>} null when the store, the path or the node can't be read, or the
+     *   node holds elements
+     */
+    async storedValue(storeId, path, mappings) {
+        if (!this.dataStores || this.dataStores.zip !== this.zip) this.dataStores = { zip: this.zip, stores: await this.readDataStores() };
+        const prefixes = {};
+        for (const [, prefix, , uri] of mappings.matchAll(/xmlns:([^\s=]+)\s*=\s*(["'])(.*?)\2/g)) prefixes[prefix] = uri;
+        const steps = path.trim().replace(/\/text\(\)$/, '').split('/');
+        if (steps.shift() !== '' || steps.length === 0) return null;
+        const id = storeId.trim().toUpperCase();
+        for (const store of this.dataStores.stores.filter(candidate => id === '' || candidate.id === id)) {
+            let node = store.root.ownerDocument;
+            for (const [i, step] of steps.entries()) {
+                const match = /^(@?)(?:([^\s:/@[\]()*]+):)?([^\s:/@[\]()*]+)(?:\[(\d+)\])?$/.exec(step.trim());
+                if (!match || (match[2] && !(match[2] in prefixes))) return null;
+                const [, isAttribute, prefix, name, position = '1'] = match;
+                const namespace = prefix ? prefixes[prefix] : null;
+                if (isAttribute) {
+                    if (i !== steps.length - 1) return null;
+                    const owner = node;
+                    node = owner.hasAttributeNS && owner.hasAttributeNS(namespace, name) ? { textContent: owner.getAttributeNS(namespace, name) } : null;
+                } else {
+                    node = Array.from(node.children).filter(el => (el.namespaceURI || null) === (namespace || null) &&
+                        el.localName === name)[Number(position) - 1] || null;
+                }
+                if (!node) break;
+            }
+            if (node) return node.children && node.children.length > 0 ? null : node.textContent || '';
+        }
+        return null;
+    }
+
+    /**
+     * The package's data stores: its custom XML parts, each by the id in its properties part, and
+     * the document properties by their fixed ids
+     * @returns {Promise<Array<{id: string, root: Element}>>}
+     */
+    async readDataStores() {
+        const stores = [];
+        const read = async (path, id) => {
+            const file = path && this.zip.file(path);
+            const root = file && parseXml(await this.readXmlPart(file)).documentElement;
+            if (root && root.ownerDocument.getElementsByTagName('parsererror').length === 0) stores.push({ id: id.toUpperCase(), root });
+        };
+        const parts = Object.values(this.relationships).filter(rel => rel.type === `${PART_RELATIONSHIP_TYPE}customXml` && rel.path);
+        for (const { path } of parts) {
+            try {
+                const properties = Object.values(await this.readRelationships(path))
+                    .find(rel => rel.type === `${PART_RELATIONSHIP_TYPE}customXmlProps` && rel.path);
+                const file = properties && this.zip.file(properties.path);
+                const item = file && parseXml(await this.readXmlPart(file)).documentElement;
+                const id = item && Array.from(item.attributes).find(attribute => attribute.localName === 'itemID');
+                await read(path, id ? id.value : '');
+            } catch (error) {
+                rethrowFatal(error);
+                console.warn(`Could not read ${path}:`, error);
+            }
+        }
+        for (const [path, id] of Object.entries(PROPERTY_STORES)) await read(path, id);
+        return stores;
+    }
+
+    /**
      * Note a field met in the body, a table cell or a text box, where it is (this.location), for
      * reportBodyFields. Nothing is noted in a cell the generator writes empty, nor in a note's
      * paragraphs, whose findings noteText records.
@@ -6978,19 +7502,22 @@ class DocxParser {
 
     /**
      * Report the body's fields where each was met (see partFields): those Word recalculates
-     * (fieldResults), MACROBUTTON type-over prompts (placeholderText), mail-merge fields (mergeFields) and field numbering with no
+     * (fieldResults), MACROBUTTON type-over prompts (placeholderText), mail-merge fields (mergeFields),
+     * EQ formulas (equations), fields that store no result (emptyFields) and field numbering with no
      * stored number (fieldNumbering, with the text of the paragraph the field begins in as the
      * example, see meetParagraphFields). It waits for the whole body to be parsed, so whether a
      * field's result shows is decided by its runs as they were parsed, through the table style of
      * the cell holding them.
      */
     reportBodyFields() {
-        const { recalculated, prompts, numbering, merge } = this.partFields(this.document);
+        const { recalculated, prompts, numbering, merge, equations, empty } = this.partFields(this.document);
         for (const { element, location, paragraphText: text = '' } of this.bodyFields) {
             if (recalculated.has(element)) this.addFinding('fieldResults', recalculated.get(element), location);
             if (prompts.has(element)) this.addFinding('placeholderText', prompts.get(element), location);
             if (merge.has(element)) this.addFinding('mergeFields', merge.get(element), location);
             if (numbering.has(element)) this.addFinding('fieldNumbering', text, location);
+            if (equations.has(element)) this.addFinding('equations', equations.get(element), location);
+            if (empty.has(element)) this.addFinding('emptyFields', empty.get(element), location);
         }
         this.bodyFields = [];
     }
@@ -7033,12 +7560,12 @@ class DocxParser {
     }
 
     /**
-     * Give a part's MACROBUTTON and GOTOBUTTON fields that store no result their display text as
-     * one (see addDisplayFieldResults), noting the MACROBUTTON ones for placeholderText (see partFields)
+     * Give a part's fields that Word draws from their code the result it shows (see
+     * addDisplayFieldResults), noting them for their findings (see partFields)
      * @param {Document} doc - A parsed XML part, before anything else reads its fields
      */
     addDisplayFieldResults(doc) {
-        for (const element of addDisplayFieldResults(doc)) this.promptFields.add(element);
+        for (const [element, code] of addDisplayFieldResults(doc)) this.drawnFields.set(element, code);
     }
 
     /**
@@ -7056,11 +7583,14 @@ class DocxParser {
      *   whose result is a field name in «» or one previewed record's data (mergeFields), each with its
      *   example (see mergeFieldExample). Not reported, as in recalculated: one whose result has content
      *   but none shown, and one nested in another reported merge field's result.
+     * - equations: the EQ fields written as linear text (equations, see equationFieldText), by it;
+     * - empty: the other fields that store no result, whose text isn't in the file (emptyFields), by
+     *   their code. Not those that never show any (SILENT_FIELDS), nor one whose stored result is empty.
      * Fields nested in another field's instruction aren't among any of them, nor are fields that are
      * deleted or moved away or in a branch of mc:AlternateContent that isn't read.
      * @param {Document} doc - A parsed XML part
      * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>,
-     *   merge: Map<Element, string>}}
+     *   merge: Map<Element, string>, equations: Map<Element, string>, empty: Map<Element, string>}}
      *   By the field's w:fldChar begin or its w:fldSimple
      */
     partFields(doc) {
@@ -7072,7 +7602,7 @@ class DocxParser {
      * Work out the reported fields of a part (see partFields)
      * @param {Document} doc - A parsed XML part
      * @returns {{recalculated: Map<Element, string>, prompts: Map<Element, string>, numbering: Set<Element>,
-     *   merge: Map<Element, string>}}
+     *   merge: Map<Element, string>, equations: Map<Element, string>, empty: Map<Element, string>}}
      */
     findPartFields(doc) {
         // Every field, in the order it begins, so a field comes before the fields nested in it
@@ -7182,6 +7712,7 @@ class DocxParser {
                     // It ends the innermost complex field
                     for (let i = open.length - 1; i >= 0; i--) {
                         if (!open[i].simple) {
+                            open[i].ended = true;
                             open.splice(i, 1);
                             break;
                         }
@@ -7208,11 +7739,9 @@ class DocxParser {
         const prompts = new Map();
         const numbering = new Set();
         const merge = new Map();
-        // A formula's code is its = sign, as in { = { MERGEFIELD Tutar } * 1,18 }
-        const codeOf = field => {
-            const match = /^\s*(=|[A-Za-z]+)/.exec(field.instruction);
-            return match ? match[1].toUpperCase() : '';
-        };
+        const equations = new Map();
+        const empty = new Map();
+        const codeOf = field => fieldCode(field.instruction);
         // The fields with a merge field in their instruction, at any depth, such as the IF of
         // { IF { MERGEFIELD Cinsiyet } = "E" "Sayın Bay" "Sayın Bayan" }, which shows one record's
         // choice. Only the instruction of a field that ends counts (see inFieldInstruction), so a
@@ -7230,9 +7759,18 @@ class DocxParser {
             const code = codeOf(field);
             if (field.inInstruction) continue;
             const result = shortExample(field.text);
-            if (this.promptFields.has(field.element) && result) prompts.set(field.element, result);
+            const drawn = this.drawnFields.get(field.element);
+            if (drawn === 'MACROBUTTON' && result) prompts.set(field.element, result);
+            if (drawn === 'EQ' && result) equations.set(field.element, result);
+            // A field with no result stored at all, whose code isn't hidden: what Word would show, if
+            // anything, isn't in the file
+            if (code && !drawn && !SILENT_FIELDS.includes(code) && !NUMBERING_FIELDS.includes(code) &&
+                !RECALCULATED_FIELDS.includes(code) && !MERGE_FIELDS.includes(code) && !mergeInInstruction.has(field) &&
+                !field.content && (field.simple || (field.ended && !field.inResult && !hidden(runHolding(field.element))))) {
+                empty.set(field.element, code);
+            }
             // A field whose code is hidden hides its number too: nothing is lost
-            if (NUMBERING_FIELDS.includes(code) && !result && (field.simple || !hidden(field.element.parentElement))) {
+            if (NUMBERING_FIELDS.includes(code) && !result && (field.simple || !hidden(runHolding(field.element)))) {
                 numbering.add(field.element);
             }
             if ((MERGE_FIELDS.includes(code) || mergeInInstruction.has(field)) && !(field.content && !field.shown)) {
@@ -7246,7 +7784,7 @@ class DocxParser {
             if (nested) continue;
             reported.set(field.element, result ? `${code} → ${result}` : code);
         }
-        return { recalculated: reported, prompts, numbering, merge };
+        return { recalculated: reported, prompts, numbering, merge, equations, empty };
     }
 
     /**
@@ -7277,7 +7815,60 @@ class DocxParser {
      * @returns {boolean}
      */
     hasParagraphShading(styleParagraph, own, table = {}) {
-        return Boolean({ ...this.styles.defaults.paragraph, ...table, ...styleParagraph, ...own }.shading);
+        return Boolean(this.paragraphShading(styleParagraph, own, table));
+    }
+
+    /**
+     * The color a paragraph's shading draws, resolved as hasParagraphShading's parameters say
+     * @returns {string|null|undefined} '#RRGGBB', or nothing for a paragraph without shading
+     */
+    paragraphShading(styleParagraph, own, table = {}) {
+        return { ...this.styles.defaults.paragraph, ...table, ...styleParagraph, ...own }.shading;
+    }
+
+    /**
+     * The fill of the text box around a paragraph (see textBoxFill), looking no further out than container
+     * @param {Element} para - The w:p element
+     * @param {Element} container
+     * @returns {string|undefined} undefined outside a text box
+     */
+    boxFillAround(para, container) {
+        for (let el = para.parentElement; el && el !== container; el = el.parentElement) {
+            if (el.namespaceURI === WORD_NS && el.localName === 'txbxContent') return this.textBoxFill(el);
+        }
+        return undefined;
+    }
+
+    /**
+     * The color a text box's shape is filled with, which its text stands on in Word: a DrawingML shape's
+     * a:solidFill or, without a fill of its own, its style's a:fillRef, or a VML shape's fillcolor (white
+     * by default)
+     * @param {Element} textBox - The w:txbxContent element
+     * @returns {string} '#RRGGBB'; '' for a shape with no fill, a gradient or picture, or a color that
+     *   can't be read: the text may stand on anything
+     */
+    textBoxFill(textBox) {
+        let shape = textBox.parentElement;
+        while (shape && shape.localName !== 'wsp' && !(shape.namespaceURI === VML_NS && shape.localName !== 'textbox')) shape = shape.parentElement;
+        if (!shape) return '';
+        const childNamed = (element, name) => Array.from(element.children).find(el => el.localName === name);
+        if (shape.namespaceURI !== VML_NS) {
+            const properties = childNamed(shape, 'spPr');
+            const fill = properties && Array.from(properties.children).find(el => el.namespaceURI === DRAWING_NS && /Fill$/.test(el.localName));
+            const style = childNamed(shape, 'style');
+            const reference = !fill && style ? childNamed(style, 'fillRef') : null;
+            const source = fill ? (fill.localName === 'solidFill' ? fill : null)
+                : reference && reference.getAttribute('idx') !== '0' ? reference : null;
+            const color = source && this.drawingColor(source);
+            return color ? `#${color}` : '';
+        }
+        const off = value => ['f', 'false', '0'].includes((value || '').toLowerCase());
+        const fill = childNamed(shape, 'fill');
+        if (off(shape.getAttribute('filled')) || (fill && (off(fill.getAttribute('on')) || !['', 'solid'].includes(fill.getAttribute('type') || '')))) return '';
+        const own = (fill && fill.getAttribute('color')) || shape.getAttribute('fillcolor') || 'white';
+        const value = own.replace(/\[.*$/, '').trim().toLowerCase();
+        const hex = /^#[0-9a-f]{3}$/.test(value) ? value.slice(1).replace(/./g, '$&$&') : /^#[0-9a-f]{6}$/.test(value) ? value.slice(1) : VML_COLORS[value];
+        return hex ? `#${hex.toUpperCase()}` : '';
     }
 
     /**
@@ -7322,6 +7913,7 @@ class DocxParser {
         if (vertAlign === 'superscript') formatting.superscript = true;
         else if (vertAlign === 'subscript') formatting.subscript = true;
         if (doubleStrike) formatting.strike = true;
+        if (isRaised(resolved)) formatting.raised = true;
 
         // Whether a field's result shows is decided by its runs as parsed here (see recalculatedFields)
         this.runShown.set(run, !isHidden);
@@ -7516,7 +8108,10 @@ class DocxParser {
         const { hidden: isHidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, ...formatting } = resolved;
         for (const key of REPORTED_RUN_PROPERTIES) delete formatting[key];
         if (doubleStrike) formatting.strike = true;
-        if (lost) recordLostFormatting(resolved, lost);
+        if (lost) {
+            recordLostFormatting(resolved, lost);
+            if (isRaised(resolved)) lost.characterSpacing = true;
+        }
 
         this.addFinding('equations', shortExample(text));
         const items = [];
@@ -7525,7 +8120,11 @@ class DocxParser {
             childElements(parent, 'oMath', MATH_NS)[0] !== oMath) {
             items.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
         }
-        items.push({ ...formatting, text });
+        // A tab character typed in the equation is a tab, as in a run
+        text.split('\t').forEach((part, i) => {
+            if (i > 0) items.push({ ...formatting, type: 'tab' });
+            if (part !== '') items.push({ ...formatting, text: part });
+        });
         return items;
     }
 

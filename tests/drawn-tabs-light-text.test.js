@@ -1,0 +1,130 @@
+/**
+ * Text Word draws with something UDF can't give it: the line along an underlined, struck or highlighted
+ * tab, which spaces draw instead, and the dark paragraph shading or text box behind light text
+ */
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { convertBody, findingSummaries } = require('./helpers');
+
+const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
+const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+const tab = (rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:tab/></w:r>`;
+const U = '<w:u w:val="single"/>';
+const WHITE = '<w:color w:val="FFFFFF"/>';
+const shaded = fill => `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
+const stops = (...list) => `<w:tabs>${list.map(([val, pos]) => `<w:tab w:val="${val}" w:pos="${pos * 20}"/>`).join('')}</w:tabs>`;
+const codes = parsed => findingSummaries(parsed.findings).map(finding => finding.code);
+
+/** The parts of a paragraph as [text, attributes], a tab as '\t' */
+function partsOf(paragraph, content) {
+    return Array.from(paragraph.children).map(el => {
+        const start = Number(el.getAttribute('startOffset'));
+        const text = content.slice(start, start + Number(el.getAttribute('length')));
+        return [el.tagName === 'tab' ? '\t' : text, el];
+    });
+}
+
+const paragraphs = doc => Array.from(doc.querySelectorAll('elements paragraph'));
+const spacesBeforeTab = parts => parts.filter(([text], i) => /^ +$/.test(text) && (parts[i + 1] || [])[0] === '\t');
+
+test('an underlined, struck or highlighted tab is drawn with spaces in its formatting, before the tab', async () => {
+    const cases = [[U, 'underline', 'true'], ['<w:strike/>', 'strikethrough', 'true'], ['<w:highlight w:val="yellow"/>', 'background', '-256']];
+    for (const [rPr, attribute, value] of cases) {
+        const { doc, content, parsed } = await convertBody(p(r('Ad Soyad:') + tab(rPr) + r('Tarih')));
+        const parts = partsOf(paragraphs(doc)[0], content);
+        assert.deepEqual(parts.map(([text]) => text.trim() || text[0]), ['Ad Soyad:', ' ', '\t', 'Tarih']);
+        assert.equal(parts[1][1].getAttribute(attribute), value);
+        // Docs.md gives a <tab> only its font and size
+        assert.deepEqual(Array.from(parts[2][1].attributes, a => a.name), ['startOffset', 'length', 'family', 'size']);
+        assert.deepEqual(codes(parsed), ['underlinedTabs']);
+    }
+    const plain = await convertBody(p(r('Ad') + tab() + r('Tarih')));
+    assert.deepEqual([plain.content.trim(), codes(plain.parsed)], ['Ad\tTarih', []]);
+});
+
+test('the line of an underlined tab fills most of the way to its stop, and never passes it', async () => {
+    const { doc, content } = await convertBody(p(r('İmza:') + tab(U) + tab(U) + r('Tarih'), stops(['left', 200], ['left', 300])));
+    const lines = spacesBeforeTab(partsOf(paragraphs(doc)[0], content)).map(([text]) => text.length * 3);
+    assert.equal(lines.length, 2);
+    // From about 30 pt to 200 pt, then from 200 pt to 300 pt, a space being 3 pt wide
+    assert.ok(lines[0] > 140 && lines[0] < 175, `${lines[0]}`);
+    assert.ok(lines[1] > 90 && lines[1] < 100, `${lines[1]}`);
+});
+
+test('text after a right stop has its room left free, and a line with an unclear stop is still drawn', async () => {
+    const right = await convertBody(p(tab(U) + r('ABCDEFGHIJ'), stops(['right', 300])));
+    const [[line]] = spacesBeforeTab(partsOf(paragraphs(right.doc)[0], right.content));
+    assert.ok(line.length * 3 > 180 && line.length * 3 < 240, `${line.length * 3}`);
+    // The text wraps, so where the tab stands isn't known
+    const wrapped = await convertBody(p(r('uzun bir satır '.repeat(20)) + tab(U) + r('son')));
+    assert.equal(spacesBeforeTab(partsOf(paragraphs(wrapped.doc)[0], wrapped.content)).length, 1);
+});
+
+test('underlined tabs keep their line in table cells, notes and headers', async () => {
+    const line = p(r('İmza') + tab(U));
+    const { doc, content, parsed } = await convertBody(
+        `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="6000"/></w:tblGrid><w:tr><w:tc>${line}</w:tc><w:tc>${line}</w:tc></w:tr></w:tbl>` +
+        p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), {
+            footnotes: { 1: line },
+            parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: line }],
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>'
+        });
+    const drawn = Array.from(doc.querySelectorAll('content[underline]')).filter(el => {
+        const start = Number(el.getAttribute('startOffset'));
+        return /^ +$/.test(content.slice(start, start + Number(el.getAttribute('length')))) && el.nextElementSibling.tagName === 'tab';
+    });
+    assert.equal(drawn.length, 4);
+    assert.equal(parsed.findings.find(finding => finding.code === 'underlinedTabs').count, 4);
+});
+
+test('a tab has the font and size of its run', async () => {
+    const { doc } = await convertBody(p(r('A', '<w:sz w:val="12"/>') + tab('<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="12"/>') + r('B')));
+    const el = doc.querySelector('tab');
+    assert.deepEqual([el.getAttribute('family'), el.getAttribute('size')], ['Arial', '6']);
+});
+
+test('white text on dark paragraph shading gets that color behind it; readable text gets nothing', async () => {
+    const { doc, content } = await convertBody(
+        p(r('BAŞLIK', WHITE), shaded('1F3864')) + p(r('Kırmızı', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('Beyaz', WHITE)));
+    const runs = paragraphs(doc).map(paragraph => partsOf(paragraph, content)[0][1]);
+    assert.deepEqual(runs.map(el => el.getAttribute('background')), ['-14731164', null, null]);
+    assert.equal(runs[0].getAttribute('foreground'), '-1');
+});
+
+test('white text on dark shading from its style, in a joined paragraph and in a note stays readable', async () => {
+    const { doc } = await convertBody(p(r('Stil', WHITE), '<w:pStyle w:val="Koyu"/>') +
+        p(r('Bir ', WHITE), `<w:rPr><w:vanish/></w:rPr>${shaded('1F3864')}`.replace(/(<w:rPr>.*<\/w:rPr>)(.*)/, '$2$1')) + p(r('iki')) +
+        p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), {
+        styles: `<w:style w:type="paragraph" w:styleId="Koyu"><w:name w:val="Koyu"/><w:pPr>${shaded('000000')}</w:pPr></w:style>`,
+        footnotes: { 1: p(r('Dipnot', WHITE), shaded('1F3864')) }
+    });
+    const white = Array.from(doc.querySelectorAll('content[foreground="-1"]'));
+    assert.deepEqual(white.map(el => el.getAttribute('background')), ['-16777216', '-14731164', '-14731164']);
+});
+
+/** A text box holding a paragraph, whose shape has the given properties */
+const box = (shape, inner) => p(r('Üst') + `<w:r><mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="wps"><w:drawing>
+    <wp:anchor xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+    <wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${shape}<wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>`);
+const vmlBox = (attributes, inner) => p(`<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" ${attributes}><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
+
+test('white text in a filled text box gets the fill behind it, and loses its color when the fill is unknown', async () => {
+    const white = p(r('KUTU', WHITE));
+    const cases = [
+        [box('<wps:spPr><a:solidFill><a:srgbClr val="1F3864"/></a:solidFill></wps:spPr>', white), '-1', '-14731164'],
+        [box('<wps:spPr><a:gradFill/></wps:spPr>', white), null, null],
+        [box('<wps:spPr><a:noFill/></wps:spPr>', white), null, null],
+        [vmlBox('fillcolor="#1f3864 [3204]"', white), '-1', '-14731164'],
+        [vmlBox('fillcolor="navy"', white), '-1', '-16777088'],
+        [vmlBox('filled="f" fillcolor="navy"', white), null, null],
+        // A white box: white on white in Word too
+        [vmlBox('', white), '-1', null]
+    ];
+    for (const [body, foreground, background] of cases) {
+        const { doc, content } = await convertBody(body);
+        const run = Array.from(doc.querySelectorAll('elements paragraph > content'))
+            .find(el => content.slice(Number(el.getAttribute('startOffset'))).startsWith('KUTU'));
+        assert.deepEqual([run.getAttribute('foreground'), run.getAttribute('background')], [foreground, background], body.slice(0, 900));
+    }
+});

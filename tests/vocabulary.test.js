@@ -35,7 +35,7 @@ const { DOMParser } = new JSDOM('').window;
  * - <footer pageNumber-*>: the pageNumber-spec format isn't documented well enough to
  *   produce (see the README's "Headers and footers").
  * - <paragraph family size description> (only in the <header> example), SecListTypeLevel1,
- *   <tab family size>, <row border height>: not written, the editor's defaults apply.
+ *   <row border height>: not written, the editor's defaults apply.
  *
  * Left out of the allowlist on purpose: the hypothetical ("Varsayımsal") <data> section
  * and <field> element, whose structure the documentation itself only guesses at. The XML
@@ -85,7 +85,7 @@ const DOCUMENTED = {
     // "Resim"
     image: { written: ['imageData', 'startOffset', 'length', 'width', 'height'] },
     // "Sekme"
-    tab: { written: ['startOffset', 'length'], unused: ['family', 'size'] },
+    tab: { written: ['startOffset', 'length', 'family', 'size'] },
     // "Tablo", "Satır" and "Hücre"
     table: { written: ['tableName', 'columnCount', 'columnSpans', 'border'] },
     row: { written: ['rowName', 'rowType'], unused: ['border', 'height'] },
@@ -539,6 +539,7 @@ const VALUE_FORMATS = {
     'cell fillColor': 'color',
     'cell borderColor': 'color',
     'content size': 'points',
+    'tab size': 'points',
     'style size': 'points',
     'pageFormat leftMargin': 'points',
     'pageFormat rightMargin': 'points',
@@ -570,7 +571,7 @@ const VALUE_FORMATS = {
 
 // Attributes whose value is free text: names, font families, the style's Swing font key and the
 // list id (the document's own w:numId). Every other attribute written needs a value check above.
-const FREE_TEXT = new Set(['content family', 'style family', 'style name', 'style description',
+const FREE_TEXT = new Set(['content family', 'tab family', 'style family', 'style name', 'style description',
     'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId']);
 
 /** The values an attribute in DOCUMENTED_VALUES may take: documented, or a known exception */

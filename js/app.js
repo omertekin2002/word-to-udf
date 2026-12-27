@@ -110,6 +110,9 @@ const FINDING_KEYS = {
     mergeFields: 'notes.mergeFields',
     fieldResults: 'notes.fieldResults',
     fieldNumbering: 'notes.fieldNumbering',
+    emptyFields: 'notes.emptyFields',
+    boundControls: 'notes.boundControls',
+    underlinedTabs: 'notes.underlinedTabs',
     phoneticGuides: 'notes.phoneticGuides',
     unrecognizedContent: 'notes.unrecognizedContent',
     pdfLostPages: 'notes.pdfLostPages',
@@ -158,6 +161,9 @@ const FINDING_TIERS = {
     mergeFields: 'content',
     fieldResults: 'content',
     fieldNumbering: 'content',
+    emptyFields: 'content',
+    // The text of the document's data store, in place of the text the control showed
+    boundControls: 'content',
     phoneticGuides: 'content',
     unrecognizedContent: 'content',
     hyperlinks: 'content',
@@ -196,6 +202,8 @@ const FINDING_TIERS = {
     subscript: 'formatting',
     doubleStrikethrough: 'formatting',
     underlineStyles: 'formatting',
+    // The line of an underlined tab is drawn with spaces, and may be a little shorter
+    underlinedTabs: 'formatting',
     paragraphBorders: 'formatting',
     paragraphShading: 'formatting',
     characterSpacing: 'formatting',
@@ -249,7 +257,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
-    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
+    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 
 // What separates the parts of a location line

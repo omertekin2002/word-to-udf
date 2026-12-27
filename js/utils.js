@@ -243,23 +243,42 @@ function hexToRgbInt(hex) {
 }
 
 /**
+ * The relative luminance of a color (WCAG 2.x, sRGB), 0 for black to 1 for white
+ * @param {?string} hex - '#RRGGBB' or 'RRGGBB'
+ * @returns {number} NaN for a missing color or one that isn't 6 hex digits
+ */
+function relativeLuminance(hex) {
+  const digits = (hex || '').replace('#', '');
+  if (!/^[0-9A-Fa-f]{6}$/.test(digits)) return NaN;
+  const linear = i => {
+    const channel = parseInt(digits.substring(i, i + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear(0) + 0.7152 * linear(2) + 0.0722 * linear(4);
+}
+
+/**
+ * The contrast between two colors (WCAG 2.x), 1 for the same luminance to 21 for black on white
+ * @param {string} a - '#RRGGBB' or 'RRGGBB'
+ * @param {string} b
+ * @returns {number} NaN for a color that can't be read
+ */
+function contrastRatio(a, b) {
+  const [light, dark] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/**
  * Whether a color is dark enough that white text reads better on it than black: its relative
- * luminance (WCAG 2.x, sRGB) is below about 0.179, where white and black contrast with it equally.
+ * luminance (see relativeLuminance) is below about 0.179, where white and black contrast with it equally.
  * Word draws automatic-color text white on a dark background, but its exact threshold isn't
  * documented, so a color near this one may come out differently from Word.
  * @param {?string} hex - '#RRGGBB' or 'RRGGBB'
  * @returns {boolean} false for a missing color or one that isn't 6 hex digits
  */
 function isDarkColor(hex) {
-  const digits = (hex || '').replace('#', '');
-  if (!/^[0-9A-Fa-f]{6}$/.test(digits)) return false;
-  const linear = i => {
-    const channel = parseInt(digits.substring(i, i + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
-  };
-  const luminance = 0.2126 * linear(0) + 0.7152 * linear(2) + 0.0722 * linear(4);
   // White contrasts better while (1 + 0.05) / (L + 0.05) > (L + 0.05) / (0 + 0.05)
-  return luminance < Math.sqrt(1.05 * 0.05) - 0.05;
+  return relativeLuminance(hex) < Math.sqrt(1.05 * 0.05) - 0.05;
 }
 
 // <cell borderStyle> for the Word border styles (ST_Border w:val) that have a documented

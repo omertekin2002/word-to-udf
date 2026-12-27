@@ -1357,7 +1357,9 @@ class PdfParser {
         lines.forEach((line, lineIndex) => {
             line.words.forEach((word, i) => {
                 if (i > 0 && word.tab) {
-                    runs.push({ type: 'tab' });
+                    // A tab has the font and size of the text before it, which set the height of its line
+                    const { fontFamily, fontSize } = runs.findLast(run => run.type === 'text') || this.formatOf(word.chars[0], line);
+                    runs.push({ type: 'tab', fontFamily, fontSize });
                 } else if (i > 0 || lineIndex > 0) {
                     const previous = i > 0 ? null : lines[lineIndex - 1].words.slice(-1)[0].text;
                     if (previous === null || !this.isBrokenWord(previous, word.text)) {

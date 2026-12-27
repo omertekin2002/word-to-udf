@@ -57,6 +57,101 @@ function noteStart(value) {
     return Number.isInteger(value) && value > 0 ? value : 1;
 }
 
+/**
+ * Whether an item is a tab Word draws something along: an underlined, struck or highlighted one
+ * @param {Object} item - A parsed item
+ * @returns {boolean}
+ */
+function isDrawnTab(item) {
+    return item.type === 'tab' && Boolean(item.underline || item.strike || item.background);
+}
+
+// The length in points of a fill-in line drawn where its tab's stop isn't known, and the most spaces one gets
+const SHORT_FILL_LINE = 24;
+const MAX_FILL_SPACES = 500;
+
+// Letter widths of Times New Roman, as fractions of the font size, the bold ones where they are wider:
+// what isn't listed is as wide as a capital
+const LETTER_WIDTHS = [
+    [/[ .,]/, 0.25], [/[ijlıtf:;/|'’]/, 0.34], [/[rsIİJ()[\]{}"“”!-]/, 0.42], [/[acezçğ]/, 0.5], [/[a-zşöüâîû0-9$₺*+=<>–_?]/u, 0.56],
+    [/[mwMW—@%…]/, 1]
+];
+const CAPITAL_WIDTH = 0.74;
+
+// How much wider or narrower the text of other fonts is, and the width of their space. A font not listed
+// may be replaced by any other, so its space is taken as wide.
+const FONT_WIDTHS = [
+    [/times|georgia|garamond|cambria|liberation serif/i, { text: 1, space: 0.25 }],
+    [/arial|helvetica|liberation sans|calibri|carlito|segoe/i, { text: 1.1, space: 0.28 }],
+    [/verdana/i, { text: 1.3, space: 0.36 }],
+    [/courier|consolas|mono/i, { text: 1.3, space: 0.61 }]
+];
+const OTHER_FONT_WIDTHS = { text: 1.15, space: 0.32 };
+
+/** The font widths of a parsed item (see FONT_WIDTHS) */
+function fontWidths(item) {
+    const entry = FONT_WIDTHS.find(([name]) => name.test(item.fontFamily || 'Times New Roman'));
+    return entry ? entry[1] : OTHER_FONT_WIDTHS;
+}
+
+/**
+ * The width of a space in an item's font, in points
+ * @param {Object} item - A parsed item
+ * @returns {number}
+ */
+function spaceWidth(item) {
+    return fontWidths(item).space * (item.fontSize || 12);
+}
+
+/**
+ * About how wide an item is on its line, in points, rather too wide than too narrow
+ * @param {Object} item - A parsed item other than a tab or break
+ * @returns {number}
+ */
+function estimatedWidth(item) {
+    if (item.type === 'image') return item.data ? Number(item.width) || 0 : 0;
+    if (item.type !== 'text') return 10;
+    let sum = 0;
+    for (const letter of item.text) {
+        const entry = LETTER_WIDTHS.find(([letters]) => letters.test(letter));
+        sum += entry ? entry[1] : CAPITAL_WIDTH;
+    }
+    return sum * (item.fontSize || 12) * fontWidths(item).text;
+}
+
+/**
+ * How wide the text after each tab is, up to the next tab or line break
+ * @param {Array<Object>} items - Parsed items
+ * @returns {Array<number>} By item, in points
+ */
+function widthsToNextTab(items) {
+    const widths = new Array(items.length).fill(0);
+    let width = 0;
+    for (let i = items.length - 1; i >= 0; i--) {
+        widths[i] = width;
+        width = ['tab', 'break', 'pageBreak'].includes(items[i].type) ? 0 : width + estimatedWidth(items[i]);
+    }
+    return widths;
+}
+
+/**
+ * A run as it can be read on what is written behind it (see UdfGenerator.buildContentAttrs)
+ * @param {Object} run - Run data; its backdrop is the color Word draws behind it that isn't
+ *   written, '' for one that isn't known
+ * @param {?string} written - The fill it is written on, null for the page
+ * @returns {Object} run itself, or a copy with a background or without its color
+ */
+function readableRun(run, written) {
+    if (run.backdrop === undefined || !run.color || run.background) return run;
+    const contrast = contrastRatio(run.color, written || '#FFFFFF');
+    if (contrast >= MIN_CONTRAST) return run;
+    if (run.backdrop === '') return { ...run, color: null };
+    return contrastRatio(run.color, run.backdrop) > contrast * 1.5 ? { ...run, background: run.backdrop } : run;
+}
+
+// The contrast (WCAG 2.x, 1 to 21) below which text is hard to make out on its background
+const MIN_CONTRAST = 2;
+
 class UdfGenerator {
     constructor() {
         this.content = '';
@@ -176,7 +271,7 @@ class UdfGenerator {
         let paraProps = paragraph;
 
         // Process runs
-        for (const run of paragraph.runs) {
+        for (const run of this.drawnRuns(paragraph.runs, paragraph)) {
             if (run.type === 'text') {
                 const text = run.text;
                 const attrs = this.buildContentAttrs(run);
@@ -184,7 +279,7 @@ class UdfGenerator {
                 paraContent.push(text);
                 this.currentOffset += text.length;
             } else if (run.type === 'tab') {
-                paraElements.push(`<tab startOffset="${this.currentOffset}" length="1" />`);
+                paraElements.push(`<tab startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(run)} />`);
                 paraContent.push('\t');
                 this.currentOffset += 1;
             } else if (run.type === 'image') {
@@ -381,11 +476,12 @@ class UdfGenerator {
                     write(numPart, `<content startOffset="${this.currentOffset}" length="${numPart.length}" family="Times New Roman" size="${NOTE_TEXT_SIZE}" superscript="true" />`);
                 }
 
-                for (const item of items) {
+                const markWidth = index === 0 ? (note.number.length + 2) * NOTE_TEXT_SIZE / 2 : 0;
+                for (const item of this.drawnRuns(items, layout, { markWidth })) {
                     if (item.type === 'text' && item.text) {
                         write(item.text, `<content startOffset="${this.currentOffset}" length="${item.text.length}" ${this.buildContentAttrs(item)} />`);
                     } else if (item.type === 'tab') {
-                        write('\t', `<tab startOffset="${this.currentOffset}" length="1" />`);
+                        write('\t', `<tab startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(item)} />`);
                     } else if (item.type === 'break') {
                         write('\n', `<content startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(item)} />`);
                     } else if (item.type === 'image' && item.data) {
@@ -581,9 +677,73 @@ class UdfGenerator {
     }
 
     /**
+     * A paragraph's items with the line of its underlined, struck or highlighted tabs drawn: fill-in
+     * and signature lines are made of such tabs, and a <tab> has only a font and size (Docs.md). Spaces in
+     * the tab's formatting go before it, as many as surely fit in front of its stop, and the
+     * tab stays, so what follows it keeps its column. The text before a tab is only estimated
+     * (see estimatedWidth): where it isn't clear which of two stops the tab reaches, the spaces go past the
+     * nearer one, so the line shows and what follows stands at the farther one.
+     * @param {Array<Object>} items - Parsed items (see DocxParser.parseRun)
+     * @param {Object} layout - The paragraph's indents and tab stops, as buildParagraphElement reads them
+     * @param {{width?: number, markWidth?: number}} [line] - The width of its lines, and of what the
+     *   writer puts before its first item, in points
+     * @returns {Array<Object>}
+     */
+    drawnRuns(items, layout, { width = this.textWidth(), markWidth = 0 } = {}) {
+        if (!items.some(isDrawnTab)) return items;
+        const stops = layout.positionalTabStops ? layout.tabStops || [] : this.withDefaultTabStops(layout.tabStops || []);
+        const left = layout.leftIndent || 0;
+        const right = width - (layout.rightIndent || 0);
+        // How far the line reaches at least and at most. Once the text may wrap, that isn't known.
+        let least = left + (layout.numbering ? 0 : layout.firstLineIndent || 0) + markWidth;
+        let most = least;
+        let known = true;
+        const drawn = [];
+        const following = widthsToNextTab(items);
+        items.forEach((item, i) => {
+            if (item.type === 'break' || item.type === 'pageBreak') {
+                [least, most, known] = [left, left, true];
+            } else if (item.type !== 'tab') {
+                const estimate = estimatedWidth(item);
+                least += estimate * 0.86;
+                most += estimate;
+                if (most > right) known = false;
+            } else {
+                const stop = known ? stops.find(({ position }) => position > most) : null;
+                // Text after a centered, right or decimal stop reaches back from it
+                const reach = stop ? following[i] * (stop.alignment === 0 ? 0 : stop.alignment === 1 ? 0.5 : 1) : 0;
+                const end = stop ? Math.min(stop.position, Math.max(right, most)) - reach : 0;
+                let spaces = 0;
+                if (isDrawnTab(item)) {
+                    const space = spaceWidth(item);
+                    // Nowhere to measure to, or hardly any room: a short line rather than none
+                    const gap = stop ? (end - most) * 0.96 : 0;
+                    const count = Math.min(gap >= space ? Math.floor(gap / space) : Math.ceil(SHORT_FILL_LINE / space), MAX_FILL_SPACES);
+                    drawn.push({ ...item, type: 'text', text: ' '.repeat(count) });
+                    spaces = count * space;
+                }
+                if (stop && end > most && stops.find(({ position }) => position > least + spaces) === stop) {
+                    least = most = end;
+                } else if (stop) {
+                    // One of the stops from here to the one after it
+                    most = Math.max(stop.position, most + spaces);
+                    least = Math.min(least + spaces, most);
+                } else {
+                    known = false;
+                }
+            }
+            drawn.push(item);
+        });
+        return drawn;
+    }
+
+    /**
      * Build content element attributes. Automatic-color text (no run color) on a dark background
      * is written white, as Word shows it: the background is the run's own (highlighting or
-     * shading), else the one it sits on (see isDarkColor).
+     * shading), else the one it sits on (see isDarkColor). Text whose own color can't be read on
+     * what is written behind it, but can on the paragraph shading or text box fill Word draws there
+     * (run.backdrop), gets that color as its background; where that fill isn't known, it is
+     * written without its color.
      * @param {Object} run - Run data
      * @param {?string} [backdrop] - The fill the run is drawn on when it has no background of its
      *   own: its table cell's written fill, '#RRGGBB'
@@ -591,6 +751,7 @@ class UdfGenerator {
      */
     buildContentAttrs(run, backdrop = null) {
         const attrs = [];
+        run = readableRun(run, backdrop);
 
         attrs.push(`family="${escapeXml(run.fontFamily || 'Times New Roman')}"`);
         attrs.push(`size="${run.fontSize || 12}"`);
@@ -630,9 +791,10 @@ class UdfGenerator {
      * @param {Object} table - Parsed table
      * @param {?string} [backdrop] - The fill of the cell a nested table sits in, which shows
      *   through its cells that have no fill of their own
+     * @param {number} [width] - The width it is laid out in, in points
      * @returns {string} The element
      */
-    tableElement(table, backdrop = null) {
+    tableElement(table, backdrop = null, width = this.textWidth()) {
         const firstRow = table.rows[0];
         const hasGridSkips = table.rows.some(row => row.gridBefore > 0 || row.gridAfter > 0);
         const columnCount = table.columnWidths.length || (hasGridSkips
@@ -656,6 +818,11 @@ class UdfGenerator {
             columnSpans = Array(columnCount).fill(equalWidth).join(',');
         }
 
+        const gridWidth = table.columnWidths.reduce((a, b) => a + b, 0);
+        const cellWidth = (from, span) => (gridWidth > 0
+            ? table.columnWidths.slice(from, from + Math.max(1, span || 1)).reduce((a, b) => a + b, 0) / gridWidth
+            : Math.max(1, span || 1) / columnCount) * width;
+
         const merges = verticalMerges(table);
         // The edges each cell draws; the cells of a vertical merge are joined by dropping the edges between them
         const specs = table.rows.map((row, i) => row.cells.map((cell, j) => {
@@ -677,6 +844,8 @@ class UdfGenerator {
         for (let i = 0; i < table.rows.length; i++) {
             const row = table.rows[i];
             const cellElements = [];
+            // Where the cell starts in the grid, for the width its lines have
+            let column = row.gridBefore || 0;
             if (row.gridBefore > 0) cellElements.push(gap(row.gridBefore));
 
             for (let j = 0; j < row.cells.length; j++) {
@@ -689,7 +858,8 @@ class UdfGenerator {
                 // since the format has no rowspan. It adds nothing to the content.
                 const cellContent = merge.joinsAbove
                     ? this.emptyCellContent()
-                    : this.processTableCell(cell, fill || backdrop);
+                    : this.processTableCell(cell, fill || backdrop, cellWidth(column, cell.colspan));
+                column += Math.max(1, cell.colspan || 1);
 
                 let cellAttrs = '';
                 if (cell.colspan > 1) {
@@ -757,23 +927,24 @@ class UdfGenerator {
      * @param {Object} cell - Parsed cell: its blocks (paragraphs and tables), else its paragraphs
      * @param {?string} [backdrop] - The fill its text is drawn on: its own, else that of the cell
      *   its table is nested in
+     * @param {number} [width] - The width of its lines, in points
      * @returns {string} Cell content elements
      */
-    processTableCell(cell, backdrop = null) {
+    processTableCell(cell, backdrop = null, width = this.textWidth()) {
         const cellElements = [];
         const blocks = cell.blocks || cell.paragraphs;
 
         for (let i = 0; i < blocks.length; i++) {
             // A nested table's cells add their own text; no line break follows the table
             if (blocks[i].type === 'table') {
-                cellElements.push(this.tableElement(blocks[i], backdrop));
+                cellElements.push(this.tableElement(blocks[i], backdrop, width));
                 continue;
             }
 
             const paragraph = blocks[i];
             const paraElements = [];
 
-            for (const run of paragraph.runs) {
+            for (const run of this.drawnRuns(paragraph.runs, paragraph, { width })) {
                 if (run.type === 'text') {
                     const text = run.text;
                     const attrs = this.buildContentAttrs(run, backdrop);
@@ -781,7 +952,7 @@ class UdfGenerator {
                     this.content += text;
                     this.currentOffset += text.length;
                 } else if (run.type === 'tab') {
-                    paraElements.push(`<tab startOffset="${this.currentOffset}" length="1" />`);
+                    paraElements.push(`<tab startOffset="${this.currentOffset}" length="1" ${this.fontAttrs(run)} />`);
                     this.content += '\t';
                     this.currentOffset += 1;
                 } else if (run.type === 'break' || run.type === 'pageBreak') {
