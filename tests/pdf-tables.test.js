@@ -187,6 +187,13 @@ test('cells that only their color shows make a table with those colors', async (
     const [bands] = tablesOf(await convert(write(striped)));
     assert.deepEqual(viewOf(bands), VIEW);
     assert.deepEqual(Array.from(bands.rows, row => Boolean(row.cells[1].bgColor)), [true, false, true]);
+    // The cells of the rows in between colored, with lines over and under the heading and at the foot
+    const ruled = page();
+    for (const y of [138, 174]) XS.slice(1).forEach((x, i) => ruled.fill(XS[i], y, x, y + 18, '0.8 0.85 0.9'));
+    across(write(ruled, XS, [...YS, 192], [...ROWS, ['3', 'Yakıt gideri', '750,00']]), [120, 138, 192]);
+    const [light] = tablesOf(await convert(ruled));
+    assert.deepEqual(viewOf(light), [...VIEW, '3 · Yakıt gideri · 750,00']);
+    assert.deepEqual(Array.from(light.rows, row => edgesOf(row.cells[1])), ['tb', 't', '', 'b']);
 });
 
 test('an underline or a strike-through next to a cell\'s line stays the text\'s', async () => {

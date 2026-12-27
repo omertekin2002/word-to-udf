@@ -679,11 +679,22 @@ function shadedGrid(parts, page, letters) {
     return makeTable(across, down);
 }
 
+/** A table with the lines drawn along its grid, as some shaded tables have over and under their heading */
+function withDrawnRules(table, rules) {
+    const own = rules.filter(rule => (rule.horizontal ? rule.from >= table.x0 - RULE_JOIN && rule.to <= table.x1 + RULE_JOIN
+        : rule.from >= table.y0 - RULE_JOIN && rule.to <= table.y1 + RULE_JOIN));
+    const add = (lines, horizontal) => lines.map(({ at, rules: known }) => ({
+        at, rules: [...known, ...own.filter(rule => rule.horizontal === horizontal && Math.abs(rule.at - at) <= RULE_JOIN && !known.includes(rule))]
+    }));
+    return own.length > 0 ? makeTable(add(table.across, true), add(table.down, false)) : table;
+}
+
 /**
  * Tables that only the color of their cells or rows shows: areas side by side, or bands of one
  * width with the text of other rows between them, in columns
+ * @param {Array<Object>} rules - The page's rules that make no table by themselves
  */
-function shadedTables(fills, page, letters) {
+function shadedTables(fills, rules, page, letters) {
     const tables = [];
     const groups = mergeTouchingBoxes(fills, RULE_JOIN).sort((a, b) => a.y0 - b.y0);
     // Bands with a row between them
@@ -715,7 +726,10 @@ function shadedTables(fills, page, letters) {
         if (!split || split.xs.length < 3) continue;
         const height = median(split.ys.slice(1).map((y, i) => y - split.ys[i]));
         const isRow = isRowOf(split.xs.slice(1, -1));
-        const edges = [split.y0 - height, split.y1 + height];
+        // Such a row ends at its line, if it has one
+        const wide = rules.filter(rule => rule.horizontal && Math.abs(rule.from - split.x0) <= RULE_JOIN && Math.abs(rule.to - split.x1) <= RULE_JOIN).map(({ at }) => at);
+        const edgeFrom = (at, step) => wide.find(y => (y - at) * step > height * 0.6 && (y - at) * step < height * 2) || at + step * height;
+        const edges = [edgeFrom(split.y0, -1), edgeFrom(split.y1, 1)];
         const [over, under] = [{ y0: edges[0], y1: split.y0 }, { y0: split.y1, y1: edges[1] }].map(band => isRow({ x0: split.x0, x1: split.x1, ...band }));
         let result = split;
         if (stack.length > 1 && (over || under)) {
@@ -726,7 +740,7 @@ function shadedTables(fills, page, letters) {
         }
         const cells = cellsOf(result).cells.filter(cell => letters.inBox(cell).length > 0);
         const isGrid = new Set(cells.map(cell => cell.row)).size > 1 && new Set(cells.map(cell => cell.column)).size > 1;
-        if (isGrid) tables.push(result);
+        if (isGrid) tables.push(withDrawnRules(result, rules));
     }
     return tables;
 }
@@ -1022,7 +1036,7 @@ function findPageTables(page) {
         });
         const isFree = box => !tables.some(table => boxesTouch(table, box, -1));
         tables.push(...openTables(alone, fills, page, letters).filter(isFree));
-        tables.push(...shadedTables(fills.filter(isFree), page, letters).filter(isFree));
+        tables.push(...shadedTables(fills.filter(isFree), alone, page, letters).filter(isFree));
     }
     const nested = nestTables(tables);
     tables = nested.tables;
