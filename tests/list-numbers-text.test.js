@@ -313,3 +313,22 @@ test('letters and Roman numerals an All Caps level or paragraph mark shows in ca
     }
     assert.deepEqual(shown(await convertBody(item('x'), list(lvl(0, 'decimal', '%1)', { after: caps })))), ['[1)] x']);
 });
+
+test('lists in text boxes count apart from the body, which goes on after them', async () => {
+    const box = inner => p('<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">' +
+        `<wps:wsp><wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>`);
+    const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${item('hücre')}</w:tc></w:tr></w:tbl>`;
+    const body = item('a') + box(item('kutu') + cell + p(r('son'))) + item('b');
+    const written = async levels => shown(await convertBody(body, list(levels))).filter(line => /[ab]$|kutu/.test(line));
+    assert.deepEqual(await written(lvl(0, 'decimal', '%1.')), ['[1.] a', '[1.] kutu', '[2.] b']);
+    assert.deepEqual(await written(lvl(0, 'decimal', '(%1)')), ['(1)\ta', '(1)\tkutu', '(2)\tb']);
+    const { doc } = await convertBody(body, list(lvl(0, 'decimal', '%1.')));
+    assert.deepEqual([...doc.querySelectorAll('paragraph[ListId]')].map(el => el.getAttribute('ListId')), ['1', '2', '2', '1']);
+});
+
+test('a number format that is not known keeps the parenthesis after its number', async () => {
+    const result = await convertBody(item('bir') + item('iki'), list(lvl(0, 'russianLower', '%1)')));
+    assert.deepEqual(shown(result), ['[1)] bir', '[2)] iki']);
+    assert.deepEqual(codes(result), { listMarkers: 2 });
+});

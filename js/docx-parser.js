@@ -2639,7 +2639,8 @@ class DocxParser {
         this.location = { kind: 'document' };
         this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
         this.documentParagraphs = null;
-        // The parsed blocks of each text box, so a text box holding another reports only its own (see parseParagraphBlocks)
+        // The parsed blocks of each text box, so a text box holding another reports only its own (see
+        // parseParagraphBlocks) and their lists count apart from the body's (see assignListGroups)
         this.textBoxBlocks = new WeakSet();
         // The reported fields of each part (see partFields), whether each run parseRun parsed
         // shows, and the body's fields met so far with where they are (see reportBodyFields)
@@ -6088,8 +6089,9 @@ class DocxParser {
 
     /**
      * Decide how each list paragraph's marker is written, in the order the paragraphs are written:
-     * the header's, the footer's, then the body's, table cells and text boxes included. The header
-     * and the footer each count on their own, as LibreOffice numbers them.
+     * the header's, the footer's, then the body's, table cells and text boxes included. The header,
+     * the footer, the body and the text boxes together each count on their own, as LibreOffice numbers
+     * them; Word too counts only the items of the story a paragraph is in (MS-DOC, 2.4.6.4).
      *
      * The markers Word shows are worked out first (see countListItem). A UDF list (ListId)
      * counts by itself, from 1 at each level and again from 1 under each shallower item, so the items
@@ -6106,17 +6108,18 @@ class DocxParser {
      * @param {Array<Object>} elements - The body's blocks
      */
     assignListGroups(headersFooters, elements) {
-        const collect = (blocks, inCell, items) => {
+        const collect = (blocks, inCell, items, inBox = false) => {
             for (const block of blocks) {
+                const inTextBox = inBox || this.textBoxBlocks.has(block);
                 if (block.type === 'paragraph' && block.numbering) {
                     const place = this.listPlaces.get(block.numbering);
                     if (place && !place.discarded && paragraphIsWritten(block, inCell)) {
-                        items.push({ paragraph: block, numbering: block.numbering, place });
+                        items.push({ paragraph: block, numbering: block.numbering, place, inTextBox });
                     }
                 }
                 if (block.type !== 'table') continue;
                 for (const row of block.rows) {
-                    for (const cell of row.cells) collect(cell.blocks || cell.paragraphs, true, items);
+                    for (const cell of row.cells) collect(cell.blocks || cell.paragraphs, true, items, inTextBox);
                 }
             }
             return items;
@@ -6124,7 +6127,8 @@ class DocxParser {
         for (const blocks of [headersFooters.header, headersFooters.footer, elements]) {
             if (!blocks) continue;
             const items = collect(blocks, false, []);
-            this.groupListItems(items);
+            this.groupListItems(items.filter(item => !item.inTextBox));
+            this.groupListItems(items.filter(item => item.inTextBox));
             for (const item of items) this.writeListMarker(item);
         }
     }

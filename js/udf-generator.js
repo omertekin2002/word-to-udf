@@ -525,7 +525,9 @@ class UdfGenerator {
             const type = (!numbering.picture && bulletType(numbering.bullet)) || 'BULLET_TYPE_ELLIPSE';
             return ` Bulleted="true" BulletType="${type}"${list}`;
         }
-        return ` Numbered="true" NumberType="${listNumberType(numbering) || 'NUMBER_TYPE_NUMBER_DOT'}"${list}`;
+        // A number format that isn't known is written as decimal, with its own "." or ")" after it
+        const type = listNumberType(numbering) || listNumberType({ ...numbering, format: 'decimal' });
+        return ` Numbered="true" NumberType="${type || 'NUMBER_TYPE_NUMBER_DOT'}"${list}`;
     }
 
     /**
