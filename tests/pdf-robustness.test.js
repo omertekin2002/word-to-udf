@@ -78,6 +78,18 @@ test('a page whose content isn\'t in the file is a lost page, a blank one isn\'t
     await assert.rejects(convertPdf(revise(only, { [kidsOf(only)[0]]: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 99 0 R >>' })), { code: 'pdfCorrupt' });
 });
 
+test('a page with a part of its content not in the file keeps the rest and is reported', async () => {
+    const pdf = buildPdf([page('Bir'), page('Okunan'), page('Üç')]);
+    const list = second => revise(pdf, {
+        190: `[${contentOf(pdf, 1)} 0 R ${second}]`,
+        [kidsOf(pdf)[1]]: '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /T 3 0 R >> >> /Contents 190 0 R >>'
+    });
+    const { parsed } = await convertPdf(list('99 0 R'));
+    assert.deepEqual(outline(parsed).filter(Boolean), ['Bir', '|', 'Okunan', '|', 'Üç']);
+    assert.deepEqual([pagesOf(parsed, 'pdfDamagedPages'), pagesOf(parsed, 'pdfLostPages')], [[2], []]);
+    assert.ok(!(await convertPdf(list(''))).codes.includes('pdfDamagedPages'));
+});
+
 test('a form drawn on a page that the file doesn\'t hold is reported', async () => {
     const torn = page('Metin').raw('/Yok Do');
     const pdf = buildPdf([torn], { objects: { F: { dictionary: '/Type /XObject /Subtype /Form /BBox [0 0 100 100]', data: '' } } });

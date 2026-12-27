@@ -29,8 +29,6 @@ const MAX_CANVAS_SIDE = 8192;
 const MAX_CANVAS_AREA = 4096 * 4096;
 // How often drawing something is tried, each time at half the resolution
 const MAX_DRAWING_TRIES = 3;
-// The longest the document is worked on before the browser gets to paint and take clicks, in ms
-const MAX_WORK_TIME = 50;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
 const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
@@ -141,6 +139,12 @@ function pdfFailure(code) {
     error.code = code;
     return error;
 }
+
+/**
+ * The longest the document is worked on before the browser gets to paint and take clicks, in ms. In a tab
+ * in the background it has neither to do, and every pause lasts a second or more there.
+ */
+const maxWorkTime = () => (typeof document !== 'undefined' && document.hidden ? 2000 : 50);
 
 /** Whether nothing at all is on a page */
 const isBareSheet = page => ['chars', 'images', 'lost', 'drawings', 'fills', 'rules', 'turned', 'repeated', 'hidden'].every(name => page[name].length === 0) &&
@@ -470,8 +474,8 @@ class PdfParser {
     async isDamaged(page, source, read) {
         if (this.messages.some(message => PAGE_DAMAGE.test(message))) return true;
         if (this.messages.filter(message => ABSENT_OBJECT.test(message)).length > page.absent) return true;
-        // It says nothing of a page whose content isn't in the file: it takes it for a blank one
-        if (!isBareSheet(page) || !source.ref) return false;
+        // It says nothing of content that isn't in the file, all of a page's or a part of it
+        if (!source.ref) return false;
         if (!this.contentLost) this.contentLost = (await PdfFile.read(await read())).pagesWithLostContent();
         return this.contentLost.has(source.ref.num);
     }
@@ -1047,7 +1051,7 @@ class PdfParser {
         let since = Date.now();
         // Asked before each step: lets the browser paint and take clicks, one of which can cancel this
         const isStopped = async () => {
-            if (Date.now() - since > MAX_WORK_TIME) {
+            if (Date.now() - since > maxWorkTime()) {
                 await new Promise(resolve => setTimeout(resolve, 0));
                 since = Date.now();
             }
