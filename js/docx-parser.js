@@ -749,6 +749,8 @@ const SIMPLE_MATH_OPERAND = /^(?:[\p{L}\p{N}]+|\p{N}+(?:[.,]\p{N}+)+)$/u;
 const MATH_START = '\uFFFE';
 const MATH_END = '\uFFFF';
 const MATH_LINE = '\uFDD0';
+// A manual line break in an equation (w:br)
+const MATH_BREAK = '\uFDD1';
 // A number or word beside a structure, which would run into it: 3 and 1/2, 10^2 and 3, x_1 and y
 const MATH_JOINT = /([\p{L}\p{N}\p{M})]?)([\uFFFE\uFFFF]+)(?=([\p{L}\p{N}(√]?))/gu;
 
@@ -4045,12 +4047,14 @@ function mathJoint(before, after, ends, starts) {
  * Take the marks of structures out of a piece of an equation's linear text, leaving a space where one is
  * needed (see mathJoint)
  * @param {string} text - See DocxParser.mathText
- * @param {string} line - What ends a line of an equation array in it
+ * @param {string} line - What ends a line of an equation array in it; a manual line break is a space
+ *   where that isn't a line feed
  * @returns {string}
  */
 function settleMathText(text, line = '; ') {
     return text.replace(MATH_JOINT, (match, before, marks, after) =>
-        before + mathJoint(before, after || '', marks.includes(MATH_END), marks.includes(MATH_START))).replaceAll(MATH_LINE, line);
+        before + mathJoint(before, after || '', marks.includes(MATH_END), marks.includes(MATH_START)))
+        .replaceAll(MATH_LINE, line).replaceAll(MATH_BREAK, line === '\n' ? line : ' ');
 }
 
 /**
@@ -10443,7 +10447,8 @@ class DocxParser {
     equationText(oMath, paragraphRun = {}, hidden = null, drawings = [], edges = {}) {
         const hiddenRuns = { found: false, text: '' };
         const visible = { found: false };
-        const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings });
+        // Word ends an equation with the line break before the next one, which starts a line anyway
+        const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings }).replace(/\uFDD1+$/, '');
         if (hiddenRuns.found && hidden) {
             hidden.found = true;
             hidden.text += hiddenRuns.text;
@@ -10505,6 +10510,7 @@ class DocxParser {
         if (ns === WORD_NS) {
             if (name === 't') return wordText(element);
             if (name === 'sym') return symbolText(element).text;
+            if (name === 'br' || name === 'cr') return MATH_BREAK;
             if (MATH_SKIPPED_WORD_ELEMENTS.includes(name)) return '';
             if (PICTURE_ELEMENTS.includes(name)) {
                 if (context.drawings) context.drawings.push(element);
@@ -10553,9 +10559,10 @@ class DocxParser {
             }
             case 'limLow':
             case 'limUpp': {
-                const base = part('e');
+                // The base is read once: twice at every level would take forever in deeply nested limits,
+                // and count its hidden text and pictures twice
+                const written = this.mathOperand(childElement(element, 'e', MATH_NS), context, true);
                 const limit = operand('lim');
-                const written = Array.from(base).length > 1 ? operand('e') : base;
                 return structure(limit ? `${written}${name === 'limLow' ? '_' : '^'}${limit}` : written);
             }
             case 'acc':
@@ -10634,12 +10641,13 @@ class DocxParser {
      * (a+b)/2 and x^(n+1)), or already one delimiter (m:d) with both a begin and an end character
      * @param {Element|null} part - e.g. m:num, m:sup
      * @param {Object} [context] - See mathText
+     * @param {boolean} [sign] - Whether a single character that is no letter or digit, such as =, stays bare too
      * @returns {string} '' for a missing part
      */
-    mathOperand(part, context = {}) {
+    mathOperand(part, context = {}, sign = false) {
         if (!part) return '';
         const text = settleMathText(this.mathChildrenText(part, context));
-        if (text === '' || SIMPLE_MATH_OPERAND.test(text)) return text;
+        if (text === '' || SIMPLE_MATH_OPERAND.test(text) || (sign && Array.from(text).length === 1)) return text;
         const shown = Array.from(part.children).filter(child => !(child.namespaceURI === MATH_NS && child.localName.endsWith('Pr')));
         const bracketed = d => d.namespaceURI === MATH_NS && d.localName === 'd' &&
             mathCharacter(d, 'dPr', 'begChr', '(') !== '' && mathCharacter(d, 'dPr', 'endChr', ')') !== '';

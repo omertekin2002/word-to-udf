@@ -80,6 +80,7 @@ const LINEAR_FORMS = [
     ['a fraction of a mixed number', frac(mr('3') + frac(mr('1'), mr('2')), mr('5')), '(3 1/2)/5'],
     ['text split over runs', mr('F') + mr('=') + mr('A') + mr('B') + delim('', mr('t')) + mr('c'), 'F=AB(t)c'],
     ['a function of a script', sub(mr('A'), mr('i')) + delim('', mr('t')), 'A_i(t)'],
+    ['a limit below a bracketed base', el('limLow', el('e', delim('', mr('x'))) + el('lim', mr('n'))), '(x)_n'],
     ['a limit below', func(el('limLow', el('e', mr('lim')) + el('lim', mr('n→∞'))), mr('a')), 'lim_(n→∞) a'],
     ['a limit above', mr('x') + el('limUpp', el('e', mr('=')) + el('lim', mr('def'))) + mr('y'), 'x=^def y'],
     ['scripts before a base', el('sPre', el('sub', mr('6')) + el('sup', mr('14')) + el('e', mr('C'))), '(_6^14)C'],
@@ -313,4 +314,24 @@ test('an equation between paragraphs is written in a header and a footnote too',
     });
     assert.equal([...doc.querySelectorAll('header content')].map(el => textOf(el, content)).join(''), 'h=1');
     assert.ok(content.includes('n=2'));
+});
+
+test('a base below or above limits is read once, however deep the limits go', async () => {
+    const limit = (base, below) => el('limLow', el('e', base) + el('lim', below));
+    const hidden = '<m:r><w:rPr><w:vanish/></w:rPr><m:t>gizli</m:t></m:r>';
+    const once = await convertBody(p(oMath(limit(hidden + mr('lim'), mr('n')))));
+    assert.equal(once.content, 'lim_n');
+    assert.deepEqual(finding(once.parsed, 'hiddenText').examples, ['gizli']);
+    let nested = mr('ab');
+    for (let i = 0; i < 40; i++) nested = limit(nested, mr('k'));
+    const { content } = await convertBody(p(oMath(nested)));
+    assert.equal(content.replaceAll(/[()]/g, ''), 'ab' + '_k'.repeat(40));
+});
+
+test('a line break typed in an equation keeps what is on either side apart', async () => {
+    const br = '<m:r><w:br/></m:r>';
+    assert.equal((await convertBody(p(oMath(mr('a=1') + br + mr('b=2'))))).content, 'a=1\nb=2');
+    assert.equal((await convertBody(p(oMath(frac(mr('a') + br + mr('b'), mr('2')))))).content, '(a b)/2');
+    const display = `<m:oMathPara>${oMath(mr('a=1') + br)}${oMath(mr('b=2'))}</m:oMathPara>`;
+    assert.equal((await convertBody(p(display))).content, 'a=1\nb=2');
 });
