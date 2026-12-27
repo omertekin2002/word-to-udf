@@ -385,3 +385,139 @@ test('the margin is where the leftmost paragraphs start, though most lines are t
     assert.deepEqual(layoutOf(find(parsed, 'Listenin')), ['left', 0, 0, 0]);
     assert.equal(layoutOf(find(parsed, '1.'))[1], 18);
 });
+
+// Lines and small shapes drawn beside the text
+
+const BLANK = /_{5,}/;
+const underlined = parsed => written(parsed).flatMap(({ runs }) => runs.filter(run => run.underline).map(run => run.text));
+const codesOf = parsed => Array.from(parsed.findings, ({ code }) => code);
+
+test('blanks to fill in, drawn as lines beside a label, are written with underscores as wide', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Adı Soyadı:').line(138, 102, 350, 102);
+    page.text(72, 130, 'Adresi:').line(135, 137, 350, 137);
+    page.text(72, 160, 'Tarih:').line(111, 162, 200, 162).text(203, 160, 'İmza:').line(236, 162, 350, 162);
+    page.text(72, 190, 'Tutar').line(105, 192, 250, 192).text(253, 190, 'TL olarak ödenir.');
+    // A value written on the line
+    page.text(72, 220, 'Görevi: örnek görev adı').line(116, 222, 400, 222);
+    page.text(72, 250, 'Son satır burada.');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).map(text => text.replace(/_{5,}/g, '__').replace(/→/g, ' ')), ['Adı Soyadı: __', 'Adresi: __', 'Tarih: __ İmza: __',
+        'Tutar __ TL olarak ödenir.', 'Görevi: örnek görev adı __', 'Son satır burada.']);
+    // An underscore is half the letter size wide
+    assert.equal(textOf(find(parsed, 'Adı')).match(BLANK)[0].length, Math.floor(212 / 6));
+    assert.deepEqual(underlined(parsed), ['örnek görev adı']);
+    assert.ok(!codesOf(parsed).includes('pdfDrawings'));
+});
+
+test('a line drawn away from the text is a line of its own; one with no room of its own is reported', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(80, prose('Birinci', 30), { justify: true, right: 523 });
+    page.line(72, y + 20, 523, y + 20);
+    y = page.paragraph(y + 50, prose('İkinci', 30), { justify: true, right: 523 });
+    page.line(330, y + 60, 480, y + 60).text(375, y + 75, 'İmza / Tarih');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).map(text => text.split(' ')[0].replace(/_{5,}/, '__')), ['Birinci', '__', 'İkinci', '__', 'İmza']);
+    assert.ok(Math.abs(written(parsed)[3].leftIndent - 258) <= 2);
+    assert.ok(!codesOf(parsed).includes('pdfDrawings'));
+
+    const tight = new PdfPage();
+    tight.text(72, 80, 'Başlık').line(72, 83, 523, 83).text(72, 94, 'Çizginin hemen altındaki metin.');
+    const { findings, elements } = await convert(tight);
+    assert.equal(findings.find(({ code }) => code === 'pdfDrawings').count, 1);
+    assert.deepEqual(texts({ elements }), ['Başlık', 'Çizginin hemen altındaki metin.']);
+    assert.deepEqual(underlined({ elements }), []);
+});
+
+test('a line under the letterhead of every page is written once, or reported once', async () => {
+    const pagesWith = at => Array.from({ length: 4 }, (_, i) => {
+        const page = new PdfPage();
+        page.text(72, 50, 'ÖRNEK HUKUK BÜROSU').line(72, at, 523, at);
+        page.paragraph(100, prose(`Sayfa${'ABCD'[i]}`, 60, i * 5), { justify: true, right: 523 });
+        return page;
+    });
+    const apart = await convert(...pagesWith(70));
+    assert.equal(Array.from(apart.header).filter(paragraph => BLANK.test(textOf(paragraph))).length, 1);
+    assert.ok(!texts(apart).some(text => BLANK.test(text)) && !codesOf(apart).includes('pdfDrawings'));
+    const close = await convert(...pagesWith(53));
+    assert.equal(close.findings.find(({ code }) => code === 'pdfDrawings').count, 1);
+});
+
+test('a dotted line between a text and an amount is a tab with a dot leader', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Toplam').draw('[1 3] 0 d').line(115, 100, 450, 100, 1).draw('[] 0 d').right(523, 100, '1.250,00 TL');
+    page.paragraph(130, prose('Metin', 30), { justify: true, right: 523 });
+    const parsed = await convert(page);
+    assert.equal(texts(parsed)[0], 'Toplam→1.250,00 TL');
+    assert.deepEqual(Array.from(written(parsed)[0].tabStops, ({ alignment, leader }) => [alignment, leader]), [[2, 1]]);
+});
+
+test('lines between the rows of a table without upright ones underline nothing', async () => {
+    const page = new PdfPage();
+    const rows = [['Sıra', 'Açıklama', 'Tutar'], ['1', 'Kira alacağı', '12.500,00'], ['2', 'Aidat borcu', '1.250,00'], ['3', 'Yakıt gideri', '750,00']];
+    rows.forEach((row, i) => {
+        row.forEach((text, k) => page.text([77, 163, 361][k], 100 + i * 14, text));
+        for (const [from, to] of [[72, 158], [158, 356], [356, 525]]) page.line(from, 103.5 + i * 14, to, 103.5 + i * 14);
+    });
+    // The line of a frame, and the lower edge of a small box, aren't underlines either
+    page.text(72, 200, 'Daha önce başvuru yapıldı mı?').line(180, 192, 191, 192).line(180, 203, 191, 203).line(180, 192, 180, 203).line(191, 192, 191, 203);
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).slice(0, 2), ['Sıra→Açıklama→Tutar', '1→Kira alacağı→12.500,00']);
+    assert.deepEqual(underlined(parsed), []);
+    assert.equal(parsed.findings.find(({ code }) => code === 'pdfDrawings').count, 1);
+});
+
+test('underlines are found whole: thick, dashed, wavy, drawn as a thin picture, or past the last letter', async () => {
+    const page = new PdfPage();
+    page.text(72, 100, 'Kalın çizgi').line(72, 103, 72 + widthOf('Kalın çizgi', 12), 103, 3.2);
+    page.text(72, 130, 'Kesik çizgi');
+    for (let x = 72; x < 72 + widthOf('Kesik çizgi', 12) - 2; x += 3.6) page.line(x, 132, x + 2, 132);
+    const end = 72 + widthOf('Dalgalı çizgi', 12);
+    const waves = Array.from({ length: Math.floor((end - 72) / 4) }, (_, i) => `${72 + i * 4 + 2} ${841.89 - 192 + (i % 2 ? 2 : 0)} ${72 + i * 4 + 2} ${841.89 - 192 + (i % 2 ? 2 : 0)} ${76 + i * 4} ${841.89 - 191} c`);
+    page.text(72, 190, 'Dalgalı çizgi').draw(`q 0.5 w 72 ${841.89 - 191} m ${waves.join(' ')} S Q`);
+    page.text(72, 220, 'Taşan çizgi').line(72, 222, 84 + widthOf('Taşan çizgi', 12), 222);
+    page.text(72, 250, 'Resimli çizgi').picture(72, 251.5, 72 + widthOf('Resimli çizgi', 12), 252.5, { columns: 1, rows: 1 });
+    page.text(72, 280, 'Çizgisiz satır');
+    const parsed = await convert(page);
+    assert.deepEqual(underlined(parsed), ['Kalın çizgi', 'Kesik çizgi', 'Dalgalı çizgi', 'Taşan çizgi', 'Resimli çizgi']);
+});
+
+test('a highlighter drawn as a thick stroke, and the color of a box around several lines, are kept', async () => {
+    const page = new PdfPage();
+    page.draw(`q 1 1 0 RG 12 w 72 ${841.89 - 96} m ${72 + widthOf('İşaretli satır', 12)} ${841.89 - 96} l S Q`).text(72, 100, 'İşaretli satır');
+    page.fill(72, 130, 524, 200, '0.8 0.9 1');
+    page.paragraph(150, prose('Kutudaki', 22), { left: 80, right: 515 });
+    // A color behind some of its words shows on it
+    page.fill(80, 225, 524, 290, '0.8 0.9 1').fill(90, 239, 90 + widthOf('Vurgulu', 12), 252, '1 1 0');
+    page.text(90, 250, 'Vurgulu sözcük kutuda').text(90, 268, 'ikinci satır da kutudadır');
+    page.paragraph(330, prose('Kutunun dışındaki', 30));
+    const parsed = await convert(page);
+    const colors = paragraph => [...new Set(paragraph.runs.map(run => run.background))];
+    assert.deepEqual(colors(find(parsed, 'İşaretli')), ['#FFFF00']);
+    assert.deepEqual(colors(find(parsed, 'Kutudaki')), ['#CCE6FF']);
+    assert.equal(find(parsed, 'Vurgulu').runs[0].background, '#FFFF00');
+    assert.deepEqual(colors(find(parsed, 'Kutunun')), [undefined]);
+});
+
+test('dots, rings and squares drawn left of a line are its bullets', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Listeden önceki', 25));
+    const circle = (x, y, r, paint) => {
+        const [k, cy] = [r * 0.5523, 841.89 - y];
+        page.draw(`${x + r} ${cy} m ${x + r} ${cy + k} ${x + k} ${cy + r} ${x} ${cy + r} c ${x - k} ${cy + r} ${x - r} ${cy + k} ${x - r} ${cy} c ` +
+            `${x - r} ${cy - k} ${x - k} ${cy - r} ${x} ${cy - r} c ${x + k} ${cy - r} ${x + r} ${cy - k} ${x + r} ${cy} c h ${paint}`);
+    };
+    circle(90, 157, 2.3, '0 g f');
+    page.text(102, 160, 'Birinci belge listede yer alır.');
+    circle(90, 175, 2.3, '0 G 0.7 w S');
+    page.text(102, 178, 'İkinci belge listede yer alır.');
+    page.fill(88, 191, 92.5, 195.5, '0 0 0').text(102, 196, 'Üçüncü belge listede yer alır.');
+    // Dots in a row lead to something, they mark no item
+    for (let i = 0; i < 12; i++) circle(150 + i * 8, 227, 0.9, '0 g f');
+    page.text(72, 230, 'Noktalı satır').text(250, 230, 'devam eder.');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).slice(1, 4), ['•→Birinci belge listede yer alır.', '○→İkinci belge listede yer alır.', '▪→Üçüncü belge listede yer alır.']);
+    assert.ok(!texts(parsed).slice(4).some(text => /[•○▪]/.test(text)));
+    const item = find(parsed, '•');
+    assert.deepEqual([item.leftIndent + (item.firstLineIndent || 0), item.tabStops[0].position].map(Math.round), [16, 30]);
+});

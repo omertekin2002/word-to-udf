@@ -328,6 +328,7 @@ class PdfParser {
         this.renderRegion = renderRegion;
         this.findings = new Map();
         this.codePages = new Set(); // The MISREAD_CODE_PAGES the document's fonts were found to need
+        this.reportedStrokes = new Set(); // Where the drawn lines left out were, see reportStrokes
         this.pictureBytes = 0;
     }
 
@@ -342,6 +343,7 @@ class PdfParser {
     async parse(file, { onPage = () => {}, isCancelled = () => false } = {}) {
         this.findings = new Map();
         this.codePages = new Set();
+        this.reportedStrokes = new Set();
         this.pictureBytes = 0;
         if (file.size > MAX_PDF_BYTES || file.length > MAX_PDF_BYTES) throw pdfFailure('pdfTooLarge');
         const buffer = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file;
@@ -474,6 +476,8 @@ class PdfParser {
             page.chars = page.chars.filter(char => !char.unread);
             this.takeBars(page);
             takeCheckBoxes(page);
+            takeBullets(page);
+            takeThinPictures(page);
             const { kept, left, text, isDrawing } = this.picturesToKeep(page, letters.length);
             if (isDrawing) {
                 kind = isDrawing;
@@ -989,6 +993,7 @@ class PdfParser {
         for (const page of written) {
             this.keepLightText(page);
             this.writeFractions(page);
+            this.writeBlanks(page);
             this.layLines(page);
             page.drawsBrackets = this.drawsBrackets(page);
         }
@@ -2500,6 +2505,8 @@ class PdfParser {
         const footnotes = this.takeFootnotes(page, lines);
         lines = lines.filter(line => !footnotes.includes(line));
 
+        this.reportStrokes(page);
+
         const blocks = [];
         const overlays = new Set(page.overlays);
         for (const table of tables) {
@@ -2593,6 +2600,8 @@ class PdfParser {
         const below = lines.filter(line => line.y > separator.at);
         if (below.length === 0 || below.some(line => line.size > size - 0.7)) return [];
         page.textBottom = separator.at;
+        // Drawn twice by some programs
+        for (const rule of page.rules) if (rule.horizontal && Math.abs(rule.at - separator.at) < 2 && Math.abs(rule.from - separator.from) < 3) rule.used = true;
         this.measureBlocks(below, page.area);
         this.markNotes(below);
         for (const line of below) {
@@ -2646,35 +2655,262 @@ class PdfParser {
 
     // ---- Underlines, strikethrough and highlighting --------------------------------------------
 
+    /**
+     * The level lines drawn on a page that are no part of a table or a box, the pieces of one line
+     * joined: dashes, dots, and a line drawn anew for each word or cell. A curve as flat as a line, such
+     * as a wavy underline, is one too.
+     * @returns {Array<Object>} { at, from, to, thickness, color, isDotted, isCurve, rules } from the top down
+     */
+    strokesOf(page) {
+        if (page.strokes) return page.strokes;
+        const tables = this.tablesOf(page);
+        const inTables = new Set(tables.flatMap(table => [...table.rules]));
+        const down = page.rules.filter(rule => !rule.horizontal && rule.to - rule.from > 3);
+        const strokes = [];
+        const across = page.rules.filter(rule => rule.horizontal && !inTables.has(rule)).sort((a, b) => a.at - b.at || a.from - b.from);
+        let level = [];
+        const close = () => {
+            let last = null;
+            for (const rule of level.sort((a, b) => a.from - b.from)) {
+                // Dashes stand no further apart than twice their length; words' own lines, a space apart
+                const reach = last ? Math.min(4, Math.max(0.6, Math.min(last.piece, rule.to - rule.from) * 2)) : 0;
+                if (last && rule.from - last.to <= reach && last.color === rule.color && Math.abs(last.thickness - rule.thickness) <= 0.5) {
+                    last.isDotted ||= rule.from - last.to > 0.6 && last.piece <= last.thickness * 2.5;
+                    last.to = Math.max(last.to, rule.to);
+                    last.rules.push(rule);
+                } else {
+                    strokes.push(last = { ...rule, piece: rule.to - rule.from, rules: [rule] });
+                }
+            }
+            level = [];
+        };
+        for (const rule of across) {
+            if (level.length > 0 && rule.at - level[0].at > 0.4) close();
+            level.push(rule);
+        }
+        close();
+        const isBoxed = ({ at, from, to }) => down.some(rule => at >= rule.from - RULE_JOIN && at <= rule.to + RULE_JOIN &&
+            (Math.abs(rule.at - from) <= RULE_JOIN || Math.abs(rule.at - to) <= RULE_JOIN));
+        const isShown = box => page.pictures.some(picture => isWithin(box, growBox(picture, 3)));
+        const curves = page.drawings.filter(box => boxHeight(box) <= 4 && boxWidth(box) >= 8).map(box => (
+            { at: (box.y0 + box.y1) / 2, from: box.x0, to: box.x1, thickness: 0.5, color: '#000000', isDotted: false, isCurve: true, rules: [] }));
+        const seen = [...strokes, ...curves].filter(stroke => !isShown(ruleBox({ ...stroke, horizontal: true }))).sort((a, b) => a.at - b.at);
+        page.strokes = seen.filter(stroke => !isBoxed(stroke));
+        page.boxStrokes = seen.filter(isBoxed);
+        return page.strokes;
+    }
+
+    /** Whether a line is a table's though it isn't joined to it: one of a double border, or one over several columns */
+    isTableLine({ at, from, to }, page) {
+        return this.tablesOf(page).some(({ x0, x1, y0, y1, xs, ys }) => from < x1 + 4 && to > x0 - 4 && at > y0 - 4 && at < y1 + 4 &&
+            (ys.some(y => Math.abs(y - at) <= 4) || xs.some(x => x > from + 4 && x < to - 4)));
+    }
+
+    /**
+     * Whether a line drawn close under a line of text underlines it: it starts and ends where words
+     * do, or runs over spaces. One that starts under a word after a label and runs on past the last
+     * word is a blank with something written on it; one under a table's row or a heading, from edge to
+     * edge, underlines nothing.
+     */
+    isUnderline(stroke, line, page) {
+        const depth = (stroke.at - line.y) / line.size;
+        const margin = line.size * 0.4;
+        const isAtEdge = x => line.words.some(word => x > word.x0 - margin && x < word.x1 + margin);
+        const isOnSpace = x => page.chars.some(char => char.text === ' ' && Math.abs(char.y - line.y) < line.size * 0.3 && x >= char.x0 - 1 && x <= char.x1 + 1);
+        const isEnd = x => isAtEdge(x) || isOnSpace(x);
+        if (stroke.to < line.x0 || stroke.from > line.x1) return false;
+        // One from the start of a word on can go a little past the last one, as under a space or a tab
+        const isStart = line.words.some(word => Math.abs(word.x0 - stroke.from) < line.size * 0.15);
+        const isPast = isStart && stroke.to > line.x1 && stroke.to < line.x1 + line.size * 2;
+        if (depth < 0.45 && isEnd(stroke.from) && (isEnd(stroke.to) || isPast)) return true;
+        return this.isFilledIn(stroke, line) && line.words.some(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+    }
+
+    /** Whether a line drawn under a line of text starts after a label: a blank to fill in */
+    isFilledIn(stroke, line) {
+        const before = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4);
+        const depth = (stroke.at - line.y) / line.size;
+        return before.length > 0 && depth > -0.2 && depth < 0.9;
+    }
+
+    /**
+     * Write the blanks and separators drawn as lines, which nothing else on the page would show: with
+     * underscores as wide, on the line of text they belong to or, with room for it, on one of their
+     * own. A dotted line between two texts is written as dots. What can't be written so is reported,
+     * see reportStrokes.
+     */
+    writeBlanks(page) {
+        if (!page.rules.some(rule => rule.horizontal && rule.to - rule.from >= 1)) return;
+        const strokes = this.strokesOf(page).filter(stroke => !stroke.isCurve && stroke.to - stroke.from >= 12 && !this.isTableLine(stroke, page));
+        if (strokes.length === 0) return;
+        // Copies: the lines are made again with the blanks in them
+        const lines = this.buildLines(page.chars.map(char => ({ ...char }))).filter(line => !line.overlay);
+        const size = heaviestGroup(lines.map(line => [line.size, line.x1 - line.x0]), 0.3).value || DEFAULT_PDF_FONT_SIZE;
+        const blanks = [];
+        const alone = [];
+        for (const [i, stroke] of strokes.entries()) {
+            if (this.isNoteRule(stroke, lines, size, page)) continue;
+            // The second line of a double one
+            const isTwin = strokes.slice(0, i).some(other => stroke.at - other.at < 4 && Math.abs(other.from - stroke.from) < 3 && Math.abs(other.to - stroke.to) < 3);
+            const line = lines.filter(({ y, size: own }) => stroke.at > y - own * 0.2 && stroke.at < y + own * 0.9)
+                .sort((a, b) => Math.abs(a.y - stroke.at) - Math.abs(b.y - stroke.at))[0];
+            if (!line) {
+                if (isTwin) stroke.used = true;
+                else alone.push(stroke);
+                continue;
+            }
+            const isLevel = stroke.at < line.y + line.size * 0.45;
+            const over = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+            if (isTwin || !(this.isFilledIn(stroke, line) || (isLevel && over.length === 0))) continue;
+            let from = stroke.from;
+            const pieces = [];
+            for (const word of [...over, null]) {
+                // A space from what is written on it
+                const [before, after] = [from > stroke.from, Boolean(word)];
+                const space = line.size * 0.25;
+                pieces.push({ from: before ? from + space : from, to: after ? word.x0 - space : stroke.to, before, after });
+                if (word) from = Math.max(from, word.x1);
+            }
+            for (const piece of pieces) {
+                const width = piece.to - piece.from;
+                // Between two words of an underlined text, or typed as spaces: see styleWords
+                const spaces = page.chars.filter(char => char.text === ' ' && Math.abs(char.y - line.y) < line.size * 0.3 && char.x0 > piece.from - 1 && char.x1 < piece.to + 1);
+                const next = line.words.some(word => word.x0 >= piece.to - line.size);
+                const isTyped = next && sum(spaces.map(char => char.x1 - char.x0)) > width * 0.6;
+                if (width < Math.max(12, line.size * 1.2) || (piece.before && piece.after) || isTyped) continue;
+                blanks.push(this.blankLetter(page, stroke, piece, { y: line.y, size: line.size, font: line.words[0].chars[0].font }, next && !piece.before && !piece.after));
+                stroke.used = true;
+            }
+        }
+        blanks.push(...this.separators(page, alone, strokes.filter(stroke => !stroke.used), lines, size));
+        for (const { rules, used } of strokes) if (used) for (const rule of rules) rule.used = true;
+        if (blanks.length > 0) page.chars.push(...blanks);
+    }
+
+    /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are as wide */
+    blankLetter(page, stroke, { from, to }, { y, size, font }, isBetween = false) {
+        const isDotted = isBetween && stroke.isDotted;
+        const width = (isDotted ? 0.25 : /^(?:Times|Calibri|Cambria|Garamond)/.test(font.family) ? 0.5 : 0.556) * size;
+        const color = isPrintedBlack(stroke.color) ? null : stroke.color;
+        return markLetter(page, {
+            text: (isDotted ? '.' : '_').repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
+            color, solid: color, font: { id: 'mark', family: font.family, known: true }
+        });
+    }
+
+    /**
+     * Lines drawn on a page away from its text: separators, a place to sign, lines to write on. Those
+     * with no room above for a line of text are left to be reported, and so are the lines between a
+     * table's rows.
+     */
+    separators(page, alone, strokes, lines, size) {
+        const font = { family: 'Times New Roman' };
+        const isRow = stroke => {
+            const equal = strokes.filter(other => Math.abs(other.from - stroke.from) <= 2 && Math.abs(other.to - stroke.to) <= 2);
+            const apart = equal.slice(1).filter((other, i) => lines.some(line => line.y > equal[i].at && line.y < other.at));
+            return equal.length > 2 && apart.length >= (equal.length - 1) / 2;
+        };
+        const blanks = [];
+        let above = -Infinity;
+        for (const stroke of alone.filter(stroke => stroke.to - stroke.from >= 20)) {
+            const over = lines.filter(line => line.y < stroke.at + line.size * 0.2).pop();
+            const under = lines.find(line => line.y > stroke.at);
+            const free = Math.max(above, over ? over.y + over.size * 0.25 : 0);
+            const own = Math.min(size, (stroke.at - free) / 0.9);
+            if (own < Math.max(5, size * 0.6) || (under && under.y - under.size * 0.95 < stroke.at - under.size * 0.3) || isRow(stroke)) continue;
+            blanks.push(this.blankLetter(page, stroke, stroke, { y: stroke.at - own * 0.1, size: own, font }));
+            stroke.used = true;
+            above = stroke.at;
+        }
+        return blanks;
+    }
+
+    /** Whether a drawn line is the one over a page's footnotes (see takeFootnotes): only smaller text follows it */
+    isNoteRule({ at, from, to }, lines, size, page) {
+        const below = lines.filter(line => line.y > at);
+        return at > page.height * 0.4 && to - from > 30 && to - from < page.width * 0.55 && below.length > 0 && below[0].size <= size - 0.7 &&
+            Math.abs(below[0].x0 - from) <= size * 2 && /^(?:\d{1,3}(?!\d)|[*†‡])/.test(below[0].text);
+    }
+
+    /** Cut the blanks that go on past the text's right edge, where they would wrap */
+    fitBlanks(lines, area) {
+        for (const line of lines) {
+            const word = line.words[line.words.length - 1];
+            const blank = word.chars[word.chars.length - 1];
+            const right = area.right + SAME_POSITION;
+            if (!blank.isBlank || blank.x1 <= right || blank.x0 >= right - line.size) continue;
+            const start = Math.max(blank.x0, line.words.length === 1 ? area.left : blank.x0);
+            const count = Math.max(2, Math.floor(blank.text.length * (area.right - start) / (blank.x1 - blank.x0)));
+            const cut = { ...blank, text: blank.text.slice(0, count), x0: start, x1: area.right };
+            word.chars = [...word.chars.slice(0, -1), cut];
+            if (word.chars.length === 1) word.x0 = start;
+            word.x1 = area.right;
+            word.text = word.chars.map(char => char.text).join('');
+            Object.assign(line, { x0: line.words[0].x0, x1: area.right, text: line.words.map(({ text }) => text).join(' ') });
+        }
+    }
+
+    /**
+     * Report the drawn lines nothing was made of, once a page; one at the same place on every page,
+     * under a letterhead, only on the first
+     */
+    reportStrokes(page) {
+        const left = [...this.strokesOf(page), ...page.boxStrokes].filter(stroke => !stroke.used && !stroke.rules.some(rule => rule.used) &&
+            stroke.to - stroke.from >= 20 && !this.isTableLine(stroke, page));
+        const places = left.map(({ at, from, to }) => [at, from, to].map(value => Math.round(value / 2)).join(' '));
+        if (places.some(place => !this.reportedStrokes.has(place))) this.addFinding('pdfDrawings', '', page.number);
+        for (const place of places) this.reportedStrokes.add(place);
+    }
+
+    /**
+     * Whether a filled area is the background of a box of text: it holds whole lines, two or more, and
+     * nothing is written beside it. The background of a page, a table or a side column isn't one.
+     */
+    isTextBox(page, fill) {
+        if (boxHeight(fill) > page.height * 0.6 || boxWidth(fill) < page.width * 0.25) return false;
+        const letters = page.chars.filter(char => char.text !== ' ' && char.y > fill.y0 + 1 && char.y - char.size * 0.7 < fill.y1 - 1);
+        return letters.every(char => char.x0 > fill.x0 - 1 && char.x1 < fill.x1 + 1 && char.y < fill.y1 + 1 && char.y - char.size * 0.7 > fill.y0 - 1) && rowsOf(letters) > 1;
+    }
+
     /** Give each word the lines and fills drawn along it, which aren't part of a table */
     styleWords(page, tables) {
-        const inTable = rule => tables.some(table => table.rules.has(rule));
-        const rules = page.rules.filter(rule => rule.horizontal && rule.thickness <= 2.5 && !inTable(rule));
+        const strokes = this.strokesOf(page);
+        const inTable = new Set(tables.flatMap(table => [...table.rules]));
+        const loose = page.rules.filter(rule => rule.horizontal && rule.thickness <= 2.5 && !inTable.has(rule));
+        const boxes = new Set(page.fills.filter(fill => this.isTextBox(page, fill)));
         for (const line of [...page.lines, ...page.overlays]) {
-            const near = rules.filter(rule => rule.at > line.y - line.size && rule.at < line.y + line.size * 0.45);
-            const fills = page.fills.filter(fill => fill.y0 < line.y - line.size * 0.4 && fill.y1 > line.y - line.size * 0.2 &&
-                boxHeight(fill) < line.size * 2.2 && !tables.some(table => boxesTouch(table, fill, -1)));
-            if (near.length === 0 && fills.length === 0) continue;
+            const near = loose.filter(rule => rule.at > line.y - line.size && rule.at < line.y);
+            const under = strokes.filter(stroke => stroke.at > line.y - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
+                stroke.thickness <= Math.max(2.5, line.size * 0.3) && this.isUnderline(stroke, line, page));
+            // A color of its own shows on that of the box around it
+            const fills = [...page.fills.filter(fill => !boxes.has(fill)), ...boxes].filter(fill => fill.y0 < line.y - line.size * 0.4 && fill.y1 > line.y - line.size * 0.2 &&
+                (boxHeight(fill) < line.size * 2.2 || boxes.has(fill)) && !tables.some(table => boxesTouch(table, fill, -1)));
+            if (near.length === 0 && under.length === 0 && fills.length === 0) continue;
             line.words.forEach((word, i) => {
                 // A line under a wide gap alone is a blank to fill in
                 const from = i > 0 ? line.words[i - 1].x1 : word.x0;
                 if (word.x0 - from <= line.size) return;
-                const under = near.filter(rule => rule.from >= from - line.size * 0.5 && rule.to <= word.x0 + line.size * 0.5 && rule.at > line.y - line.size * 0.05);
-                word.ruled = sum(under.map(rule => rule.to - rule.from)) > (word.x0 - from) * 0.6;
+                const own = strokes.filter(stroke => stroke.at > line.y - line.size * 0.05 && stroke.at < line.y + line.size * 0.45 &&
+                    stroke.from < word.x0 && stroke.to > from && (under.includes(stroke) || (stroke.from >= from - line.size * 0.5 && stroke.to <= word.x0 + line.size * 0.5)));
+                word.ruled = sum(own.map(stroke => Math.min(stroke.to, word.x0) - Math.max(stroke.from, from))) > (word.x0 - from) * 0.6;
+                if (word.ruled) for (const stroke of own) stroke.used = true;
             });
             for (const word of line.words) {
                 // The line under a tick is its box's
                 const isMark = word.chars.every(char => char.font.symbol);
                 for (const char of word.chars) {
                     const middle = (char.x0 + char.x1) / 2;
-                    for (const rule of isMark ? [] : near) {
-                        if (middle < rule.from - 0.5 || middle > rule.to + 0.5) continue;
-                        // A line much longer than the text, the width of the page, is a separator
+                    const isOver = ({ from, to }) => middle >= from - 0.5 && middle <= to + 0.5;
+                    for (const rule of isMark || char.isBlank ? [] : near) {
                         const height = (char.y - rule.at) / char.size;
-                        if (height > 0.15 && height < 0.5) char.strike = true;
-                        else if (height <= 0.05 && height > -0.45 && rule.to - rule.from < (line.x1 - line.x0) + char.size * 4) char.underline = true;
-                        else continue;
+                        if (!isOver(rule) || height <= 0.15 || height >= 0.5) continue;
+                        char.strike = true;
                         rule.used = true;
+                    }
+                    for (const stroke of isMark || char.isBlank ? [] : under) {
+                        if (!isOver(stroke) || (char.y - stroke.at) / char.size > 0.05) continue;
+                        char.underline = true;
+                        stroke.used = true;
                     }
                     const fill = fills.find(box => middle > box.x0 && middle < box.x1 && (box.isClear || box.order < char.painted) && !char.isMark);
                     if (fill) char.background = fill.color;
@@ -2831,6 +3067,15 @@ class PdfParser {
      * with a leader, so it stays at the right edge whatever the width of the text
      */
     takeLeaders(lines, area) {
+        // Dots drawn as a line between two texts
+        for (const line of lines) {
+            const dots = line.words.find((word, i) => i > 0 && i < line.words.length - 1 && word.chars.every(char => char.isBlank && /^[.]/.test(char.text)));
+            if (!dots) continue;
+            const next = line.words[line.words.indexOf(dots) + 1];
+            Object.assign(next, { hasLeader: true, gap: line.size * 3 });
+            const words = line.words.filter(word => word !== dots);
+            Object.assign(line, { words, text: words.map(word => word.text).join(' '), hasLeader: true });
+        }
         const isLeading = line => LEADER_LINE.test(line.text) && Math.abs(line.x1 - area.right) <= SAME_POSITION * 1.5 &&
             /[\p{L}\d]/u.test(line.text.slice(0, line.text.search(LEADER_LINE)));
         for (const line of lines.filter(isLeading)) {
@@ -2888,7 +3133,7 @@ class PdfParser {
                 const isLinedUp = starts.filter(x => Math.abs(x - word.x0) <= 1).length > 1;
                 const isAfterLabel = previous === ':' || previous.endsWith(':') || word.text.startsWith(':');
                 // Typed spaces that fill the gap stay spaces, unless they put the text under other text
-                const isTyped = word.spaces > 1 && word.spacesWidth > word.gap * 0.8 && !isLinedUp;
+                const isTyped = word.spaces > 1 && word.spacesWidth > word.gap * 0.8 && (!isLinedUp || word.ruled);
                 word.tab = Boolean(word.hasLeader) || (word.gap > Math.max(line.size * 1.6, line.usualGap * 2.5) && !isTyped) ||
                     (word.gap > line.size * 0.55 && isLinedUp && (isAfterLabel || word.gap > line.usualGap * 1.8)) ||
                     (isAfterMarker && word.gap > Math.max(line.size * 0.45, line.usualGap * 1.3));
@@ -3006,6 +3251,8 @@ class PdfParser {
         if (line.startsNote || TYPED_RULE.test(last.text) || TYPED_RULE.test(line.text)) return false;
         const { right = area.right } = last;
         const goesOn = this.goesOn(last, line);
+        // A blank drawn at the end of a line is filled in there, unless the sentence goes on after it
+        if (!goesOn && last.words[last.words.length - 1].chars.some(char => char.isBlank)) return false;
         // A word split by a hyphen goes on, however short the line is
         const isSplit = this.isSplitWord(last.words[last.words.length - 1].text, line.words[0].text);
         // Would the next word have fit?
@@ -3197,6 +3444,7 @@ class PdfParser {
      * A paragraph from its lines: its text, and the layout that puts it back where it was
      */
     paragraphOf(lines, area, page) {
+        this.fitBlanks(lines, area);
         const block = area.block;
         const { left, right } = block || area;
         const first = lines[0];

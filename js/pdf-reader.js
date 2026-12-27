@@ -15,6 +15,8 @@ const PDF_DECODERS_FOLDER = 'js/vendor/pdfjs/wasm/';
 
 // A line is at most this thick, in points; anything thicker is a filled area
 const MAX_RULE_THICKNESS = 3;
+// A stroke this wide is a band of color, as a highlighter pen leaves
+const MIN_BAND_THICKNESS = 6;
 // The least opacity text is written with: paler, it couldn't be read
 const MIN_TEXT_OPACITY = 0.15;
 // The shortest side of a picture or drawing worth keeping, in points
@@ -202,6 +204,11 @@ function boxesTouch(a, b, gap = 0) {
 /** The box of a horizontal or vertical line */
 function ruleBox({ horizontal, at, from, to }) {
     return horizontal ? { x0: from, x1: to, y0: at, y1: at } : { x0: at, x1: at, y0: from, y1: to };
+}
+
+/** The area a line without width covers once it is as wide as twice `half` */
+function growAcross({ x0, y0, x1, y1 }, half) {
+    return x1 - x0 >= y1 - y0 ? { x0, x1, y0: y0 - half, y1: y1 + half } : { x0: x0 - half, x1: x1 + half, y0, y1 };
 }
 
 /**
@@ -772,7 +779,7 @@ class PdfPageInterpreter {
 
     resetState() {
         this.state = {
-            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1,
+            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1, dash: [],
             alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false,
             // The transparency of the groups this is drawn in, which they are painted with as a whole
             group: { alpha: 1, blend: 'source-over', masked: false },
@@ -910,6 +917,7 @@ class PdfPageInterpreter {
     }
 
     setLineWidth(width) { this.state.lineWidth = width; }
+    setDash(lengths) { this.state.dash = Array.from(lengths || []); }
     setFillRGBColor(color) {
         this.state.fill = pdfColor(color);
         this.state.pattern = null;
@@ -926,6 +934,7 @@ class PdfPageInterpreter {
     setGState(entries) {
         for (const [key, value] of entries) {
             if (key === 'LW') this.setLineWidth(value);
+            else if (key === 'D') this.setDash(value[0]);
             else if (key === 'ca') this.state.alpha = value;
             else if (key === 'CA') this.state.strokeAlpha = value;
             else if (key === 'BM') this.state.blend = value;
@@ -1222,7 +1231,10 @@ class PdfPageInterpreter {
             } else {
                 if (fills) rectangles.push(box);
                 if (strokes) {
-                    for (const [a, b] of edges) this.addRule(boxAround([a, b]), color.stroke, width);
+                    for (const edge of edges) {
+                        if (width < MIN_BAND_THICKNESS) this.addRule(boxAround(edge), color.stroke, width);
+                        else this.addFill(intersectBoxes(growAcross(boxAround(edge), width / 2), clip), color.stroke);
+                    }
                 }
             }
         }
@@ -1284,7 +1296,9 @@ class PdfPageInterpreter {
         const at = horizontal ? (shown.y0 + shown.y1) / 2 : (shown.x0 + shown.x1) / 2;
         this.rules.push({
             horizontal, at, from: horizontal ? shown.x0 : shown.y0, to: horizontal ? shown.x1 : shown.y1,
-            thickness: Math.max(thickness, 0.25), color, isArea, order: this.order, path: this.pathKey()
+            thickness: Math.max(thickness, 0.25), color, isArea, order: this.order, path: this.pathKey(),
+            // Dashes no longer than the line is wide, or little more, are dots
+            isDotted: !isArea && this.state.dash.length > 0 && this.state.dash[0] <= this.state.lineWidth * 2.5
         });
     }
 
@@ -1361,7 +1375,7 @@ class PdfPageInterpreter {
 // The operators PdfPageInterpreter follows, by pdf.js's name: only these reach its methods
 const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd',
     'beginGroup', 'endGroup', 'beginMarkedContent', 'beginMarkedContentProps', 'endMarkedContent', 'beginAnnotation',
-    'endAnnotation', 'setLineWidth', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
+    'endAnnotation', 'setLineWidth', 'setDash', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
     'beginText', 'setCharSpacing', 'setWordSpacing', 'setHScale', 'setLeading', 'setTextRise', 'setTextRenderingMode',
     'setFont', 'moveText', 'setLeadingMoveText', 'setTextMatrix', 'nextLine', 'showText', 'clip', 'eoClip', 'constructPath', 'shadingFill',
     'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask']);

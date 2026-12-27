@@ -435,7 +435,8 @@ A PDF records letters, lines and pictures at positions on a page, not paragraphs
 
 - **Paragraphs**: lines are joined into paragraphs by their spacing, ends and indents, also across pages. A line goes on where the next word didn't fit at the edge the lines around it wrap at, so a quotation set in on both sides, a frame's text and pages with margins of their own stay whole. A justified line that stops short, a manual line break, a label or an amount at a tab, and a list item end a paragraph; a wrapped `12. Hukuk Dairesi` or `1.250.000 TL` doesn't start one.
 - **Paragraph layout**: alignment, left, right, first-line and hanging indents, line spacing and tab columns (`DAVACI : Ad Soyad`) come from where the text starts and ends. Line spacing is measured inside paragraphs only; what is left between two of them is written as space, or as empty lines where it is a whole number of lines. The dots of a contents list become a tab with a dot leader, so page numbers stay at the right edge.
-- **Lists**: their numbers and bullets are written as text.
+- **Lists**: their numbers and bullets are written as text. Dots, rings and squares drawn left of a line, as browsers print the bullets of a list, become `•`, `○` and `▪`.
+- **Drawn lines**: a PDF draws underlines, blanks and separators alike. A line close under text that starts and ends where words do underlines it, also when it is made of dashes, wavy, or a thin picture. A line beside a label or between two words is a blank to fill in and is written as underscores of about its width, with a value already on it underlined. A line away from the text (a separator, a place to sign) is a line of underscores where there is room for one. A dotted line between a text and an amount is a tab with a dot leader. The others, such as those between the rows of a table without upright lines, are reported (`pdfDrawings`).
 - **Hyphens at the end of a line**: the two halves are joined without a space. The hyphen goes only where it split a word (`sözleş-mesi`), judged by the words the document uses elsewhere, Turkish endings and how the program that made the PDF hyphenates; it stays in `işçi-işveren`, `e-imza`, `Ankara-İstanbul`, `2023-2024` and `RG-7/11/2020`. Addresses and file numbers (`2024/1234`) broken over two lines get no space either.
 - **Spaces**: a word gap is a space character of the PDF, or a gap clearly wider than the line's others, so condensed text keeps its spaces and letter-spaced headings (`DİLEKÇE`) are written as words, without the letter spacing. Several spaces typed in a row are kept (`Tarih:     /     /2024`), underlined ones as an underlined blank, except in justified lines, where they only stretch the line.
 - **Text over text**: a stamp, e-signature details or a value typed over a line is read whole and written on a line of its own after the paragraph it covers. A shadow or second copy of a text is written once. Large pale text across the lines is a watermark and left out.
@@ -477,7 +478,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfPageNumbers` | Page numbers were left out |
 | `pdfRotatedText` | Turned text, text repeated all over the background, or a watermark across the text, was left out |
 | `pdfOverlaps` | Text printed over other text, such as a stamp, was written after the paragraph it covers |
-| `pdfDrawings` | A drawing or picture around or behind text was left out |
+| `pdfDrawings` | A drawing or picture around or behind text, or a drawn line there was no place for, was left out |
 | `pdfComments` | Remarks added to the PDF, and text boxes or stamps the file holds no look for, were left out |
 | `pdfAttachments` | Files attached in the PDF were left out |
 | `pdfLinks` | A link's address was left out |

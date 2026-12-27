@@ -461,6 +461,61 @@ function takeCheckBoxes(page) {
     }
 }
 
+/**
+ * Put bullets among a page's letters for the dots, rings and squares drawn left of a line's first
+ * word, as browsers draw those of lists: •, ○ or ▪. They have clear space around them.
+ */
+function takeBullets(page) {
+    const isSmall = box => Math.min(boxWidth(box), boxHeight(box)) >= 1.5 && Math.max(boxWidth(box), boxHeight(box)) <= 9 &&
+        boxWidth(box) < boxHeight(box) * 1.35 && boxHeight(box) < boxWidth(box) * 1.35;
+    const small = page.shapes.filter(isSmall);
+    if (small.length === 0) return;
+    const letters = page.chars.filter(char => char.text !== ' ');
+    for (const shape of small) {
+        const [x, y] = boxCenter(shape);
+        const isLevel = char => y > char.y - char.size * 0.75 && y < char.y - char.size * 0.05;
+        const level = letters.filter(char => isLevel(char) && char.x1 > x - char.size * 2);
+        const first = level.reduce((a, b) => (a && a.x0 <= b.x0 ? a : b), null);
+        if (!first || first.isMark || first.x0 <= shape.x1 || first.x0 - shape.x1 > first.size * 3 || boxHeight(shape) > first.size * 0.65) continue;
+        // One of several marks: a dotted line, a drawing's or a chart's parts
+        const isOther = box => !isWithin(box, growBox(shape, 1)) && (boxesTouch(box, shape, Math.max(boxWidth(shape), 3)) ||
+            (box.y0 < y && box.y1 > y && boxHeight(box) < boxHeight(shape) * 3 && boxesTouch(box, shape, 12)));
+        const isInMark = char => char.isMark && isWithin(shape, { x0: char.x0 - 2, x1: char.x1 + 2, y0: char.y - char.size, y1: char.y + 2 });
+        if ([page.shapes, page.drawings, page.images].some(boxes => boxes.some(isOther)) || page.chars.some(isInMark)) continue;
+        const isSeen = color => Boolean(color) && brightness(color) < 245;
+        const isFilled = isSeen(shape.fill);
+        if (!isFilled && !isSeen(shape.stroke)) continue;
+        const { isRound } = edgeOutline(shape.subpaths[0]);
+        const ink = isFilled ? shape.fill : shape.stroke;
+        page.chars.push(markLetter(page, {
+            text: isRound ? (isFilled ? '•' : '○') : (isFilled ? '▪' : '▫'), x0: shape.x0, x1: shape.x1, y: first.y, size: first.size, color: ink, solid: ink,
+            font: { id: 'mark', family: first.font.family, known: true }
+        }));
+        const isOwn = box => isWithin(box, growBox(shape, 0.5));
+        page.shapes = page.shapes.filter(other => !isOwn(other));
+        page.fills = page.fills.filter(fill => !isOwn(fill));
+        page.drawings = page.drawings.filter(drawing => !isOwn(drawing));
+        page.rules = page.rules.filter(rule => !isOwn(ruleBox(rule)));
+    }
+}
+
+/** Take pictures as thin as a line for what they are: a dark one is a line, whose parts are its pixels */
+function takeThinPictures(page) {
+    page.images = page.images.filter(image => {
+        if (boxHeight(image) > 3 || boxWidth(image) < 20) return true;
+        const sample = pictureSampler(image);
+        const y = (image.y0 + image.y1) / 2;
+        const seen = sample ? [0.1, 0.3, 0.5, 0.7, 0.9].map(part => sample(image.x0 + boxWidth(image) * part, y)) : [];
+        if (seen.length === 0 || !seen.every(value => value && value[0] < DARK_FILL && value[1] * image.alpha > 128)) return true;
+        const shade = Math.round(median(seen.map(([value]) => value))).toString(16).padStart(2, '0').toUpperCase();
+        page.rules.push({
+            horizontal: true, at: y, from: image.x0, to: image.x1, thickness: Math.max(boxHeight(image), 0.25), color: `#${shade.repeat(3)}`,
+            isArea: true, isDotted: false, order: image.order, path: ''
+        });
+        return false;
+    });
+}
+
 // ---- Drawings, charts and codes ----------------------------------------------------------------
 
 /** Whether a dark filled area is the shading of one of the squares of a table's grid, or more */
