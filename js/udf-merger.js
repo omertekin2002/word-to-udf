@@ -20,7 +20,7 @@ const MERGE_FAILURES = {
 };
 
 // The notes a merge can have, in the order they are listed
-const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeParts', 'mergePageSetup', 'mergeBackground'];
+const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeParts', 'mergePageSetup', 'mergeBackground', 'mergeDefaultFont'];
 
 // The <pageFormat> attributes that lay out the page
 const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'paperOrientation',
@@ -29,6 +29,8 @@ const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 't
 const TEXT_ATTRIBUTES = ['family', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'foreground', 'background'];
 // What the editor shows where no color is given: black on white
 const PLAIN_COLORS = { foreground: '-16777216', background: '-1' };
+// The font the format documents for text nothing sets one for
+const DEFAULT_FONT = { family: 'Times New Roman', size: '11' };
 // Text that shows nothing: blanks, and the zero-width space that stands for an empty paragraph
 const BLANK = /^[\s\u200B]*$/;
 // How far two margins may differ and still be the same, in points
@@ -494,7 +496,8 @@ ${elements.join('\n')}
     /**
      * Text that names no font or size takes the document's default style. When this file's default
      * differs from the one kept, write its formatting onto that text, unless the text, what holds
-     * it (its paragraph) or a style either names sets its own.
+     * it (its paragraph) or a style either names sets its own. A default style that gives no font or
+     * size leaves it to the editor, so what the editor most likely shows is written, and reported.
      */
     keepDefaults(document, style, first) {
         const stylesOf = ({ styles }) => (styles ? childrenNamed(styles, 'style') : []);
@@ -508,18 +511,30 @@ ${elements.join('\n')}
             }
             return false;
         };
+        const runs = this.partsOf(document).body.flatMap(element => [element, ...Array.from(element.getElementsByTagName('*'))])
+            .filter(({ tagName }) => ['content', 'tab', 'space', 'field'].includes(tagName));
         for (const attribute of TEXT_ATTRIBUTES) {
             // Text that isn't bold, or has no color, has to say so under a default that is or does
             const inherited = base && base.getAttribute(attribute);
             const plain = inherited === 'true' ? 'false' : (inherited && PLAIN_COLORS[attribute]);
-            const value = (style && style.getAttribute(attribute)) || plain;
-            if (!value || (base && base.getAttribute(attribute) === value)) continue;
-            for (const name of ['content', 'tab', 'space', 'field']) {
-                for (const run of Array.from(document.elements.getElementsByTagName(name))) {
-                    if (!isSet(run, attribute)) run.setAttribute(attribute, value);
-                }
+            const own = (style && style.getAttribute(attribute)) || plain;
+            // Without a font of its own it would take the first file's
+            const assumed = !own && DEFAULT_FONT[attribute] && this.fontOf(document, attribute);
+            const value = own || assumed;
+            if (!value || (inherited || (assumed && this.fontOf(first, attribute))) === value) continue;
+            for (const run of runs) {
+                if (isSet(run, attribute)) continue;
+                run.setAttribute(attribute, value);
+                if (assumed) this.addFinding('mergeDefaultFont', document);
             }
         }
+    }
+
+    /** The family or size of text no style gives one: that of the style called "default", or the format's own */
+    fontOf(document, attribute) {
+        if (!DEFAULT_FONT[attribute]) return null;
+        const plain = document.styles && childrenNamed(document.styles, 'style').find(style => style.getAttribute('name') === 'default');
+        return (plain && plain.getAttribute(attribute)) || DEFAULT_FONT[attribute];
     }
 
     /** Report what the merged document doesn't keep of each file */

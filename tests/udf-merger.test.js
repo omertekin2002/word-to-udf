@@ -368,3 +368,28 @@ test('a file with very many text elements merges', async () => {
     assert.equal(merged.xml.match(/<content startOffset/g).length, count + 1);
     assert.match(merged.xml, new RegExp(`startOffset="${count * 2 + 2}"`));
 });
+
+test('text whose file gives it no font or size doesn\'t take the first file\'s, and is reported', async () => {
+    const first = await udfFile('a.udf', udfXml({ body: ['a'], styles: '<style name="hvl-default" family="Arial" size="16" />' }));
+    const plain = '<style name="default" family="Dialog" size="12" />';
+    const cases = [
+        // The style called "default", where there is one, and else what the format documents
+        [udfXml({ body: ['b'], styles: plain }).replace(' resolver="hvl-default"', ''), 'Dialog', '12'],
+        [udfXml({ body: ['b'], styles: `${plain}<style name="hvl-default" family="Calibri" />` }), 'Calibri', '12'],
+        [udfXml({ body: ['b'], styles: '<style name="hvl-default" size="14" />' }), 'Times New Roman', '14'],
+        [udfXml({ body: ['b'] }), 'Times New Roman', '11']
+    ];
+    for (const [xml, family, size] of cases) {
+        const { doc, findings } = await merge([first, await udfFile('b.udf', xml)]);
+        const run = doc.querySelectorAll('paragraph > content')[1];
+        assert.deepEqual([run.getAttribute('family'), run.getAttribute('size')], [family, size]);
+        assert.deepEqual(findings, [{ code: 'mergeDefaultFont', files: ['b.udf'] }]);
+    }
+    // Nothing is assumed where the text says it itself, or where neither file says it
+    const own = await udfFile('b.udf', udfXml({ body: ['b'], attributes: { run: ' family="Calibri" size="10"' } }));
+    assert.deepEqual((await merge([first, own])).findings, []);
+    const bare = await udfFile('c.udf', udfXml({ body: ['c'] }));
+    const { doc, findings } = await merge([bare, bare]);
+    assert.equal(doc.querySelector('paragraph > content[size], paragraph > content[family]'), null);
+    assert.deepEqual(findings, []);
+});
