@@ -753,7 +753,7 @@ class UdfGenerator {
             const cellElements = [];
             // An empty cell is no taller than the row's smallest text, so it doesn't raise the row
             const sizes = row.cells.filter((cell, j) => !merges[i][j].joinsAbove).map(smallestTextSize).filter(Boolean);
-            const smallest = Math.min(...sizes);
+            const smallest = sizes.reduce((min, size) => Math.min(min, size), Infinity);
             const emptySize = cell => {
                 const size = Math.min(smallest, (cell && smallestTextSize(cell)) || Infinity);
                 return Number.isFinite(size) ? size : undefined;

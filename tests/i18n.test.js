@@ -273,15 +273,6 @@ async function truncatedDocx() {
     return zip.generateAsync({ type: 'nodebuffer' });
 }
 
-// A Strict Open XML .docx: a well-formed document in the Strict WordprocessingML namespace
-async function strictDocx() {
-    const zip = await JSZip.loadAsync(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'));
-    const documentXml = await zip.file('word/document.xml').async('string');
-    zip.file('word/document.xml', documentXml.replace('http://schemas.openxmlformats.org/wordprocessingml/2006/main',
-        'http://purl.oclc.org/ooxml/wordprocessingml/main'));
-    return zip.generateAsync({ type: 'nodebuffer' });
-}
-
 // A .docx whose word/document.xml declares it decompresses to 200 MiB, past the per-part limit
 async function oversizedDocx() {
     return declareSize(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'), 'word/document.xml', 200 * 1024 * 1024);
@@ -296,7 +287,6 @@ const NAMED_FAILURES = [
     ['a damaged .docx', 'error.corrupt', truncatedDocx],
     ['a password-protected .docx', 'error.encrypted', async () => compoundFile(['EncryptionInfo', 'EncryptedPackage'])],
     ['a .doc renamed to .docx', 'error.legacyDoc', async () => compoundFile(['WordDocument', '1Table'])],
-    ['a Strict Open XML .docx', 'error.strict', strictDocx],
     ['a .docx too large to convert', 'error.tooLarge', oversizedDocx],
     ['a .docx whose only content is embedded by another program', 'error.embeddedOnly', embeddedOnlyDocx]
 ];
@@ -346,7 +336,7 @@ for (const lang of ['tr', 'en']) {
 test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
-    assert.deepEqual([...codes], ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
         'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
         'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
         'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',

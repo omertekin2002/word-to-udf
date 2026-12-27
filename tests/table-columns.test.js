@@ -6,7 +6,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { convertBody, findingSummaries } = require('./helpers');
+const { convertBody, findingSummaries, loadConverter } = require('./helpers');
 
 const p = text => `<w:p><w:r><w:t xml:space="preserve">${text}</w:t></w:r></w:p>`;
 const w = (width, type = 'dxa') => `<w:tcW w:w="${width}" w:type="${type}"/>`;
@@ -159,4 +159,19 @@ test('a sliver of a column with text of its own is widened, an empty one stays',
     const grid = [6, 4530, 4536];
     near((await layout({ grid, rows: [[['1'], ['b'], ['c']]] })).widths, [14, 226, 213]);
     near((await layout({ grid, rows: [[['a', span(2)], ['c']], [[''], ['b'], ['c']]] })).widths, [1, 227, 227]);
+});
+
+test('a row with more cells than a call takes arguments is written', async () => {
+    const { DocxParser, UdfGenerator } = loadConverter();
+    const count = 130000;
+    // The texts share one parsed paragraph, so that the test takes seconds, not a minute
+    const paragraph = { type: 'paragraph', runs: [{ text: 'x', fontSize: 12 }], alignment: 'left' };
+    const cells = Array.from({ length: count }, () => ({ type: 'cell', colspan: 1, vAlign: 'top', paragraphs: [paragraph], blocks: [paragraph] }));
+    const widths = Array(count).fill(1);
+    const row = { type: 'row', cells, gridBefore: 0, gridAfter: 0 };
+    new DocxParser().widenTextSlivers({ rows: [row] }, widths, [cells.map(() => [{ textContent: 'x' }])]);
+    assert.equal(widths.length, count);
+    const generator = new UdfGenerator();
+    const element = generator.tableElement({ type: 'table', border: 'borderNone', columnWidths: widths, rows: [row] });
+    assert.equal(element.split('</cell>').length - 1, count);
 });
