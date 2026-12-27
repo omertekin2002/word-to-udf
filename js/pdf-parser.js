@@ -26,7 +26,7 @@ const MAX_PDF_PICTURE_BYTES = 200 * 1024 * 1024;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
 const PDF_FINDING_CODES = ['pdfLostPages', 'pdfMissingText', 'pdfScannedPages', 'pdfUnreadableText', 'pdfUnreadableLines', 'pdfSymbols',
-    'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfSignature',
+    'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumbers', 'pdfRotatedText', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfLayout', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfPicturePlacement',
     'pdfFonts', 'pdfSubscript'];
@@ -55,6 +55,8 @@ const SPACING_ACCENTS = {
     '\u00A8': '\u0308', '\u00B4': '\u0301', '\u00B8': '\u0327', '\u02C6': '\u0302', '\u02C7': '\u030C',
     '\u02D8': '\u0306', '\u02D9': '\u0307', '\u02DA': '\u030A', '\u02DB': '\u0328', '\u02DC': '\u0303'
 };
+// Scripts that draw some vowel signs and joined letters in another place than the text has them
+const REORDERED_SCRIPTS = /[\p{Script=Devanagari}\p{Script=Bengali}\p{Script=Gurmukhi}\p{Script=Gujarati}\p{Script=Oriya}\p{Script=Tamil}\p{Script=Telugu}\p{Script=Kannada}\p{Script=Malayalam}\p{Script=Sinhala}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 // Letters with accents Turkish doesn't use (it has â, î and û in a few words)
 const FOREIGN_LETTER = /[áéíóúæœøåäëïñãõàèìòùêôßÁÉÍÓÚÆŒØÅÄËÏÑÃÕÀÈÌÒÙÊÔ]/;
 
@@ -720,7 +722,8 @@ class PdfParser {
      * @returns {{letters: Array<Object>, marks: Map<Object, Array<Object>>}} marks: by letter
      */
     joinAccents(chars) {
-        const isMark = char => /^\p{M}+$/u.test(char.text);
+        // A vowel sign that takes room of its own, as Hindi has beside a letter, is a letter here
+        const isMark = char => /^\p{M}+$/u.test(char.text) && !(/^\p{Mc}/u.test(char.text) && char.x1 > char.x0);
         const isAccent = char => isMark(char) || Object.prototype.hasOwnProperty.call(SPACING_ACCENTS, char.text);
         const marks = new Map();
         if (!chars.some(isAccent)) return { letters: chars, marks };
@@ -748,7 +751,7 @@ class PdfParser {
             const letter = `${plain}${mark}`.normalize('NFC');
             if (Array.from(letter).length === 1) base.text = letter;
             else if (base.text.normalize('NFD').includes(mark)) continue; // A second copy of it
-            else if (isMark(accent)) marks.set(base, [...(marks.get(base) || []), accent]);
+            else if (isMark(accent)) marks.set(base, [...(marks.get(base) || []), accent].sort((a, b) => a.order - b.order));
             else alone.add(accent);
         }
         return { letters: chars.filter(char => !isAccent(char) || alone.has(char)), marks };
@@ -1623,6 +1626,7 @@ class PdfParser {
         const isRightToLeft = positioned.some(line => RIGHT_TO_LEFT.test(line.text)) && this.readsRightToLeft(positioned, page);
         const lines = positioned.map(line => this.readLine(line, page, isRightToLeft));
         this.reportSubscript(positioned, page);
+        this.reportLetterOrder(positioned, page);
         const runs = [];
         const push = (text, format) => {
             const run = runs[runs.length - 1];
@@ -1690,6 +1694,18 @@ class PdfParser {
             });
         }
         if (found.length > 0) this.addFinding('pdfSubscript', found.join(' '), page.number);
+    }
+
+    /**
+     * Report words in scripts such as Hindi's: a page has their letters where they are drawn, which
+     * for some signs isn't where the text has them, and a PDF doesn't say so for each
+     */
+    reportLetterOrder(lines, page) {
+        for (const { words } of lines) {
+            for (const { text } of words) {
+                if (REORDERED_SCRIPTS.test(text) && /\p{M}/u.test(text)) this.addFinding('pdfLetterOrder', text, page.number);
+            }
+        }
     }
 
     /** A letter's format as a run's, with a key that is the same for letters of one format */

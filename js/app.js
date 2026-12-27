@@ -121,6 +121,7 @@ const FINDING_KEYS = {
     pdfTinyText: 'notes.pdfTinyText',
     pdfBarcodes: 'notes.pdfBarcodes',
     pdfTurkishLetters: 'notes.pdfTurkishLetters',
+    pdfLetterOrder: 'notes.pdfLetterOrder',
     pdfSignature: 'notes.pdfSignature',
     pdfPageNumbers: 'notes.pdfPageNumbers',
     pdfRotatedText: 'notes.pdfRotatedText',
@@ -218,6 +219,7 @@ const FINDING_TIERS = {
     // A picture of the bars; its number is no longer text
     pdfBarcodes: 'content',
     pdfTurkishLetters: 'content',
+    pdfLetterOrder: 'content',
     pdfSignature: 'content',
     pdfPageNumbers: 'content',
     pdfRotatedText: 'content',
@@ -261,7 +263,7 @@ const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'cro
     'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
-    'pdfTinyText', 'pdfBarcodes', 'pdfSubscript', 'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+    'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

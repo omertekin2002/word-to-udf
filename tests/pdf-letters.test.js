@@ -335,3 +335,44 @@ test('subscript is written on the line in its size, and reported', async () => {
     assert.deepEqual(examples(result, 'pdfSubscript'), ['H2O', 'alt']);
     assert.ok(runsWith(result, 'alt').every(run => run.fontSize === 12));
 });
+
+/** A line of letters of a composite font, each at its own place: [text, width, forward] in thousandths */
+const placedLine = (letters, y) => {
+    const map = Object.fromEntries(letters.map(([text], i) => [i + 1, text]));
+    const { font, objects } = compositeFont(map, { widths: Object.fromEntries(letters.map(([, width], i) => [i + 1, width])) });
+    const page = new PdfPage();
+    let x = 72;
+    letters.forEach(([, , forward], i) => {
+        page.codes(x, y, [i + 1]);
+        x += forward * 12 / 1000;
+    });
+    return [page, { fonts: { C: font }, objects }];
+};
+
+test('vowel signs with a width of their own don\'t break their word', async () => {
+    const result = await convert(...placedLine([['क', 749, 749], ['ा', 226, 226], ['ल', 656, 656], ['ा', 226, 226], ['य', 556, 556]], 100));
+    assert.deepEqual(texts(result), ['कालाय']);
+});
+
+test('several marks on one letter are written in the order they are drawn', async () => {
+    const result = await convert(...placedLine([['ซ', 680, 680], ['ื', 0, -44], ['้', 0, 44], ['อ', 600, 600]], 100));
+    assert.deepEqual(texts(result), ['ซื้อ']);
+    assert.ok(!result.codes.includes('pdfLetterOrder'));
+});
+
+test('scripts whose letters are drawn in another order than written are reported', async () => {
+    const result = await convert(...placedLine([['ि', 260, 260], ['द', 500, 500], ['न', 560, 560]], 100));
+    assert.deepEqual(examples(result, 'pdfLetterOrder'), ['िदन']);
+    const turkish = await convert(new PdfPage().text(72, 100, SENTENCE));
+    assert.ok(!turkish.codes.includes('pdfLetterOrder'));
+});
+
+test('where a PDF gives other text for its letters, the ones the page shows are written, and unidentified marks reported', async () => {
+    const page = new PdfPage().draw('BT /T 12 Tf 72 740 Td (Toplam ) Tj /Span << /ActualText <FEFF20BA00310035> >> BDC (TL15) Tj EMC ( odenir) Tj ET');
+    // An Arabic vowel mark its font doesn't identify, under a letter it does
+    const { font, objects } = compositeFont({ 2: 'م' }, { widths: { 1: 0, 2: 500 } });
+    page.draw('/Span << /ActualText <FEFF06450650> >> BDC BT /C 12 Tf 75 700 Td <0001> Tj -3 0 Td <0002> Tj ET EMC');
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['Toplam TL15 odenir', 'م']);
+    assert.ok(result.codes.includes('pdfSymbols'));
+});

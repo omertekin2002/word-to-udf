@@ -401,7 +401,7 @@ A PDF records letters, lines and pictures at positions on a page, not paragraphs
 - **Pictures**: drawn from the page. Scanned pages, and pages whose text has no readable letters, are written as a picture of the whole page. Text recognition that a scanner added invisibly isn't used, as it can hold errors the page doesn't show.
 - **Hebrew and Arabic**: put in reading order, with the numbers and Latin words among them. A paragraph that mixes them with Turkish reads the way most of its letters do, or from the side its full stop isn't on. Brackets named by their shape, as browsers do, are turned to open and close.
 - **Turkish letters**: `ğ`, `ı`, `ş`, `Ğ`, `İ` and `Ş` that a PDF names wrongly (`ð`, `ý`, `þ`..., or a Mac or Windows code page read as another) are put right. Where a font also has some of them right, only letters that make a Turkish word are changed. Accents drawn as characters of their own are put on their letter.
-- **Letters nothing identifies**: a PDF's font can number its letters without saying which they are, for all of them or a few. A line with such letters in its words is written as a picture, and so is the whole page when many are; a mark that stands alone (a bullet, an icon) is left out. All are reported. ZapfDingbats' marks (`✔`, `✘`, `●`) are written by the font's own table. Replacement text a PDF gives for a stretch of letters (`ActualText`) isn't used, as pdf.js doesn't pass it on.
+- **Letters nothing identifies**: a PDF's font can number its letters without saying which they are, for all of them or a few. A line with such letters in its words is written as a picture, and so is the whole page when many are; a mark that stands alone (a bullet, an icon) is left out. All are reported. ZapfDingbats' marks (`✔`, `✘`, `●`) are written by the font's own table. Where a PDF gives other text for a stretch of letters than the page shows (`ActualText`), the letters the page shows are written: pdf.js doesn't pass the other text on. Letters such a stretch alone would identify are treated as above.
 - **Colors**: half transparent text gets the color it shows on white. Text a gradient or picture is seen through is written as text, in the editor's own color. Black is written as the editor's text color, with the near-blacks printers use for it; dark grey and navy are kept.
 - **Subscript**: written on the line in its size, as for Word files.
 
@@ -418,6 +418,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfTinyText` | Text of 1 point or less, which can't be seen on the page, was left out |
 | `pdfBarcodes` | A barcode set in a font was written as a picture; the note has its number |
 | `pdfTurkishLetters` | Wrongly named Turkish letters were corrected |
+| `pdfLetterOrder` | Words in scripts such as Hindi's, whose letters are drawn in another order than they are written in, may have some out of order |
 | `pdfSignature` | The PDF carries an electronic signature, which isn't kept |
 | `pdfPageNumbers` | Page numbers were left out |
 | `pdfRotatedText` | Turned text, such as a watermark, was left out |
