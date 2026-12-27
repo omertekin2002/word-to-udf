@@ -1339,10 +1339,11 @@ class PdfParser {
                 const isAlike = one.style === other.style && Math.abs(one.y - other.y) <= one.size * 0.05;
                 let count = 0;
                 // Both run from left to right: walk them side by side
+                // Letters half a letter off share just half of their width with each neighbor
                 for (let i = 0, k = 0; i < short.chars.length && k < long.chars.length;) {
                     const [p, q] = [short.chars[i], long.chars[k]];
                     const shared = Math.min(p.x1, q.x1) - Math.max(p.x0, q.x0);
-                    if (shared > Math.min(p.x1 - p.x0, q.x1 - q.x0) * (isAlike ? 0.35 : 0.5) && isText(p) && isText(q)) count++;
+                    if (shared > Math.min(p.x1 - p.x0, q.x1 - q.x0) * (isAlike ? 0.35 : 0.45) && isText(p) && isText(q)) count++;
                     if (p.x1 < q.x1) i++;
                     else k++;
                 }
@@ -2277,7 +2278,7 @@ class PdfParser {
         }
         const blocks = this.flowOf(lines, tables, parsed, page);
 
-        this.placeOverlays(blocks, page.overlays.filter(line => !line.words.some(word => word.chars.some(char => inTables.has(char)))), area, page);
+        this.placeOverlays(blocks, page.overlays.map(line => this.lineWithout(line, inTables)).filter(Boolean), area, page);
         for (const group of this.levelPictures(pictures)) {
             const picture = group.reduce(unionBoxes);
             const paragraph = this.pictureParagraph(group, area);

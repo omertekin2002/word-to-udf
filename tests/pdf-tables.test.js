@@ -239,6 +239,18 @@ test('a text wider than its cell stays whole in the cell it starts in', async ()
     assert.equal(viewOf(tablesOf(await convert(wide))[0])[1], 'a · 1234.567,89 · b');
 });
 
+test('text over a table\'s text is kept in the cell and beside the table', async () => {
+    const target = page().table([72, 172, 272], [120, 138, 156], [['Ad', 'Soyad'], ['Baro', 'Ankara']]);
+    // One line of a stamp, partly over a cell's text and partly beside the table
+    target.text(180, 131, 'KAYITLI', { color: '1 0 0' }).text(300, 131, 'EVRAK', { color: '1 0 0' });
+    const parsed = await convert(target);
+    const all = outline(parsed).join('\n');
+    for (const text of ['Soyad', 'Ankara', 'KAYITLI', 'EVRAK']) assert.equal(all.split(text).length, 2, `${text} in\n${all}`);
+    const [table] = tablesOf(parsed);
+    assert.match(cellText(table.rows[0].cells[1]), /KAYITLI/);
+    assert.ok(!viewOf(table).join().includes('EVRAK'));
+});
+
 test('text turned to run up or down in a cell is written across, with a note', async () => {
     const target = page().table([72, 100, 522], [120, 220, 320], [['', 'Ad Soyad'], ['', 'Başka İsim']]);
     target.text(90, 210, 'DAVACI TARAF', { angle: 90 }).text(82, 232, 'DAVALI TARAF', { angle: -90 }).text(560, 500, 'Kenar yazısı', { angle: 90 });
