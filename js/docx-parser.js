@@ -339,12 +339,13 @@ const PART_RELATIONSHIP_TYPE = 'http://schemas.openxmlformats.org/officeDocument
 const STRICT_NAME = /^http:\/\/purl\.oclc\.org\/ooxml\/(wordprocessingml|drawingml|officeDocument)\//;
 const STRICT_NAME_START = 'http://purl.oclc.org/ooxml/';
 
-// The markup of an XML text, piece by piece: comments, CDATA sections, processing instructions and tags
-const XML_MARKUP = /<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\?[\s\S]*?\?>|<(?:[^"'<>]|"[^"]*"|'[^']*')*>/g;
+// The markup of an XML text, piece by piece: comments, CDATA sections, processing instructions and tags.
+// One of the first three that is never closed runs to the end, so the end is searched for only once.
+const XML_MARKUP = /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<\?[\s\S]*?(?:\?>|$)|<(?:[^"'<>]|"[^"]*"|'[^']*')*>/g;
 
 // What makes an XML text malformed though its structure is whole: an "&" that starts no reference, and
 // characters XML doesn't allow, written as they are or as a reference. CDATA sections are matched to be skipped.
-const XML_TEXT_FAULTS = /<!\[CDATA\[[\s\S]*?\]\]>|&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)|&#(?:\d+|x[0-9a-f]+);|[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/gi;
+const XML_TEXT_FAULTS = /<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-f]+);)|&#(?:\d+|x[0-9a-f]+);|[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]/gi;
 
 // Messages for the parse failures the app explains; error.code tells them apart
 const PARSE_FAILURES = {
@@ -2517,8 +2518,10 @@ function wellNestedStart(xml, whole) {
     let end = 0;
     let wholeEnd = 0;
     for (const { 0: markup, index } of xml.matchAll(XML_MARKUP)) {
-        // A "<" that starts no markup
+        // A "<" that starts no markup, or a comment, CDATA section or instruction that is never closed
         if (xml.slice(end, index).includes('<')) break;
+        const close = /^<(?:(!--)|(!\[CDATA\[)|\?)/.exec(markup);
+        if (close && !markup.endsWith(close[1] ? '-->' : close[2] ? ']]>' : '?>')) break;
         if (markup.startsWith('</')) {
             if (open[open.length - 1] !== markup.slice(2, -1).trim()) break;
             open.pop();
@@ -3419,10 +3422,11 @@ class DocxParser {
 
         const checked = new Set();
         for (const { kind, path } of sections.flatMap(sectPr => this.headerFooterReferences(sectPr))) {
-            if (lost) break;
             if (!path || path === converted[kind] || checked.has(path)) continue;
             checked.add(path);
-            lost = await this.partHasContent(path);
+            // The missing ones are looked for even when lost content is known already
+            if (!this.partFile(path)) this.reportDamagedPart(path);
+            else lost = lost || await this.partHasContent(path);
         }
 
         if (lost) this.addFinding('headersFooters', '', { kind: 'document' });

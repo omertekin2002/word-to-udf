@@ -214,6 +214,26 @@ test('missing parts the document refers to are reported; parts nothing refers to
     assert.deepEqual(damaged(hidden.parsed), []);
 });
 
+test('a missing first-page or even-page header is reported, also beside one whose content is lost', async () => {
+    const parts = [headerPart(p(r('İlk sayfa'))), { name: 'header2.xml', root: 'hdr', type: 'header', id: 'rIdHeader2', inner: p(r('Çift sayfa')) }];
+    const sectPr = '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:headerReference w:type="even" r:id="rIdHeader2"/><w:titlePg/>';
+    const { parsed } = await convert(await repackaged((name, data) => name === 'word/header2.xml' ? [name, null] : data,
+        p(r('Gövde')), { parts, sectPr }));
+    assert.deepEqual(findingSummaries(parsed.findings), [
+        { code: 'damagedParts', count: 1, examples: ['header2.xml'] }, { code: 'headersFooters', count: 1, examples: [] }]);
+});
+
+test('a comment or CDATA section that is never closed ends what is read of a part', async () => {
+    const notes = { footnotes: { 1: p(r('Birinci not')) } };
+    for (const open of ['<!-- ', '<![CDATA[ ', '<? ']) {
+        // Many of them must not mean as many searches to the end of the part
+        const { content, parsed } = await convert(await repackaged(inPart('word/footnotes.xml',
+            xml => xml.replace('</w:footnotes>', open.repeat(100000))), p(r('Metin') + footnote(1)), notes));
+        assert.ok(content.endsWith('1. Birinci not'), open);
+        assert.deepEqual(damaged(parsed), [{ code: 'damagedParts', count: 1, examples: ['footnotes.xml'] }], open);
+    }
+});
+
 test('a damaged main document part is still refused', async () => {
     const { DocxParser } = loadConverter();
     const docx = await repackaged(inPart('word/document.xml', xml => xml.replace('BAŞLIK', 'A & B')));
