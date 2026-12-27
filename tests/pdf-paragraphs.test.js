@@ -521,3 +521,34 @@ test('dots, rings and squares drawn left of a line are its bullets', async () =>
     const item = find(parsed, '•');
     assert.deepEqual([item.leftIndent + (item.firstLineIndent || 0), item.tabStops[0].position].map(Math.round), [16, 30]);
 });
+
+test('a line past the edge the others wrap at does not cut the paragraph after it', async () => {
+    const page = new PdfPage();
+    // A word as wide as it takes to end a line `width` from its start
+    const ending = (text, width) => `${text} ${'n'.repeat(Math.round((width - widthOf(`${text} `, 12)) / widthOf('n', 12)))}`;
+    const y = page.paragraph(80, prose('Önceki', 60));
+    lines(page, y + 14, 14, [[72, ending('Aşan paragrafın ilk satırı burada yazılıdır ve', 444)],
+        [72, ending('ikinci satırı ötekilerin kenarını geçer', 462)], [72, 'ihtarname sonu.']]);
+    lines(page, y + 56, 14, [[72, ending('Sonraki paragrafın ilk satırı da burada yazılıdır', 450)],
+        [72, ending('ihtarname gönderilmiş ve teslim', 418)], [72, 'alacak tahsil edilmiştir.']]);
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).map(text => text.split(' ')[0]), ['Önceki', 'Aşan', 'Sonraki']);
+});
+
+test('short lines centered on each other beside the margin are one paragraph where they fill their width', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Önceki', 40), { justify: true, right: 523 });
+    const centeredAt = (y, text) => page.text(433 - widthOf(text, 12) / 2, y, text);
+    centeredAt(200, 'Davacı şirket yetkilisi adına');
+    centeredAt(214, 'vekaleten imzalayan Av. Ad Soyad');
+    centeredAt(228, 've Av. Örnek Kişi burada');
+    // Titles over a name have room left
+    centeredAt(280, 'Davacı Vekili');
+    centeredAt(294, 'Av. Ad Soyad');
+    const parsed = await convert(page);
+    const block = find(parsed, 'Davacı şirket');
+    assert.equal(textOf(block), 'Davacı şirket yetkilisi adına vekaleten imzalayan Av. Ad Soyad ve Av. Örnek Kişi burada');
+    assert.equal(block.alignment, 'center');
+    assert.ok(block.leftIndent > 260);
+    assert.equal(textOf(find(parsed, 'Davacı Vekili')), 'Davacı Vekili');
+});

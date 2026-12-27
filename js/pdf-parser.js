@@ -3051,7 +3051,8 @@ class PdfParser {
             // As far from the right as from the left, if that agrees with the lines
             const mirrored = area.right - (start - area.left);
             const right = isFlush ? from : (mirrored >= from - 1 && mirrored < to ? mirrored : from + Math.min(4, (to - from) * 0.3));
-            for (const line of lines.slice(first, last + 2)) {
+            // A line that runs past the area's edge says nothing about the one after the block
+            for (const line of lines.slice(first, last + (right > area.right ? 1 : 2))) {
                 if (line.x1 <= right + SAME_POSITION) Object.assign(line, { right, isInset: true });
             }
         }
@@ -3211,7 +3212,11 @@ class PdfParser {
         const middle = (area.left + area.right) / 2;
         return groups.map((group, i) => {
             const result = { lines: group };
-            if (group.length > 1) return result;
+            if (group.length > 1) {
+                const block = this.centeredBlock(group, area);
+                if (block) result.area = { ...area, block };
+                return result;
+            }
             const line = group[0];
             const center = middleOf(line);
             if (Math.abs(center - middle) <= 4 || line.x1 - line.x0 > (area.right - area.left) * 0.6 || line.x0 < area.left + 20 ||
@@ -3233,6 +3238,25 @@ class PdfParser {
             }
             return result;
         });
+    }
+
+    /**
+     * The edges short lines are centered between, away from the middle of the page, where one of
+     * them reaches the area's edge and so shows how wide they can be. Lines after the first two
+     * count as far as they have the same middle.
+     * @returns {{left: number, right: number}|null}
+     */
+    centeredBlock(lines, area) {
+        const middleOf = line => (line.x0 + line.x1) / 2;
+        const center = middleOf(lines[0]);
+        const isPart = line => Math.abs(middleOf(line) - center) <= 1 && !line.isInset && !line.inColumn && !this.isStretched(line) &&
+            line.x0 > area.left + 20 && line.x1 - line.x0 < (area.right - area.left) * 0.6 && !line.words.some(word => word.tab);
+        if (!lines.slice(0, 2).every(isPart) || this.isMiddle(lines[0], area)) return null;
+        const block = lines.filter(isPart);
+        const reach = Math.min(center - area.left, area.right - center);
+        const starts = block.map(line => line.x0);
+        if (Math.max(...starts) - Math.min(...starts) <= SAME_POSITION || !block.some(line => (line.x1 - line.x0) / 2 >= reach - SAME_POSITION)) return null;
+        return { left: center - reach, right: center + reach };
     }
 
     /**
@@ -3265,6 +3289,8 @@ class PdfParser {
         if (!acrossPages && !this.isNextLine(group, line, area, { ahead, isFull, goesOn: goesOn || isSplit })) return false;
         if (this.endsRow(last, line, first)) return false;
 
+        const block = this.centeredBlock([last, line, ...(ahead ? [ahead] : [])], area);
+        if (block && !isSplit) return last.x1 - last.x0 + needed >= block.right - block.left - 1.5;
         // Short lines centered on each other away from the middle of the page, as over a signature
         const isShort = other => other.x0 > area.left + 20 && other.x1 - other.x0 < (area.right - area.left) * 0.6;
         if (!last.isInset && isShort(last) && isShort(line) && Math.abs(last.x0 - line.x0) > SAME_POSITION &&
