@@ -88,7 +88,7 @@ const TOGGLE_PROPERTIES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hi
 const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
     ...TEXT_EFFECT_PROPERTIES, ...Object.values(WORD_2010_EFFECTS), 'w14Fill'];
 
-// The indents a parsed paragraph has: whole points, and the exact twips clampMarginIndents reads
+// The indents a parsed paragraph has: points to a tenth, and the exact twips clampMarginIndents reads
 const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips'];
 
 // The largest number a Word list level starts at (MS-DOC, LVLF iStartAt)
@@ -612,10 +612,11 @@ const DEFAULT_TAB_INTERVAL = 36;
 // A num stop is a left stop; a bar stop draws a line and positions no text, so it isn't listed.
 const TAB_ALIGNMENTS = { left: 0, start: 0, num: 0, center: 1, right: 2, end: 2, decimal: 3 };
 
-// UDF TabSet leader codes for Word's w:tab w:leader; anything else (none, underscore, heavy) is no leader
-const TAB_LEADERS = { dot: 1, middleDot: 1, hyphen: 2 };
+// UDF TabSet leader codes for Word's w:tab w:leader; anything else (none) is no leader. An underscore and a
+// heavy line have no code of their own: as a dashed line, a signature or fill-in line still shows.
+const TAB_LEADERS = { dot: 1, middleDot: 1, hyphen: 2, underscore: 2, heavy: 2 };
 
-// Word leaders that are drawn, but have no UDF code, so they become no leader
+// Word leaders that have no UDF code of their own, so their look changes (see TAB_LEADERS)
 const LOST_TAB_LEADERS = ['underscore', 'heavy'];
 
 // UDF TabSet alignment codes for a positional tab's w:alignment (ECMA-376 Part 1, 17.3.3.23)
@@ -3781,6 +3782,16 @@ function copyLocation(location) {
     const copy = { ...location };
     if (location.note) copy.note = { ...location.note };
     return copy;
+}
+
+/**
+ * A length in points to a tenth, as tab stop positions are written, so an indent and a stop of the
+ * same twips are written at the same place
+ * @param {number} twips
+ * @returns {number}
+ */
+function twipsToTenths(twips) {
+    return Math.round(twips / 20 * 10) / 10 || 0;
 }
 
 /**
@@ -7001,8 +7012,8 @@ class DocxParser {
                 const name = names.find(attribute => ind.hasAttribute(attribute));
                 const twips = name ? this.measureToTwips(ind.getAttribute(name)) : null;
                 if (twips !== null) {
-                    props[key] = this.twipsToPoints(twips);
-                    // Exact, for where the first line of a paragraph pulled into the margin starts (see clampMarginIndents)
+                    props[key] = twipsToTenths(twips);
+                    // Exact, for where the first line starts (see clampMarginIndents)
                     if (key === 'leftIndent') props.leftIndentTwips = twips;
                 }
             }
@@ -7011,10 +7022,10 @@ class DocxParser {
             const hanging = this.measureToTwips(ind.getAttribute('w:hanging'));
             const firstLine = this.measureToTwips(ind.getAttribute('w:firstLine'));
             if (hanging !== null) {
-                props.firstLineIndent = -this.twipsToPoints(hanging) || 0;
+                props.firstLineIndent = twipsToTenths(-hanging);
                 props.firstLineIndentTwips = -hanging;
             } else if (firstLine !== null) {
-                props.firstLineIndent = this.twipsToPoints(firstLine);
+                props.firstLineIndent = twipsToTenths(firstLine);
                 props.firstLineIndentTwips = firstLine;
             }
         }
@@ -8699,7 +8710,7 @@ class DocxParser {
         if (layout.firstLineIndent < 0) {
             const width = marker.text.length * (run.item.fontSize || 12) * MARKER_CHARACTER_WIDTH;
             const share = ['right', 'end'].includes(justify) ? 1 : justify === 'center' ? 0.5 : 0;
-            layout.firstLineIndent -= Math.round(width * share);
+            layout.firstLineIndent = Math.round(layout.firstLineIndent * 10 - width * share * 10) / 10;
             if (marker.text === '' && tab && !run.hidden && format !== 'none') layout.firstLineIndent = 0;
         }
         if (!layout.positionalTabStops) {
@@ -8733,10 +8744,12 @@ class DocxParser {
      * draw a negative paragraph inset is unverified. Where the left indent was negative, the first
      * line keeps its place from the margin when that is at or right of it, and starts at the margin
      * otherwise: with L the left indent and F the first-line indent, it is written at max(L + F, 0),
-     * summed in twips before rounding (w:left="-567" w:firstLine="1134" starts 567 twips, 28 pt, in).
-     * Tab stops are measured from the margin, so they stay where they are. Indents are whole points
-     * (see twipsToPoints): a side that rounds to 0 points is written as 0 and gives no note, though
-     * a left one still places the first line from its exact twips.
+     * summed in twips before rounding (w:left="-567" w:firstLine="1134" starts 567 twips, 28.4 pt, in).
+     * Tab stops are measured from the margin, so they stay where they are. A side less than half a
+     * point in the margin gives no note.
+     * Every paragraph's first line is placed the same way: where it starts is summed in twips and
+     * rounded as a tab stop's position is, so that a line starting at a stop is never written just
+     * before it, where its tab would hardly move.
      * Run before hangingIndent, which then sees no negative left indent. The exact twips
      * readParagraphProperties keeps for this (leftIndentTwips, firstLineIndentTwips) are removed.
      * @param {Object} paragraph - The parsed paragraph or note layout, its indents resolved
@@ -8746,20 +8759,21 @@ class DocxParser {
         const { leftIndentTwips, firstLineIndentTwips } = paragraph;
         delete paragraph.leftIndentTwips;
         delete paragraph.firstLineIndentTwips;
-        let moved = false;
-        const left = paragraph.leftIndent || 0;
-        const leftTwips = Number.isFinite(leftIndentTwips) ? leftIndentTwips : left * 20;
-        if (leftTwips < 0) {
-            const twips = leftTwips + (Number.isFinite(firstLineIndentTwips) ? firstLineIndentTwips : (paragraph.firstLineIndent || 0) * 20);
-            paragraph.firstLineIndent = Math.max(this.twipsToPoints(twips), 0);
+        const exact = (twips, points) => (Number.isFinite(twips) ? twips : (points || 0) * 20);
+        const left = exact(leftIndentTwips, paragraph.leftIndent);
+        const start = twipsToTenths(left + exact(firstLineIndentTwips, paragraph.firstLineIndent));
+        // One that rounds to 0 points moved nothing worth a note
+        let moved = Math.round(left / 20) < 0;
+        if (left < 0) {
             paragraph.leftIndent = 0;
-            // One that rounds to 0 points moved nothing worth a note
-            moved = left < 0;
+            paragraph.firstLineIndent = Math.max(start, 0);
+        } else if (paragraph.firstLineIndent) {
+            paragraph.firstLineIndent = Math.round((start - twipsToTenths(left)) * 10) / 10 || 0;
         }
         const right = paragraph.rightIndent || 0;
         if (right < 0) {
             paragraph.rightIndent = 0;
-            moved = true;
+            if (Math.round(right) < 0) moved = true;
         }
         return moved;
     }
@@ -8769,8 +8783,8 @@ class DocxParser {
      * A list paragraph keeps no first-line indent, as before: its ListLevel drives the editor's
      * list indentation, and how that combines with a negative FirstLineIndent is unverified.
      * Any other paragraph keeps it, clamped so that the first line starts no further left than
-     * the margin, and gets the tab stop Word implies at the left indent: a left stop without a
-     * leader, unless one of its own stops lies past the first line's start and up to the left indent.
+     * the margin, and gets the tab stop Word implies at the left indent, beside its own stops: a
+     * left stop without a leader, unless one of its own stops is at that position.
      * List paragraphs are those with numbering whose level is a list (format other than none) and
      * whose marker isn't written as text.
      * @param {Object} paragraph - The parsed paragraph, with its numbering and tabStops resolved
@@ -8787,15 +8801,9 @@ class DocxParser {
         paragraph.firstLineIndent = Math.max(paragraph.firstLineIndent, -leftIndent) || 0;
         if (paragraph.firstLineIndent === 0) return;
 
-        // Indents are whole points (see twipsToPoints), so a stop is compared at the point it rounds to:
-        // the w:pos="2268" stop of a w:left="2268" paragraph (113.4 against 113) is at the left indent
-        const firstLineStart = leftIndent + paragraph.firstLineIndent;
         const stops = paragraph.tabStops || [];
-        const between = stop => Math.round(stop.position) > firstLineStart && Math.round(stop.position) <= leftIndent;
-        if (stops.some(between)) return;
-        // implied: the generator's default stops (UdfGenerator.withDefaultTabStops) treat it as Word's stop
-        // at the unrounded left indent
-        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0, implied: true }]
+        if (stops.some(({ position }) => position === leftIndent)) return;
+        paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0 }]
             .sort((a, b) => a.position - b.position);
     }
 
@@ -12198,14 +12206,5 @@ class DocxParser {
             'distribute': 'justify'
         };
         return alignments[val] || 'left';
-    }
-
-    /**
-     * Convert twips to whole points
-     * @param {number} twips - Value in twips
-     * @returns {number} Value in points
-     */
-    twipsToPoints(twips) {
-        return Math.round(twips / 20);
     }
 }

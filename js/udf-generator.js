@@ -20,6 +20,9 @@ const DEFAULT_PAGE_FORMAT = {
 // parser's script being loaded. A4 and the written text width are in js/utils.js (writtenTextWidth).
 const FALLBACK_TAB_INTERVAL = 36;
 
+// The smallest distance between the default tab stops written, in points (see withDefaultTabStops)
+const MIN_TAB_INTERVAL = 5;
+
 // <cell align> for Word's w:vAlign. Top is the default, so it is left out.
 const VERTICAL_ALIGN = new Map([
     ['center', 'vcenter'],
@@ -81,6 +84,15 @@ function cellIsBlank(cell) {
 }
 
 /**
+ * Where a paragraph's first line starts, in points to a tenth, as its tab stops' positions are
+ * @param {Object} paragraph - Its leftIndent and firstLineIndent
+ * @returns {number}
+ */
+function firstLineStart({ leftIndent, firstLineIndent }) {
+    return Math.round(((leftIndent || 0) + (firstLineIndent || 0)) * 10) / 10;
+}
+
+/**
  * Whether Word lines a paragraph of a table cell up at a decimal tab stop though it holds no tab: it
  * is left-aligned, its first stop is a decimal one, after where its first line starts and inside the
  * cell, and it has text, as a column of amounts lined up at the comma. The UDF needs a tab for it.
@@ -90,7 +102,7 @@ function cellIsBlank(cell) {
  */
 function alignsAtDecimalStop(paragraph, width) {
     const [stop] = paragraph.tabStops || [];
-    const start = (paragraph.leftIndent || 0) + (paragraph.firstLineIndent || 0);
+    const start = firstLineStart(paragraph);
     return Boolean(stop) && stop.alignment === DECIMAL_TAB && stop.position > start && stop.position < width && (paragraph.alignment || 'left') === 'left' && !paragraph.numbering &&
         !paragraph.runs.some(run => run.type === 'tab') && paragraph.runs.some(run => run.type === 'text' && run.text.trim() !== '');
 }
@@ -698,25 +710,14 @@ class UdfGenerator {
 
         let attrs = `Alignment="${alignment}"`;
 
-        // Add indentation
-        if (paragraph.leftIndent) {
-            attrs += ` LeftIndent="${paragraph.leftIndent}.0"`;
-        } else {
-            attrs += ` LeftIndent="0.0"`;
-        }
-
-        if (paragraph.rightIndent) {
-            attrs += ` RightIndent="${paragraph.rightIndent}.0"`;
-        } else {
-            attrs += ` RightIndent="0.0"`;
-        }
-
-        if (paragraph.firstLineIndent) {
-            attrs += ` FirstLineIndent="${paragraph.firstLineIndent}.0"`;
-        }
-
-        // Spacing: space above and below in points, line spacing as the fraction over single spacing
+        // Indents and spacing in points, line spacing as the fraction over single spacing
         const decimal = value => (Number.isInteger(value) ? value.toFixed(1) : String(value));
+        attrs += ` LeftIndent="${decimal(paragraph.leftIndent || 0)}"`;
+        attrs += ` RightIndent="${decimal(paragraph.rightIndent || 0)}"`;
+        if (paragraph.firstLineIndent) {
+            attrs += ` FirstLineIndent="${decimal(paragraph.firstLineIndent)}"`;
+        }
+
         if (paragraph.spaceBefore > 0) {
             attrs += ` SpaceAbove="${decimal(paragraph.spaceBefore)}"`;
         }
@@ -755,21 +756,19 @@ class UdfGenerator {
      * measured from the left margin as the paragraph's own stops are, past its last stop and up to
      * the text width (see textWidth). Without them, the editor would place a tab past the last stop
      * by its own defaults instead of the document's, and a party block padded with tabs to Word's
-     * default stops would lose its column. When the last stop is the one a hanging indent implies
-     * (implied, see DocxParser.hangingIndent), a default stop must lie more than half a point past
-     * it: indents are whole points, so the implied stop at a 708-twip left indent is written at 35.0,
-     * and the default stop at 35.4 is that same stop. Positions are rounded to a tenth of a point,
-     * as the paragraph's own are, each once.
-     * @param {Array<{position: number, alignment: number, leader: number, implied?: boolean}>} stops -
+     * default stops would lose its column. Positions are rounded to a tenth of a point,
+     * as the paragraph's own are, each once. An interval under MIN_TAB_INTERVAL, which would fill
+     * every paragraph with stops, is written at the multiples of it that are that far apart.
+     * @param {Array<{position: number, alignment: number, leader: number}>} stops -
      *   The paragraph's own stops, in position order
      * @returns {Array<{position: number, alignment: number, leader: number}>} In position order
      */
     withDefaultTabStops(stops) {
-        const interval = this.defaultTabStop;
+        const interval = this.defaultTabStop * Math.max(1, Math.ceil(MIN_TAB_INTERVAL / this.defaultTabStop));
         const limit = Math.round(this.textWidth() * 10);
         const lastStop = stops[stops.length - 1];
         // In tenths of a point: the position a default stop must lie past, then the last one written
-        let past = lastStop ? Math.round(lastStop.position * 10) + (lastStop.implied ? 5 : 0) : 0;
+        let past = lastStop ? Math.round(lastStop.position * 10) : 0;
         const result = [...stops];
         // From the first multiple that can lie past it
         for (let k = Math.max(1, Math.floor(past / 10 / interval)); ; k++) {
@@ -848,7 +847,7 @@ class UdfGenerator {
         const left = layout.leftIndent || 0;
         const right = width - (layout.rightIndent || 0);
         // How far the line reaches at least and at most. Once the text may wrap, that isn't known.
-        let least = left + (layout.numbering && !layout.numbering.asText ? 0 : layout.firstLineIndent || 0) + markWidth;
+        let least = (layout.numbering && !layout.numbering.asText ? left : firstLineStart(layout)) + markWidth;
         let most = least;
         let known = true;
         const drawn = [];
