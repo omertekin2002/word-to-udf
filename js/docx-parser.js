@@ -803,7 +803,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
 const FINDING_CODES = ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
+    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -5772,15 +5772,17 @@ class DocxParser {
      * @param {Object} table - Its table's paragraph properties (see noteTableParagraph)
      * @param {?Object} list - The list it is an item of (see listItem)
      * @param {Object} styleRun - The run properties its runs start from, for its list marker
-     * @returns {{layout: Object, lineHeight: ?Object, lostTabStops: boolean, marginIndents: boolean}} layout as
+     * @returns {{layout: Object, lineHeight: ?Object, lostTabStops: boolean, marginIndents: boolean, rightToLeft: boolean}} layout as
      *   buildParagraphElement reads it; lineHeight an exact or at-least line height (see fixedLineHeight),
      *   lostTabStops for a stop the conversion loses (see hasLostTabStops) and marginIndents for an
-     *   indent brought back from the page margin (see clampMarginIndents), as the body reports them
+     *   indent brought back from the page margin (see clampMarginIndents), as the body reports them, and
+     *   rightToLeft for a right-to-left paragraph
      */
     noteParagraphLayout(para, style, table, list, styleRun) {
         const pPr = childElement(para, 'pPr');
         const layers = [this.styles.defaults.paragraph, table, ...(list ? list.layers : [style.paragraph]), this.readParagraphProperties(pPr)];
         const merged = Object.assign({}, ...layers);
+        const rightToLeft = this.mirrorRightToLeft(merged);
         const layout = { alignment: merged.alignment || 'left' };
         for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips']) {
             if (merged[key] !== undefined) layout[key] = merged[key];
@@ -5798,7 +5800,8 @@ class DocxParser {
             place: list && { layout: this.textMarkerLayout(layers), run: this.markerRun(pPr || para, styleRun, list.definition), definition: list.definition },
             lineHeight: merged.line > 0 && FIXED_LINE_RULES.includes(merged.lineRule) ? { line: merged.line, lineRule: merged.lineRule } : null,
             lostTabStops: this.hasLostTabStops(tabOperations),
-            marginIndents: inMargin
+            marginIndents: inMargin,
+            rightToLeft
         };
     }
 
@@ -6168,7 +6171,7 @@ class DocxParser {
      * NOTE_FONT_SIZE points.
      * Pictures are embedded as in the body, through the notes part's relationships (see
      * embedPicture), and what they report goes into pictures (see pictureFinding and
-     * queueTransform), and the layout the conversion loses or approximates (lineSpacing, tabStops, marginIndents) into layoutFindings,
+     * queueTransform), and the layout the conversion loses or approximates (lineSpacing, tabStops, marginIndents, rightToLeft) into layoutFindings,
      * once per written paragraph. Other findings are left to noteText, which records them for each
      * reference to the note.
      * A paragraph joined to the next one (a hidden mark, or a mark Accept All removes) keeps its own
@@ -6234,7 +6237,7 @@ class DocxParser {
                 const layout = { ...shape.layout };
                 if (resolved.layout.spaceAfter === undefined) delete layout.spaceAfter;
                 else layout.spaceAfter = resolved.layout.spaceAfter;
-                const { lineHeight, lostTabStops, marginIndents, measurable, numbering, place } = shape;
+                const { lineHeight, lostTabStops, marginIndents, rightToLeft, measurable, numbering, place } = shape;
                 const example = () => shortExample(paragraphText({ runs: items }));
                 if (lineHeight) {
                     const { spacing, changed } = fixedLineHeight(lineHeight, items, { fontSize: NOTE_FONT_SIZE }, Boolean(numbering));
@@ -6246,6 +6249,7 @@ class DocxParser {
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
                 if (marginIndents) layoutFindings.push(['marginIndents', example()]);
+                if (rightToLeft && example()) layoutFindings.push(['rightToLeft', example()]);
                 if (items.some(isDrawnTab)) layoutFindings.push(['underlinedTabs', example()]);
                 // Between two paragraphs of the note the larger space counts, as in the body (see collapseSpacing)
                 const above = this.htmlAutoSpacing && last && blockBefore(para) === last.para ? last.layout.spaceAfter : 0;
@@ -7153,6 +7157,10 @@ class DocxParser {
 
         const tabs = this.readTabs(childElement(pPr, 'tabs'));
         if (tabs.length > 0) props.tabs = tabs;
+
+        // A right-to-left paragraph (w:bidi, see mirrorRightToLeft)
+        const bidi = childElement(pPr, 'bidi');
+        if (bidi) props.rightToLeft = this.isOn(bidi);
 
         // The outline level, which makes a paragraph a heading (see MAX_HEADING_OUTLINE_LEVEL)
         const outlineLvl = childElement(pPr, 'outlineLvl');
@@ -8316,6 +8324,7 @@ class DocxParser {
         const list = this.listItem(pPr, style);
         const layers = [this.styles.defaults.paragraph, table, ...(list ? list.layers : [style.paragraph]), own];
         Object.assign(paragraph, ...layers);
+        const rightToLeft = this.mirrorRightToLeft(paragraph);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
 
         // A side with HTML auto spacing takes Word's automatic space in place of its w:before or
@@ -8480,6 +8489,7 @@ class DocxParser {
                 this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
             }
             if (frame === 'frame') this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
+            if (rightToLeft && paragraphText(paragraph).trim() !== '') this.addFinding('rightToLeft', shortExample(paragraphText(paragraph)));
             // Reported once the paragraph's text is known, a join's included (see settleLineHeight)
             if (lineHeight) lineHeight.report = true;
             // A paragraph holding a positional tab reports its stops once they are settled (see settlePositionalTabs)
@@ -8542,7 +8552,9 @@ class DocxParser {
      * @returns {{leftIndent?: number, rightIndent?: number, firstLineIndent?: number, tabStops: Array<Object>}}
      */
     textMarkerLayout(layers) {
-        const layout = levelLayout(Object.assign({}, ...layers)).indents;
+        const merged = Object.assign({}, ...layers);
+        this.mirrorRightToLeft(merged);
+        const layout = levelLayout(merged).indents;
         this.clampMarginIndents(layout);
         layout.tabStops = this.resolveTabStops(layers.flatMap(layer => layer.tabs || []));
         return layout;
@@ -8867,6 +8879,26 @@ class DocxParser {
         while (this.usedListIds.has(id)) id = String(this.nextListId++);
         this.usedListIds.add(id);
         return id;
+    }
+
+    /**
+     * Turn a right-to-left paragraph's layout (w:bidi) into the left-to-right one the UDF has: Word reads
+     * its left and right, in w:jc and w:ind, as the start and end of its lines, so the paragraph
+     * stands at the right margin unless it is centered, justified or set to the end. Its first line
+     * starts at the right too, where a first-line or hanging indent can't be written: it is left out.
+     * Run once the paragraph's layers are merged, before clampMarginIndents.
+     * @param {Object} paragraph - Merged paragraph properties (see readParagraphProperties)
+     * @returns {boolean} Whether it is right-to-left
+     */
+    mirrorRightToLeft(paragraph) {
+        const { rightToLeft, leftIndent, rightIndent } = paragraph;
+        delete paragraph.rightToLeft;
+        if (!rightToLeft) return false;
+        paragraph.alignment = { left: 'right', right: 'left' }[paragraph.alignment || 'left'] || paragraph.alignment;
+        for (const key of INDENT_PROPERTIES) delete paragraph[key];
+        if (rightIndent !== undefined) paragraph.leftIndent = rightIndent;
+        if (leftIndent !== undefined) paragraph.rightIndent = leftIndent;
+        return true;
     }
 
     /**
@@ -12335,7 +12367,12 @@ class DocxParser {
             'right': 'right',
             'end': 'right',
             'both': 'justify',
-            'distribute': 'justify'
+            'distribute': 'justify',
+            // Thai and Arabic text stretched to the line's width between or within letters
+            'thaiDistribute': 'justify',
+            'lowKashida': 'justify',
+            'mediumKashida': 'justify',
+            'highKashida': 'justify'
         };
         return alignments[val] || 'left';
     }

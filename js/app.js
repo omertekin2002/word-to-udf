@@ -76,6 +76,7 @@ const FINDING_KEYS = {
     tabStops: 'notes.tabStops',
     positionalTabs: 'notes.positionalTabs',
     marginIndents: 'notes.marginIndents',
+    rightToLeft: 'notes.rightToLeft',
     symbols: 'notes.symbols',
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
@@ -206,6 +207,8 @@ const FINDING_TIERS = {
     listNumbersAsText: 'layout',
     // The paragraph's lines may wrap differently once it no longer reaches into the margin
     marginIndents: 'layout',
+    // Tabs, first lines and mixed words run from the left in the UDF
+    rightToLeft: 'layout',
     tablePlacement: 'layout',
     tableWidth: 'layout',
     tableStyleConditional: 'layout',
@@ -297,7 +300,7 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
+const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
