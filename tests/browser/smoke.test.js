@@ -1112,7 +1112,7 @@ test('a petition lists what to check in the UYAP editor below its notes; a no-no
     });
     assert.ok(below, 'the checks are shown below the notes');
     const ids = () => page.locator('#editorChecksList > li.editor-check').evaluateAll(items => items.map(item => item.dataset.check));
-    assert.deepEqual(await ids(), ['hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders', 'dashNumbering']);
+    assert.deepEqual(await ids(), ['hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders', 'automaticLists', 'dashNumbering']);
     const region = page.getByRole('region', { name: await page.evaluate(() => t('checks.title')) });
     assert.equal(await region.getAttribute('id'), 'editorChecks');
 

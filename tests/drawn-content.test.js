@@ -177,6 +177,11 @@ test('VML WordArt keeps its words, line by line; a watermark, a shape type and a
         const { content } = await convertBody(p(r('Metin') + other), MEDIA);
         assert.ok(!/KAPALI|TASLAK|TÜR/.test(content), content);
     }
+
+    // The shape's fill colors the letters, so it isn't taken for what is behind them
+    const dark = await convertBody(p(r('Önce') + run(pict('<v:shape id="WordArt2" fillcolor="black" style="width:300pt;height:40pt"><v:textpath string="DİLEKÇE"/></v:shape>'))),
+        { ...MEDIA, styles: '<w:docDefaults><w:rPrDefault><w:rPr><w:color w:val="FFFFFF"/></w:rPr></w:rPrDefault></w:docDefaults>' });
+    assert.ok(!dark.xml.includes('background='));
 });
 
 test('every picture of a w:pict is written, and a shape beside one reported', async () => {
@@ -223,6 +228,14 @@ test('the words of a SmartArt diagram are written in its order, and the diagram 
 
     const without = await convertBody(p(r('Süreç') + diagram), MEDIA);
     assert.deepEqual(notes(without.parsed), [['unconvertedDrawing', ['Süreç']]]);
+
+    // The data part in Strict form, and one that is cut off: what comes before the cut is kept and reported
+    const converted = async text => (await convertBody(p(r('Süreç') + diagram), { media: { 'data1.xml': Buffer.from(text) } })).parsed;
+    const strict = await converted(data.replace(/schemas\.openxmlformats\.org\/drawingml\/2006/g, 'purl.oclc.org/ooxml/drawingml'));
+    assert.deepEqual(lines(strict), ['Süreç', 'Dava', 'Duruşma', 'Karar']);
+    const cut = await converted(data.slice(0, data.indexOf('<dgm:pt modelId="1"')));
+    assert.deepEqual(lines(cut), ['Süreç', 'Karar']);
+    assert.deepEqual(notes(cut).map(([code]) => code), ['damagedParts', 'unconvertedDrawing', 'textBoxes']);
 });
 
 test('a signature line whose preview UYAP can\'t show keeps the signer\'s name and title', async () => {

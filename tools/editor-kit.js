@@ -139,7 +139,7 @@ const listLevel = (ilvl, format, lvlText) => `<w:lvl w:ilvl="${ilvl}"><w:start w
 // "1." at level 0, "a)" at level 1
 const OUTLINE_LEVELS = listLevel(0, 'decimal', '%1.') + listLevel(1, 'lowerLetter', '%2)');
 // list-numbering: lists 1 and 2 share abstract numbering 0, so Word counts them as one list (one
-// ListId, see DocxParser.listGroup); list 3 has its own abstract numbering, so its own count
+// ListId, see DocxParser.groupListItems); list 3 has its own abstract numbering, so its own count
 const SHARED_NUMBERING = `<w:abstractNum w:abstractNumId="0">${OUTLINE_LEVELS}</w:abstractNum>` +
     `<w:abstractNum w:abstractNumId="1">${listLevel(0, 'decimal', '%1.')}</w:abstractNum>` +
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
@@ -229,6 +229,29 @@ const SAMPLES = [
                 { cells: [['Left column: 1/4 share'], ['Right column: 3/4 share']] }
             ]
         })
+    },
+    {
+        id: 'table-width',
+        title: {
+            tr: 'Dar tablo kendi genişliğinde mi (columnSpans nokta olarak), yoksa sayfaya yayılarak mı gösteriliyor?',
+            en: 'Is a narrow table shown at its own width (columnSpans as points) or stretched across the page?'
+        },
+        lookFor: {
+            tr: 'Tablonun sağ kenarı, üstündeki ve altındaki "|" işaretleriyle (240 pt) aynı hizada olmalı. Öyleyse columnSpans ' +
+                'nokta olarak okunuyor. Tablo sağ kenar boşluğuna kadar uzanıyorsa columnSpans yalnızca pay olarak okunuyor. ' +
+                'Başka bir genişlik görünüyorsa sonuç belirsizdir.',
+            en: 'The table\'s right edge should be level with the "|" marks above and below it (240 pt). Then columnSpans is ' +
+                'read as points. A table that reaches the right margin: columnSpans is read only as shares. Any other width: ' +
+                'inconclusive.'
+        },
+        body: () => {
+            const mark = p(r('| ← 240 pt (başvuru / reference)'), indent(240));
+            return mark + table({
+                tblPr: tableBorders('single'),
+                grid: [twips(120), twips(120)],
+                rows: [{ cells: [['Sol / left: 120 pt'], ['Sağ / right: 120 pt']] }]
+            }) + mark;
+        }
     },
     {
         id: 'utf16-offsets',
@@ -421,23 +444,22 @@ const SAMPLES = [
             en: 'Does the editor indent list paragraphs by their ListLevel on its own?'
         },
         lookFor: {
-            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 36 pt\'de ' +
-                'başlar; ilk ikisinin kendi girintisi yoktur (dönüştürücü LeftIndent 0 yazar), üçüncünün paragraf girintisi 36 ' +
-                'pt\'dir. İlk iki madde 36 ve 72 pt işaretlerinin altında, üçüncü 36 pt\'de başlıyorsa editör düzeye göre ' +
-                'girintiliyor. İlk ikisi sol kenardaysa düzey girintisi yok. Üçüncü 72 pt\'de başlıyorsa editör kendi düzey ' +
-                'girintisini LeftIndent\'e ekliyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
-            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 36 pt; the first ' +
-                'two have no indent of their own (the converter writes LeftIndent 0), the third has a 36 pt paragraph indent. The ' +
-                'first two under the 36 and 72 pt marks and the third at 36 pt: the editor indents by level. The first two at ' +
-                'the margin: no level indent. The third at 72 pt: the editor adds its own level indent to LeftIndent. Anything ' +
-                'else: inconclusive.'
+            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 0 pt\'de ' +
+                'başlar; dönüştürücü düzeyin girintisini LeftIndent olarak yazar (36 ve 72), üçüncünün kendi girintisi 0\'dır. ' +
+                'İlk iki madde 36 ve 72 pt işaretlerinin altında başlıyorsa editör LeftIndent\'i kullanıyor, eşleme doğrudur. ' +
+                'Daha sağda başlıyorlarsa editör kendi düzey girintisini LeftIndent\'e ekliyor; üçüncünün başladığı yer bu ek ' +
+                'girintiyi gösterir. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 0 pt; the ' +
+                'converter writes the level\'s indent as LeftIndent (36 and 72), and the third has an indent of 0 of its own. The ' +
+                'first two under the 36 and 72 pt marks: the editor uses LeftIndent, the mapping is right. Further right: the ' +
+                'editor adds its own level indent to LeftIndent, and where the third starts shows how much. Anything else: ' +
+                'inconclusive.'
         },
         body: () => p(r('| ← 36 pt (başvuru / reference)'), indent(36)) +
             p(r('| ← 72 pt (başvuru / reference)'), indent(72)) +
             p(r('düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt'), numPr(1)) +
             p(r('düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt'), numPr(1, 1)) +
-            p(r('düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt'),
-                numPr(1) + indent(36, ` w:hanging="${twips(18)}"`)),
+            p(r('düzey 0, paragraf girintisi 0 / level 0, paragraph indent 0 — Word: 0 pt'), numPr(1) + indent(0, ' w:hanging="0"')),
         options: () => ({ numbering: LEVEL_INDENT_NUMBERING })
     },
     {

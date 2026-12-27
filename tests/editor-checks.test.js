@@ -13,7 +13,7 @@ const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./he
 
 const { editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS } = loadConverter();
 const ORDER = ['headerFooter', 'hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders',
-    'dashNumbering', 'superscriptStrike', 'astralCharacters'];
+    'automaticLists', 'dashNumbering', 'superscriptStrike', 'astralCharacters'];
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -48,7 +48,7 @@ const ids = checks => checks.map(([id]) => id);
 
 test('the checks are listed in a fixed order, each with its own message key', () => {
     assert.deepEqual(Array.from(EDITOR_CHECKS, check => check.id), ORDER);
-    assert.equal(MAX_EDITOR_CHECKS, 8);
+    assert.equal(MAX_EDITOR_CHECKS, 9);
     assert.ok(EDITOR_CHECKS.length <= MAX_EDITOR_CHECKS);
 });
 
@@ -121,9 +121,16 @@ test('the vertical merge check finds the continuation cell, not an empty Word ce
 
 test('“1-” numbering (NUMBER_TYPE_NUMBER_TRE) asks for a check of the list numbers', async () => {
     const options = { numbering: DASH_NUMBERING };
-    assert.deepEqual(await checksOf(numbered('Birinci') + numbered('İkinci'), options), [['dashNumbering', 2]]);
+    assert.deepEqual(await checksOf(numbered('Birinci') + numbered('İkinci'), options), [['automaticLists', 2], ['dashNumbering', 2]]);
     const dotted = DASH_NUMBERING.replace('%1-', '%1.');
-    assert.deepEqual(await checksOf(numbered('Birinci'), { numbering: dotted }), []);
+    assert.deepEqual(await checksOf(numbered('Birinci'), { numbering: dotted }), [['automaticLists', null]]);
+});
+
+test('automatic list items, numbered or bulleted, ask for a check of their markers and indents; markers written as text don\'t', async () => {
+    const bullets = DASH_NUMBERING.replace('decimal', 'bullet').replace('%1-', '•');
+    assert.deepEqual(await checksOf(numbered('Birinci') + p(r('Ara')) + numbered('İkinci'), { numbering: bullets }), [['automaticLists', 2]]);
+    const written = DASH_NUMBERING.replace('%1-', '(%1)');
+    assert.deepEqual(ids(await checksOf(numbered('Birinci'), { numbering: written })), ['hangingIndent', 'tabStops']);
 });
 
 test('superscript and strikethrough ask for one check, counted by run; a note mark is superscript', async () => {
@@ -156,12 +163,12 @@ test('a document with every construct gets every check once, in the fixed order'
 
 test('the list is capped, even if more checks are ever added', () => {
     const context = loadConverter();
-    // Checks that are always found, more than the cap, after the eight real ones (which this XML doesn't need)
+    // Checks that are always found, more than the cap, after the nine real ones (which this XML doesn't need)
     for (let i = 0; i < 10; i++) context.EDITOR_CHECKS.push({ id: `extra${i}`, covers: [], counted: false, count: () => 1 });
     const xml = '<template format_id="1.8"><content><![CDATA[x]]></content><elements resolver="hvl-default"/></template>';
     const checks = context.editorChecks(xml);
-    assert.equal(checks.length, 8);
-    assert.deepEqual(Array.from(checks, check => check.id), Array.from({ length: 8 }, (_, i) => `extra${i}`));
+    assert.equal(checks.length, 9);
+    assert.deepEqual(Array.from(checks, check => check.id), Array.from({ length: 9 }, (_, i) => `extra${i}`));
 });
 
 test('XML that is missing or does not parse needs no check', () => {
@@ -229,12 +236,12 @@ test('the synthetic petitions get the checks their constructs call for', async (
         got[petition.name] = checks.map(({ id, count }) => (count === null ? id : `${id} (${count})`));
     }
     assert.deepEqual(got, {
-        // Party blocks: hanging indents and their tab stops. Two footnotes: their marks and their numbers
-        'dava dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'superscriptStrike (4)'],
-        'icra/itiraz dilekçesi': ['hangingIndent (3)', 'tabStops (4)'],
+        // Party blocks: hanging indents and their tab stops. Automatic lists. Two footnotes: their marks and their numbers
+        'dava dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'automaticLists (7)', 'superscriptStrike (4)'],
+        'icra/itiraz dilekçesi': ['hangingIndent (3)', 'tabStops (4)', 'automaticLists (5)'],
         // A table with vertical and horizontal merges, and `1-` lists
-        'ekli tablo dilekçesi': ['hangingIndent (2)', 'tabStops (2)', 'tableLayout', 'tableMergesBorders (3)', 'dashNumbering (3)'],
+        'ekli tablo dilekçesi': ['hangingIndent (2)', 'tabStops (2)', 'tableLayout', 'tableMergesBorders (3)', 'automaticLists (3)', 'dashNumbering (3)'],
         // A borderless signature table
-        'cevap dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'tableLayout', 'tableMergesBorders (4)', 'dashNumbering (3)']
+        'cevap dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'tableLayout', 'tableMergesBorders (4)', 'automaticLists (9)', 'dashNumbering (3)']
     });
 });

@@ -38,6 +38,8 @@ const attrs = (doc, content, text) => {
 };
 
 const PLAIN = { family: 'Times New Roman', size: '12' };
+// The same in a document with a styles part, where text nothing sizes is Word's 10 pt
+const STYLED_PLAIN = { ...PLAIN, size: '10' };
 
 test('the issue\'s reproduction: a direct w:dstrike run is written struck through, like w:strike, and reported', async () => {
     const { doc, content, parsed } = await convertBody(
@@ -73,7 +75,7 @@ test('double strikethrough from a paragraph style, a character style (and its ba
     const { doc, content, parsed } = await convertBody(
         p(r('düz') + r('karakter', '<w:rStyle w:val="Cift"/>') + r('zincir', '<w:rStyle w:val="CiftAlt"/>')) +
         p(r('paragraf'), '<w:pStyle w:val="CiftPara"/>'), { styles });
-    assert.deepEqual(attrs(doc, content, 'düz'), PLAIN);
+    assert.deepEqual(attrs(doc, content, 'düz'), STYLED_PLAIN);
     for (const text of ['karakter', 'zincir', 'paragraf']) assert.equal(attrs(doc, content, text).strikethrough, 'true', text);
     assert.equal(finding(parsed, 'doubleStrikethrough').count, 2);
 
@@ -87,7 +89,7 @@ test('w:dstrike w:val="0" (or false, off) on a run turns an inherited one off: n
     const { doc, content, parsed } = await convertBody(
         p(r('sıfır', '<w:dstrike w:val="0"/>') + r(' yanlış', '<w:dstrike w:val="false"/>'), '<w:pStyle w:val="CiftPara"/>') +
         p(r('kapalı', '<w:rStyle w:val="Cift"/><w:dstrike w:val="off"/>')), { styles });
-    for (const text of ['sıfır', ' yanlış', 'kapalı']) assert.deepEqual(attrs(doc, content, text), PLAIN, text);
+    for (const text of ['sıfır', ' yanlış', 'kapalı']) assert.deepEqual(attrs(doc, content, text), STYLED_PLAIN, text);
     assert.equal(finding(parsed, 'doubleStrikethrough'), undefined);
 });
 
