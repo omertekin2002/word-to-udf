@@ -102,6 +102,7 @@ const FINDING_KEYS = {
     listMarkerFormatting: 'notes.listMarkerFormatting',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
+    paragraphBoxes: 'notes.paragraphBoxes',
     textFrames: 'notes.textFrames',
     textBoxes: 'notes.textBoxes',
     floatingImages: 'notes.floatingImages',
@@ -236,6 +237,8 @@ const FINDING_TIERS = {
     listMarkerFormatting: 'formatting',
     paragraphBorders: 'formatting',
     paragraphShading: 'formatting',
+    // The text is now in a table's cells
+    paragraphBoxes: 'layout',
     characterSpacing: 'formatting',
     characterBorders: 'formatting',
     textEffects: 'formatting',
@@ -302,7 +305,7 @@ const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.co
 // Findings whose examples are document text, shown in quotes; the others are format names
 const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
     'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 

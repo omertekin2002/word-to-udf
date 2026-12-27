@@ -160,12 +160,14 @@ test('a joined drop cap starts a new page when the paragraph after it has Page b
 
 test('later findings count the joined paragraph once, so they point at the right paragraph', async () => {
     const { parsed } = await convertBody(
-        p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY));
+        p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY) + p(r('Düz')) + p(r('Kutu'), GREY));
+    // The paragraphs beside the table are reported once the body's boxes are written
     assert.deepEqual(occurrences(parsed, 'paragraphShading'), [
-        { example: 'Gri', location: { kind: 'paragraph', paragraph: 2 } },
         { example: 'Gri hücre', location: { kind: 'cell', table: 1, row: 1, cell: 1 } },
+        { example: 'Gri', location: { kind: 'paragraph', paragraph: 2 } },
         { example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }
     ]);
+    assert.deepEqual(occurrences(parsed, 'paragraphBoxes'), [{ example: 'Kutu', location: { kind: 'paragraph', paragraph: 5 } }]);
 });
 
 test('a positioned frame gives one textFrames note and is written exactly as without the frame', async () => {

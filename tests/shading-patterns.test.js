@@ -52,7 +52,7 @@ test('the issue\'s reproduction: percentage and stripe patterns are written as t
 
     assert.deepEqual(fills(result, ['Gri hücre', 'Desen hücre', 'Çizgili']), [argb('E6E6E6'), argb('BFBFBF'), argb('AAAAAA')]);
     assert.deepEqual(backgrounds(result, ['Gri yazı', 'Turuncu']), [argb('D9D9D9'), argb('FF8000')]);
-    assert.deepEqual(examples(result.parsed, 'paragraphShading'), ['Gri paragraf']);
+    assert.deepEqual(examples(result.parsed, 'paragraphBoxes'), ['Gri paragraf']);
     assert.equal(argb('E6E6E6'), '-1644826');
 });
 
@@ -123,7 +123,9 @@ test('a pattern-shaded paragraph is reported, through its style too; an auto cle
         table([['Hücrede']]).replace('<w:p>', `<w:p><w:pPr>${shd('diagCross', 'auto', 'auto')}</w:pPr>`),
         { styles });
 
-    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Yüzde on', 'Stilden', 'Hücrede']);
+    // In the body it is written as a table; in a cell it can't be
+    assert.deepEqual(examples(parsed, 'paragraphBoxes'), ['Yüzde on', 'Stilden']);
+    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Hücrede']);
 });
 
 test('a table style\'s whole-table shading and a conditional format\'s shading with a pattern are mixed', async () => {

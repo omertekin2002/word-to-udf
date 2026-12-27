@@ -805,7 +805,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 const FINDING_CODES = ['damagedParts', 'headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading',
+    'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'emptyFields', 'boundControls', 'underlinedTabs', 'phoneticGuides', 'unrecognizedContent'];
 
@@ -888,6 +888,14 @@ const SHADING_PATTERN_SHARES = {
 // The edges of a paragraph's border (w:pBdr, ECMA-376 Part 1, 17.3.1.24): the box's four sides,
 // the line between paragraphs with the same borders, and a bar beside it
 const PARAGRAPH_BORDER_EDGES = ['top', 'left', 'bottom', 'right', 'between', 'bar'];
+
+// The longest text, in letters, of a bordered or shaded paragraph written as a table row (see
+// writeParagraphBoxes): the editor may not break a row across pages, and this is under half a page
+const MAX_BOX_TEXT = 1500;
+
+// The narrowest indent, in points, that is left out of a paragraph's box as a table column of its own;
+// a smaller one stays inside the box
+const MIN_BOX_INDENT = 18;
 
 // Drop cap styles (w:framePr w:dropCap, ST_DropCap, ECMA-376 Part 1, 17.18.20) that make a paragraph a
 // drop cap: its letter shown large at the start of the paragraph after it. A frame with any other
@@ -4720,6 +4728,10 @@ class DocxParser {
         // Each parsed paragraph pulled into the page margin, with its marginIndents location,
         // reported once its layout is known to be written (see reportMarginIndents)
         this.marginIndentNotes = new WeakMap();
+        // The borders and shading of each body paragraph that may be written as a table, by paragraph
+        // and in document order (see writeParagraphBoxes)
+        this.paragraphBoxes = new WeakMap();
+        this.bodyBoxes = [];
         // Each parsed paragraph holding a positional tab, with where it is, settled once the
         // paragraph is known as written, joins included (see settlePositionalTabs)
         this.positionalTabPlaces = new WeakMap();
@@ -4802,6 +4814,8 @@ class DocxParser {
             this.contextualSpacing = new WeakMap();
             this.autoSpacing = new WeakMap();
             this.marginIndentNotes = new WeakMap();
+            this.paragraphBoxes = new WeakMap();
+            this.bodyBoxes = [];
             this.positionalTabPlaces = new WeakMap();
             this.lineHeights = new WeakMap();
             this.listItems = new WeakMap();
@@ -7189,14 +7203,14 @@ class DocxParser {
         const contextualSpacing = childElement(pPr, 'contextualSpacing');
         if (contextualSpacing) props.contextualSpacing = this.isOn(contextualSpacing);
 
-        // Paragraph borders (w:pBdr), which the UDF can't draw: whether each edge it sets draws a
-        // line. Edges inherit one by one (see resolveStyle and hasParagraphBorder).
+        // Paragraph borders (w:pBdr): the line each edge it sets draws, null for none. Edges inherit
+        // one by one (see resolveStyle and paragraphBorderEdges).
         const pBdr = childElement(pPr, 'pBdr');
         if (pBdr) {
             const edges = {};
             for (const edge of PARAGRAPH_BORDER_EDGES) {
                 const element = childElement(pBdr, edge);
-                if (element) edges[edge] = !INVISIBLE_BORDER_STYLES.includes(element.getAttribute('w:val') || 'nil');
+                if (element) edges[edge] = element.getAttribute('w:val') ? this.readBorderLine(element) : null;
             }
             if (Object.keys(edges).length > 0) props.borderEdges = edges;
         }
@@ -7467,7 +7481,7 @@ class DocxParser {
         this.applyAutoSpacing(sequence, { start: true });
         this.applyContextualSpacing(sequence);
         this.collapseSpacing(elements);
-        return elements;
+        return this.writeParagraphBoxes(elements);
     }
 
     /**
@@ -8354,7 +8368,7 @@ class DocxParser {
 
         // The outline level only locates findings (see headingKind); it isn’t written. Page break
         // before is written as a page break ahead of a body paragraph or table (see bodyPageBreakBefore).
-        // Borders and shading can't be written; they are reported below.
+        // Borders and shading are written as a table around a body paragraph, or reported (see writeParagraphBoxes).
         delete paragraph.outlineLevel;
         delete paragraph.pageBreakBefore;
         delete paragraph.borderEdges;
@@ -8491,11 +8505,16 @@ class DocxParser {
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
         if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
-            if (this.hasParagraphBorder(style.paragraph, own, table)) {
-                this.addFinding('paragraphBorders', shortExample(paragraphText(paragraph)));
-            }
-            if (this.hasParagraphShading(style.paragraph, own, table)) {
-                this.addFinding('paragraphShading', shortExample(paragraphText(paragraph)));
+            const edges = this.paragraphBorderEdges(style.paragraph, own, table);
+            if (Object.values(edges).some(Boolean) || shading) {
+                const box = { edges, shading: shading || null, example: shortExample(paragraphText(paragraph)), location: copyLocation(this.location), written: false };
+                // Only a paragraph of the body itself can have a table around it
+                if (pageOfItsOwn && !inTableCell(para) && !paragraph.numbering && !this.parsingNote) {
+                    this.paragraphBoxes.set(paragraph, box);
+                    this.bodyBoxes.push(box);
+                } else {
+                    this.reportLostBox(box);
+                }
             }
             if (frame === 'frame') this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
             if (rightToLeft && paragraphText(paragraph).trim() !== '') this.addFinding('rightToLeft', shortExample(paragraphText(paragraph)));
@@ -9676,7 +9695,7 @@ class DocxParser {
     }
 
     /**
-     * Whether a paragraph draws a border line (w:pBdr), which the UDF can't write: an edge whose
+     * Whether a paragraph draws a border line (w:pBdr), which the UDF gives only cells: an edge whose
      * line style isn't nil or none, from the document defaults, the table style (in a cell), the
      * paragraph style chain or the paragraph's own w:pPr. Each edge inherits on its own, so an edge
      * set to none hides only that edge.
@@ -9686,14 +9705,166 @@ class DocxParser {
      * @returns {boolean}
      */
     hasParagraphBorder(styleParagraph, own, table = {}) {
-        const edges = {
-            ...this.styles.defaults.paragraph.borderEdges, ...table.borderEdges, ...styleParagraph.borderEdges, ...own.borderEdges
-        };
-        return Object.values(edges).some(Boolean);
+        return Object.values(this.paragraphBorderEdges(styleParagraph, own, table)).some(Boolean);
     }
 
     /**
-     * Whether a paragraph is shaded (w:shd in w:pPr), which the UDF can't write: the nearest of the
+     * The line each edge of a paragraph's border draws, resolved as hasParagraphBorder's parameters say
+     * @returns {Object<string,?Object>} Edge (see PARAGRAPH_BORDER_EDGES) -> its line (see
+     *   readBorderLine) or null; only the edges set somewhere
+     */
+    paragraphBorderEdges(styleParagraph, own, table = {}) {
+        return {
+            ...this.styles.defaults.paragraph.borderEdges, ...table.borderEdges, ...styleParagraph.borderEdges, ...own.borderEdges
+        };
+    }
+
+    /**
+     * Report the borders and shading of a paragraph that is written without them
+     * @param {Object} box - See writeParagraphBoxes
+     */
+    reportLostBox(box) {
+        if (Object.values(box.edges).some(Boolean)) this.addFinding('paragraphBorders', box.example, box.location);
+        if (box.shading) this.addFinding('paragraphShading', box.example, box.location);
+    }
+
+    /**
+     * Write the body's bordered and shaded paragraphs as tables, as the UDF gives only cells borders
+     * and a fill: each run of such paragraphs becomes one table with a row per paragraph, so that a long
+     * one can run over pages. Consecutive paragraphs with the same borders and indents share one box,
+     * as Word draws them (ECMA-376 Part 1, 17.3.1.24): its top edge is the first one's, its bottom
+     * edge the last one's, with the between line, if any, in between. Run once the paragraphs' spaces
+     * are settled. A run next to a table of the document stays as it is, as the two would touch, and
+     * so does a paragraph a cell can't hold as the body does (see boxFits); they are reported as before.
+     * @param {Array<Object>} elements - The body's paragraphs, tables and page breaks
+     * @returns {Array<Object>} The elements to write
+     */
+    writeParagraphBoxes(elements) {
+        if (this.bodyBoxes.length === 0) return elements;
+        const written = [];
+        const boxed = element => element && element.type === 'paragraph' && this.boxFits(element);
+        for (let i = 0; i < elements.length; i++) {
+            const run = [];
+            while (boxed(elements[i + run.length])) run.push(elements[i + run.length]);
+            if (run.length === 0) {
+                written.push(elements[i]);
+                continue;
+            }
+            const previous = written[written.length - 1];
+            const next = elements[i + run.length];
+            i += run.length - 1;
+            if ([previous, next].some(element => element && element.type === 'table')) {
+                append(written, run);
+                continue;
+            }
+            this.spaceAroundBox(previous, run, next);
+            written.push(this.boxTable(run));
+            // A document can't end in a table: Word always has a paragraph after one
+            if (!next) written.push({ type: 'paragraph', alignment: 'left', runs: [], markRun: { ...run[run.length - 1].markRun } });
+        }
+        for (const box of this.bodyBoxes) {
+            if (box.written) this.addFinding('paragraphBoxes', box.example, box.location);
+            else this.reportLostBox(box);
+        }
+        return written;
+    }
+
+    /**
+     * Whether a paragraph has borders or shading that a table cell around it can draw, and the cell can
+     * hold it as the body does: no page break in it, no tab stop, picture or bar beyond the cell's
+     * text, and not so long that a row that doesn't break across pages would leave much of one empty.
+     * White shading alone shows nothing on the page.
+     * @param {Object} paragraph - A parsed body paragraph
+     * @returns {boolean}
+     */
+    boxFits(paragraph) {
+        const box = this.paragraphBoxes.get(paragraph);
+        if (!box || box.edges.bar) return false;
+        if (!Object.values(box.edges).some(Boolean) && (!box.shading || box.shading.toUpperCase() === '#FFFFFF')) return false;
+        const room = this.textWidth - NO_ROOM_COLUMN;
+        const line = room - (paragraph.leftIndent || 0) - (paragraph.rightIndent || 0);
+        // A decimal stop lines up a cell's text without a tab in it
+        const stopFits = stop => stop.position <= room && stop.alignment !== TAB_ALIGNMENTS.decimal;
+        return line >= MIN_TEXT_COLUMN && (paragraph.tabStops || []).every(stopFits) &&
+            paragraph.runs.every(item => item.type !== 'pageBreak' && !(item.type === 'image' && item.width > line)) &&
+            paragraphText(paragraph).length <= MAX_BOX_TEXT;
+    }
+
+    /**
+     * Move the space before and after a run of boxed paragraphs out of its box, where Word leaves it, to
+     * the paragraphs around it; with no paragraph there, it stays in the box
+     * @param {Object|undefined} previous - The element written before the run
+     * @param {Array<Object>} run - The paragraphs
+     * @param {Object|undefined} next - The element after it
+     */
+    spaceAroundBox(previous, run, next) {
+        const add = (space, more) => Math.round(((space || 0) + more) * 10) / 10;
+        const endsPage = paragraph => paragraph.runs.length > 0 && paragraph.runs[paragraph.runs.length - 1].type === 'pageBreak';
+        const first = run[0];
+        const last = run[run.length - 1];
+        if (first.spaceBefore && previous && previous.type === 'paragraph' && !endsPage(previous)) {
+            previous.spaceAfter = add(previous.spaceAfter, first.spaceBefore);
+            delete first.spaceBefore;
+        }
+        if (last.spaceAfter && next && next.type === 'paragraph' && !(next.runs[0] && next.runs[0].type === 'pageBreak')) {
+            next.spaceBefore = add(next.spaceBefore, last.spaceAfter);
+            delete last.spaceAfter;
+        }
+    }
+
+    /**
+     * The table that draws a run of paragraphs' borders and shading (see writeParagraphBoxes), as
+     * wide as the text. Indents all of them share, wide enough to see, are columns with nothing in
+     * them beside the box, as Word draws it from indent to indent; others stay inside the box.
+     * @param {Array<Object>} run - The paragraphs
+     * @returns {Object} A table, as parseTable gives one
+     */
+    boxTable(run) {
+        const boxes = run.map(paragraph => this.paragraphBoxes.get(paragraph));
+        // The box starts at the first line where that hangs to the left of the others
+        const sides = run.map(paragraph => [
+            Math.max(0, (paragraph.leftIndent || 0) + Math.min(0, paragraph.firstLineIndent || 0)), paragraph.rightIndent || 0
+        ]);
+        const keys = boxes.map((box, i) => JSON.stringify([PARAGRAPH_BORDER_EDGES.map(edge => box.edges[edge] || null), sides[i]]));
+        // Tab stops count from the text's left edge, so a paragraph with a tab keeps its indent in the box
+        const tabbed = run.some(paragraph => paragraph.runs.some(item => item.type === 'tab'));
+        const [left, right] = sides[0].map((side, k) =>
+            (!tabbed && side >= MIN_BOX_INDENT && sides.every(others => others[k] === side) ? side : 0));
+
+        const rows = run.map((paragraph, i) => {
+            const { edges, shading, example, location } = boxes[i];
+            boxes[i].written = true;
+            if (left) {
+                paragraph.leftIndent = Math.round((paragraph.leftIndent - left) * 10) / 10;
+                if (paragraph.tabStops) {
+                    paragraph.tabStops = paragraph.tabStops.map(stop => ({ ...stop, position: stop.position - left })).filter(stop => stop.position > 0);
+                }
+            }
+            if (right) paragraph.rightIndent = 0;
+            // The fill is written now, so it isn't needed behind the letters
+            for (const item of paragraph.runs) if (item.backdrop === shading) delete item.backdrop;
+            const cell = {
+                paragraphs: [paragraph], blocks: [paragraph], colspan: 1, vAlign: 'top', bgColor: shading,
+                borders: {
+                    top: (keys[i - 1] !== keys[i] && edges.top) || null,
+                    right: edges.right || null,
+                    bottom: (keys[i + 1] === keys[i] ? edges.between : edges.bottom) || null,
+                    left: edges.left || null
+                }
+            };
+            const { approximated, mixed } = cellBorderChoice(cell, {});
+            if (approximated || mixed) this.addFinding('tableBorders', example, location);
+            return { cells: [cell], gridBefore: left ? 1 : 0, gridAfter: right ? 1 : 0 };
+        });
+        return {
+            type: 'table', rows,
+            columnWidths: [left, this.textWidth - left - right, right].filter(width => width > 0),
+            border: boxes.some(box => Object.values(box.edges).some(Boolean)) ? 'borderCell' : 'borderNone'
+        };
+    }
+
+    /**
+     * Whether a paragraph is shaded (w:shd in w:pPr), which the UDF gives only cells: the nearest of the
      * paragraph's own w:pPr, the paragraph style chain, the table style (in a cell) and the document
      * defaults that sets a shading draws a color (see shadingColor), so a later w:val="nil" or "auto"
      * fill clears an inherited one

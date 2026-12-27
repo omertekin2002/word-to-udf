@@ -6,7 +6,8 @@ const { petitions } = require('./fixtures/petitions');
 // Paragraph shading (w:shd in w:pPr) and underline styles other than single (w:u w:val). Docs.md gives
 // the <paragraph> no background color and the <content> one underline, so neither is written: a shaded
 // paragraph has no background and a styled underline is written underline="true". Both are reported,
-// as paragraphShading and underlineStyles conversion notes; the UDF itself is unchanged.
+// as conversion notes: paragraphBoxes where the shading is written as a table's (see
+// tests/paragraph-boxes.test.js), paragraphShading where it is left out, and underlineStyles.
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -48,14 +49,14 @@ test('the issue\'s reproductions: a grey-shaded paragraph and double, dotted and
         p(r('Çift', u('double')) + r(' noktalı', u('dotted')) + r(' sözcük sözcük', u('words'))));
     assert.deepEqual(findingSummaries(parsed.findings), [
         { code: 'underlineStyles', count: 1, examples: ['Çift noktalı sözcük sözcük'] },
-        { code: 'paragraphShading', count: 1, examples: ['AÇIKLAMALAR'] }
+        { code: 'paragraphBoxes', count: 1, examples: ['AÇIKLAMALAR'] }
     ]);
-    assert.deepEqual(occurrences(parsed, 'paragraphShading'),
+    assert.deepEqual(occurrences(parsed, 'paragraphBoxes'),
         [{ example: 'AÇIKLAMALAR', location: { kind: 'paragraph', paragraph: 1 } }]);
     assert.deepEqual(occurrences(parsed, 'underlineStyles'),
         [{ example: 'Çift noktalı sözcük sözcük', location: { kind: 'paragraph', paragraph: 2, heading: 'AÇIKLAMALAR' } }]);
 
-    // Nothing new is written: no paragraph background, and a plain underline
+    // No paragraph background, which the UDF doesn't have, and a plain underline
     assert.doesNotMatch(xml, /<paragraph[^>]*(background|[Ss]had|[Ff]ill)/);
     assert.deepEqual(attrs(doc, content, 'AÇIKLAMALAR'), PLAIN);
     for (const text of ['Çift', ' noktalı', ' sözcük sözcük']) {
@@ -96,7 +97,7 @@ test('shading uses the run shading color rule: the pattern color of a solid patt
         p(r('Desen'), '<w:shd w:val="pct25" w:color="auto" w:fill="FFFF00"/>') +
         p(r('Dolu otomatik'), '<w:shd w:val="solid" w:color="auto" w:fill="auto"/>') +
         p(r('Yüzde otomatik'), '<w:shd w:val="pct10" w:color="auto" w:fill="auto"/>'));
-    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Dolu', 'Desen', 'Yüzde otomatik']);
+    assert.deepEqual(examples(parsed, 'paragraphBoxes'), ['Dolu', 'Desen', 'Yüzde otomatik']);
 });
 
 test('paragraph shading resolves through the paragraph style chain and the document defaults, and nil clears it', async () => {
@@ -112,8 +113,8 @@ test('paragraph shading resolves through the paragraph style chain and the docum
         p(r('Stil temiz'), '<w:pStyle w:val="Temiz"/>') +
         p(r('Kendi temiz'), '<w:pStyle w:val="Gri"/><w:shd w:val="clear" w:color="auto" w:fill="auto"/>'),
         { styles });
-    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Varsayılan', 'Stil', 'Zincir']);
-    assert.equal(finding(parsed, 'paragraphShading').count, 3);
+    assert.deepEqual(examples(parsed, 'paragraphBoxes'), ['Varsayılan', 'Stil', 'Zincir']);
+    assert.equal(finding(parsed, 'paragraphBoxes').count, 3);
 });
 
 test('a styled underline resolves through the document defaults, the paragraph and character style chains and the run', async () => {
