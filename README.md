@@ -496,14 +496,27 @@ How far this matches the original depends on the PDF: when there is a Word file,
 A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`) or is over 200 MiB, or whose pictures come to more than that (`pdfTooLarge`), is refused with a message saying what to do.
 
 ### Merging UDF files
-`js/udf-merger.js` joins `.udf` files without converting them. A UDF keeps all its text in one pool, and each element points at its part of it, so the pools are put one after another and each file's offsets are moved along by what comes before it. Elements and attributes the converter doesn't know are kept as they are.
+`js/udf-merger.js` joins `.udf` files without converting them. A UDF keeps all its text in one pool, and each element points at its part of it, so the bodies' text is put one after another, between the first file's header and footer text, and each element is pointed at where its text went. Elements and attributes the converter doesn't know are kept as they are.
 
 - Each file starts on a new page, unless "Her dosyayı yeni bir sayfada başlat" / "Start each file on a new page" is unticked.
-- A UDF has one page setup, one header, one footer and one background: the first file's are used for the whole document.
+- A UDF has one page setup, one header, one footer and one background: the first file's are used for the whole document. The other files' header and footer are left out with their text, wherever in the pool it stands, unless a body element points at it too. A file with more than one `<header>` or `<footer>`, which the format doesn't describe, has them all treated as its header or footer.
+- Offsets are written in UTF-16 units, as in a conversion. Docs.md counts characters instead, so an emoji is one there and two here. A file with such characters is read the way of counting that fits its elements better (none past the end, at half a character, or a tab or picture over another character, and no text left that no element shows), or in UTF-16 units when both fit. An element that runs past the end of its file's text is cut there, so it can't take in the next file's.
+- A `content.xml` that isn't UTF-8 or UTF-16 is read in the encoding its XML declaration names, such as `windows-1254`. One with bytes that stand for no character is refused as damaged, since letters would be lost.
+- Text that takes its look from its file's default style (`<elements resolver>`) has the parts of it that the first file's default style differs in written onto it. Where that style gives no font or size, or there is none, the file's `default` style's is written, or else Docs.md's default, Times New Roman 11.
 - `ListId`s are renumbered, so one file's numbering doesn't go on from another's. A style that two files define differently is kept under a new name.
 - Electronic signatures aren't carried over, as a signature is valid only for the file that was signed. Keep the signed originals.
 
-What the merged file doesn't keep is listed after the merge with the files it was in: `mergeSignatures`, `mergeHeaders`, `mergeParts` (data outside the text), `mergePageSetup`, `mergeBackground`, and `mergeOffsets` for characters outside the BMP, such as emoji, whose offsets haven't been checked in the official editor. A file that isn't a UDF or is damaged stops the merge and is named; the size limits are the ones for `.docx` files (see [Usage](#usage)). How the official editor opens a merged file hasn't been checked.
+What the merged file doesn't keep is listed after the merge with the files it was in:
+
+- `mergeSignatures`: the file is electronically signed.
+- `mergeHeaders`: its header or footer isn't the first file's: another text, picture, page number (`pageNumber-` attributes) or look, or only one of the two has one. One that shows nothing counts as none, and text cut into runs differently, values left at their default and names don't count.
+- `mergeOffsets`: it has characters outside the BMP, such as emoji, whose offsets haven't been checked in the official editor.
+- `mergeParts`: it has data outside the text: another file in the ZIP, or an element in `content.xml` with content or attributes that isn't one of the format's (`webID` isn't reported).
+- `mergePageSetup`: its `<pageFormat>` differs, with Docs.md's defaults for what is left out.
+- `mergeBackground`: its background picture (`bgImageData` or `bgImageSource`) or the picture's margins differ.
+- `mergeDefaultFont`: a font or size was written onto its text that its default style doesn't give (see above), which hasn't been checked in the official editor.
+
+A file that isn't a UDF or is damaged stops the merge and is named; the size limits are the ones for `.docx` files (see [Usage](#usage)). How the official editor opens a merged file hasn't been checked.
 
 ### Conversion Pipeline
 1. **Parse**: Extract and parse a `.docx` file's `word/document.xml`, or work out a PDF's structure from its pages (see [PDF files](#pdf-files))

@@ -393,3 +393,57 @@ test('text whose file gives it no font or size doesn\'t take the first file\'s, 
     assert.equal(doc.querySelector('paragraph > content[size], paragraph > content[family]'), null);
     assert.deepEqual(findings, []);
 });
+
+test('a header or footer that differs only in its page number or its look is reported', async () => {
+    const styles = '<style name="hvl-default" family="Arial" size="12" />';
+    const numbered = (attributes = 'pageNumber-spec="BSP32_40"') => udfXml({ body: ['b', `<footer ${attributes}><paragraph /></footer>`], styles });
+    const headed = (paragraph, extra = {}) => udfXml({ body: [`<header>${paragraph}</header>`, 'b'], styles, ...extra });
+    const reported = async (a, b) => {
+        const { findings } = await merge([await udfFile('a.udf', a), await udfFile('b.udf', b)]);
+        return findings.some(({ code }) => code === 'mergeHeaders');
+    };
+    const plain = udfXml({ body: ['b'], styles });
+    const header = headed('<paragraph Alignment="0">{BÜRO A}</paragraph>');
+    for (const [name, a, b] of [
+        ['page number only in the second', plain, numbered()],
+        ['page number only in the first', numbered(), plain],
+        ['another page number', numbered(), numbered('pageNumber-spec="BSP32_41"')],
+        ['another alignment', header, headed('<paragraph Alignment="2">{BÜRO A}</paragraph>')],
+        ['another default size', header, headed('<paragraph>{BÜRO A}</paragraph>', { styles: styles.replace('12', '20') })],
+        ['another paragraph', header, headed('<paragraph>{BÜRO}</paragraph><paragraph>{A}</paragraph>')],
+        ['a tab for a space', header, headed('<paragraph>{BÜRO\tA}</paragraph>')]
+    ]) assert.ok(await reported(a, b), name);
+    for (const [name, a, b] of [
+        ['the same page number', numbered(), numbered('pageNumber-fontBold="false" pageNumber-spec="BSP32_40"')],
+        ['an empty footer', plain, udfXml({ body: ['b', '<footer><paragraph>{\u200B}</paragraph></footer>'], styles })],
+        ['another cut and spelling', header, headed('<paragraph LeftIndent="0.0" ListId="7">{BÜRO }{A}</paragraph>')
+            .replace('length="1"', 'length="1" size="12.0" bold="false" family="Arial" foreground="-16777216"')],
+        ['the look from a named style', headed('<paragraph Alignment="1" size="20">{BÜRO A}</paragraph>'),
+            headed('<paragraph resolver="ust">{BÜRO A}</paragraph>', { styles: `${styles}<style name="ust" size="20" Alignment="1" />` })]
+    ]) assert.ok(!await reported(a, b), name);
+});
+
+test('a background from a source, data in attributes and a page setup left at its defaults are seen as they are', async () => {
+    const page = '<pageFormat leftMargin="70" rightMargin="70" topMargin="70" bottomMargin="70" />';
+    const written = '<pageFormat mediaSizeName="1" leftMargin="70" rightMargin="70" topMargin="70" bottomMargin="70" paperOrientation="1" headerFOffset="20.0" footerFOffset="20.0" />';
+    const file = (name, properties, extra = '') => udfFile(name, udfXml({ body: ['x'], properties, extra }));
+    const { findings } = await merge([
+        await file('a.udf', written),
+        await file('varsayilan.udf', page),
+        await file('yatay.udf', page.replace('/>', 'paperOrientation="0" />')),
+        await file('kaynak.udf', `${written}<bgImage bgImageSource="/sablon/antet.png" bgImageData="" />`),
+        await file('bos.udf', `${written}<bgImage bgImageSource="" bgImageData="" bgImageLeftMargin="42.0" />`),
+        await file('oznitelik.udf', written, '<data dosyaNo="2026/1" />'),
+        await file('kimlik.udf', written, '<webID id="WEB-1" /><data />')
+    ]);
+    assert.deepEqual(findings, [
+        { code: 'mergeParts', files: ['oznitelik.udf'] },
+        { code: 'mergePageSetup', files: ['yatay.udf'] },
+        { code: 'mergeBackground', files: ['kaynak.udf'] }
+    ]);
+    const margin = size => `${written}<bgImage bgImageData="iVBO" bgImageLeftMargin="${size}" />`;
+    const moved = await merge([await file('a.udf', margin('42.0')), await file('b.udf', margin('42')), await file('c.udf', margin('90'))]);
+    assert.deepEqual(moved.findings, [{ code: 'mergeBackground', files: ['c.udf'] }]);
+    const noFormat = await merge([await file('a.udf', '<pageFormat mediaSizeName="1" />'), await udfFile('b.udf', udfXml({ body: ['x'] }).replace(/<properties>.*<\/properties>/, ''))]);
+    assert.deepEqual(noFormat.findings, []);
+});

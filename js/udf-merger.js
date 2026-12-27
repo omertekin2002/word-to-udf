@@ -22,15 +22,22 @@ const MERGE_FAILURES = {
 // The notes a merge can have, in the order they are listed
 const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeParts', 'mergePageSetup', 'mergeBackground', 'mergeDefaultFont'];
 
-// The <pageFormat> attributes that lay out the page
-const PAGE_FORMAT_ATTRIBUTES = ['mediaSizeName', 'leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'paperOrientation',
-    'headerFOffset', 'footerFOffset'];
+// The <pageFormat> attributes that lay out the page, with what the format documents for one left out
+const PAGE_FORMAT_DEFAULTS = {
+    mediaSizeName: '1', leftMargin: '42.52', rightMargin: '28.35', topMargin: '14.17', bottomMargin: '14.17', paperOrientation: '1',
+    headerFOffset: '20.0', footerFOffset: '20.0'
+};
+// The <bgImage> attributes that place its picture on the page
+const BACKGROUND_MARGINS = ['bgImageUpMargin', 'bgImageBottomMargin', 'bgImageLeftMargin', 'bgImageRigtMargin'];
 // The attributes that format text, on a <style> or on the text itself
 const TEXT_ATTRIBUTES = ['family', 'size', 'bold', 'italic', 'underline', 'strikethrough', 'superscript', 'subscript', 'foreground', 'background'];
 // What the editor shows where no color is given: black on white
 const PLAIN_COLORS = { foreground: '-16777216', background: '-1' };
 // The font the format documents for text nothing sets one for
 const DEFAULT_FONT = { family: 'Times New Roman', size: '11' };
+// The attributes of a header or footer that don't change how it looks, and those its text is resolved from
+const UNSEEN_ATTRIBUTES = new Set(['startOffset', 'length', 'resolver', 'style', 'name', 'description', 'FONT_ATTRIBUTE_KEY', 'ListId',
+    'tableName', 'rowName']);
 // Text that shows nothing: blanks, and the zero-width space that stands for an empty paragraph
 const BLANK = /^[\s\u200B]*$/;
 // How far two margins may differ and still be the same, in points
@@ -540,40 +547,104 @@ ${elements.join('\n')}
     /** Report what the merged document doesn't keep of each file */
     reportLosses(documents) {
         const [first] = documents;
-        const formatOf = document => {
-            const element = document.properties && childrenNamed(document.properties, 'pageFormat')[0];
-            return PAGE_FORMAT_ATTRIBUTES.map(name => (element && element.getAttribute(name)) || '');
-        };
+        const propertyOf = (document, name) => (document.properties && childrenNamed(document.properties, name)[0]) || null;
+        const valueOf = (element, name) => (element && element.getAttribute(name)) || '';
+        const formatOf = document => Object.entries(PAGE_FORMAT_DEFAULTS)
+            .map(([name, value]) => valueOf(propertyOf(document, 'pageFormat'), name) || value);
         const isSame = (a, b) => a === b || Math.abs(Number(a) - Number(b)) <= PAGE_FORMAT_TOLERANCE;
+        const areSame = (a, b) => a.every((value, i) => isSame(value, b[i]));
+        // The picture and its place; one without a picture shows nothing, wherever it would go
         const backgroundOf = document => {
-            const element = document.properties && childrenNamed(document.properties, 'bgImage')[0];
-            return (element && element.getAttribute('bgImageData')) || '';
+            const element = propertyOf(document, 'bgImage');
+            const picture = ['bgImageData', 'bgImageSource'].map(name => valueOf(element, name).trim());
+            return [JSON.stringify(picture), ...BACKGROUND_MARGINS.map(name => (picture.join('') === '' ? '' : valueOf(element, name)))];
         };
-        const edgeOf = (document, edge) => {
-            const elements = this.partsOf(document)[edge];
-            const words = elements.flatMap(element => this.addressed(element))
-                .map(({ start, length }) => document.pool.slice(start, start + length)).join('');
-            const pictures = elements.flatMap(element => Array.from(element.getElementsByTagName('image')))
-                .map(image => image.getAttribute('imageData'));
-            return [words.replace(/[\s\u200B]+/g, ' ').trim(), ...pictures].join('|');
+        const edgesOf = document => {
+            const { headers, footers } = this.partsOf(document);
+            return JSON.stringify([headers, footers].map(elements => this.lookOf(document, elements)));
         };
+        const [format, background, edges] = [formatOf(first), backgroundOf(first), edgesOf(first)];
 
         for (const document of documents) {
             if (document.signed) this.addFinding('mergeSignatures', document);
             if (document.otherParts.length > 0 ||
                 childrenNamed(document.template).some(child => !['content', 'properties', 'elements', 'styles', 'webID'].includes(child.tagName) &&
-                    (child.textContent.trim() !== '' || child.children.length > 0))) {
+                    (child.textContent.trim() !== '' || child.children.length > 0 || child.attributes.length > 0))) {
                 this.addFinding('mergeParts', document);
             }
             // Characters outside the first Unicode plane count as one in some editors' offsets and as two in others'
             if (/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(document.pool)) this.addFinding('mergeOffsets', document);
             if (document === first) continue;
-            const format = formatOf(first);
-            if (formatOf(document).some((value, i) => !isSame(value, format[i]))) this.addFinding('mergePageSetup', document);
-            if (backgroundOf(document) !== backgroundOf(first)) this.addFinding('mergeBackground', document);
-            if (edgeOf(document, 'headers') !== edgeOf(first, 'headers') || edgeOf(document, 'footers') !== edgeOf(first, 'footers')) {
-                this.addFinding('mergeHeaders', document);
-            }
+            if (!areSame(formatOf(document), format)) this.addFinding('mergePageSetup', document);
+            if (!areSame(backgroundOf(document), background)) this.addFinding('mergeBackground', document);
+            if (edgesOf(document) !== edges) this.addFinding('mergeHeaders', document);
         }
+    }
+
+    /**
+     * How a file's headers or footers look, to compare with another file's: their text, pictures and
+     * page number, with every value that changes the look, whichever way the file sets it. Text cut
+     * into runs differently, a value left out or written as its default, and names look the same.
+     * @param {Object} document - See read
+     * @param {Array<Element>} edges - Its headers, or its footers
+     * @returns {Array} Empty when they show nothing, as when there are none
+     */
+    lookOf(document, edges) {
+        const styles = new Map((document.styles ? childrenNamed(document.styles, 'style') : []).map(style => [style.getAttribute('name'), style]));
+        const root = styles.get(document.elements.getAttribute('resolver'));
+        const isPlain = (name, value) => value === '' || value === 'false' || Number(value) === 0 ||
+            value === (name === 'pageNumber-color' ? PLAIN_COLORS.foreground : PLAIN_COLORS[name]);
+        // An element's values by name, over those of the styles it names
+        const valuesOf = element => {
+            const values = {};
+            const named = ['resolver', 'style'].map(name => styles.get(element.getAttribute(name))).filter(Boolean);
+            for (const holder of [...named.reverse(), element]) {
+                for (const { name, value } of Array.from(holder.attributes)) if (!UNSEEN_ATTRIBUTES.has(name)) values[name] = value;
+            }
+            return values;
+        };
+        // In one order and spelling, so 12 and 12.0 are the same
+        const listed = values => Object.entries(values).filter(([name, value]) => !isPlain(name, value))
+            .map(([name, value]) => `${name}=${Number.isFinite(Number(value)) ? Number(value) : value}`).sort();
+        let shows = false;
+
+        const describe = (element, inherited) => {
+            const values = valuesOf(element);
+            const text = { ...inherited };
+            const other = {};
+            for (const [name, value] of Object.entries(values)) (TEXT_ATTRIBUTES.includes(name) ? text : other)[name] = value;
+            if (!['header', 'footer', 'paragraph', 'content', 'tab', 'space'].includes(element.tagName) ||
+                Object.entries(other).some(([name, value]) => name.startsWith('pageNumber-') && value !== '')) shows = true;
+
+            const parts = [];
+            for (const child of childrenNamed(element)) {
+                if (!['content', 'tab', 'space'].includes(child.tagName)) {
+                    parts.push(describe(child, text));
+                    continue;
+                }
+                const [{ start, length } = { start: 0, length: 0 }] = this.addressed(child);
+                const words = document.pool.slice(start, start + length).replace(/\u200B/g, '').replace(/[^\S\t]+/g, ' ');
+                const last = parts[parts.length - 1];
+                const look = listed({ ...text, ...valuesOf(child) }).join(' ');
+                if (words.trim() !== '') shows = true;
+                // A blank has no look of its own beside other text
+                const isBlank = words.trim() === '' && !words.includes('\t');
+                if (isBlank && !last) continue;
+                if (last && last.look !== undefined && (last.look === look || isBlank)) last.words += words;
+                else if (words !== '') parts.push({ look, words });
+            }
+            const lastRun = parts[parts.length - 1];
+            if (lastRun && lastRun.look !== undefined) {
+                lastRun.words = lastRun.words.trimEnd();
+                if (lastRun.words === '') parts.pop();
+            }
+            const own = this.addressed(element).filter(({ item }) => item === element)
+                .map(({ start, length }) => document.pool.slice(start, start + length));
+            return [element.tagName, listed(other), own, parts];
+        };
+        const base = {};
+        for (const name of TEXT_ATTRIBUTES) base[name] = (root && root.getAttribute(name)) || this.fontOf(document, name) || '';
+        const looks = edges.map(edge => describe(edge, base));
+        return shows ? looks : [];
     }
 }
