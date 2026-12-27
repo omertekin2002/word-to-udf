@@ -4115,6 +4115,19 @@ function textBoxContent(blocks, skip) {
 }
 
 /**
+ * The index of the first of a container's children, from one on, that is a block of its own: bookmarks,
+ * comment ranges and other range markup show nothing and don't separate paragraphs
+ * @param {Array<Element>} children - See DocxParser.contentChildren
+ * @param {number} from
+ * @returns {number} The number of children when there is none
+ */
+function nextBlockIndex(children, from) {
+    let i = from;
+    while (i < children.length && JOIN_TRANSPARENT_ELEMENTS.includes(children[i].localName)) i++;
+    return i;
+}
+
+/**
  * The block just before a paragraph in its container, past range markup such as bookmarks
  * @param {Element} para - The w:p element
  * @returns {Element|null}
@@ -7759,12 +7772,8 @@ class DocxParser {
             const skipped = [];
             let next = current.next;
             while (!rest && children[next]) {
-                // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
-                if (JOIN_TRANSPARENT_ELEMENTS.includes(children[next].localName)) {
-                    next++;
-                    continue;
-                }
-                if (children[next].localName !== 'p') break;
+                next = nextBlockIndex(children, next);
+                if (!children[next] || children[next].localName !== 'p') break;
                 // A paragraph whose mark is a tracked deletion is located as a body paragraph of its
                 // own, joined or left out (see parseBodyBlocks); the rest stay at the first paragraph
                 const location = this.location;
@@ -7993,8 +8002,7 @@ class DocxParser {
         if (!container) return null;
         const children = this.contentChildren(container);
         if (!children.includes(para)) return null;
-        // Bookmarks, comment ranges and other range markup show nothing and don't separate paragraphs
-        const next = children.slice(children.indexOf(para) + 1).find(child => !JOIN_TRANSPARENT_ELEMENTS.includes(child.localName));
+        const next = children[nextBlockIndex(children, children.indexOf(para) + 1)];
         return next && next.localName === 'p' ? next : null;
     }
 
@@ -8005,8 +8013,8 @@ class DocxParser {
      * reads whole, and its text takes the size of that paragraph's first text, so a large letter
      * doesn't raise the line. The joined paragraph keeps the second paragraph's own properties,
      * and both paragraphs' text boxes follow it. A drop cap stays a paragraph of its own when no
-     * paragraph follows it in its container (the container ends, or a table or embedded content
-     * comes next), when it ends a section, or when the paragraph after it has a deleted mark, which
+     * paragraph follows it in its container, past bookmarks and other range markup (the container
+     * ends, or a table or embedded content comes next), when it ends a section, or when the paragraph after it has a deleted mark, which
      * may leave it out (see parseParagraphBlocks). Either way it is reported (dropCaps), with the
      * text of the paragraph it ends up in.
      * @param {Array<Element>} children - The container's children (see contentChildren)
@@ -8021,7 +8029,8 @@ class DocxParser {
         const alone = { ...first, last: para, props: para, paras: [para], next: i + 1 };
         if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') return alone;
 
-        const following = children[i + 1];
+        const next = nextBlockIndex(children, i + 1);
+        const following = children[next];
         if (!following || following.localName !== 'p' || sectionBreakOf(para) || paragraphMarkDeleted(following)) {
             this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
             return alone;
@@ -8043,7 +8052,7 @@ class DocxParser {
             last: following,
             props: following,
             paras: [para, following],
-            next: i + 2
+            next: next + 1
         };
     }
 

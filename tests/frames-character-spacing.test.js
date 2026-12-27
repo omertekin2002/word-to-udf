@@ -120,6 +120,21 @@ test('a drop cap with no paragraph after it in its container stays its own parag
     assert.deepEqual(examples(section.parsed, 'dropCaps'), ['B']);
 });
 
+test('a bookmark or comment range between a drop cap and its paragraph doesn\'t keep them apart', async () => {
+    const { doc, content, parsed } = await convertBody(
+        p(r('D', CAP_RUN), DROP_CAP) +
+        '<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:commentRangeStart w:id="1"/>' +
+        p(r('avacı vekili')) + p(r('Sonraki')));
+    assert.deepEqual(paragraphs(doc, content), ['Davacı vekili', 'Sonraki']);
+    assert.equal(attrs(doc, content, 'D').size, '12');
+    assert.deepEqual(occurrences(parsed, 'dropCaps'),
+        [{ example: 'Davacı vekili', location: { kind: 'paragraph', paragraph: 1 } }]);
+
+    // Past the bookmark the same things still keep them apart
+    const table = await convertBody(p(r('T', CAP_RUN), DROP_CAP) + '<w:bookmarkStart w:id="0" w:name="a"/>' + tbl([p(r('hücre'))]));
+    assert.deepEqual(paragraphs(table.doc, table.content).slice(0, 2), ['T', 'hücre']);
+});
+
 test('a drop cap inside a table cell joins the next paragraph in that cell', async () => {
     const { doc, content, parsed } = await convertBody(
         tbl([p(r('D', CAP_RUN), DROP_CAP) + p(r('elil listesi')), p(r('ikinci hücre'))]));
