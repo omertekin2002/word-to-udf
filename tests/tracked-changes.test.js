@@ -127,11 +127,50 @@ test('an empty paragraph whose mark is deleted is left out too', async () => {
     await assertConvertsLike(p(r('Birinci')) + p('', markDeleted) + p(r('Üçüncü')), p(r('Birinci')) + p(r('Üçüncü')));
 });
 
-test('a paragraph with a deleted mark that keeps some text is still written, with that text', async () => {
+test('a paragraph with a deleted mark that keeps some text is joined to the next one, whose properties it takes', async () => {
     const { doc, content, parsed } = await convertBody(
-        p(r('Birinci')) + p(r('Kalan metin') + del(' ve silinen'), markDeleted) + p(r('Üçüncü')));
-    assert.deepEqual(bodyParagraphs(doc, content), ['Birinci', 'Kalan metin', 'Üçüncü']);
-    assert.deepEqual(finding(parsed).occurrences, [{ example: 'Kalan metin', location: { kind: 'paragraph', paragraph: 2 } }]);
+        p(r('Birinci')) + p(r('Kalan metin ') + del('ve silinen '), '<w:jc w:val="center"/>' + markDeleted) + '<w:bookmarkStart w:id="9" w:name="yer"/><w:bookmarkEnd w:id="9"/>' +
+        p(r('Üçüncü'), '<w:jc w:val="right"/>') + p(r('Son') + hidden('gizli')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Birinci', 'Kalan metin Üçüncü', 'Son']);
+    assert.equal(doc.querySelectorAll('elements > paragraph')[1].getAttribute('Alignment'), '2');
+    assert.deepEqual(finding(parsed).occurrences, [{ example: 'Kalan metin Üçüncü', location: { kind: 'paragraph', paragraph: 2 } }]);
+    // Word still counts both
+    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 4 } }]);
+});
+
+test('several deleted marks in a row join into one paragraph, across a paragraph emptied by the deletions', async () => {
+    const { doc, content } = await convertBody(
+        deletedParagraph('Baştaki') + p(r('bir'), markDeleted) + deletedParagraph('aradaki') + p(r(' '), markDeleted) + p(r('iki'), markDeleted) + p(del('üçten') + r(' üç')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['bir iki üç']);
+});
+
+test('a deleted mark before a table or at the end of a cell or content control joins nothing', async () => {
+    const { doc, content } = await convertBody(
+        p(r('Tablodan önce'), markDeleted) + tbl([[p(r('A'), markDeleted), p(r('B'), markDeleted) + p(r('C'))]]) +
+        `<w:sdt><w:sdtContent>${p(r('Denetim'), markDeleted)}</w:sdtContent></w:sdt>` + p(r('Sonra')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Tablodan önce', 'Denetim', 'Sonra']);
+    assert.deepEqual(rowTexts(doc, content), [['A', 'BC']]);
+});
+
+test('a text box, header and footnote join over a deleted mark too', async () => {
+    const pair = p(r('ilk '), markDeleted) + p(r('ikinci'));
+    const { doc, content } = await convertBody(
+        p(r('Çapa') + textBox(pair) + '<w:r><w:footnoteReference w:id="1"/></w:r>'),
+        { parts: [headerPart(pair)], sectPr: HEADER_REFERENCE, footnotes: { 1: pair } });
+    assert.equal(content.split('ilk ikinci').length - 1, 3, content);
+    assert.equal(doc.querySelectorAll('header paragraph').length, 1);
+});
+
+test('a section break whose mark is deleted starts no page, and its section and headers go with it', async () => {
+    const section = inner => `<w:sectPr>${inner}<w:cols w:num="2"/></w:sectPr>`;
+    const options = { parts: [headerPart(p(r('Antet')))] };
+    const { doc, content, parsed } = await convertBody(
+        p(r('Kapak '), markDeleted + section(HEADER_REFERENCE)) + p(r('devam')), options);
+    assert.deepEqual(bodyParagraphs(doc, content), ['Kapak devam']);
+    assert.equal(doc.querySelectorAll('page-break').length, 0);
+    assert.equal(finding(parsed, 'sectionLayout'), undefined);
+    // The section after it had the header from it
+    assert.ok(doc.querySelector('header'));
 });
 
 test('a paragraph whose mark is deleted but which holds no deleted run and only hidden text is left out', async () => {
@@ -252,14 +291,76 @@ test('an inserted row is kept and reported at its first cell, besides its insert
 });
 
 test('cell changes (inserted, deleted and merged cells, cell formatting changes) are reported at their cell', async () => {
-    const { parsed } = await convertBody(tbl([
+    const { doc, content, parsed } = await convertBody(tbl([
         [{ tcPr: `<w:cellIns w:id="13" ${REV}/>`, content: p(r('Eklenen hücre')) },
             { tcPr: `<w:tcPrChange w:id="14" ${REV}><w:tcPr/></w:tcPrChange>`, content: p(r('Biçim')) }],
         [{ tcPr: `<w:cellDel w:id="15" ${REV}/>`, content: p(r('Silinen hücre')) },
             { tcPr: `<w:cellMerge w:id="16" ${REV} w:vMerge="cont"/>`, content: p('') }]
     ]));
     assert.deepEqual(finding(parsed).occurrences.map(o => [o.example, o.location.row, o.location.cell]),
-        [['Eklenen hücre', 1, 1], ['Biçim', 1, 2], ['Silinen hücre', 2, 1], ['', 2, 2]]);
+        [['Eklenen hücre', 1, 1], ['Biçim', 1, 2], ['', 2, 2], ['', 2, 1]]);
+    assert.ok(!content.includes('Silinen'));
+    assert.deepEqual(rowTexts(doc, content)[0], ['Eklenen hücre', 'Biçim']);
+});
+
+const cellDeleted = `<w:cellDel w:id="18" ${REV}/>`;
+
+test('a column whose cells are all deleted is gone, with its width', async () => {
+    const { doc, content, parsed } = await convertBody(tbl([
+        [p(r('Kira')), { tcPr: cellDeleted, content: p(r('YANLIŞ 5.000')) }],
+        [p(r('Aidat')), { tcPr: cellDeleted, content: p(r('YANLIŞ 700')) }]
+    ]) + p(r('Son')));
+    assert.deepEqual(rowTexts(doc, content), [['Kira'], ['Aidat']]);
+    assert.equal(doc.querySelector('table').getAttribute('columnCount'), '1');
+    assert.deepEqual(finding(parsed).occurrences.map(o => [o.location.row, o.location.cell]), [[1, 2], [2, 2]]);
+});
+
+test('a deleted cell leaves its row short, a row with none left goes, and a table with no row left too', async () => {
+    const gone = text => ({ tcPr: cellDeleted, content: p(r(text)) });
+    const { doc, content } = await convertBody(
+        tbl([[p(r('A')), p(r('B'))], [gone('x'), p(r('C'))], [gone('y'), gone('z')]]) + p(r('Ara')) + tbl([[gone('u'), gone('v')]]) + p(r('Son')));
+    assert.equal(doc.querySelectorAll('elements > table').length, 1);
+    const rows = rowTexts(doc, content);
+    assert.equal(rows.length, 2);
+    assert.deepEqual(rows[0], ['A', 'B']);
+    assert.deepEqual(rows[1].filter(text => text.trim() !== ''), ['C']);
+    assert.ok(!/[xyzuv]/.test(content));
+});
+
+test('a merge that began in a deleted cell goes on from its next cell', async () => {
+    const { doc, content } = await convertBody(tbl([
+        [{ tcPr: '<w:vMerge w:val="restart"/>' + cellDeleted, content: p(r('silinen')) }, p(r('A'))],
+        [{ tcPr: '<w:vMerge/>', content: p(r('kalan')) }, p(r('B'))]
+    ]));
+    assert.ok(content.includes('kalan') && !content.includes('silinen'));
+    assert.deepEqual(rowTexts(doc, content)[1], ['kalan', 'B']);
+});
+
+test('a deleted cell in a footnote\'s table is left out and reported at the reference', async () => {
+    const { content, parsed } = await convertBody(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'),
+        { footnotes: { 1: tbl([[p(r('kalan')), { tcPr: cellDeleted, content: p(r('silinen')) }]]) + p('') } });
+    assert.ok(content.includes('kalan') && !content.includes('silinen'));
+    assert.equal(finding(parsed).count, 1);
+});
+
+test('paragraphs, tables, rows and cells inside a block-level w:ins or w:moveTo are written and reported; those in w:del and w:moveFrom aren\'t', async () => {
+    const wrap = (name, inner) => `<w:${name} w:id="19" ${REV}>${inner}</w:${name}>`;
+    const row = (...cells) => `<w:tr>${cells.map(cell => cell.startsWith('<w:ins') ? cell : `<w:tc>${p(r(cell))}</w:tc>`).join('')}</w:tr>`;
+    const table = rows => `<w:tbl><w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid>${rows}</w:tbl>`;
+    const { doc, content, parsed } = await convertBody(
+        wrap('ins', p(r('Eklenen')) + wrap('del', p(r('sonra silinen')))) + wrap('del', p(r('Silinen')) + table(row('x', 'y'))) + wrap('moveTo', p(r('Taşınan'))) +
+        wrap('moveFrom', p(r('Eski yer'))) + wrap('ins', table(row('A', 'B'))) + p('') +
+        table(row('C', 'D') + wrap('moveTo', row('E', 'F')) + wrap('del', row('q', 'w')) + `<w:tr>${wrap('ins', `<w:tc>${wrap('ins', p(r('G')))}</w:tc>`)}<w:tc>${p(r('H'))}</w:tc></w:tr>`));
+    assert.deepEqual(bodyParagraphs(doc, content).filter(text => text !== '\u200B'), ['Eklenen', 'Taşınan']);
+    assert.deepEqual(rowTexts(doc, content), [['A', 'B'], ['C', 'D'], ['E', 'F'], ['G', 'H']]);
+    assert.ok(finding(parsed).count >= 8);
+    assert.equal(finding(parsed, 'unrecognizedContent'), undefined);
+});
+
+test('a bare run in a block-level w:ins is reported, as one in the body is, and an empty one changes nothing', async () => {
+    const { content, parsed } = await convertBody(p(r('ilk '), markDeleted) + `<w:ins w:id="20" ${REV}/>` + p(r('ikinci')) + ins('çıplak'));
+    assert.equal(content, 'ilk ikinci');
+    assert.deepEqual(finding(parsed, 'unrecognizedContent').examples, ['w:r']);
 });
 
 test('a row formatting change is reported; the row is kept', async () => {

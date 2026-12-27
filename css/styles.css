@@ -545,6 +545,18 @@ p {
   font-size: 12px;
 }
 
+/* Always there, so a screen reader notices its text arriving; empty, it takes no room */
+.file-note:empty {
+  position: absolute;
+}
+
+.file-note:not(:empty) {
+  padding: 8px 12px;
+  background: var(--white);
+  border: 1px solid var(--ink);
+  overflow-wrap: anywhere;
+}
+
 .remove-file {
   padding: 6px 10px;
   background: var(--white);
@@ -1085,6 +1097,7 @@ p {
   .ribbon-title,
   .upload-zone,
   .file-info,
+  .file-note,
   .progress-container,
   .convert-btn,
   .error-message,

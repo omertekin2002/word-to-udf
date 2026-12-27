@@ -74,15 +74,18 @@ test('a default header and footer with plain text are converted and give no find
     assert.deepEqual(findings, []);
 });
 
-test('first-page and even-page headers and footers with text give exactly one headersFooters finding, without a location', async () => {
+test('first-page and even-page footers with text give exactly one headersFooters finding, naming the first page\'s, without a location', async () => {
     const findings = await findingsOf(p(r('Gövde')), {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:footerReference w:type="even" r:id="rIdFooter1"/>',
+        sectPr: '<w:footerReference w:type="default" r:id="rIdFooter1"/><w:footerReference w:type="first" r:id="rIdFooter2"/>' +
+            '<w:footerReference w:type="even" r:id="rIdFooter3"/><w:titlePg/>',
+        settings: '<w:evenAndOddHeaders/>',
         parts: [
-            header('header1.xml', 'rIdHeader1', p(r('İlk sayfa üst bilgisi'))),
-            header('footer1.xml', 'rIdFooter1', p(r('Çift sayfa alt bilgisi')), 'footer')
+            header('footer1.xml', 'rIdFooter1', p(r('Alt bilgi')), 'footer'),
+            header('footer2.xml', 'rIdFooter2', p(r('İlk sayfa alt bilgisi')), 'footer'),
+            header('footer3.xml', 'rIdFooter3', p(r('Çift sayfa alt bilgisi')), 'footer')
         ]
     });
-    assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: [] }]);
+    assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: ['İlk sayfa alt bilgisi'] }]);
 });
 
 test('an earlier section\'s footer with text gives the finding when the final section has a different one', async () => {
@@ -105,23 +108,22 @@ test('an earlier section\'s footer the final section inherits is converted, with
     assert.deepEqual(findings, []);
 });
 
-test('a page number field, a table or a text box in the converted header or footer gives the finding', async () => {
+test('a page number the UDF can\'t hold, a page count or a table in the converted header or footer gives the finding; a plain page number its own', async () => {
     const pageField = '<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> PAGE </w:instrText></w:r>' +
         '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>';
     const cases = {
-        'PAGE field': ['footer', p(r('Sayfa ') + pageField)],
+        'PAGE field': ['footer', p(r('Sayfa ') + pageField), 'pageNumbers'],
+        'PAGE field in Roman numbers': ['footer', p(r('Sayfa ') + pageField.replace(' PAGE ', ' PAGE \\* roman '))],
         'NUMPAGES simple field': ['footer', p(r('Toplam ') + '<w:fldSimple w:instr=" NUMPAGES "><w:r><w:t>3</w:t></w:r></w:fldSimple>')],
-        table: ['header', tbl([[p(r('Hücre')), p('')]]) + p(r('Üst bilgi'))],
-        'text box': ['header', p(r('Üst bilgi') + '<w:r><w:pict><v:shape style="width:100pt;height:50pt"><v:textbox>' +
-            `<w:txbxContent>${p(r('Kutu'))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`)]
+        table: ['header', tbl([[p(r('Hücre')), p('')]]) + p(r('Üst bilgi'))]
     };
-    for (const [name, [kind, inner]] of Object.entries(cases)) {
+    for (const [name, [kind, inner, code = 'headersFooters']] of Object.entries(cases)) {
         const findings = await findingsOf(p(r('Gövde')), {
             // Only the reference its part exists for: one to a missing part is a finding of its own
             sectPr: headerRefs.match(new RegExp(`<w:${kind}Reference[^>]*/>`))[0],
             parts: [kind === 'header' ? header('header1.xml', 'rIdHeader1', inner) : header('footer1.xml', 'rIdFooter1', inner, 'footer')]
         });
-        assert.deepEqual(findings, [{ code: 'headersFooters', count: 1, examples: [] }], name);
+        assert.deepEqual(findings, [{ code, count: 1, examples: [] }], name);
     }
 });
 
@@ -246,7 +248,8 @@ test('findings come in a fixed order, each code once', async () => {
     const body = tbl([[p(r('Dış')) + inTwoTables(tbl([[p(r('İç'))]]))]]) + p(r('Resim') + picture('rId_yok')) +
         p(picture('rId_image1') + picture('rId_image2'));
     const findings = await findingsOf(body, {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>',
+        sectPr: '<w:headerReference w:type="even" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>',
+        settings: '<w:evenAndOddHeaders/>',
         media: { 'image1.emf': IMAGES.emf, 'image2.gif': IMAGES.gif },
         parts: [header('header1.xml', 'rIdHeader1', p(r('Üst'))), header('footer1.xml', 'rIdFooter1', p(''), 'footer'),
             comments(['Yorum'])]
@@ -652,7 +655,7 @@ const RUN_ITEMS = {
     endnote: [endnoteRef(1), true]
 };
 
-test('lineSpacing and tabStops are recorded for exactly the paragraphs the generator writes', async () => {
+test('lineSpacing and tabStops are recorded for exactly the paragraphs the generator writes, an empty one\'s line height aside', async () => {
     const cases = [[], ['pageBreak'], ['pageBreak', 'pageBreak']];
     for (const name of Object.keys(RUN_ITEMS)) {
         cases.push([name], [name, 'pageBreak'], ['pageBreak', name], ['pageBreak', name, 'pageBreak']);
@@ -673,7 +676,9 @@ test('lineSpacing and tabStops are recorded for exactly the paragraphs the gener
 
             // The parser's findings follow it
             const counts = Object.fromEntries(findingSummaries(parsed.findings).map(finding => [finding.code, finding.count]));
-            assert.equal(counts.lineSpacing || 0, written ? 1 : 0, `${label} lineSpacing`);
+            // An empty line's height is kept, so there is nothing to report
+            const empty = names.every(name => name === 'emptyText');
+            assert.equal(counts.lineSpacing || 0, written && !empty ? 1 : 0, `${label} lineSpacing`);
             assert.equal(counts.tabStops || 0, written ? 1 : 0, `${label} tabStops`);
         }
     }
@@ -860,13 +865,13 @@ test('note text findings and moved footnotes are located at the reference, marke
 test('header and footer findings are located in them; headersFooters, comments and endnotesMoved are document-wide', async () => {
     const sym = '<w:r><w:sym w:font="Wingdings" w:char="F0FC"/></w:r>';
     const findings = await locatedFindingsOf(sectionBreak() + p(r('Son not') + endnoteRef(1)), {
-        sectPr: headerRefs + '<w:headerReference w:type="first" r:id="rIdHeader2"/>',
+        sectPr: headerRefs + '<w:headerReference w:type="even" r:id="rIdHeader2"/>',
         endnotes: ENDNOTES,
-        settings: endnotePr(pos('sectEnd')),
+        settings: endnotePr(pos('sectEnd')) + '<w:evenAndOddHeaders/>',
         parts: [
             header('header1.xml', 'rIdHeader1', p(r('Üst') + hiddenRun('Üstte gizli'))),
             header('footer1.xml', 'rIdFooter1', p(r('Alt') + sym), 'footer'),
-            header('header2.xml', 'rIdHeader2', p(r('İlk sayfa'))),
+            header('header2.xml', 'rIdHeader2', p(r('Çift sayfa'))),
             comments(['Yorum'])
         ]
     });

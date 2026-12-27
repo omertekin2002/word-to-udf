@@ -14,14 +14,14 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 const { loadConverter, convert, assertOffsetsInBounds, textOf } = require('./helpers');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
-const { buildEditorKit, withBodyNewlines, withDocumentedPageNumber, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
+const { buildEditorKit, withBodyNewlines, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
 
 const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
 const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'table-width', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
-    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent',
+    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'page-background', 'list-numbering', 'list-level-indent',
     'tabs-justified', 'page-number'];
 // The samples whose .udf is the generator's output with the kit's own edit
 const EDITED = ['body-newline-b', 'page-number'];
@@ -89,7 +89,7 @@ test('each sample starts with its name, then what to look for in Turkish, then i
 test('tabset-origin: the same 96 pt stop on a line at indent 0 and at 36 pt, between reference marks at 96 and 132 pt', () => {
     const paragraphs = bodyParagraphs(parse(samples['tabset-origin'].xml)).slice(3);
     // The 96 pt stop, then Word's default stops past it (every 36 pt) up to the text width
-    const TABSET = '96.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0';
+    const TABSET = '96.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0';
     assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('TabSet')]), [
         ['| ← 96 pt (başvuru / reference)', '96.0', null],
         ['etiket\t|', '0.0', TABSET],
@@ -197,7 +197,7 @@ test('superscript-strike: a superscript 2 in m², a superscript footnote mark an
         [['Dipnot işareti', null], ['1', 'true'], [' — düz başvuru: Dipnot işareti1', null]]);
     assert.deepEqual(runsOf(struck.el, content).map(([text, attrs]) => [text, attrs.strikethrough || null]),
         [['Üstü çizili: ', null], ['iptal edilen metin', 'true'], [' — düz başvuru: iptal edilen metin', null]]);
-    assert.ok(content.includes('1. Örnek dipnot metni.'));
+    assert.ok(content.includes('1 Örnek dipnot metni.'));
 });
 
 test('dash-numbering: a "%1-" list written as NUMBER_TYPE_NUMBER_TRE, labelled with what is expected', () => {
@@ -246,6 +246,15 @@ test('header-footer: a header and a footer, each with text and a PNG, and a body
         assert.equal(png.readUInt32BE(16), 32, 'a real PNG header: 32 px wide');
         assert.equal(image.getAttribute('width'), '24');
     }
+});
+
+test('page-background: a square behind the text, written as <bgImage> with the margins it leaves, and a body that runs past a page break', () => {
+    const { doc } = parse(samples['page-background'].xml);
+    const background = doc.querySelector('properties > bgImage');
+    assert.deepEqual(['Left', 'Rigt', 'Up', 'Bottom'].map(side => Math.round(Number(background.getAttribute(`bgImage${side}Margin`)))), [100, 100, 300, 147]);
+    assert.equal(Buffer.from(background.getAttribute('bgImageData'), 'base64').readUInt32BE(16), 64);
+    assert.equal(doc.querySelectorAll('image').length, 0);
+    assert.ok(doc.querySelector('elements > page-break'));
 });
 
 /** A paragraph's list attributes, null when it has none */
@@ -328,7 +337,7 @@ test('tabs-justified: the same 96 pt stop on a left-aligned line, a justified on
     assert.ok(wrapped.text.length > 200, 'long enough to wrap onto several lines');
 });
 
-test('page-number: a two-page body and a footer whose PAGE field the converter leaves out, with Docs.md\'s six pageNumber-* attributes added by the kit', async () => {
+test('page-number: a two-page body and a footer whose PAGE field is written as Docs.md\'s six pageNumber-* attributes, on an empty line of its own', async () => {
     const { docx, xml } = samples['page-number'];
     const { doc, content } = parse(xml);
     const children = [...doc.querySelector('elements').children].map(el => el.localName);
@@ -349,22 +358,11 @@ test('page-number: a two-page body and a footer whose PAGE field the converter l
     assert.deepEqual(DOCUMENTED_PAGE_NUMBER, [...footer.attributes].map(({ name, value }) => [name, value]));
     // The footer text, without the PAGE field's frozen result
     const footerText = [...footer.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join('');
-    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: ');
-    // The source footer holds a PAGE field the generator leaves out
+    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: \u200B');
+    assert.equal(footer.querySelectorAll('paragraph').length, 2);
+    // The source footer holds the PAGE field
     const zip = await JSZip.loadAsync(docx);
     assert.match(await zip.file('word/footer1.xml').async('string'), /<w:fldSimple w:instr=" PAGE ">/);
-    // The converter's own output writes no pageNumber-* attribute; the kit's edit changes nothing else
-    const converted = (await convert(docx)).xml;
-    assert.doesNotMatch(converted, / pageNumber-[a-zA-Z]+="/);
-    assert.match(converted, /<footer><paragraph/);
-    // The text pool says "<footer>" too; only the element is edited
-    assert.ok(content.includes('(<footer>)'));
-    assert.equal(xml, withDocumentedPageNumber(converted));
-    assert.equal(xml.replace(/ pageNumber-[a-zA-Z]+="[^"]*"/g, ''), converted);
-});
-
-test('withDocumentedPageNumber refuses a content.xml without exactly one <footer>', () => {
-    assert.throws(() => withDocumentedPageNumber(samples['body-newline-a'].xml), /expected one <footer>, found 0/);
 });
 
 test('every editor check is listed for at least one sample', () => {

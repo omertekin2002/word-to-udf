@@ -106,7 +106,7 @@ function dashedRule(chain, horizontal) {
     const { color, order, path } = chain[0].source;
     const thickness = median(chain.map(piece => piece.thickness));
     return {
-        horizontal, at: sum(chain.map(({ at }) => at)) / chain.length, from: chain[0].from, to: Math.max(...chain.map(({ to }) => to)),
+        horizontal, at: sum(chain.map(({ at }) => at)) / chain.length, from: chain[0].from, to: most(chain.map(({ to }) => to)),
         thickness, color, order, path, paths: chain.map(({ source }) => source.path), style: length <= thickness * 1.5 ? 'dotted' : 'dashed'
     };
 }
@@ -229,7 +229,7 @@ function isTextRule(rule, letters, across, down) {
         return ((height > 0.15 && height < 0.5) || (height <= 0.05 && height > -0.35)) && middle > rule.from - 0.5 && middle < rule.to + 0.5;
     });
     if (own.length === 0) return false;
-    const [start, end] = [Math.min(...own.map(char => char.x0)), Math.max(...own.map(char => char.x1))];
+    const [start, end] = [least(own.map(char => char.x0)), most(own.map(char => char.x1))];
     const { size } = own[0];
     const touches = (at, own) => down.near(at, 0.7).some(other => other.from <= own.at + 0.7 && other.to >= own.at - 0.7);
     if (Math.abs(rule.from - start) > 1.5 || rule.to - end < -1.5 || rule.to - end > size * 0.35) {
@@ -311,7 +311,7 @@ function joinDoubleLines(lines, isEmpty, reach) {
 function gridOf(rules, page, letters, reach = DOUBLE_LINE) {
     let across = gridLines(rules.filter(rule => rule.horizontal));
     let down = gridLines(rules.filter(rule => !rule.horizontal));
-    const endsOf = lines => lines.map(({ rules: own }) => ({ from: Math.min(...own.map(rule => rule.from)), to: Math.max(...own.map(rule => rule.to)) }));
+    const endsOf = lines => lines.map(({ rules: own }) => ({ from: least(own.map(rule => rule.from)), to: most(own.map(rule => rule.to)) }));
     // A table open at its sides ends where most of its lines across do
     const [starts, ends] = [endsOf(across).map(({ from }) => from), endsOf(across).map(({ to }) => to)];
     const open = at => ({ at, rules: [] });
@@ -461,8 +461,8 @@ function textColumns(rows) {
  */
 function textRows(lines, start, isParted) {
     const steps = lines.slice(1).map((line, i) => line.y - lines[i].y);
-    const least = Math.min(...steps);
-    const isEven = Math.max(...steps) <= least * 1.25;
+    const smallest = least(steps);
+    const isEven = most(steps) <= smallest * 1.25;
     const begins = [0];
     for (let i = 1; i < lines.length; i++) {
         const [first, above] = [lines[i].spans[0], lines[i - 1].spans[0]];
@@ -471,7 +471,7 @@ function textRows(lines, start, isParted) {
         const isFull = above.to + first.words[0].x1 - first.words[0].x0 > start - lines[i].size * 0.5;
         const goesOn = isInFirst && isFull && above.from < start && /^\p{Ll}/u.test(first.words[0].text) && !/[.:;]$/.test(above.words[above.words.length - 1].text);
         const canBegin = !isParted || isInFirst || lines[i].spans.length > 1;
-        if (isEven ? isInFirst && !goesOn : steps[i - 1] > least * 1.25 && canBegin) begins.push(i);
+        if (isEven ? isInFirst && !goesOn : steps[i - 1] > smallest * 1.25 && canBegin) begins.push(i);
     }
     return begins;
 }
@@ -484,7 +484,7 @@ function textRows(lines, start, isParted) {
 function tableRows(lines, start) {
     const begins = textRows(lines, start, false);
     const steps = lines.slice(1).map((line, i) => line.y - lines[i].y);
-    const isEven = Math.max(...steps) <= Math.min(...steps) * 1.25;
+    const isEven = most(steps) <= least(steps) * 1.25;
     if (begins.length < 3 || (isEven && begins.length < lines.length * 0.8)) return null;
     if (!begins.every(i => lines[i].spans.length > 1 && lines[i].spans[0].from < start)) return null;
     return begins.map((from, i) => lines.slice(from, begins[i + 1]));
@@ -606,8 +606,8 @@ function withOuterColumns(rules, page) {
     const isFar = first.at - Math.min(first.at, ...before.map(span => span.from)) > page.width * 0.6 || Math.max(last.at, ...after.map(span => span.to)) - last.at > page.width * 0.6;
     if (isFar) return rules;
     return [
-        ...(before.length > 1 ? [virtualRule(false, Math.min(...before.map(span => span.from)) - 5.4, first.from, first.to)] : []), ...rules,
-        ...(after.length > 1 ? [virtualRule(false, Math.max(...after.map(span => span.to)) + 5.4, first.from, first.to)] : [])
+        ...(before.length > 1 ? [virtualRule(false, least(before.map(span => span.from)) - 5.4, first.from, first.to)] : []), ...rules,
+        ...(after.length > 1 ? [virtualRule(false, most(after.map(span => span.to)) + 5.4, first.from, first.to)] : [])
     ];
 }
 
@@ -676,8 +676,8 @@ function partRows(table, page) {
 function isHighlight(fill, letters) {
     const own = letters.inBox(fill);
     if (own.length === 0) return false;
-    const [start, end] = [Math.min(...own.map(char => char.x0)), Math.max(...own.map(char => char.x1))];
-    const size = Math.max(...own.map(char => char.size));
+    const [start, end] = [least(own.map(char => char.x0)), most(own.map(char => char.x1))];
+    const size = most(own.map(char => char.size));
     return boxHeight(fill) <= size * 1.7 && start - fill.x0 <= 2.5 && fill.x1 - end <= size * 0.35 + 1;
 }
 
@@ -734,7 +734,7 @@ function shadedTables(fills, rules, page, letters) {
             if (Math.abs(last.x0 - group.x0) > 2 || Math.abs(last.x1 - group.x1) > 2 || group.y0 < last.y1) return false;
             // A title between two tables is one text, and has space around it
             const isRow = textSpans(page.lines, { x0: group.x0, x1: group.x1, y0: last.y1, y1: group.y0 }).some(({ spans }) => spans.length > 1);
-            return group.y0 - last.y1 <= Math.max(...[last, group].map(({ parts }) => Math.min(...parts.map(boxHeight)))) * (isRow ? 2.5 : 1.35);
+            return group.y0 - last.y1 <= Math.max(...[last, group].map(({ parts }) => least(parts.map(boxHeight)))) * (isRow ? 2.5 : 1.35);
         });
         if (stack) stack.push(group);
         else stacks.push([group]);
@@ -889,8 +889,8 @@ function joinSpacedCells(found, page, letters) {
         const own = links.filter(({ box }) => find(box) === key);
         const gaps = own.map(({ link }) => link.gap);
         // Rows of more than one box, one under the other
-        if (group.length < 4 || !own.some(({ isRight }) => isRight) || !own.some(({ isRight }) => !isRight) || Math.max(...gaps) - Math.min(...gaps) > 1.5) continue;
-        const reach = Math.max(...gaps) + 1;
+        if (group.length < 4 || !own.some(({ isRight }) => isRight) || !own.some(({ isRight }) => !isRight) || most(gaps) - least(gaps) > 1.5) continue;
+        const reach = most(gaps) + 1;
         const around = group.map(({ table }) => table).reduce(unionBoxes);
         const frame = found.find(({ table }) => isBox(table) && !group.some(box => box.table === table) && isWithin(around, table) && isWithin(table, growBox(around, reach + 1)));
         const table = gridOf([...group, ...(frame ? [frame] : [])].flatMap(({ rules }) => rules), page, letters, reach);
@@ -1015,8 +1015,8 @@ function addLabels(table, page, tables) {
             !(labels.length > 1 && /^\p{Ll}/u.test(label.words[0].text)) &&
             label.words.slice(1).every((word, i) => word.x0 - label.words[i].x1 < label.size * 2);
         if (labels.length === 0 || !labels.every(isNear) || new Set(labels.map(({ row }) => row)).size < labels.length || labels.length < (ys.length - 1) * 0.5) continue;
-        const from = isLeft ? Math.min(...labels.map(label => label.x0)) - 2 : x1;
-        const to = isLeft ? x0 : Math.max(...labels.map(label => label.x1)) + 2;
+        const from = isLeft ? least(labels.map(label => label.x0)) - 2 : x1;
+        const to = isLeft ? x0 : most(labels.map(label => label.x1)) + 2;
         if (tables.some(other => other !== table && boxesTouch(other, { x0: from, x1: to, y0, y1 }, -1))) continue;
         const edge = { at: isLeft ? from : to, rules: [] };
         const { rules, inner } = result;
@@ -1143,8 +1143,11 @@ function fillTables(tables, pieces) {
             continue;
         }
         const cell = isOver ? before.cell : cellOfText(table, chars);
-        (cell.letters ||= []).push(...chars);
-        for (const char of chars) taken.add(char);
+        cell.letters ||= [];
+        for (const char of chars) {
+            cell.letters.push(char);
+            taken.add(char);
+        }
         before = { table, cell, end: last.x1 };
     }
     return taken;
@@ -1205,7 +1208,7 @@ function placeTurnedText(tables, turned) {
             const ends = run.flatMap(({ path }) => [path[1], path[3]]);
             const [x] = run[0].path;
             // From the feet of the letters to their heads: to the left of text that runs up
-            const box = { x0: angle < 0 ? x - size * 0.7 : x, x1: angle < 0 ? x : x + size * 0.7, y0: Math.min(...ends), y1: Math.max(...ends) };
+            const box = { x0: angle < 0 ? x - size * 0.7 : x, x1: angle < 0 ? x : x + size * 0.7, y0: least(ends), y1: most(ends) };
             const table = innermostTable(tables, ...boxCenter(box));
             const cell = table && cellAt(table, ...boxCenter(box));
             return cell && isWithin(box, growBox(cell, 1.5)) ? { cell, run } : null;
@@ -1230,8 +1233,8 @@ function placeTurnedText(tables, turned) {
 function measureCells(cells) {
     const filled = cells.filter(cell => cell.lines.length > 0);
     const slack = {
-        left: cell => Math.min(...cell.lines.map(line => line.x0)) - cell.x0,
-        right: cell => cell.x1 - Math.max(...cell.lines.map(line => line.x1))
+        left: cell => least(cell.lines.map(line => line.x0)) - cell.x0,
+        right: cell => cell.x1 - most(cell.lines.map(line => line.x1))
     };
     const measure = (side, key, usual) => {
         const columns = new Map();
@@ -1241,14 +1244,14 @@ function measureCells(cells) {
         }
         for (const own of columns.values()) {
             const slacks = own.map(cell => slack[side](cell));
-            const least = Math.max(0, Math.min(...slacks));
-            const isShared = slacks.filter(value => value - least <= 1).length > 1;
-            for (const cell of own) cell[side === 'left' ? 'insetLeft' : 'insetRight'] = isShared ? Math.min(14, Math.max(least, 1.5)) : usual(cell, least);
+            const smallest = Math.max(0, least(slacks));
+            const isShared = slacks.filter(value => value - smallest <= 1).length > 1;
+            for (const cell of own) cell[side === 'left' ? 'insetLeft' : 'insetRight'] = isShared ? Math.min(14, Math.max(smallest, 1.5)) : usual(cell, smallest);
         }
     };
     const narrow = value => Math.min(5.4, Math.max(value, 1.5));
-    measure('left', 'column', (cell, least) => narrow(Math.min(least, Math.max(0, slack.right(cell)))));
-    measure('right', 'right', (cell, least) => narrow(Math.min(least, Math.max(0, slack.left(cell)))));
+    measure('left', 'column', (cell, smallest) => narrow(Math.min(smallest, Math.max(0, slack.right(cell)))));
+    measure('right', 'right', (cell, smallest) => narrow(Math.min(smallest, Math.max(0, slack.left(cell)))));
 }
 
 /**
@@ -1262,7 +1265,7 @@ function justifiedEnd(lines) {
     const full = lines.filter(line => Math.abs(line.x1 - ends.value) <= 1.5 && line.words.length > 2);
     if (full.length < 2 || full.length < (lines.length - 1) * 0.5 || lines.some(line => line.x1 > ends.value + 2)) return null;
     const gaps = full.map(line => median(line.words.slice(1).map(word => word.gap)) / line.size);
-    return Math.max(...gaps) - Math.min(...gaps) > 0.04 || Math.min(...gaps) > 0.32 ? ends.value : null;
+    return most(gaps) - least(gaps) > 0.04 || least(gaps) > 0.32 ? ends.value : null;
 }
 
 /**
@@ -1274,7 +1277,7 @@ function isStretched(lines, right) {
     if (full.some(line => Math.abs(line.x1 - right) > 2)) return false;
     if (full.length > 3) return true;
     const gaps = lines.filter(line => line.words.length > 1).map(line => median(line.words.slice(1).map(word => word.gap)) / line.size);
-    return gaps.length > 1 && Math.max(...gaps) - Math.min(...gaps) > 0.025;
+    return gaps.length > 1 && most(gaps) - least(gaps) > 0.025;
 }
 
 /** How far apart a table's lines of text usually are, in their sizes */

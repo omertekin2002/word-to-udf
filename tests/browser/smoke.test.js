@@ -238,6 +238,40 @@ test('the notes are ranked: a content note under its heading comes before a layo
     assertClean(problems);
 });
 
+test('a text watermark is drawn on white, faded and turned, as the page\'s background', async t => {
+    const { page, problems } = await openPage(t);
+    const watermark = '<w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" style="position:absolute;width:400pt;height:100pt;rotation:315;' +
+        'mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" ' +
+        'fillcolor="red" stroked="f"><v:fill opacity=".5"/><v:textpath style="font-family:Arial" string="TASLAK"/></v:shape></w:pict></w:r></w:p>';
+    await convertFile(page, 'filigran.docx', await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>', {
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: watermark }]
+    }));
+    await page.locator('#downloadSection').waitFor({ state: 'visible' });
+    const { corner, ink, darkest } = await page.evaluate(async () => {
+        const xml = await (await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer())).file('content.xml').async('string');
+        const data = new DOMParser().parseFromString(xml, 'application/xml').querySelector('bgImage').getAttribute('bgImageData');
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/png' }));
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+        // In each quarter of the picture, how many pixels aren't white: text at 315 degrees runs from bottom left to top right
+        const ink = [0, 0, 0, 0];
+        let darkest = 255;
+        for (let i = 0; i < pixels.length; i += 4) {
+            const at = i / 4;
+            darkest = Math.min(darkest, pixels[i + 1]);
+            if (pixels[i + 1] < 200) ink[(at % bitmap.width >= bitmap.width / 2 ? 1 : 0) + (at / bitmap.width >= bitmap.height / 2 ? 2 : 0)]++;
+        }
+        return { corner: [...pixels.slice(0, 4)], ink, darkest };
+    });
+    assert.deepEqual(corner, [255, 255, 255, 255]);
+    assert.ok(Math.abs(darkest - 128) <= 2, `half faded: ${darkest}`);
+    assert.ok(ink[1] > 1000 && ink[2] > 1000 && ink[0] < ink[1] / 2 && ink[3] < ink[2] / 2, `quarters: ${ink}`);
+    assert.equal(await page.locator('#conversionNotesList li.conversion-note').count(), 0);
+    assertClean(problems);
+});
+
 test('a header is written into the .udf; a page number in the footer shows one conversion note; a file with no findings shows none', async t => {
     const { page, problems } = await openPage(t);
 
@@ -256,9 +290,9 @@ test('a header is written into the .udf; a page number in the footer shows one c
     await page.locator('#conversionNotes').waitFor({ state: 'visible' });
     const notes = page.locator('#conversionNotesList li.conversion-note');
     assert.equal(await notes.count(), 1);
-    assert.equal(await notes.first().getAttribute('data-code'), 'headersFooters');
+    assert.equal(await notes.first().getAttribute('data-code'), 'pageNumbers');
     assert.equal(await notes.first().locator('.conversion-note-text').textContent(),
-        await page.evaluate(() => t('notes.headersFooters')));
+        await page.evaluate(() => t('notes.pageNumbers')));
 
     // Converted by Chromium's own XML parser: header first, footer last, the field's result left out
     const xml = await page.evaluate(async () =>
@@ -266,7 +300,8 @@ test('a header is written into the .udf; a page number in the footer shows one c
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
     assert.equal(doc.querySelector('template > content').textContent,
-        'Ad Soyad Hukuk Bürosu' + 'Dilekçe metni' + 'Dosya No: 2026/0000 — Sayfa ');
+        'Ad Soyad Hukuk Bürosu' + 'Dilekçe metni' + 'Dosya No: 2026/0000 — Sayfa ' + '\u200B');
+    assert.equal(doc.querySelector('elements > footer').getAttribute('pageNumber-spec'), 'BSP32_40');
     assert.deepEqual([...doc.querySelector('elements').children].map(el => el.localName), ['header', 'paragraph', 'footer']);
 
     await page.locator('#convertAnother').click();
@@ -1154,6 +1189,17 @@ async function readUdf(download) {
     });
     return { doc, pool, runs };
 }
+
+test('a PDF page with an annotation that never prints is drawn without animation frames, as in a tab in the background', async t => {
+    const { page } = await openPage(t);
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+    const scan = new PdfPage();
+    scan.image(0, 0, 595.28, 841.89).annotate('/Subtype /Square /Rect [100 100 200 200] /C [1 0 0] /F 0');
+    await page.locator('#fileInput').setInputFiles({ name: 'tarama.pdf', mimeType: 'application/pdf', buffer: buildPdf([scan]) });
+    await page.locator('#convertBtn:enabled').click();
+    await page.locator('#downloadSection').waitFor({ state: 'visible', timeout: 20000 });
+    assert.equal(await page.locator('.conversion-note[data-code="pdfScannedPages"]').count(), 1);
+});
 
 test('a PDF converts under the page\'s CSP: its text as text, a scanned page as a picture, pdf.js loaded only then', async t => {
     const { page, problems } = await openPage(t);

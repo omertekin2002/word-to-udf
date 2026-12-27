@@ -73,7 +73,7 @@ test('a footnote paragraph\'s own w:jc is its Alignment: both is 3, center 1, ri
             footnotes: { 1: p(footnoteMark + r('Yargıtay kararı'), `<w:jc w:val="${val}"/>`) }
         });
         const [note] = noteParagraphs(result);
-        assert.equal(note.text, '1. Yargıtay kararı');
+        assert.equal(note.text, '1 Yargıtay kararı');
         assert.deepEqual(note.attributes, { ...PLAIN, Alignment: alignment }, val);
     }
 });
@@ -84,7 +84,7 @@ test('a FootnoteText based on a justified Normal justifies its notes: the style 
         footnotes: { 1: p(footnoteMark + r('Danıştay kararı'), '<w:pStyle w:val="FootnoteText"/>') }
     });
     const [note] = noteParagraphs(result);
-    assert.equal(note.text, '1. Danıştay kararı');
+    assert.equal(note.text, '1 Danıştay kararı');
     assert.deepEqual(note.attributes, { ...PLAIN, Alignment: '3' });
     // The note's own size is still the style's
     assert.ok(result.xml.includes('size="10"'));
@@ -110,7 +110,7 @@ test('a hanging indent in a note is written exactly as the same w:ind on a body 
     assert.equal(body.LeftIndent, '36.0');
     assert.equal(body.FirstLineIndent, '-18.0');
     const [note] = noteParagraphs(result);
-    assert.equal(note.text, '1. Asılı');
+    assert.equal(note.text, '1 Asılı');
     assert.deepEqual(note.attributes, body);
     assert.equal(note.attributes.TabSet, '36.0:0:0');
 });
@@ -122,11 +122,11 @@ test('a tab after a footnote or endnote mark is kept instead of a generated spac
         endnotes: { 1: p('<w:r><w:endnoteRef/></w:r>' + TAB + r('Asılı son not'), hanging) }
     });
     const [foot, end] = noteParagraphs(result);
-    assert.equal(foot.text, '1.\tAsılı dipnot');
+    assert.equal(foot.text, '1\tAsılı dipnot');
     assert.equal(foot.attributes.LeftIndent, '36.0');
     assert.equal(foot.attributes.FirstLineIndent, '-36.0');
     assert.ok(foot.attributes.TabSet.startsWith('36.0:0:0,'));
-    assert.equal(end.text, 'i.\tAsılı son not');
+    assert.equal(end.text, 'i\tAsılı son not');
     assert.equal(end.attributes.LeftIndent, '36.0');
     assert.equal(end.attributes.FirstLineIndent, '-36.0');
     assert.ok(end.attributes.TabSet.startsWith('36.0:0:0,'));
@@ -142,7 +142,7 @@ test('right and first-line indents, w:start and w:end included, are written as i
     const body = bodyParagraph(result, 'Gövde1');
     const [note] = noteParagraphs(result);
     assert.deepEqual(note.attributes, body);
-    assert.deepEqual(note.attributes, { ...PLAIN, LeftIndent: '28.0', RightIndent: '14.0', FirstLineIndent: '14.0' });
+    assert.deepEqual(note.attributes, { ...PLAIN, LeftIndent: '28.4', RightIndent: '14.2', FirstLineIndent: '14.2' });
 });
 
 test('space before and after and auto line spacing in a note give the same SpaceAbove, SpaceBelow and LineSpacing as in the body', async () => {
@@ -166,8 +166,8 @@ test('a note paragraph\'s tab stops are its TabSet, as on a body paragraph, thro
     });
     const body = bodyParagraph(result, 'Gövde\tsekme1');
     const [note] = noteParagraphs(result);
-    assert.equal(note.text, '1. Esas\t2020/1');
-    assert.equal(note.attributes.TabSet, '100.0:0:0,450.0:2:1,468.0:0:0,504.0:0:0');
+    assert.equal(note.text, '1 Esas\t2020/1');
+    assert.equal(note.attributes.TabSet, '100.0:0:0,450.0:2:1');
     assert.deepEqual(note.attributes, body);
     assert.deepEqual(occurrencesOf(result.parsed, 'tabStops'), []);
 });
@@ -190,26 +190,26 @@ test('an exact line height in a note is lineSpacing and a bar tab tabStops, once
         { example: 'Çubuklusekme', location: at(2, 'footnote') },
         { example: 'Alt çizgi', location: at(3, 'endnote') }
     ]);
-    // Examples are the paragraph's text without its tabs, as in the body. The exact line height
-    // gets single spacing; the bar stop is left out, the other kept, and the paragraph that holds a
+    // Examples are the paragraph's text without its tabs, as in the body. The exact 12 pt
+    // line height is 0.04 over the single spacing of 10 pt text; the bar stop is left out, the other kept, and the paragraph that holds a
     // tab gets Word's default stops past it
-    const defaultsPast100 = '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0';
+    const defaultsPast100 = '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0';
     const notes = noteParagraphs(result);
     assert.deepEqual(notes.map(note => note.attributes), [
-        PLAIN, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
-        PLAIN, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
-        { ...PLAIN, TabSet: '150.0:0:0' }
+        { ...PLAIN, LineSpacing: '0.04' }, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
+        { ...PLAIN, LineSpacing: '0.04' }, { ...PLAIN, TabSet: `100.0:0:0,${defaultsPast100}` },
+        { ...PLAIN, TabSet: '150.0:0:2' }
     ]);
 });
 
-test('a note that is never referenced, or an empty one written as its placeholder, reports no layout finding', async () => {
+test('a note that is never referenced, or an empty one written as its number alone, reports no layout finding', async () => {
     const exact = '<w:spacing w:line="240" w:lineRule="exact"/>';
     const result = await convertBody(p(r('Metin') + footnoteRef(2)), {
         footnotes: { 1: p(footnoteMark + r('Kullanılmayan'), exact), 2: p(footnoteMark, exact) }
     });
     assert.deepEqual(occurrencesOf(result.parsed, 'lineSpacing'), []);
     const [note] = noteParagraphs(result);
-    assert.equal(note.text, '1. [Empty footnote]');
+    assert.equal(note.text, '1');
     assert.deepEqual(note.attributes, PLAIN);
 });
 
@@ -221,7 +221,7 @@ test('each paragraph of a note gets its own layout, not the first one\'s', async
         }
     });
     assert.deepEqual(noteParagraphs(result), [
-        { text: '1. Ortalı', attributes: { ...PLAIN, Alignment: '1', LeftIndent: '36.0', SpaceBelow: '12.0' } },
+        { text: '1 Ortalı', attributes: { ...PLAIN, Alignment: '1', LeftIndent: '36.0', SpaceBelow: '12.0' } },
         { text: 'Sağa', attributes: { ...PLAIN, Alignment: '2' } },
         { text: 'Düz', attributes: PLAIN }
     ]);
@@ -233,7 +233,7 @@ test('endnotes get their layout too, from EndnoteText', async () => {
         endnotes: { 1: p(endnoteMark + r('Son not'), '<w:pStyle w:val="EndnoteText"/><w:ind w:left="360"/>') }
     });
     const [note] = noteParagraphs(result);
-    assert.equal(note.text, 'i. Son not');
+    assert.equal(note.text, 'i Son not');
     assert.deepEqual(note.attributes, { ...PLAIN, Alignment: '3', LeftIndent: '18.0' });
 });
 
@@ -248,8 +248,8 @@ test('footnotes written before a manual page break keep their layout', async () 
     const pageBreak = elements.indexOf('page-break');
     assert.ok(pageBreak > 0);
     assert.deepEqual(noteParagraphs(result), [
-        { text: '1. İlk sayfa', attributes: { ...PLAIN, Alignment: '3', LeftIndent: '14.0' } },
-        { text: '2. İkinci sayfa', attributes: { ...PLAIN, Alignment: '1' } }
+        { text: '1 İlk sayfa', attributes: { ...PLAIN, Alignment: '3', LeftIndent: '14.2' } },
+        { text: '2 İkinci sayfa', attributes: { ...PLAIN, Alignment: '1' } }
     ]);
 });
 
@@ -271,7 +271,7 @@ test('a paragraph joined to the next by a hidden mark keeps its own layout, with
         }
     });
     assert.deepEqual(noteParagraphs(result), [
-        { text: '1. Birinci ikinci', attributes: { ...PLAIN, Alignment: '1', SpaceBelow: '18.0' } }
+        { text: '1 Birinci ikinci', attributes: { ...PLAIN, Alignment: '1', SpaceBelow: '18.0' } }
     ]);
 });
 
@@ -292,7 +292,7 @@ test('a table in a note takes its table style\'s paragraph properties, as a flat
         footnotes: { 1: p(footnoteMark + r('Tablo:')) + table }
     });
     assert.deepEqual(noteParagraphs(result), [
-        { text: '1. Tablo:', attributes: PLAIN },
+        { text: '1 Tablo:', attributes: PLAIN },
         { text: 'Hücre', attributes: { ...PLAIN, Alignment: '1' } }
     ]);
 });
@@ -307,11 +307,11 @@ test('a laid-out petition: offsets stay in bounds and the note text is unchanged
             },
             endnotes: { 1: p(endnoteMark + r('Son not metni'), '<w:pStyle w:val="EndnoteText"/><w:spacing w:before="120"/>') }
         });
-    assertTextInOrder(result.content, ['Davacı vekili olarak', '1', 'Sonuç', 'i', '1. ', 'Yargıtay 3. HD, E. 2020/1',
-        'Bkz.', 'doktrin', 'i. ', 'Son not metni']);
+    assertTextInOrder(result.content, ['Davacı vekili olarak', '1', 'Sonuç', 'i', '1 ', 'Yargıtay 3. HD, E. 2020/1',
+        'Bkz.', 'doktrin', 'i ', 'Son not metni']);
     assert.deepEqual(noteParagraphs(result).map(note => note.attributes), [
         { ...PLAIN, Alignment: '3' },
-        { ...PLAIN, Alignment: '3', LeftIndent: '36.0', FirstLineIndent: '-18.0', TabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' },
+        { ...PLAIN, Alignment: '3', LeftIndent: '36.0', FirstLineIndent: '-18.0', TabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0' },
         { ...PLAIN, Alignment: '3', SpaceAbove: '6.0' }
     ]);
 });

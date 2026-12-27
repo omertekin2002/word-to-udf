@@ -35,7 +35,7 @@ test('w:start with w:hanging is written exactly as w:left with w:hanging', async
         p(run('DAVACI') + TAB + run(': Ahmet'), ind({ left: 720, hanging: 360 })) +
         p(run('DAVALI') + TAB + run(': Mehmet'), ind({ start: 720, hanging: 360 })));
 
-    const expected = { left: '36.0', right: '0.0', firstLine: '-18.0', tabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' };
+    const expected = { left: '36.0', right: '0.0', firstLine: '-18.0', tabSet: '36.0:0:0,72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0' };
     assert.deepEqual(indentsOf(doc, content, 'DAVACI'), expected);
     assert.deepEqual(indentsOf(doc, content, 'DAVALI'), expected);
     assert.deepEqual(findingSummaries(parsed.findings), []);
@@ -46,7 +46,7 @@ test('w:start, w:end and w:firstLine give the same indents as w:left, w:right an
         p(run('Old names'), ind({ left: 1134, right: 567, firstLine: 709 })) +
         p(run('New names'), ind({ start: 1134, end: 567, firstLine: 709 })));
 
-    const expected = { left: '57.0', right: '28.0', firstLine: '35.0', tabSet: null };
+    const expected = { left: '56.7', right: '28.4', firstLine: '35.5', tabSet: null };
     assert.deepEqual(indentsOf(doc, content, 'Old names'), expected);
     assert.deepEqual(indentsOf(doc, content, 'New names'), expected);
 });
@@ -58,8 +58,8 @@ test('a paragraph style and the document defaults set indents with w:start and w
             styles: docDefaults(ind({ start: 283, end: 283 })) + paragraphStyle('Quote', ind({ start: 567, end: 567 }))
         });
 
-    assert.deepEqual(indentsOf(doc, content, 'From style'), { left: '28.0', right: '28.0', firstLine: null, tabSet: null });
-    assert.deepEqual(indentsOf(doc, content, 'From defaults'), { left: '14.0', right: '14.0', firstLine: null, tabSet: null });
+    assert.deepEqual(indentsOf(doc, content, 'From style'), { left: '28.4', right: '28.4', firstLine: null, tabSet: null });
+    assert.deepEqual(indentsOf(doc, content, 'From defaults'), { left: '14.2', right: '14.2', firstLine: null, tabSet: null });
 });
 
 test('a nearer layer overrides an inherited indent whichever name either uses', async () => {
@@ -75,8 +75,8 @@ test('a nearer layer overrides an inherited indent whichever name either uses', 
     assert.deepEqual(indentsOf(doc, content, 'Left over start'), { left: '72.0', right: '36.0', firstLine: null, tabSet: null });
     assert.deepEqual(indentsOf(doc, content, 'Start over left'), { left: '72.0', right: '36.0', firstLine: null, tabSet: null });
     // Each side inherits on its own
-    assert.deepEqual(indentsOf(doc, content, 'Start over start'), { left: '18.0', right: '28.0', firstLine: null, tabSet: null });
-    assert.deepEqual(indentsOf(doc, content, 'Only the right side'), { left: '28.0', right: '0.0', firstLine: null, tabSet: null });
+    assert.deepEqual(indentsOf(doc, content, 'Start over start'), { left: '18.0', right: '28.4', firstLine: null, tabSet: null });
+    assert.deepEqual(indentsOf(doc, content, 'Only the right side'), { left: '28.4', right: '0.0', firstLine: null, tabSet: null });
 });
 
 test('on a w:ind carrying both names, w:left and w:right win', async () => {

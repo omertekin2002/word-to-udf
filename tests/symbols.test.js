@@ -210,7 +210,7 @@ test('a hidden run in a referenced note writes nothing, its symbols included, an
             endnotes: { 1: p(r('Görünen ') + r('stille gizli', '<w:rStyle w:val="Gizli"/>')) }
         });
 
-    assert.ok(content.includes('1. Seçim: □'));
+    assert.ok(content.includes('1 Seçim: □'));
     assert.equal(content.includes('☑'), false);
     assert.equal(content.includes('taslak'), false);
     assert.equal(content.includes('stille gizli'), false);
@@ -344,7 +344,7 @@ test('text typed in a symbol font in table cells, headers, footers and notes con
     const texts = selector => [...doc.querySelectorAll(`${selector} content[startOffset]`)].map(el => textOf(el, content)).join('');
     assert.equal(texts('header'), 'Büro ➢');
     assert.equal(texts('footer'), 'π');
-    assert.ok(content.includes('1. ✓ onaylandı'), content);
+    assert.ok(content.includes('1 ✓ onaylandı'), content);
     assert.ok(content.includes('Seçim ☒'), content);
     assert.deepEqual(families(doc).filter(family => SYMBOL_FAMILY.test(family)), []);
     const symbols = findingsOf(parsed).find(finding => finding.code === 'symbols');
@@ -369,7 +369,7 @@ test('in a symbol-font run whose high-ANSI font is a text font, only its ASCII c
         });
 
     assert.ok(content.includes('□ç Notlu'), content);
-    assert.ok(content.includes('1. □ç'), content);
+    assert.ok(content.includes('1 □ç'), content);
     assert.deepEqual(findingsOf(parsed).find(finding => finding.code === 'symbols'), { code: 'symbols', count: 2, examples: ['Wingdings 6F → □'] });
 });
 

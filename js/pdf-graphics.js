@@ -268,7 +268,7 @@ function ownDetail(page, images, box) {
 
 /** Whether a picture lies behind text that runs over it: painted first, with nothing dark in it */
 function isBehindText(page, box) {
-    const first = Math.min(...box.parts.map(part => part.order));
+    const first = least(box.parts.map(part => part.order));
     const letters = lettersInBox(page, box).filter(char => char.painted > first);
     if (letters.length <= MAX_LABEL_LETTERS || rowsOf(letters) < 3) return false;
     // Lines of text that run through it, not labels written on it
@@ -310,7 +310,7 @@ function edgeOutline({ outline }) {
     const reaches = [([x]) => x - box.x0, ([x]) => box.x1 - x, ([, y]) => y - box.y0, ([, y]) => box.y1 - y]
         .every(distance => outline.filter(point => distance(point) <= side * 0.06 + 0.3).length > 0);
     // How far it stays from the corners: a circle by 0.29 of the way to the middle
-    const corner = Math.min(...outline.map(([x, y]) => Math.hypot(x - box.x0, y - box.y0))) / (Math.hypot(boxWidth(box), boxHeight(box)) / 2 || 1);
+    const corner = least(outline.map(([x, y]) => Math.hypot(x - box.x0, y - box.y0))) / (Math.hypot(boxWidth(box), boxHeight(box)) / 2 || 1);
     return { isAlong: isAlong && reaches && outline.length > 3, isRound: corner > 0.24 };
 }
 
@@ -320,13 +320,18 @@ function ruledSquares(rules) {
     const across = short.filter(rule => rule.horizontal).sort((a, b) => a.at - b.at);
     const down = short.filter(rule => !rule.horizontal).sort((a, b) => a.at - b.at);
     const isNear = (a, b) => Math.abs(a - b) <= 1.6;
+    // In units of how far the lines of one square can stand from each other
+    const placeOf = (rule, i) => ({ x0: rule.from / 1.6, y0: rule.at / MAX_CHECK_BOX, rule, i });
+    const beginningNear = nearbyBoxes(across.map(placeOf), 1);
+    const downFrom = nearbyBoxes(down.map(rule => ({ x0: rule.at, y0: rule.from, rule })), 1.6);
     const squares = [];
     across.forEach((top, i) => {
-        for (let k = i + 1; k < across.length && across[k].at - top.at <= MAX_CHECK_BOX; k++) {
-            const bottom = across[k];
+        for (const { rule: bottom, i: k } of beginningNear(placeOf(top, i))) {
+            if (k <= i || bottom.at - top.at > MAX_CHECK_BOX) continue;
             const [width, height] = [top.to - top.from, bottom.at - top.at];
             if (!isNear(top.from, bottom.from) || !isNear(top.to, bottom.to) || height < 4.5 || height < width * 0.5 || height > width * 1.33) continue;
-            const sides = [top.from, top.to].map(x => down.find(rule => isNear(rule.at, x) && isNear(rule.from, top.at) && isNear(rule.to, bottom.at)));
+            const sides = [top.from, top.to].map(x => downFrom({ x0: x, y0: top.at }).map(({ rule }) => rule)
+                .find(rule => isNear(rule.at, x) && isNear(rule.from, top.at) && isNear(rule.to, bottom.at)));
             if (sides.every(Boolean)) squares.push({ x0: sides[0].at, y0: top.at, x1: sides[1].at, y1: bottom.at, isRound: false });
         }
     });
@@ -521,7 +526,7 @@ function findCodes(page) {
     if (areas.length < 12) return [];
     return mergeTouchingBoxes(areas, 5).filter(box => box.parts.length >= 12 && Math.min(boxWidth(box), boxHeight(box)) >= 10 &&
         Math.max(boxWidth(box), boxHeight(box)) <= 300 && lettersInBox(page, box).length === 0 &&
-        sum(box.parts.map(boxArea)) > boxArea(box) * 0.22 && Math.max(...box.parts.map(boxArea)) < boxArea(box) * 0.25);
+        sum(box.parts.map(boxArea)) > boxArea(box) * 0.22 && most(box.parts.map(boxArea)) < boxArea(box) * 0.25);
 }
 
 /** The area a line drawn as a thin area covers */
@@ -582,7 +587,7 @@ function kindOfDrawing(page, box, letters) {
     const lines = strokes.filter(part => isDark(part) && !edgeOutline(part).isAlong);
     if (lines.length > 0 && lines.length >= fills.length && (crossesLettersAny(lines, letters) || lines.length === box.parts.length)) return 'ink';
     // Painted over the text, and yet it shows
-    const last = Math.max(...letters.map(char => (char.isMark ? 0 : char.painted)));
+    const last = most(letters.map(char => (char.isMark ? 0 : char.painted)));
     if (fills.some(part => part.order > last && isDark(part) && !edgeOutline(part).isAlong)) return 'ink';
     return 'behind';
 }
@@ -637,7 +642,7 @@ function outlinesOf(box) {
     const parts = box.parts || [];
     const points = parts.flatMap(({ outline = [] }) => outline);
     if (points.length === 0 || points.length > 5000) return null;
-    const [x, y] = [Math.min(...points.map(point => point[0])), Math.min(...points.map(point => point[1]))];
+    const [x, y] = [least(points.map(point => point[0])), least(points.map(point => point[1]))];
     return points.flatMap(([px, py]) => [px - x, py - y]);
 }
 
