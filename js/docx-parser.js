@@ -4588,15 +4588,6 @@ function decodeXml(bytes) {
 }
 
 /**
- * The text of an XML part (see decodeXml)
- * @param {Uint8Array} bytes - The part
- * @returns {string}
- */
-function decodeXmlPart(bytes) {
-    return decodeXml(bytes).text;
-}
-
-/**
  * Names of the streams directly in a compound file's root storage (MS-CFB). The directory
  * is read by following its sector chain through the FAT, and only the root's children are
  * visited, so a stream nested in a storage (an embedded object) or in another stream's
