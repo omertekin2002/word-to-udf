@@ -1253,3 +1253,26 @@ test('the border under a bold heading in the second column is no underline', asy
     const runs = Array.from(parsed.elements || parsed).flatMap(({ runs: own }) => Array.from(own || [])).filter(({ text }) => text);
     assert.ok(runs.some(({ text }) => text.includes('TESPİTİ')) && !runs.some(({ text, underline }) => underline && text.includes('KİRA')));
 });
+
+test('a row under one whose label left no room for its tab starts a paragraph', async () => {
+    const page = new PdfPage();
+    page.text(65, 90, 'BORÇLUNUN ADRESİ', { font: 'B' }).text(65 + widthOf('BORÇLUNUN ADRESİ ', 12, 'B'), 90, ': Örnek Mah. Çiçek Cad. No: 160 K: 1 Yeni Şirin Örnekköy');
+    [['VEKİLİ', 'Av. Ayşe Örnek'], ['İLGİLİ DOSYA', '2021/465'], ['VERGİ NO', '1234567890']].forEach(([label, value], i) => page.text(65, 109.4 + i * 19.4, label, { font: 'B' }).text(184, 109.4 + i * 19.4, `: ${value}`));
+    let y = 200;
+    for (let i = 0; i < 4; i++) { [filled(65, 497, i + 1), filled(65, 495, i + 3), 'karar verilmiştir.'].forEach((row, k) => page.text(65, y + k * 14.4, row)); y += 60; }
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('VEKİLİ')), all.slice(0, 3).join('|'));
+});
+
+test('a sentence that ends right at the edge goes on back at the margin, though it starts further in', async () => {
+    const page = new PdfPage();
+    const first = '1. KONU: Kiracı ödenmesi gereken bedeli makbuz karşılığında zamanında ödemiştir.';
+    const right = 108 + widthOf(first, 12);
+    page.text(108, 90, first);
+    justified(page, 72, 107, 'Taraflar ayrıca sözleşmenin feshine ilişkin ihtarnamenin süresinde geldiğini', right);
+    justified(page, 72, 124, 'tutanakla belirlemiş ve bu belgeleri dosyaya ekleyerek mahkemeye sunmuş', right);
+    justified(page, 72, 141, 'olduklarından davanın esasına geçilmiş ve bilirkişi raporu alınmasına', right);
+    page.text(72, 158, 'karar verilmiştir.');
+    const all = texts(await convert(page));
+    assert.equal(all.length, 1, all.map(text => text.slice(0, 50)).join('|'));
+});

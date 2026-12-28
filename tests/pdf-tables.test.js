@@ -1247,3 +1247,13 @@ test('codes of nearly one width in the middle of their cells are centered', asyn
     const [table] = tablesOf(parsed);
     for (const row of Array.from(table.rows).slice(1)) assert.equal(row.cells[1].paragraphs[0].alignment, 'center');
 });
+
+test('dates that start at one place stay at the left of a cell they nearly fill, though they are not all as wide', async () => {
+    const page = new PdfPage();
+    const ys = [90, 112, 134, 156, 178, 200];
+    page.table([72, 144.2, 300, 420], ys, ys.slice(1).map((_, i) => ['', i === 0 ? 'Açıklama' : 'Dosya gideri', i === 0 ? 'Tutar' : `${i}87,74`]));
+    const dates = [['Tarih', 10], ['11.06.2022', 10.8], ['13.10.2019', 10.9], ['04.12.2024', 10.8], ['27.12.2025', 10.9]];
+    dates.forEach(([text, size], i) => page.text(i === 0 ? 95.6 : 81, 105 + i * 22, text, { size }));
+    const [table] = tablesOf((await convertPdf(buildPdf([page]))).parsed);
+    for (const row of Array.from(table.rows).slice(1)) assert.equal(row.cells[0].paragraphs[0].alignment, 'left');
+});

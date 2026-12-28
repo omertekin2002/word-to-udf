@@ -3667,6 +3667,7 @@ class PdfParser {
             // Small text under a line are notes
             const top = least(margin.flatMap(({ lines }) => lines.map(line => line.y - line.size)));
             if (edge === 'footer' && page.rules.some(rule => rule.horizontal && rule.at < top + 4 && rule.at > top - 20)) continue;
+            if (this.isRestOver(page, pages, edge)) continue;
             for (const unit of margin) {
                 for (const line of unit.lines) line.margin = edge;
                 if (!unit.number) continue;
@@ -3677,6 +3678,16 @@ class PdfParser {
                 page.lines = page.lines.flatMap(other => (other !== line ? [other] : rest.length > 0 ? [{ ...this.lineOf(rest, line.y, line.size), margin: edge }] : []));
             }
         }
+    }
+
+    /** Whether a sentence goes on from the page before in a page's first line, or from its last on in the next page's first */
+    isRestOver(page, pages, edge) {
+        const isHeader = edge === 'header';
+        const other = pages.find(({ number }) => number === page.number + (isHeader ? -1 : 1));
+        if (!other) return false;
+        const [own, its] = [page, other].map(({ lines }) => lines.filter(line => !line.margin));
+        const [above, below] = isHeader ? [its[its.length - 1], own[0]] : [own[own.length - 1], its[0]];
+        return Boolean(above && below) && Math.abs(above.size - below.size) <= 0.3 && Math.abs(above.x0 - below.x0) <= SAME_POSITION && this.goesOn(above, below) && /^\p{Ll}/u.test(below.text);
     }
 
     /**
@@ -6921,8 +6932,8 @@ class PdfParser {
         // Koordinatörlüğünü,")
         const isFurtherOut = first.isItem && line.x0 < first.x0 - SAME_POSITION;
         const isEnded = /[.!?…]["”’')\]]*$/.test(last.text) ? !ORDINAL_END.test(last.text) : first.isEntry && !first.isFollowed;
-        // (A line stretched to the edge isn't a paragraph's last)
-        if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && this.isStretched(last))) return false;
+        // (A line stretched to the edge, or that ends right at it, isn't a paragraph's last)
+        if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && (this.isStretched(last) || Math.abs(last.x1 - area.right) <= 0.1))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one, but in a
         // quotation, all of which stands there
         if (line.startsIn && !isInside && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
@@ -7115,7 +7126,10 @@ class PdfParser {
             // (nor under an item's or a label's text set in uneven lines, one of which reached the edge, as far down as those are)
             const isUnderItem = group.length > 1 && (startsWithMarker(group[0]) || group[0].words.some(word => word.tab && Math.abs(word.x0 - line.x0) <= SAME_POSITION * 3)) && line.x0 > group[0].x0 + SAME_POSITION && Math.abs(line.x0 - group[1].x0) <= 0.6 &&
                 line.y > last.y && line.y - last.y <= last.y - group[group.length - 2].y + 0.7;
-            if (area.justified && !isClose && !isUnderItem && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
+            // (nor back at the margin under a first line set in as the others are, as far down as sentences go on)
+            const isBack = group.length === 1 && Boolean(last.isIndentedAlike) && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
+                (last.pitches || []).filter(other => Math.abs(other - (line.y - last.y)) <= 0.3).length > 1;
+            if (area.justified && !isClose && !isUnderItem && !isBack && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
         }
         // A heading in bold, not a sentence in bold that happens to begin or end with a line
         const isHeading = own => !SENTENCE_END.test(own.text) || own.text.endsWith(':');
@@ -7192,6 +7206,10 @@ class PdfParser {
     startsItem(group, line) {
         // "CEVAP :", a label of its own after a finished sentence
         if (/^\p{Lu}[\p{Lu} .]{2,30}:/u.test(line.text) && SENTENCE_END.test(group[group.length - 1].text)) return true;
+        // Under a label's row, one of a label, a tab and a colon is the next, also where the first one's label left no room for the tab
+        const colon = line.words.findIndex(({ text: own }) => own.startsWith(':'));
+        const [top] = group;
+        if (colon > 0 && line.words[colon].tab && LABEL.test(line.text) && group.length === 1 && LABEL.test(top.text) && Math.abs(line.x0 - top.x0) <= SAME_POSITION) return true;
         // A clause that is only its number and a blank to fill in: "6.1........"
         if (/^\d{1,3}(?:\.\d{1,3})+\.?\s?[._…]{8,}/.test(line.text)) return true;
         // and the heading of the next one, after it or after a finished sentence, unless justifying stretched that line
@@ -7999,6 +8017,10 @@ class PdfParser {
         const margin = Math.max(0, least([...cellOf.keys()].map(paragraph => slackOf(paragraph).before)));
         const isDrawn = paragraph => Boolean(cellOf.get(paragraph).borders.left && cellOf.get(paragraph).borders.right);
         for (const paragraphs of columns.values()) {
+            const values = paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0 && /\d/.test(paragraph.lines[0].text));
+            // (Dates a hair wider than others, yet starting exactly where they do, stand at the left of a cell they nearly fill)
+            const rangeOf = numbers => most(numbers) - least(numbers);
+            const startAlike = rangeOf(values.map(({ lines: [line] }) => line.x1)) > 0.3 && rangeOf(values.map(({ lines: [line] }) => line.x0)) <= 0.02;
             // Texts of one width are level at both ends and in their middles: what tells is where those of
             // different widths are, exactly
             const places = [
@@ -8014,7 +8036,7 @@ class PdfParser {
                 const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.6);
                 // (Between lines drawn at its sides, a text has to stand in its cell that way)
                 const at = own.map(placeOf);
-                return { alignment, own, range: most(at) - least(at), isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
+                return { alignment, own, range: most(at) - least(at), isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: (alignment === 'left' || !startAlike) && spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
             });
             // (A heading is often set another way than what is under it. Where widths differ by a point or two, all three
             // places are nearly one, and exactly one only as the texts are set)
@@ -8037,9 +8059,8 @@ class PdfParser {
                 continue;
             }
             // Numbers all as wide in the middle of their cells are centered, wherever a heading at the left happens to end
-            const values = paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0 && /\d/.test(paragraph.lines[0].text));
             const centered = values.filter(paragraph => Math.abs(slackOf(paragraph).before - slackOf(paragraph).after) <= 3 && slackOf(paragraph).after > (isDrawn(paragraph) ? Math.min(8, margin + 3) : 8));
-            if (centered.length > 1 && centered.length === values.length && values.length >= paragraphs.length - 1) {
+            if (!startAlike && centered.length > 1 && centered.length === values.length && values.length >= paragraphs.length - 1) {
                 for (const paragraph of centered) align(paragraph, 'center');
                 for (const paragraph of paragraphs) if (!values.includes(paragraph) && Math.abs(middleOf(paragraph) - middleOf(centered[0])) <= 1.5) align(paragraph, 'center');
             }

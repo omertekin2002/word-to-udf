@@ -1239,3 +1239,21 @@ test('the source under a table at a page\'s foot is no rest of the footnote of t
     const shown = texts((await convertPdf(buildPdf([first, second, third]))).parsed.elements).join(' ');
     assert.ok(shown.indexOf('Fatura') < shown.indexOf('Kaynak:') && shown.indexOf('Kaynak:') < shown.indexOf('Kiralayan'), shown.slice(-900));
 });
+
+test('the end of a small quotation alone at the top of the next page is no header', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    run(first, prose('Başlangıç', 500).split(' '), 90, 690);
+    const quote = prose('Alıntı', 60).split(' ');
+    const rest = [];
+    let y = 712;
+    for (let i = 0; quote.length > 0; i++) {
+        const line = [];
+        while (quote.length > 0 && widthOf([...line, quote[0]].join(' '), 10) <= 400) line.push(quote.shift());
+        if (i < 3) first.text(100, y + i * 13, line.join(' '), { size: 10 });
+        else rest.push(line.join(' '));
+    }
+    rest.forEach((line, i) => second.text(100, 72 + i * 13, line, { size: 10 }));
+    run(second, prose('Kiracı', 200).split(' '), 72 + rest.length * 13 + 24, 700);
+    const all = texts((await convertPdf(buildPdf([first, second]))).parsed.elements);
+    assert.equal(all.length, 3, all.map(text => text.slice(0, 40)).join('|'));
+});
