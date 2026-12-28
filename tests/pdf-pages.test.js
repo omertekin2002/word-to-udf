@@ -24,14 +24,14 @@ const prose = (name, count = 60) => {
     return [name, ...Array.from({ length: count - 2 }, (_, i) => WORDS[(seed = (seed * 7 + i + 3) % 1009) % WORDS.length]), 'sonu.'].join(' ');
 };
 
-/** Running text set justified between left and right: draws lines from `y` down to `bottom` and gives back the words left */
-function run(page, words, y, bottom, { left = 72, right = 523, leading = 16, size = 12, indent = 0 } = {}) {
+/** Running text set justified between left and right (or ragged): draws lines from `y` down to `bottom` and gives back the words left */
+function run(page, words, y, bottom, { left = 72, right = 523, leading = 16, size = 12, indent = 0, isRagged = false } = {}) {
     let isFirst = true;
     for (; y <= bottom && words.length > 0; y += leading) {
         const start = left + (isFirst ? indent : 0);
         const line = [];
         while (words.length > 0 && widthOf([...line, words[0]].join(' '), size) <= right - start) line.push(words.shift());
-        page.text(start, y, line.join(' '), { size, wordSpacing: line.length > 1 && words.length > 0 ? (right - start - widthOf(line.join(' '), size)) / (line.length - 1) : 0 });
+        page.text(start, y, line.join(' '), { size, wordSpacing: !isRagged && line.length > 1 && words.length > 0 ? (right - start - widthOf(line.join(' '), size)) / (line.length - 1) : 0 });
         isFirst = false;
     }
     return y;
@@ -1073,16 +1073,14 @@ test('table lines painted with a pattern are lines, in its color', async () => {
 
 test('a numbered list in the column beside another text is no table', async () => {
     const page = new PdfPage();
-    const items = [0, 1, 2, 3, 4, 5].map(i => prose(`Madde${i}`, 24).split(' '));
-    run(page, prose('Soldaki', 160).split(' '), 90, 600, { left: 72, right: 285, size: 11 });
+    run(page, prose('Sağdaki', 160).split(' '), 90, 600, { left: 311, right: 523, size: 11, isRagged: true });
     let y = 90;
-    items.forEach((words, i) => {
-        page.text(311, y, `${i + 1})`, { size: 11 });
-        y = run(page, words, y, 700, { left: 332, right: 523, size: 11 });
-    });
+    for (let i = 1; i < 7; i++) {
+        page.text(72, y, `${i})`, { size: 11 });
+        y = 2 + run(page, prose(`Madde${i}`, 24).split(' '), y, 700, { left: 93, right: 285, size: 11, isRagged: true });
+    }
     const { parsed } = await convertPdf(buildPdf([page]));
     assert.equal(tablesIn(parsed).length, 0);
     const shown = texts(parsed.elements).join(' ');
-    const words = shown.split(/[\s→]+/);
-    assert.ok(words.lastIndexOf('1)') > words.indexOf('Soldaki') + 150, shown.slice(0, 400));
+    assert.ok(shown.includes('6)') && shown.indexOf('6)') < shown.indexOf('Sağdaki'), shown.slice(0, 400));
 });
