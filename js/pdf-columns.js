@@ -209,7 +209,8 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [],
         // (but a short cell can stand beside the middle of a long one, whose upper lines are drawn before: as far
         // from each other as the others are, or they are the row above)
         const pitch = left.length > 1 && left[1].y > left[0].y ? (left[1].y - left[0].y) * 1.05 + 0.3 : next.size * 1.8;
-        const isMore = k => k > floor && stretches[k].y > stretches[k - 1].y && stretches[k].y - stretches[k - 1].y < Math.min(pitch, next.size * 1.8) && stretches[k - 1].x1 <= next.x0 - next.size * 0.25 && !stretches[k - 1].table;
+        // (nor does a line of several cells go on: it starts a row)
+        const isMore = k => k > floor && partsOfStretch(stretches[k]).length === 1 && stretches[k].y > stretches[k - 1].y && stretches[k].y - stretches[k - 1].y < Math.min(pitch, next.size * 1.8) && stretches[k - 1].x1 <= next.x0 - next.size * 0.25 && !stretches[k - 1].table;
         let begin = from;
         while (isMore(begin)) begin--;
         if (most(right.map(({ y }) => y)) <= stretches[begin].y0) continue;
@@ -374,10 +375,22 @@ function gridOfRows(run, stretches, rules) {
     const [left, right] = [least(stretches.slice(from, to).map(({ x0 }) => x0)), most(stretches.slice(from, to).map(({ x1 }) => x1))];
     const indexOf = char => gaps.filter(gap => (char.x0 + char.x1) / 2 > gap.from).length;
     const columnsOf = own => new Set(own.chars.map(indexOf));
-    const isOne = own => !own.table && own.x0 > left - 3 && own.x1 < right + 3 && gaps.every(gap => own.chars.every(char => char.x1 <= gap.from + 1 || char.x0 >= gap.to - 1));
+    // (A line can reach further into a strip than those of the sets, as long as it ends before the next column or
+    // has a cell's space before what stands in it)
+    const isOne = own => !own.table && own.x0 > left - 3 && own.x1 < right + 3 && gaps.every(gap => {
+        const end = most(own.chars.filter(char => char.x1 > gap.from + 1 && char.x0 < gap.to - 1).map(({ x1 }) => x1), gap.from);
+        return end === gap.from || end <= gap.to - own.size * (own.chars.some(({ x0 }) => x0 >= gap.to - 1) ? 1.2 : 0.25);
+    });
+    const narrow = own => gaps.forEach(gap => gap.from = most(own.chars.filter(char => char.x0 < gap.to - 1).map(({ x1 }) => x1), gap.from));
     let [top, bottom] = [least(stretches.slice(from, to).map(({ y0 }) => y0)), most(stretches.slice(from, to).map(({ y }) => y))];
-    for (let next; (next = stretches[from - 1]) && isOne(next) && next.y <= top && top - next.y < next.size * 2; from--) top = next.y0;
-    for (let next; (next = stretches[to]) && isOne(next) && next.y0 >= bottom && next.y0 - bottom < next.size * 2; to++) bottom = next.y;
+    for (let next; (next = stretches[from - 1]) && isOne(next) && next.y <= top && top - next.y < next.size * 2; from--) {
+        narrow(next);
+        top = next.y0;
+    }
+    for (let next; (next = stretches[to]) && isOne(next) && next.y0 >= bottom && next.y0 - bottom < next.size * 2; to++) {
+        narrow(next);
+        bottom = next.y;
+    }
 
     // A line drawn along a whole column, past its texts at both ends, parts what stands over it from what is under it
     const edges = [left, ...gaps.flatMap(gap => [gap.from, gap.to]), right];
@@ -450,12 +463,13 @@ function textsOfGrid({ xs, rows, chars }) {
 /**
  * Whether a table has the rows and columns of a grid: all of them, parted where they are, and none cut. (Rows no
  * further apart than the lines of a text can as well be the paragraphs of the one row the table shows)
+ * @param {boolean} [isFiner] - Whether it can have more rows, parted by what is drawn between a row's lines
  */
-function hasRowsOf(table, { rows, gaps, step }) {
+function hasRowsOf(table, { rows, gaps, step }, isFiner = false) {
     const middleOf = ({ y0, y1 }) => (y0 + y1) / 2;
     return table.y0 < middleOf(rows[0]) && table.y1 > middleOf(rows[rows.length - 1]) &&
         gaps.every(({ from, to }) => table.xs.slice(1, -1).some(x => x > from - 3 && x < to + 3)) && rows.every((row, i) => i === 0 || row.y0 - rows[i - 1].y1 <= step + 0.5 || table.ys.some(y => y > rows[i - 1].y1 - 3 && y < row.y0 + 3)) &&
-        !table.ys.some(y => rows.some(({ y0, y1 }) => y > y0 + 3 && y < y1 - 3));
+        (isFiner || !table.ys.some(y => rows.some(({ y0, y1 }) => y > y0 + 3 && y < y1 - 3)));
 }
 
 /**
@@ -487,7 +501,7 @@ function withGrids(tables, { grids = [], rules }) {
         const near = all.filter(table => table.column === grid.column && table.y0 < bottom && table.y1 > top);
         const isOpen = table => table.inner.length === 0 && table.xs.length <= grid.xs.length && table.y0 > top - 24 && table.y1 < bottom + 24 &&
             table.down.every(({ rules: own }) => own.every(rule => rule.virtual));
-        if (near.length === 0 || !near.every(isOpen) || near.some(table => hasRowsOf(table, grid))) return all;
+        if (near.length === 0 || !near.every(isOpen) || near.some(table => hasRowsOf(table, grid, true))) return all;
         // (Where they part the same columns, their lines tell better than the texts where)
         const { xs } = near.find(table => table.xs.length === grid.xs.length) || grid;
         const table = tableOfGrid({ ...grid, xs }, rules.filter(rule => rule.horizontal));

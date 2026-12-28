@@ -587,3 +587,23 @@ test('the last lines of a text in columns stay columns, not the one row of a tab
     assert.equal(tablesOf(elements).length, 0);
     assert.deepEqual(misplaced([...items, 'V- TANIMLAR', ...last], texts(elements)), []);
 });
+
+test('numbered rows shaded in turn stay apart where a short cell stands beside only some of them', async () => {
+    for (const isShaded of [true, false]) {
+        const layout = new Layout(51);
+        const page = new PdfPage();
+        const rows = [[44, ''], [18, 'Hayır'], [17, 'Evet'], [18, ''], [18, 'Hayır'], [17, '']].map(([count, answer], i) => [String(i + 1), layout.linesOf(layout.sentence(count), 350, 12), answer]);
+        let y = 120;
+        rows.forEach(([number, lines, answer], i) => {
+            const height = lines.length * 15.75;
+            if (isShaded && i % 2 === 0) for (const [from, to] of [[71, 109], [109, 475], [475, 523]]) page.fill(from, y - 11.5, to, y - 11.5 + height, '0.9 0.9 0.9');
+            page.text(88, y, number);
+            lines.forEach((line, k) => page.text(114, y + k * 15.75, line));
+            if (answer) page.text(484, y, answer);
+            y += height;
+        });
+        const cells = tablesOf((await convert(page)).elements).flatMap(cellsOf).map(own => own.join('/'));
+        const expected = rows.map(([number, lines, answer]) => [number, lines.join(' '), ...(answer ? [answer] : [])].join('/'));
+        assert.deepEqual(expected.filter(row => !cells.some(own => own.replace(/\/+$/, '') === row)), [], `shaded ${isShaded}`);
+    }
+});
