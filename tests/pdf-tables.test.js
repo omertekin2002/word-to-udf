@@ -1333,9 +1333,25 @@ test('the first line of a name over the level of the row\'s other cells is no he
 });
 
 test('numbers of two and three digits in the middle of their column are centered though one ends where the heading does', async () => {
-    const xs = [72, 172, 234, 372];
+    const xs = [72, 172, 236.8, 372];
     const rows = [['Kalem', 'Miktar', 'Tutar'], ['Nakliye', '243', '1.507.818,63'], ['Tesisat', '47', '605,09'], ['Boya', '97', '45.250,00'], ['Çatı', '157', '1.250,00']];
     const target = set(across(page(), levels(5), [72, 372]), xs, 120, rows, ['lll', 'lcr'], 5.4);
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(alignedOf(table).slice(1), ['lcr', 'lcr', 'lcr', 'lcr']);
+});
+
+test('a text as wide as its cell and more hides the margin of none of the others', async () => {
+    // The dates' right margin is gone, as where a program doesn't break them
+    const xs = [72, 152, 232.5, 298.5, 402];
+    const rows = [['Ad', 'Kimlik', 'Tarih', 'Not'], ...['Ayşe', 'Ali Can', 'Veli'].map((name, i) => [name, '00000000000', `0${i + 1}.01.2024`, ['Uzun bir not', 'Kısa', 'Orta boy'][i]])];
+    const target = set(page().table(xs, levels(4), []), xs, 120, rows, ['cccc', 'llll'], 6);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(alignedOf(table).slice(1), ['llll', 'llll', 'llll']);
+});
+
+test('a column whose texts begin nearer to its line than the others\' gets no negative indent', async () => {
+    const target = page().table([72, 297, 522], levels(3), []);
+    ['A payı yüksektir', 'B payı', 'C azdır'].forEach((text, i) => target.text(72.5, 133 + i * 18, text).text(303, 133 + i * 18, ['Bir', 'İkinci', 'Üç'][i]));
+    const [table] = tablesOf(await convert(target));
+    assert.ok(table.rows.every(({ cells }) => cells.every(cell => blocksOf(cell).every(block => block.alignment === 'left' && !(block.firstLineIndent < 0) && !(block.leftIndent < 0)))));
 });

@@ -2549,7 +2549,9 @@ function measureCells(cells) {
         // (A text in the middle of its cell shows no margin, unless it fills it)
         const sorted = slacks.filter(({ left, right }) => left >= 0 && right >= 0 && (Math.abs(left - right) > 1.5 || least([left, right]) <= 8))
             .map(slack => slack[side]).sort((a, b) => a - b);
-        const shared = sorted.find((value, i) => sorted[i + 1] - value <= 0.6);
+        // (Nor does one that fills it up to its side, unless the others do too)
+        const found = sorted.filter((value, i) => sorted[i + 1] - value <= 0.6);
+        const shared = found.find(value => value >= 1.5) ?? found[0];
         // More than usual only where no text has less
         return shared === undefined || shared > 14 || (shared > 8 && smallest < shared - 0.6) ? null : shared;
     };
@@ -2565,6 +2567,8 @@ function measureCells(cells) {
             const slacks = own(key, slackOf);
             const shown = least(slacks.map(({ slack }) => slack));
             if (shown > cell[side] && shown <= 14 && slacks.filter(({ slack, goesOn }) => goesOn && slack - shown <= 0.7).length > 1) cell[side] = shown;
+            // And one that begins further out than the others has less
+            else if (side === 'insetLeft' && shown >= 0 && shown < cell[side] - 1 && slacks.filter(({ slack }) => slack - shown <= 0.7).length > 1) cell[side] = Math.max(shown, 1.5);
         }
     }
 }
