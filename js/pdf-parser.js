@@ -7629,7 +7629,8 @@ class PdfParser {
         const pitchOf = this.pitchesOf(cells.map(cell => cell.lines));
         for (const cell of cells) cell.area = this.cellArea(cell, page.area, pitchOf);
         // Where the sentences of a column go on over lines that all end before its edge, its widest line tells how
-        // much room there is, as beside a column nobody drew. One such line can be chance if the edge is drawn
+        // much room there is, as beside a column nobody drew. One such line can be chance if the edge is drawn, and
+        // entries of a word or three are as likely a list: "fazla mesai ücreti" over "yıllık izin ücreti"
         const columnOf = ({ column, right }) => `${column} ${right}`;
         const reaches = new Map();
         for (const cell of cells) {
@@ -7641,7 +7642,7 @@ class PdfParser {
         for (const own of reaches.values()) own.isShown = own.turns.every(([last, line]) => last.x1 + this.neededRoom(last, line) >= own.x1);
         for (const cell of cells) {
             const { x1, turns, isShown } = reaches.get(columnOf(cell));
-            if (isShown && turns.length > (cell.borders.right ? 1 : 0)) cell.reach = x1;
+            if (isShown && turns.filter(([last]) => last.words.length > 3).length > (cell.borders.right ? 1 : 0)) cell.reach = x1;
         }
         for (const cell of cells) cell.blocks = this.cellBlocks(cell, page);
         this.alignCells(cells);

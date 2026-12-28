@@ -1214,15 +1214,16 @@ test('a sentence goes on in its cell where a column nobody drew ended its lines 
     assert.deepEqual(viewOf(table).slice(1), ['1 · Noter kâtibi bozuk kombiyi gerekli özeni göstererek onarmış ve teslim etmiş midir?', '2 · Taşeron firma arsa payını belge yetkilisi olmadan devretmiş ve bildirmiş midir?']);
 });
 
-test('items in a cell, one under the other in small letters, stay apart where the next would have fit', async () => {
-    const items = ['kıdem tazminatı', 'fazla mesai ile yıllık izin ücreti alacağı', 'hafta tatili ücreti', 'ihbar tazminatı'];
-    const draw = target => items.reduce((own, text, k) => own.text(182, 115 + k * 14, text), target.text(77, 115, 'Talepler').text(77, 175, 'Ekler').text(182, 175, 'vekâletname'));
-    const drawn = page().table([72, 177, 522], [100, 162, 180], []);
-    const open = page();
-    [100, 162, 180].forEach(y => open.line(72, y, 522, y));
-    for (const target of [drawn, open]) {
-        const [table] = tablesOf(await convert(draw(target)));
-        assert.deepEqual(blocksOf(table.rows[0].cells[1]).map(textOf).filter(Boolean), items);
+test('items in a cell, one under the other in small letters, stay apart', async () => {
+    const lists = [['kıdem tazminatı', 'fazla mesai ile yıllık izin ücreti alacağı', 'hafta tatili ücreti', 'ihbar tazminatı'], ['fazla mesai ücreti', 'yıllık izin ücreti', 'hafta tatili ücreti'], ['tanık', 'keşif', 'yemin']];
+    const draw = (target, items) => items.reduce((own, text, k) => own.text(182, 115 + k * 14, text), target.text(77, 115, 'Talepler').text(77, 175, 'Ekler').text(182, 175, 'vekâletname'));
+    for (const items of lists) {
+        const drawn = page().table([72, 177, 522], [100, 162, 180], []);
+        const open = across(page(), [100, 162, 180]);
+        for (const target of [drawn, open]) {
+            const [table] = tablesOf(await convert(draw(target, items)));
+            assert.deepEqual(blocksOf(table.rows[0].cells[1]).map(textOf).filter(Boolean), items);
+        }
     }
 });
 
