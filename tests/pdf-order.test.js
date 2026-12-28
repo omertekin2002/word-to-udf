@@ -580,3 +580,28 @@ test('rows without lines between them stay rows over a total that has nothing at
     const parsed = await convert(page);
     assert.ok(texts(parsed.elements).some(text => /05\.10\.2019.*C-4929.*34\.999,02/.test(text)), texts(parsed.elements).join(' / '));
 });
+
+test('a note and a heading between two tables ruled under their rows stay between them', async () => {
+    const page = new PdfPage();
+    const row = (y, cells, xs, options) => cells.forEach((text, k) => page.text(xs[k], y, text, { size: 9, ...options }));
+    row(100, ['Ay', 'Ödenen', 'Ödenecek', 'Fark'], [106, 220, 342, 481], { font: 'B' });
+    page.line(50, 104, 545, 104);
+    for (let i = 0; i < 9; i++) {
+        row(113 + i * 12, [`Ekim 20${10 + i}`, `20.33${i},26`, `31${i},48`, `38.11${i},03`], [54, 250, 385, 502]);
+        if (i < 8) page.line(50, 116 + i * 12, 545, 116 + i * 12);
+    }
+    page.text(50, 223, '* Tutarlara vergi dâhil değildir.', { size: 9 }).text(50, 249, '2- ÖRNEK BAŞLIK', { size: 12.5, font: 'B' });
+    row(270, ['Tarih', 'Açıklama', 'Belge No', 'Tutar'], [54, 140, 357, 438], { font: 'B' });
+    page.line(50, 277, 545, 277);
+    for (let i = 0; i < 7; i++) {
+        row(290 + i * 19, [`1${i}.08.2025`, 'Baskı ve cilt', `B-653${i}`, `22.20${i},93`], [54, 140, 379, 468]);
+        page.line(50, 296 + i * 19, 545, 296 + i * 19);
+    }
+    const parsed = await convert(page);
+    const kinds = texts(parsed.elements);
+    const outside = Array.from(parsed.elements).filter(({ type }) => type === 'paragraph').length;
+    assert.equal(parsed.elements.filter(({ type }) => type === 'table').length, 2, kinds.join(' / '));
+    assert.ok(outside > 1 && kinds.some(text => text === '2- ÖRNEK BAŞLIK'), kinds.join(' / '));
+    const [first] = parsed.elements.filter(({ type }) => type === 'table');
+    assert.equal(first.rows.length, 10);
+});

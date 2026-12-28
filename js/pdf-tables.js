@@ -1635,6 +1635,7 @@ function openTables(rules, fills, page, letters) {
                 const last = own[own.length - 1];
                 if (own.length > 1 && last.spans.length === 1 && last.spans[0].from < box.x0 + 8 && last.y - own[own.length - 2].y > last.size * 1.8) stack.pop();
             }
+            const steps = stack.slice(1).map((rule, i) => rule.at - stack[i].at);
             const isRow = stack.slice(1).map((rule, i) => {
                 const own = textSpans(page.lines, { ...box, y0: stack[i].at, y1: rule.at });
                 // (An item's number stands as close to its text as some columns do, but there are only the two)
@@ -1645,7 +1646,12 @@ function openTables(rules, fills, page, letters) {
                 // (nor are the end of a paragraph, a heading and the table's own title, apart from each other)
                 const areApart = i === 0 && rest.length > 0 && own.every(({ spans }) => spans.length === 1) && isInMiddle(own[own.length - 1]) && !isInMiddle(title) &&
                     rest.every((line, k) => line.y - own[k].y > line.size * 1.8);
-                if (isTitle || areApart) return null;
+                // (nor are a table's last row, which has no line under it, a heading at the margin apart from what is over
+                // and under it, and the names of the next table's columns)
+                const isAtMargin = ({ spans }) => spans.length === 1 && spans[0].from < box.x0 + 8;
+                const isHeadingOver = (line, k) => k > 0 && k < own.length - 1 && isAtMargin(line) && line.y - own[k - 1].y > line.size * 1.8 && own[k + 1].y - line.y > own[k + 1].size * 1.5;
+                const isBetweenTables = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[0].spans.length > 1 && own[own.length - 1].spans.length > 1 && own.some(isHeadingOver);
+                if (isTitle || areApart || isBetweenTables) return null;
                 const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });
