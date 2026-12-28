@@ -1376,3 +1376,11 @@ test('the columns of the page before go on beside a tall table, so what is cut b
     const places = ['bilirkişinin19', 'Kurum1"', 'Kurum2"', 'Kurum8"', 'mahkemenin0'].map(word => told.indexOf(word));
     assert.ok(places.every((at, i) => at >= 0 && (i === 0 || at > places[i - 1])), String(places));
 });
+
+test('a bold label that fills its column stays apart from the value that touches it', async () => {
+    const labels = [['Taraf', 'Akça Yapı', 'Salon', 'B-19'], ['Hâkim', 'Şule Yağcı', 'Talep', '750,00'], ['Duruşma', '28 Ocak 2017', 'Süre', '2 hafta'], ['Kâtip', 'Defne Kaya', 'Harç', '335,57']];
+    const target = across(page(), levels(4), [100, 400]);
+    const value = 106 + widthOf('Duruşma', 12);
+    labels.forEach((row, i) => row.forEach((text, k) => target.text([106, value, 266, 326][k], 133 + i * 18, text, { font: k % 2 === 0 ? 'B' : 'T' })));
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), labels.map(row => row.join(' · ')));
+});

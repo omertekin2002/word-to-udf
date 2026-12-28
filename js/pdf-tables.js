@@ -480,6 +480,22 @@ function isColumnGap(lines, line, from, to) {
 }
 
 /**
+ * A word as two where its letters change between bold and not at the very place at which two other
+ * lines near start again after a wide space: a label that fills its column, and touches the value beside it
+ */
+function columnWords(lines, line, word) {
+    const { chars } = word;
+    const at = chars ? chars.findIndex((char, i) => i > 0 && Boolean(char.bold) !== Boolean(chars[i - 1].bold)) : -1;
+    if (at < 0) return [word];
+    const { x0 } = chars[at];
+    const isStart = ({ y, size, words }) => Math.abs(y - line.y) > line.size * 0.5 && Math.abs(y - line.y) < line.size * 20 &&
+        words.some((other, i) => i > 0 && Math.abs(other.x0 - x0) <= 0.7 && other.x0 - words[i - 1].x1 >= size * 0.9);
+    if (lines.filter(isStart).length < 2) return [word];
+    const partOf = own => ({ ...word, chars: own, text: own.map(char => char.text).join(''), x0: own[0].x0, x1: most(own.map(char => char.x1)) });
+    return [partOf(chars.slice(0, at)), { ...partOf(chars.slice(at)), isParted: true }];
+}
+
+/**
  * The stretches of a line in a table that text fills: words no further apart than words are
  * @param {Array<Object>} lines - The page's lines
  * @param {Object} box - Only the words in it count
@@ -492,15 +508,17 @@ function textSpans(lines, box, around = lines) {
         const y = line.y - line.size / 3;
         if (y <= box.y0 || y >= box.y1) continue;
         const spans = [];
-        for (const word of line.words) {
+        for (const word of line.words.flatMap(own => columnWords(around, line, own))) {
             const middle = (word.x0 + word.x1) / 2;
             if (middle <= box.x0 - 1 || middle >= box.x1 + 1) continue;
             const last = spans[spans.length - 1];
             const gap = last ? word.x0 - last.to : 0;
-            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.4 && isColumnGap(around, line, last.to, word.x0))) {
+            if (last && !word.isParted && gap < line.size * 0.9 && !(gap >= line.size * 0.4 && isColumnGap(around, line, last.to, word.x0))) {
                 last.to = Math.max(last.to, word.x1);
                 last.words.push(word);
             } else {
+                // (The columns are apart, though their texts are not)
+                if (word.isParted) last.to = Math.max(last.from, Math.min(last.to, word.x0 - line.size * 0.4));
                 spans.push({ from: word.x0, to: word.x1, words: [word] });
             }
         }
@@ -2396,7 +2414,7 @@ function writtenPieces(chars) {
         const isLevel = last && Math.abs(char.y - last.y) <= last.size * 0.4 && char.x0 >= last.x0 && gap < char.size * 2;
         const isSame = last && char.show === last.show;
         // One operation can write a whole row, with a jump from cell to cell wider than its spaces
-        const isWritten = isSame ? gap <= Math.max(char.size * 0.3, (char.spacesWidth || 0) + char.size * 0.2) : Math.abs(gap) <= char.size * 0.02;
+        const isWritten = isSame ? gap <= Math.max(char.size * 0.3, (char.spacesWidth || 0) + char.size * 0.2) : Math.abs(gap) <= char.size * 0.02 && Boolean(char.bold) === Boolean(last.bold);
         if (isLevel && isWritten) piece.chars.push(char);
         else pieces.push({ chars: [char], follows: isLevel && gap > -char.size * 0.1 && gap <= char.size * 0.6 });
     }
@@ -2570,6 +2588,10 @@ function measureCells(cells) {
             // And one that begins further out than the others has less
             else if (side === 'insetLeft' && shown >= 0 && shown < cell[side] - 1 && slacks.filter(({ slack }) => slack - shown <= 0.7).length > 1) cell[side] = Math.max(shown, 1.5);
         }
+        // Where all its texts begin at the same margin and none comes nearer to the other side, that has it too
+        const [starts, ends] = [own('column', (other, line) => line.x0 - other.x0), own('right', (other, line) => other.x1 - line.x1)].map(all => all.map(({ slack }) => slack));
+        const start = least(starts);
+        if (starts.length > 2 && start > cell.insetRight && start <= 14 && most(starts) - start <= 0.7 && least(ends) >= start) cell.insetRight = start;
     }
 }
 
