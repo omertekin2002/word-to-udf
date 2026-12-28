@@ -6973,7 +6973,8 @@ class DocxParser {
      * by the cell's alignment. A row with text in one cell only, or with a cell whose
      * text can't be set on one line that way (it would run into the next column, is a list
      * item or has tabs of its own), gives its cells' paragraphs one after another, each indented to its column.
-     * A cell that continues a merge from the row above, and an empty one, adds nothing.
+     * A cell that continues a merge from the row above, whose text Word hides, and an empty one add
+     * nothing. A continuation with no merge above it is an ordinary cell (see verticalMerges).
      * @param {Object} table - The parsed table
      * @param {number} room - The width it stands in, in points
      * @returns {Array<Object>} Parsed paragraphs
@@ -6985,13 +6986,14 @@ class DocxParser {
         const start = ['right', 'end'].includes(jc) ? free : jc === 'center' ? free / 2
             : ind && ind.type === 'dxa' ? Math.min(Math.max(ind.w / 20, 0), free) : 0;
         const lines = [];
-        for (const row of table.rows) {
+        const merges = verticalMerges(table);
+        for (const [i, row] of table.rows.entries()) {
             let column = row.gridBefore || 0;
             const cells = [];
-            for (const cell of row.cells) {
+            for (const [j, cell] of row.cells.entries()) {
                 const left = Math.min(start + table.columnWidths.slice(0, column).reduce((sum, width) => sum + width, 0), room);
                 const right = Math.min(left + table.columnWidths.slice(column, column += cell.colspan).reduce((sum, width) => sum + width, 0), room);
-                if (cell.vMergeContinue) continue;
+                if (merges[i][j].joinsAbove) continue;
                 const paragraphs = this.headerFooterCell(cell, right - left);
                 if (paragraphs.some(paragraph => paragraph.runs.some(showsContent))) cells.push({ left, right, paragraphs, vAlign: cell.vAlign });
             }
