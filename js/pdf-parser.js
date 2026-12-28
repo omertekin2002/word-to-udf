@@ -3955,11 +3955,11 @@ class PdfParser {
             const bottom = most(body.map(line => line.y + line.size * 0.25), 0);
             const areaOf = (own, paper) => {
                 const edges = this.measureEdges(own.map(linesOf), own.flatMap(page => this.tablesOf(page)), width);
-                // Columns stand over all of the text's width, and are as wide as each other: few lines fill both
+                // Columns stand over all of the text's width, though few of their lines may fill it
                 for (const { columns } of own.flatMap(page => page.sets || [])) {
-                    const widest = most(columns.map(({ left, right }) => right - left));
-                    edges.left = Math.min(edges.left, columns[0].left);
-                    edges.right = Math.max(edges.right, Math.min(columns[columns.length - 1].left + widest, width));
+                    const [{ left }, { right }] = [columns[0], columns[columns.length - 1]];
+                    if (left < edges.left - SAME_POSITION) edges.left = left;
+                    if (right > edges.right + SAME_POSITION) edges.right = right;
                 }
                 const area = { ...edges, size, pitchOf, top, bottom, paper, ...this.reachOfPictures(own, { ...edges, top, bottom }) };
                 // Text that starts further down than the margin written is moved there with space
@@ -4586,6 +4586,7 @@ class PdfParser {
      * Join the lines of labels too long for their column, in forms and tables without lines: a line
      * right under a label whose first word had no room there, where the form's entries stand further
      * apart. Read line by line, its end would be an entry of its own, or stand inside the value.
+     * The order the page is drawn in tells the same of a single label, beside a text that runs on.
      */
     joinLabels(lines) {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
@@ -4607,7 +4608,7 @@ class PdfParser {
                 const label = at < 0 ? line.words : line.words.slice(0, at);
                 return label.length > 5 || label[label.length - 1].x1 > start - 1 ? null : { label, value: at < 0 ? [] : line.words.slice(at) };
             });
-            if (parts.filter(own => own && own.label.length > 0 && own.value.length > 0).length < 3) continue;
+            const isForm = parts.filter(own => own && own.label.length > 0 && own.value.length > 0).length >= 3;
             const right = most(parts.filter(Boolean).flatMap(({ value }) => value.map(word => word.x1)));
             const hasNoRoom = (words, word, end) => words[words.length - 1].x1 + word.chars[0].size * 0.25 + word.x1 - word.x0 > end;
             const isBold = words => words.every(word => word.chars.every(char => char.bold));
@@ -4616,10 +4617,22 @@ class PdfParser {
             const labels = lines.map((line, i) => i).filter(i => parts[i] && parts[i].label.length > 0);
             const yOf = i => this.partOf(lines[i], parts[i].label).y;
             const near = labels.map((i, k) => (k > 0 && parts.slice(labels[k - 1], i).every(Boolean) ? { i, above: labels[k - 1], step: yOf(i) - yOf(labels[k - 1]) } : null)).filter(Boolean);
+            // (With a further cell at its end, a line's value goes on nowhere)
+            const isWhole = value => value.every((word, k) => k === 0 || word.x0 - value[k - 1].x1 <= word.chars[0].size * 1.2);
+            // Drawn before the value beside its first line, which runs on: a cell's text, then the next one's
+            const isDrawnFirst = ({ i, above }) => {
+                const [over, own] = [parts[above], parts[i]];
+                if (over.value.length === 0 || own.value.length === 0) return false;
+                // (Prose: numbers and codes in columns of their own run on nowhere)
+                const text = over.value.map(word => word.text).join('');
+                if (over.value.length < 3 || text.length < over.value.length * 3.5 || !isWhole(over.value) || !isWhole(own.value)) return false;
+                const orders = [over.label, own.label, over.value, own.value].map(words => words[0].chars[0].order);
+                return orders.every((order, k) => k === 0 || order > orders[k - 1]) && /^["“”'‘]*[\p{Ll}\d]/u.test(own.value[0].text) &&
+                    hasNoRoom(over.value, own.value[0], right - 1.5);
+            };
+            if (!isForm && !near.some(isDrawnFirst)) continue;
             const goesOn = ({ i, above }) => {
                 const [over, own] = [parts[above], parts[i]];
-                // (With a further cell at its end, a line's value goes on nowhere)
-                const isWhole = value => value.every((word, k) => k === 0 || word.x0 - value[k - 1].x1 <= lines[i].size * 1.2);
                 if (over.value.length > 0 && own.value.length > 0 && (isColon(own.value) || !isWhole(over.value) || !isWhole(own.value) || !hasNoRoom(over.value, own.value[0], right - 1.5))) return false;
                 return hasNoRoom(over.label, own.label[0], start - lines[i].size * 1.2) && !/[:.;]$/.test(over.label[over.label.length - 1].text) &&
                     !LIST_MARKER.test(over.label[0].text) && !LIST_MARKER.test(own.label[0].text) && isBold(over.label) === isBold(own.label);
@@ -4638,7 +4651,8 @@ class PdfParser {
                 (own.i === own.above + 1 ? isPhrase(own) : own.i === own.above + 2 && parts[own.above].value.length === 0);
             // Nor is an empty label another's end if the form has it again
             const isEntry = own => parts[own.i].value.length === 0 && parts[own.above].value.length > 0 && !isPhrase(own) && labels.some(i => i !== own.i && textOf(i) === textOf(own.i));
-            const ends = tight.filter(own => own.step <= lines[own.i].size * 1.8 && goesOn(own) && (isSpaced ? !isEntry(own) : isEnd(own)));
+            const ends = near.filter(own => own.step <= lines[own.i].size * 1.8 && (isDrawnFirst(own) ||
+                (isForm && tight.includes(own) && goesOn(own) && (isSpaced ? !isEntry(own) : isEnd(own)))));
             for (const { above: from } of ends.filter(({ above }) => !ends.some(({ i }) => i === above))) {
                 let to = from;
                 for (const { i, above } of ends) if (above === to) to = i;

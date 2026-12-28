@@ -133,6 +133,9 @@ function drawLayout(layout) {
         y = layout.whole(y + style.leading, layout.pick(16, 40), style);
         if (y < 480) layout.columns(y, 2, style);
     }
+    // Programs draw a page's header and its number after its text, too
+    if (layout.random() < 0.5) layout.page.text(layout.random() < 0.5 ? 72 : 440, 40, 'Örnek Bülten', { size: 9 });
+    if (layout.random() < 0.5) layout.page.text(layout.random() < 0.5 ? 294 : 510, 800, '7', { size: 9 });
     return layout;
 }
 
@@ -193,5 +196,46 @@ test('a justified sentence keeps its words where some of them stand right under 
         const parsed = await convert(page);
         const items = [...labels.map(own => own.join('')), text, ...labels.map(own => own.map(part => `${part}b`).join(''))];
         assert.deepEqual(misplaced(items, texts(parsed.elements)), [], `seed ${seed}`);
+    }
+});
+
+test('a header drawn after the text is no part of the columns, nor what stands over them', async () => {
+    const page = new PdfPage();
+    const [size, leading] = [12, 22];
+    const over = 'Tarafların imzaladığı belgeler yukarıda sayılan tarihlerde karşılıklı olarak teslim edilmiştir.';
+    const first = 'Birinci sütundaki açıklama taşınmazın teslim tarihini ve kararlaştırılan bedelin hangi aylarda ödeneceğini uzun uzun anlatır, sonra da ödemelerin gecikmesi hâlinde ne olacağını belirtir.';
+    const second = 'İkinci sütundaki açıklama ise ihtar yazısının ne zaman gönderildiğini, karşı tarafın buna ne cevap verdiğini ve hangi tanıkların dinleneceğini sırasıyla anlatır.';
+    const y = page.paragraph(90, over, { size, leading });
+    page.paragraph(y + 12, first, { size, leading, right: 280 });
+    page.paragraph(y + 12, second, { size, leading, left: 315 });
+    page.text(440, 36, '21 Eylül 2020', { size: 10 });
+    const found = texts((await convert(page)).elements);
+    assert.deepEqual(misplaced([over, first, second], found), []);
+    assert.ok(found.includes(over));
+});
+
+test('a table beside a text that ends there is no column of its own', async () => {
+    const page = new PdfPage();
+    const text = 'Tablonun yanında akan bu açıklama birkaç satır sürer ve tablonun yanı boyunca devam eder, böylece yanındaki tutarların neye ait olduğunu belirtir.';
+    const y = page.paragraph(100, text, { right: 300 });
+    page.paragraph(y + 8, 'Yukarıdaki tablonun değerlendirilmesini dileriz.', { right: 300 });
+    page.table([320, 420, 520], [88, 108, 128, 148], [['Kira', '900 TL'], ['Faiz', '90 TL'], ['Masraf', '45 TL']]);
+    const parsed = await convert(page);
+    assert.ok(!codes(parsed).includes('pdfColumns'));
+    assert.equal(tablesOf(parsed.elements).length, 1);
+    assert.ok(texts(parsed.elements).includes(text));
+});
+
+test('a label of several lines beside a running text is read before it, not inside it', async () => {
+    const [size, leading] = [11, 14];
+    const answer = 'Karşı tarafın gönderdiği yazıda ödemenin yapıldığı ileri sürülmüş, ancak buna ilişkin bir belge sunulmamış ve süre de verilmemiştir. ' +
+        'Bu yazıya verilen cevapta ödemenin hesaba geçmediği bildirilmiş, bankadan alınan hesap özeti de yazıya eklenerek iletilmiştir.';
+    for (const label of [['Uyuşmazlığın', 'Çözümü'], ['Uyuşmazlığın', 'Dostane', 'Çözümü']]) {
+        const page = new PdfPage();
+        page.centered(164, 'Madde 2 - Delillerin Değerlendirilmesi', { size: 13, font: 'B' });
+        label.forEach((line, i) => page.text(76, 220 + i * leading, line, { size, font: 'B' }));
+        page.paragraph(220, answer, { size, leading, left: 184, right: 519 });
+        const found = texts((await convert(page)).elements);
+        assert.deepEqual(misplaced([label.join(''), answer], found), [], found.join(' | '));
     }
 });

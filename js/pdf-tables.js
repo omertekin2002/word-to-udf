@@ -2101,8 +2101,11 @@ function withoutFalseRows(table, chars) {
         if (to === from + 1) continue;
         const letters = chars.filter(char => char.text !== ' ' && !char.isMark && isInBox({ x0: table.x0, x1: table.x1, y0: table.ys[from], y1: table.ys[to] }, (char.x0 + char.x1) / 2, char.y - char.size / 3))
             .sort((a, b) => a.order - b.order);
+        const stretches = drawnStretches(letters, []);
+        // (A heading over several columns is a row of its own)
+        if (stretches.some(own => table.xs.some(x => own.x0 < x - 3 && own.x1 > x + 3))) continue;
         const sides = [];
-        for (const own of drawnStretches(letters, [])) {
+        for (const own of stretches) {
             const k = table.xs.findLastIndex(x => x <= own.x0 + 1);
             (sides[k] ||= []).push(own);
         }

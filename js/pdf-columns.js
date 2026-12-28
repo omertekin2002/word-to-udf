@@ -73,13 +73,16 @@ function rowsOfStretches(stretches) {
  */
 function wrapsOfRows(rows, right) {
     let [wraps, goesOn, close] = [0, 0, 0];
+    const hasLonger = rows.filter(({ words }) => words > 1).length > rows.length / 5;
     for (let i = 1; i < rows.length; i++) {
         const [above, row] = [rows[i - 1], rows[i]];
         if (above.table || row.table || row.y - above.y > above.size * 2.6) continue;
         close++;
-        if (above.words > 1 && above.chars.length > above.words * 2.5 && above.x1 + above.size * 0.25 + row.first > right + 0.5) {
+        const isOn = /^["“”'‘]*[\p{Ll}\d]/u.test(row.chars.slice(0, 3).map(({ text }) => text).join(''));
+        // (A line of one word is a label's or a heading's, unless it stands among longer ones)
+        if ((above.words > 1 || (isOn && hasLonger)) && above.chars.length > above.words * 2.5 && above.x1 + above.size * 0.25 + row.first > right + 0.5) {
             wraps++;
-            if (/^["“”'‘]*[\p{Ll}\d]/u.test(row.chars.slice(0, 3).map(({ text }) => text).join(''))) goesOn++;
+            if (isOn) goesOn++;
         }
     }
     return { wraps, goesOn, close };
@@ -112,16 +115,21 @@ function areReadApart(left, right, next) {
     // Columns are filled from the first on: a short text beside a long one is its label ...
     const heightOf = rows => rows[rows.length - 1].y - rows[0].y0;
     const isShort = heightOf(first) < heightOf(second) * 0.5;
-    // What is much narrower than the text beside it numbers or names it
-    const widthOf = rows => most(rows.map(({ x1 }) => x1)) - least(rows.map(({ x0 }) => x0));
-    if (widthOf(first) < widthOf(second) * 0.2 || (second.length > 1 && widthOf(second) < widthOf(first) * 0.2)) return false;
     const runs = [first, second].map(rows => wrapsOfRows(rows, most(rows.map(({ x1 }) => x1))));
     const isLevel = (row, others) => others.some(other => Math.abs(other.y - row.y) <= row.size * 0.3);
     const level = all.filter(row => isLevel(row, first)).length;
     const isProse = ({ wraps, goesOn, close }) => wraps > 1 && wraps >= close * 0.3 && goesOn >= wraps * 0.3;
     // (unless it is prose itself, or has a table)
     if (isShort && !isProse(runs[0]) && !first.some(({ table }) => table)) return false;
+    // Nothing but a table beside a text that ends there is one the text flows around
+    if (right.every(({ table }) => table) && !goesOver(left, next)) return false;
     return runs.some(isProse) || goesOver(left, next) || (level < all.length * 0.6 && first.length > 2 && all.length > 2);
+}
+
+/** Whether one of two texts is much narrower than the other: it numbers, names or answers it, line by line */
+function isLabelling(left, right) {
+    const widthOf = own => most(own.map(({ x1 }) => x1)) - least(own.map(({ x0 }) => x0));
+    return widthOf(left) < widthOf(right) * 0.2 || (rowsOfStretches(right).length > 1 && widthOf(right) < widthOf(left) * 0.2);
 }
 
 /**
@@ -129,9 +137,11 @@ function areReadApart(left, right, next) {
  * before it is the first column, down from there, and what follows is the next, as long as nothing
  * drawn starts further left.
  * @param {Array<Object>} [loose] - Gets the texts side by side that nothing shows to be columns, in the same form
+ * @param {number} [width] - How wide the column before these is, where they are the right side of one: as
+ *   wide a text at the start of them is the next column, whatever is written in it
  * @returns {Array<{sides: Array<Array<Object>>, from: number, to: number}>} The stretches of each column, from the first on
  */
-function parseColumns(stretches, start = 0, stop = stretches.length, loose = []) {
+function parseColumns(stretches, start = 0, stop = stretches.length, loose = [], width = 0) {
     const found = [];
     // What is drawn next starts anew, as a page's text does after its number: up, and not to the right
     const isNew = i => stretches[i].y < stretches[i - 1].y - stretches[i].size * 2 && stretches[i].x0 < stretches[i - 1].x0 + stretches[i].size && stretches[i].chars.length > 4;
@@ -140,26 +150,46 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [])
         const next = stretches[i];
         if (!isStepUp(i) || next.x0 < stretches[i - 1].x0) continue;
         const reach = next.size * 0.5;
-        const floor = found.length > 0 ? found[found.length - 1].to : start;
-        let from = i;
-        while (from > floor && stretches[from - 1].y > next.y0 + reach * 0.5 && (from === i || !isNew(from))) from--;
+        const leftOver = floor => {
+            let from = i;
+            while (from > floor && stretches[from - 1].y > next.y0 + reach * 0.5 && (from === i || !isNew(from))) from--;
+            return { from, floor, edge: most(stretches.slice(from, i).map(({ x1 }) => x1)) };
+        };
+        // What looked like columns before can be all in the first one, as the cells of a table's row are
+        const last = found.length > 0 ? found[found.length - 1].to : start;
+        // (but never as wide as two of the next)
+        const widthOf = own => most(own.map(({ x1 }) => x1)) - least(own.map(({ x0 }) => x0));
+        const isLeft = own => own.from < i && next.x0 >= own.edge + reach && (own.from >= last || widthOf(stretches.slice(i, i + 12)) > widthOf(stretches.slice(own.from, i)) * 0.6);
+        const whole = [leftOver(start), leftOver(last)].find(isLeft);
+        if (!whole) continue;
+        const { edge, floor } = whole;
+        let { from } = whole;
         const left = stretches.slice(from, i);
-        const edge = most(left.map(({ x1 }) => x1));
-        if (left.length === 0 || next.x0 < edge + reach) continue;
         let to = i;
-        while (to < stop && stretches[to].x0 > edge + reach * 0.5 && (to === i || !isNew(to))) to++;
+        // (A page's number can stand right of the first column's edge as well: well under the second, and out of its line)
+        const isNumber = k => stretches[k].chars.length <= 4 && stretches[k].y - stretches[k - 1].y > next.size * 3 && stretches[k].x0 < least(stretches.slice(i, k).map(({ x0 }) => x0)) - 1;
+        // (and a header drawn after the text: well over both of them)
+        const top = Math.min(next.y0, least(left.map(({ y0 }) => y0)));
+        const isOver = k => top - stretches[k].y > next.size * 3;
+        while (to < stop && stretches[to].x0 > edge + reach * 0.5 && (to === i || !(isNew(to) || isNumber(to) || isOver(to)))) to++;
         const beside = stretches.findIndex((_, k) => k > i && k < to && isStepUp(k));
-        if (!areReadApart(left, stretches.slice(i, to), stretches.slice(i, beside < 0 ? to : beside))) {
-            loose.push({ sides: [left, stretches.slice(i, to)], from, to, isLoose: true });
+        const right = stretches.slice(i, to);
+        // (A header drawn after the text is above it, and beside nothing)
+        if (most(right.map(({ y }) => y)) <= least(left.map(({ y0 }) => y0))) continue;
+        const isNext = width > 0 && from <= start + 2 && Math.abs(widthOf(left) - width) <= width * 0.2 && next.x0 - edge < width * 0.5;
+        if (!isNext && (isLabelling(left, right) || !areReadApart(left, right, stretches.slice(i, beside < 0 ? to : beside)))) {
+            loose.push({ sides: [left, right], from, to, isLoose: true });
             continue;
         }
         from = topOfColumn(stretches, from, floor, next, edge);
         // The third column, and so on, are the second's
-        const [inner] = parseColumns(stretches, i, to);
-        const isOne = !inner || inner.sides[0].length < (inner.to - i) * 0.1 || stretches.slice(i, inner.from).some(own => own.x1 > inner.sides[1][0].x0);
+        const own = widthOf(stretches.slice(from, i));
+        const [inner] = parseColumns(stretches, i, to, [], widthOf(right) > own * 1.6 ? own : 0);
+        const isOne = !inner || (!inner.isNext && inner.sides[0].length < (inner.to - i) * 0.1) || stretches.slice(i, inner.from).some(own => own.x1 > inner.sides[1][0].x0);
         const sides = isOne ? [stretches.slice(i, to)] : [stretches.slice(i, inner.from + inner.sides[0].length), ...inner.sides.slice(1)];
         to = isOne ? to : inner.to;
-        found.push({ sides: [stretches.slice(from, i), ...sides], from, to });
+        while (found.length > 0 && found[found.length - 1].to > from) found.pop();
+        found.push({ sides: [stretches.slice(from, i), ...sides], from, to, isNext });
         i = to - 1;
     }
     return found;
