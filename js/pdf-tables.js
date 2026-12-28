@@ -1157,7 +1157,7 @@ function rowsByText(lines, xs, isRuled = false, end = null) {
         columns[0].slice(1).forEach((label, n) => {
             const above = columns[0][n];
             const step = own[label.i].y - own[above.i].y;
-            const isClose = labels.slice(1).some(({ i }, k) => own[i].y - own[labels[k].i].y > step + reach) && !own.some(({ y }, i) => i > 0 && y - own[i - 1].y < step - reach);
+            const isClose = labels.length < 2 || labels.slice(1).some(({ i }, k) => own[i].y - own[labels[k].i].y > step + reach && !own.some((line, n) => n > 0 && line.y - own[n - 1].y < step - reach));
             if (label.end === 0 && isClose && wrapCost(above, label, widest[0], size) === 0) isTitle[label.i] = false;
         });
     }
@@ -1468,7 +1468,10 @@ function tableOfText(across, { xs, parts, rows: found }, down, page) {
         });
     });
     lines.push(across[across.length - 1]);
-    const edges = writtenEdges(rows.flat().flatMap(({ spans }) => spans), xs, { x0, x1 });
+    // (A text over several columns is none of theirs)
+    const isGroup = ({ from }) => grouped.under.some(([start, end]) => from >= (start > 0 ? xs[start - 1] : x0) - 1 && (end >= xs.length || from < xs[end] - 1));
+    const texts = rows.flatMap((row, i) => row.flatMap(({ spans }) => (grouped && i === grouped.row ? spans.filter(span => !isGroup(span)) : spans)));
+    const edges = writtenEdges(texts, xs, { x0, x1 });
     const added = xs.map((x, k) => ({ at: edges[k], rules: rows.flatMap((row, i) => (isAcross(row, x) || (grouped && i === grouped.row && grouped.under.some(([start, end]) => k >= start && k < end)) ? [] : [virtualRule(false, edges[k], lines[i].at, lines[i + 1].at)])) }));
     return makeTable(lines, [down[0], ...added, down[down.length - 1]]);
 }

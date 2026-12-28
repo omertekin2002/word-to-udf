@@ -1315,3 +1315,13 @@ test('a label going for rows between lines that leave it out stays in their tabl
     assert.equal(flat(table)[0], 'Taraf · Delil · Durumu');
     assert.equal(table.rows.length, 8);
 });
+
+test('a bold label that wraps between lines drawn across is one row, with the label beside its value', async () => {
+    const target = across(page(), [106, 124, 156, 174]);
+    const bold = { size: 10, font: 'B' };
+    target.text(77, 118, 'Taraf', bold).text(167, 118, 'Örnek A.Ş.', { size: 10 }).text(303, 118, 'Hâkim', bold).text(393, 118, 'Ayşe Örnek', { size: 10 });
+    target.text(77, 136, 'Son Duruşma', bold).text(77, 150, 'Tarihi', bold).text(167, 136, '14/08/2017', { size: 10 }).text(303, 136, 'Celse', bold).text(393, 136, '9', { size: 10 });
+    target.text(77, 168, 'Harç', bold).text(167, 168, '616,05 TL', { size: 10 }).text(303, 168, 'Salon', bold).text(393, 168, 'B-37', { size: 10 });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(flat(table), ['Taraf · Örnek A.Ş. · Hâkim · Ayşe Örnek', 'Son Duruşma Tarihi · 14/08/2017 · Celse · 9', 'Harç · 616,05 TL · Salon · B-37']);
+});
