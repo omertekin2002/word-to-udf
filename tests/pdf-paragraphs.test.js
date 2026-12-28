@@ -1321,3 +1321,13 @@ test('a label level with a paragraph of its own stays with it, under another par
     const all = texts(parsed);
     assert.ok(all.some(text => /^İkinci Konu→Aynı gün/.test(text)), all.join(' / '));
 });
+
+test('a sentence goes on after a semicolon at the end of a full first line, though its two lines stand far apart', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    first.paragraph(80, `${'Davaya ilişkin belgeler ekte sunulmuş olup incelenmesi ve değerlendirilmesi saygıyla talep olunur. '.repeat(8)}`.trim());
+    const [start, rest] = ['Örnek taraf ortak giderlerini gerekçe göstermeksizin sunmuştur;', 'deneme şirketi ise ortak alan giderlerini tutanağa bağlamış ve sonra teslim almıştır.'];
+    first.text(523 - widthOf(start, 12), 700, start).text(72, 723.5, rest);
+    second.paragraph(80, 'Belgelerin incelenmesi talep olunur.');
+    const { parsed } = await convertPdf(buildPdf([first, second]));
+    assert.ok(texts(parsed).some(text => text.includes('sunmuştur; deneme şirketi')), texts(parsed).join(' / '));
+});

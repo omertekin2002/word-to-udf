@@ -7050,7 +7050,9 @@ class PdfParser {
         const goesOnAtNumber = isOpen && !hasColumns && pitch <= size * 1.9 && /^\d/.test(line.text) && !startsWithMarker(line) && !countsOn;
         // A cell's heading of two lines, which nothing else there shows the distance of
         const isHeading = last.cellLines === 2 && isOpen && !hasColumns && !line.isItem && pitch <= size * 2 && this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold';
-        return isFull && pitch <= size * MAX_PITCH && (isEven || isHeading || goesOnAtNumber || (goesOn && pitch <= size * 2.6));
+        // A full line's semicolon ends no sentence where the next line, at the margin, starts small under one set in
+        const isAfterSemicolon = /;$/.test(last.text) && /^\p{Ll}/u.test(line.text) && !line.isItem && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8;
+        return isFull && pitch <= size * MAX_PITCH && (isEven || isHeading || goesOnAtNumber || ((goesOn || isAfterSemicolon) && pitch <= size * 2.6));
     }
 
     /**
