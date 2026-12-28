@@ -1443,3 +1443,96 @@ test('with notes the checks follow them; a plain document shows neither; replaci
     assert.equal(document.querySelectorAll('#editorChecksList *').length, 0);
     assert.deepEqual(page.errors, []);
 });
+
+/** A file whose reads the browser refuses, as once it was saved again after it was chosen */
+function changedFile(name, bytes) {
+    const refuse = async () => { throw Object.assign(new Error('could not be read'), { name: 'NotReadableError' }); };
+    return { name, size: bytes.length, arrayBuffer: refuse, slice: () => ({ arrayBuffer: refuse }) };
+}
+
+test('a file that changed after it was chosen is said to have changed, not to be invalid, also as a new source', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const docx = await docxWith('Dilekçe metni');
+    const shown = () => visible(document.getElementById('errorMessage')) && document.getElementById('errorText').textContent;
+    const createParser = window.app.createParser;
+    for (const name of ['dilekce.pdf', 'dilekce.docx']) {
+        // The PDF reader itself doesn't load here
+        window.app.createParser = name.endsWith('.pdf') ? () => ({ parse: file => file.arrayBuffer() }) : createParser;
+        window.app.processFile(changedFile(name, docx));
+        await window.app.handleConvert();
+        assert.equal(shown(), strings.tr['error.fileChanged'], name);
+        assert.equal(document.activeElement, document.getElementById('convertBtn'));
+    }
+    window.app.processFile(fileOf('dilekce.docx', docx));
+    await window.app.handleConvert();
+    assert.equal(shown(), false);
+    await window.app.replaceSource(changedFile('dilekce.docx', docx));
+    assert.equal(shown(), strings.tr['error.fileChanged']);
+    assert.ok(!visible(document.getElementById('downloadSection')));
+
+    // A file that can be read keeps the message for what is wrong with it
+    const readable = Object.assign(changedFile('bozuk.docx', docx), { slice: () => ({ arrayBuffer: async () => new ArrayBuffer(1) }) });
+    window.app.processFile(readable);
+    await window.app.handleConvert();
+    assert.equal(shown(), strings.tr['error.parse']);
+});
+
+/** Drag over an element, then drop there; what a real drag carries, and whether the page took it over */
+function dragOnto(window, element, { files = [], types = ['Files'] } = {}) {
+    const events = ['dragover', 'drop'].map(type => {
+        const event = new window.Event(type, { bubbles: true, cancelable: true });
+        event.dataTransfer = { files: type === 'drop' ? files : [], types, dropEffect: 'copy' };
+        element.dispatchEvent(event);
+        return event;
+    });
+    return events.map(event => [event.defaultPrevented, event.dataTransfer.dropEffect]);
+}
+
+test('a file dropped outside the drop areas is kept from the browser, and dragged text is left to it', async () => {
+    const { window, document } = await loadPage({ app: true });
+    const file = fileOf('a.docx', await docxWith('A'));
+    for (const place of [document.body, document.querySelector('h1'), document.getElementById('mergeBtn')]) {
+        assert.deepEqual(dragOnto(window, place, { files: [file] }), [[true, 'none'], [true, 'none']]);
+    }
+    assert.equal(window.app.selectedFile, null);
+    for (const place of [document.body, document.getElementById('uploadCard')]) {
+        assert.deepEqual(dragOnto(window, place, { types: ['text/plain'] }), [[false, 'copy'], [false, 'copy']]);
+    }
+});
+
+test('the converter\'s card takes a dropped file beside a chosen one and a result, but not during a conversion', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const card = document.getElementById('uploadCard');
+    const [a, b, c, d] = await Promise.all(['a', 'b', 'c', 'd'].map(async name => fileOf(`${name}.docx`, await docxWith(`Metin ${name}`))));
+    const drop = (...files) => dragOnto(window, card, { files });
+    const finished = async () => { while (!visible(document.getElementById('downloadSection'))) await settle(); };
+
+    window.app.processFile(a);
+    drop(b);
+    assert.equal(document.getElementById('fileName').textContent, 'b.docx');
+    assert.ok(!card.classList.contains('drag-over'));
+
+    // During the conversion it stays with its file
+    const conversion = window.app.handleConvert();
+    assert.deepEqual(drop(c), [[true, 'none'], [true, 'none']]);
+    await conversion;
+    assert.equal(window.app.receipt.source.name, 'b.docx');
+
+    // On a result, a refused file leaves it; one file is converted in its place; of several, the first is only chosen
+    drop(fileOf('notlar.txt', 'metin'));
+    assert.equal(document.getElementById('errorText').textContent, strings.tr['error.invalidType']);
+    assert.equal(window.app.receipt.source.name, 'b.docx');
+    drop(c);
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    await finished();
+    assert.equal(window.app.receipt.source.name, 'c.docx');
+    assert.ok(!visible(document.getElementById('errorMessage')));
+    drop(d, a);
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    assert.equal(window.app.selectedFile, d);
+    assert.equal(document.getElementById('fileNote').textContent, strings.tr['file.onlyOne'].replace('{name}', 'd.docx'));
+    assert.ok(visible(document.getElementById('convertBtn')) && !document.getElementById('convertBtn').disabled);
+    assert.equal(document.activeElement, document.getElementById('convertBtn'));
+});

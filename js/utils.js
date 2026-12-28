@@ -673,6 +673,23 @@ function listNumberText(number, format, pattern = '', lang = '') {
   return { text: String(number), exact: false };
 }
 
+/**
+ * Whether the browser can no longer read a chosen file. It gives a page the file as it was when it was
+ * chosen, and refuses every read once the file on the disk is saved again, moved or deleted. Asked
+ * of the file itself, since the libraries that read it pass the error on in words of their own.
+ * @param {File} file
+ * @returns {Promise<boolean>}
+ */
+async function isUnreadableFile(file) {
+  if (typeof file.arrayBuffer !== 'function') return false;
+  try {
+    await file.slice(0, 1).arrayBuffer();
+    return false;
+  } catch (error) {
+    return true;
+  }
+}
+
 // Word ML namespace
 const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const DRAWING_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';

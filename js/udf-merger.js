@@ -20,7 +20,7 @@ const MERGE_FAILURES = {
 };
 
 // The notes a merge can have, in the order they are listed
-const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeParts', 'mergePageSetup', 'mergeBackground', 'mergeDefaultFont'];
+const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeUnshownText', 'mergeParts', 'mergePageSetup', 'mergeBackground', 'mergeDefaultFont'];
 
 // The <pageFormat> attributes that lay out the page, with what the format documents for one left out
 const PAGE_FORMAT_DEFAULTS = {
@@ -303,7 +303,7 @@ ${elements.join('\n')}
 
     /**
      * Which text of a file's pool is its header's, its body's and its footer's, wherever it stands.
-     * What no element points at stays with the body, except blanks after a header's or footer's
+     * What no element points at stays with the body (see hasUnshownText), except blanks after a header's or footer's
      * text, such as the line break that ends its paragraph. Text the body points at too is the body's,
      * unless the header is written (keepsHeader) and holds all of it.
      * @returns {{header: Array, body: Array, footer: Array}} Stretches ({ start, end }), in order
@@ -342,6 +342,17 @@ ${elements.join('\n')}
             body: withoutSpans([{ start: 0, end: pool.length }], cut),
             footer: joinedSpans(withBlanks(outside(footer, body, header)))
         };
+    }
+
+    /**
+     * Whether a file's pool holds text that none of its elements points at, so that nobody sees it in the
+     * editor. It is kept, as offsets that are slightly wrong would leave a document's own text so, and
+     * reported. Blanks between paragraphs and the character that stands for a picture aren't text.
+     */
+    hasUnshownText(document) {
+        const shown = joinedSpans(this.addressed(document.elements).map(({ start, length }) => ({ start, end: start + length })));
+        return withoutSpans([{ start: 0, end: document.pool.length }], shown)
+            .some(({ start, end }) => !BLANK.test(document.pool.slice(start, end).replace(/\uFFFC/g, '')));
     }
 
     /**
@@ -587,6 +598,7 @@ ${elements.join('\n')}
             }
             // Characters outside the first Unicode plane count as one in some editors' offsets and as two in others'
             if (/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(document.pool)) this.addFinding('mergeOffsets', document);
+            if (this.hasUnshownText(document)) this.addFinding('mergeUnshownText', document);
             if (document === first) continue;
             if (!areSame(formatOf(document), format)) this.addFinding('mergePageSetup', document);
             if (!areSame(backgroundOf(document), background)) this.addFinding('mergeBackground', document);

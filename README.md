@@ -31,7 +31,9 @@ Convert Word documents (.docx) and PDFs to UYAP UDF format, and merge UDF files 
 
 To merge UDF files, go to the BİRLEŞTİR / MERGE section below, add two or more `.udf` files, put them in order with the arrows, and click "UDF’LERİ BİRLEŞTİR" ("Merge UDF files").
 
-Files are converted one at a time: when several are dropped together, the first is taken and a line under it, also announced to screen readers, says so.
+Files are converted one at a time: when several are dropped together, the first is taken and a line under it, also announced to screen readers, says so. A file can be dropped anywhere on the converter's card. On a chosen file it takes that file's place; on a result it replaces the source and converts straight away, as KAYNAĞI DEĞİŞTİR (REPLACE SOURCE) does, unless several are dropped: the first is then chosen, and you press convert. While a conversion runs, and on the rest of the page outside the two sections' drop areas, a dropped file does nothing, so the browser doesn't open it in place of the page.
+
+The browser refuses to read a file that was saved again, moved or deleted after it was chosen. The page then says that the file has changed and has to be chosen again, and the merge names each such file in its list.
 
 PDFs need the page to be served over `http(s)`: opened straight from the disk (`file://`), browsers don't load the PDF reader, and the page says so. Word files and merging work either way (see [Local Development](#local-development)).
 
@@ -537,11 +539,12 @@ A PDF that is damaged (`pdfCorrupt`), opens only with a password (`pdfEncrypted`
 - `ListId`s are renumbered, so one file's numbering doesn't go on from another's. A style that two files define differently is kept under a new name.
 - Electronic signatures aren't carried over, as a signature is valid only for the file that was signed. Keep the signed originals.
 
-What the merged file doesn't keep is listed after the merge with the files it was in:
+What the merged file doesn't keep, and what to check in it, is listed after the merge with the files it was in:
 
 - `mergeSignatures`: the file is electronically signed.
 - `mergeHeaders`: its header or footer isn't the first file's: another text, picture, page number (`pageNumber-` attributes) or look, or only one of the two has one. One that shows nothing counts as none, and text cut into runs differently, values left at their default and names don't count.
 - `mergeOffsets`: it has characters outside the BMP, such as emoji, whose offsets haven't been checked in the official editor.
+- `mergeUnshownText`: its pool holds text that none of its elements points at, so the editor shows it nowhere. It is kept, with the body: a file whose offsets are slightly wrong would otherwise lose text of its own. White space and picture placeholders don't count.
 - `mergeParts`: it has data outside the text: another file in the ZIP, or an element in `content.xml` with content or attributes that isn't one of the format's (`webID` isn't reported).
 - `mergePageSetup`: its `<pageFormat>` differs, with Docs.md's defaults for what is left out.
 - `mergeBackground`: its background picture (`bgImageData` or `bgImageSource`) or the picture's margins differ.
