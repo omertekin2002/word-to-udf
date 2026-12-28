@@ -95,6 +95,18 @@ test('a table and check boxes under an area painted later aren\'t written, nor w
     assert.ok(codes.includes('pdfCoveredText') && drawn.length === 0);
 });
 
+test('a check box painted over with white and drawn again hides nothing, unless it is another one', async () => {
+    const field = isTicked => page => {
+        box(page.fill(79, 189, 91, 201, '1 1 1'), 80, 190, 10);
+        return isTicked ? shape(shape(page, [[82, 192], [88, 198]], { operator: 'S' }), [[88, 192], [82, 198]], { operator: 'S' }) : page;
+    };
+    const drawn = (...states) => convert(states.reduce((page, state) => field(state)(page), letterPage()).text(100, 200, 'Evet'));
+    const again = await drawn(true, true);
+    assert.ok(again.content.includes('☒') && !again.codes.includes('pdfCoveredText'));
+    const changed = await drawn(true, false);
+    assert.ok(changed.content.includes('☐') && !changed.content.includes('☒') && changed.codes.includes('pdfCoveredText'));
+});
+
 test('lines and boxes stay where a color painted later only meets them, or something lies across them', async () => {
     const [xs, ys] = [[72, 230, 523], [200, 220, 240, 260]];
     const rows = [['Ad', 'Ayla'], ['Soyad', 'Deneme'], ['Kent', 'Ankara']];

@@ -462,7 +462,13 @@ function takeHiddenShapes(interpreter, hidden) {
     if (gone.shapes.length + gone.rules.length === 0) return [];
     const letters = new Set(gone.chars);
     takeCheckBoxes(gone);
-    return gone.chars.filter(char => !letters.has(char)).map(char => {
+    const boxes = gone.chars.filter(char => !letters.has(char));
+    if (boxes.length === 0) return [];
+    // One drawn anew over the white it was painted over with, as a form's fields are, shows all the same
+    const page = { ...interpreter, chars: [...interpreter.chars] };
+    takeCheckBoxes(page);
+    const isShown = char => page.chars.some(other => other.isMark && other.text === char.text && Math.abs(other.x0 - char.x0) <= 2 && Math.abs(other.y - char.y) <= 3);
+    return boxes.filter(char => !isShown(char)).map(char => {
         const box = { x0: char.x0, x1: char.x1, y0: char.y - char.size * 0.5, y1: char.y - char.size * 0.2 };
         return { char, cover: coverOf(box, first) };
     }).filter(({ cover }) => cover);

@@ -343,6 +343,27 @@ test('the numbered rows of a table in small type under a line at the page\'s end
     }
 });
 
+test('a justified footnote stays one where long addresses left few words on its lines', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Metin', 60));
+    page.line(72, 700, 216, 700).text(72, 713, '1', { size: 6 });
+    const spread = (x, y, words) => {
+        const gap = (523 - x - words.reduce((width, word) => width + widthOf(word, 9), 0)) / (words.length - 1);
+        for (const word of words) {
+            page.text(x, y, word, { size: 9 });
+            x += widthOf(word, 9) + gap;
+        }
+    };
+    spread(78, 716, ['Karar', 'metni', 'için', 'bakınız:']);
+    spread(72, 728, ['Diğer', 'karar', 'ise', 'budur:']);
+    page.text(72, 740, `http://ornek.invalid/${'b'.repeat(70)}.`, { size: 9 });
+    const next = new PdfPage();
+    next.paragraph(80, prose('Sonraki', 60));
+    const { parsed, content } = await convertPdf(buildPdf([page, next]));
+    assert.ok(finding(parsed, 'pdfFootnotes'));
+    assert.ok(content.indexOf('Sonraki') < content.indexOf('bakınız'));
+});
+
 test('tab stops of a landscape page are scaled to the width of the page written', async () => {
     const pages = runningPages(3, () => {});
     const wide = new PdfPage({ size: [841.89, 595.28] });

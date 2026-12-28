@@ -4773,7 +4773,13 @@ class PdfParser {
      * as notes are: most rows under it have two wide gaps or more, or its line above has one where they do
      */
     isTableUnder({ at }, lines) {
-        const gapsOf = line => line.words.slice(1).map((word, i) => ({ from: line.words[i].x1, to: word.x0 })).filter(({ from, to }) => to - from > line.size * 1.5);
+        // (Not those of a justified note's line, stretched since a long address had no room on it)
+        const right = most(lines.map(line => line.x1));
+        const isStretchedOut = ({ words, x1 }) => {
+            const gaps = words.slice(1).map((word, i) => word.x0 - words[i].x1);
+            return x1 > right - 2 && gaps.length > 1 && most(gaps.slice(1)) <= least(gaps.slice(1)) * 1.2;
+        };
+        const gapsOf = line => (isStretchedOut(line) ? [] : line.words.slice(1).map((word, i) => ({ from: line.words[i].x1, to: word.x0 })).filter(({ from, to }) => to - from > line.size * 1.5));
         const isMost = rows => rows.length > 1 && rows.length > below.length / 2;
         const below = lines.filter(line => line.y > at);
         if (isMost(below.filter(line => gapsOf(line).length > 1))) return true;
@@ -7177,6 +7183,14 @@ class PdfParser {
         const endsWithSpace = line => Boolean(lastOf(line).chars.at(-1).spaceAfter);
         const known = this.vocabulary ? this.vocabulary.words : new Set();
         const small = text => text.toLocaleLowerCase('tr');
+        const vowel = /[aeıioöuüâîû]/;
+        // What no word begins with, but "o" and what is borrowed: "plan", "spor". Letters without a vowel can
+        // be an abbreviation ("hk.", "kdv", "m²"), if they aren't what a syllable ends with: "Tü" and "rk"
+        const isRest = (text, start) => (start.length === 1 ? start !== 'o' && text === start
+            : !vowel.test(start) ? start === text && /^[lnr].$/.test(start) && start !== 'lt'
+                : /^[^aeıioöuüâîû]{2}/.test(start) && !/^(?:s|.[lr])/.test(start));
+        // Short words that stand on a line of their own: "Baba" and "adı"
+        const isOwnWord = text => /^(?:ad[ıi]|ve|veya|ya|da|de|ile|no|için|gün|ay|yıl|var|yok|tel|hk|vb|vs)$/.test(text);
         // Where a word that ends a line has its space with it, one without it goes on
         const showsSpaces = Boolean(this.vocabulary && this.vocabulary.endsSpaces) || cells.some(({ lines }) => lines.slice(0, -1).some(endsWithSpace));
         const candidates = [];
@@ -7191,11 +7205,14 @@ class PdfParser {
                 let to = i;
                 while (to + 1 < lines.length && isFull(lines[to], lines[to + 1])) to++;
                 if (to === i) continue;
-                // An amount, whole only with all its pieces
-                const isWhole = text => /^\d{1,3}(?:(?:\.\d{3})*,\d{2}(?: (?:TL|TRY|USD|EUR|₺))?|(?:\.\d{3})+ (?:TL|TRY|USD|EUR|₺))$/.test(text);
+                // An amount or a date, whole only with all its pieces
+                const isWhole = text => /^\d{1,3}(?:(?:\.\d{3})*,\d{2}(?: (?:TL|TRY|USD|EUR|₺))?|(?:\.\d{3})+ (?:TL|TRY|USD|EUR|₺))$/.test(text) ||
+                    /^(?:0?[1-9]|[12]\d|3[01])([./])(?:0?[1-9]|1[0-2])\1(?:19|20)\d{2}$/.test(text);
                 const joined = lines.slice(i, to + 1).map((_, k, { length }) => lines.slice(i, i + length - k).map(({ text }) => text).join(''));
                 const count = joined.length - joined.findIndex(isWhole);
-                if (joined.some(isWhole) && count > 1 && !isWhole(lines[i].text) && /[\d.,]$/.test(lines[i].text)) {
+                // (Its rest has room in the cell: "12" over a "5,00" that runs over the edge are two)
+                const hasRoom = lines.slice(i + 1, i + count).every(rest => room(rest) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight));
+                if (joined.some(isWhole) && hasRoom && count > 1 && !isWhole(lines[i].text) && /[\d.,/]$/.test(lines[i].text)) {
                     for (const line of lines.slice(i, i + count - 1)) lastOf(line).chars.at(-1).isBroken = true;
                     i += count - 2;
                     continue;
@@ -7205,15 +7222,16 @@ class PdfParser {
                 const isOneCase = /^\p{Lu}{2,}$/u.test(end) ? /^\p{Lu}+$/u.test(start) : /^\p{L}*\p{Ll}$/u.test(end) && /^\p{Ll}+$/u.test(start);
                 if (line.words.length > 1 || !isOneCase) continue;
                 const isKnown = known.has(small(end + start));
-                // No word begins so, but "o" and what is borrowed: "plan", "spor"
-                const isRest = /^\p{Ll}+$/u.test(start) && !/^(?:v[bsd]|md|sk|cd|bkz|dk|sn|kg|km|cm|mm|gr|lt)$/.test(start) &&
-                    (start.length === 1 ? start !== 'o' && next.words[0].text.length === 1 : /^[^aeıioöuüâîû]{2}/.test(start) && !/^(?:s|.[lr])/.test(start));
-                candidates.push({ cell, line, isBroken: isKnown || isRest || showsSpaces });
+                const isLowerRest = /^\p{Ll}+$/u.test(start) && isRest(next.words[0].text, start);
+                if (!isKnown && !isLowerRest && (isOwnWord(small(start)) || !vowel.test(small(start)))) continue;
+                // A longer rest is as likely a word on a line of its own: "Başvuru" and "tarihi"
+                const isShort = start.length < 4 || to > i + 1;
+                candidates.push({ cell, line, isShort, isBroken: isKnown || isLowerRest || (showsSpaces && isShort) });
             }
         }
         // A column too narrow for one word is so for others
         const narrow = new Set(candidates.filter(({ isBroken }) => isBroken).map(({ cell }) => cell.column));
-        for (const { cell, line } of candidates) if (narrow.has(cell.column)) lastOf(line).chars.at(-1).isBroken = true;
+        for (const { cell, line, isShort, isBroken } of candidates) if (isBroken || (isShort && narrow.has(cell.column))) lastOf(line).chars.at(-1).isBroken = true;
     }
 
     /**
