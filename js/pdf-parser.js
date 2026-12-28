@@ -5919,7 +5919,7 @@ class PdfParser {
             const gaps = line.words.slice(1).map(word => word.gap);
             return Math.abs(line.x0 - left) <= line.size * 4 && line.x1 >= right - 1.5 && least(gaps) >= most(gaps) * 0.8;
         };
-        const hasGaps = (half, i) => half.filter(line => line.words.slice(1).some(word => word.gap > line.size * 2) && !isStretched(line, areas[i])).length > half.length * 0.3;
+        const hasGaps = (half, i) => half.filter(line => line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1).some(word => word.gap > line.size * 2) && !isStretched(line, areas[i])).length > half.length * 0.3;
         if (sides.every((half, i) => (hasGaps(half, i) ? this.splitsAgain(half, areas[i], page, depth) : wrapped[i].isProse)) &&
             wrapped[0].wraps + wrapped[1].wraps >= 3) return true;
         const main = wrapped.findIndex(({ isProse, wraps }, i) => isProse && wraps >= 6 && widths[i] > page.width * 0.3 && !hasGaps(sides[i], i));

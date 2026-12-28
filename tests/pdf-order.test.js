@@ -435,3 +435,16 @@ test('a title in the middle of a page of three columns stands before all of them
     assert.equal(shown[1], 'ÖRNEK BÜLTEN');
     assert.deepEqual(shown.slice(2).map(text => text.split(' ')[0]), ['Sütun0', 'Sütun1', 'Sütun2']);
 });
+
+test('a numbered list beside prose is a column of its own, with its numbers', async () => {
+    const page = new PdfPage();
+    page.paragraph(110, prose('Sol', 130), { left: 72, right: 285, size: 12, leading: 20, justify: true });
+    let y = 101;
+    for (let i = 1; i <= 9; i++) {
+        page.text(330, y, `${i})`, { size: 12 });
+        y = page.paragraph(y, prose(`Madde${i}`, i % 3 === 0 ? 8 : 3), { left: 365, right: 523, size: 12, leading: 20 });
+    }
+    const found = texts((await convert(page)).elements);
+    for (let i = 1; i <= 9; i++) assert.ok(found.some(text => text.startsWith(`${i})→Madde${i} `)), `${i}\n${found.join('\n')}`);
+    assert.ok(found[0].startsWith('Sol ') && found[0].endsWith(' sonu.'), found.join('\n'));
+});
