@@ -209,7 +209,7 @@ test('hidden text, All Caps and symbols in a note behave as in the body, with th
     // The plain text, used for the notesMoved examples, is the note's characters as before
     assert.equal(parsed.footnotes[1], 'istinaf ✓son');
     assert.deepEqual(findingSummaries(parsed.findings), [
-        { code: 'hiddenText', count: 2, examples: ['gizli not'] },
+        { code: 'hiddenText', count: 2, examples: [] },
         { code: 'notesMoved', count: 2, examples: ['istinaf ✓son'] },
         { code: 'symbols', count: 2, examples: ['Wingdings F0FC → ✓'] }
     ]);

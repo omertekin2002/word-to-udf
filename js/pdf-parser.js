@@ -36,6 +36,9 @@ const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfUncountedPages', 'p
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
     'pdfPicturePlacement', 'pdfVerticalText', 'pdfDropCaps', 'pdfFonts', 'pdfSubscript'];
+// Those whose examples name a font, a page size or one letter, not the document's words: they are never cut short
+// because an unseen text happens to have the same word or number
+const PDF_NAMING_CODES = ['pdfTurkishLetters', 'pdfPageSetup', 'pdfFonts'];
 
 // Turkish letters as they come out of a font that names them by their Windows-1254 codes but is
 // read as Windows-1252: the six letters the two code pages differ in
@@ -486,6 +489,7 @@ class PdfParser {
         this.loadLibrary = loadLibrary;
         this.renderRegion = renderRegion;
         this.findings = new Map();
+        this.unseenWords = new UnseenWords(); // Those no finding may quote
         this.isTex = false; // Whether the document's fonts have TeX's code page: see fixTexLetters
         this.codePages = new Set(); // The MISREAD_CODE_PAGES the document's fonts were found to need
         this.reportedStrokes = new Set(); // Where the drawn lines left out were, see reportStrokes
@@ -544,6 +548,7 @@ class PdfParser {
      */
     async readFile(library, bytes, added, { read, onPage, isCancelled }) {
         this.findings = new Map();
+        this.unseenWords = new UnseenWords(); // Those no finding may quote
         this.isTex = false;
         this.codePages = new Set();
         this.reportedStrokes = new Set();
@@ -723,6 +728,9 @@ class PdfParser {
         this.dropTinyText(page);
         this.fixTexLetters([page]);
         this.fixCodePages([page]);
+        // Before some of it becomes a header, a note or a picture's label
+        this.meetWords([page.chars, ...page.turned.map(({ chars }) => chars)].flatMap(drawnWords));
+        for (const text of page.repeated) this.unseenWords.read([{ text, isSeen: true }]);
         const letters = page.chars.filter(char => char.text !== ' ');
         const pageBox = { x0: 0, y0: 0, x1: page.width, y1: page.height };
         const unread = letters.some(char => char.unread) ? this.unreadLines(page) : { boxes: [], letters: 0, lines: 0 };
@@ -737,6 +745,8 @@ class PdfParser {
         }
 
         let kind = this.isScan(page, letters) ? 'pdfScannedPages' : (isUnreadable ? 'pdfUnreadableText' : null);
+        this.meetUnseen(page.hidden.map(({ char }) => char));
+        this.meetUnseen(page.unseen);
         this.takeBars(page);
         joinShading(page);
         const barcodes = kind ? [] : this.barcodes(page);
@@ -799,13 +809,30 @@ class PdfParser {
         return page;
     }
 
+    /**
+     * Take in letters a reader of the page can't see: no finding quotes the words they make (see UnseenWords)
+     * @param {Array<Object>} chars - Letters in the order they are drawn in
+     */
+    meetUnseen(chars) {
+        for (const word of drawnWords(chars)) this.unseenWords.read([{ text: word.map(char => char.text).join(''), isSeen: false }]);
+    }
+
+    /**
+     * Take in letters that are written, whether or not a reader can see them
+     * @param {Array<Array<Object>>} words - Each its letters
+     */
+    meetWords(words) {
+        const isUnseen = ({ isBare, isPale, isPartlyHidden, alpha }) => Boolean(isBare || isPale || isPartlyHidden || alpha < MIN_TEXT_OPACITY);
+        this.unseenWords.read(words.flatMap(chars => [...chars.map(char => ({ text: char.text, isSeen: !isUnseen(char) })), { text: ' ', isSeen: true }]));
+    }
+
     /** Leave out text too small to be seen, such as marks a program leaves for itself, and report it */
     dropTinyText(page) {
-        const tiny = page.chars.filter(char => !(char.size > MIN_TEXT_SIZE));
+        const tiny = page.chars.filter(char => !(char.size > MIN_TEXT_SIZE) || char.isSqueezed);
         if (tiny.length === 0) return;
-        page.chars = page.chars.filter(char => char.size > MIN_TEXT_SIZE);
-        const text = drawnWords(tiny).map(word => word.map(char => char.text).join('')).join(' ');
-        if (text !== '') this.addFinding('pdfTinyText', text, page.number);
+        page.chars = page.chars.filter(char => char.size > MIN_TEXT_SIZE && !char.isSqueezed);
+        this.meetUnseen(tiny);
+        if (tiny.some(char => char.text !== ' ')) this.addFinding('pdfTinyText', '', page.number);
     }
 
     /**
@@ -1564,7 +1591,12 @@ class PdfParser {
             pageSetup,
             findings: []
         };
-        document.findings = PDF_FINDING_CODES.filter(code => this.findings.has(code)).map(code => this.findings.get(code));
+        const quote = example => this.unseenWords.quote(example);
+        document.findings = PDF_FINDING_CODES.filter(code => this.findings.has(code)).map(code => this.findings.get(code)).map(finding => (PDF_NAMING_CODES.includes(finding.code) ? finding : {
+            ...finding,
+            examples: [...new Set(finding.examples.map(quote))].filter(Boolean),
+            occurrences: finding.occurrences.map(({ example, location }) => ({ example: quote(example), location }))
+        }));
         return document;
     }
 
@@ -1651,6 +1683,7 @@ class PdfParser {
     /** Report the text written that the page hardly shows: once a page, and not what was left out as a watermark */
     reportFaintText(page) {
         const words = [...page.lines, ...page.overlays].flatMap(line => line.words).map(({ chars }) => chars);
+        this.meetWords(words);
         // White on the white page: words of it, not a stray dot
         const isWhite = word => word.filter(({ isBare, isPale, text }) => (isBare || isPale) && /[\p{L}\p{N}]/u.test(text)).length > 1;
         if (words.some(isWhite)) this.addFinding('pdfWhiteText', '', page.number);
@@ -4061,9 +4094,11 @@ class PdfParser {
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;
-        // (Where uneven lines only show between which places they end, the other's edge can be among those)
+        // (Where uneven lines only show between which places they end, the other's edge can be among those,
+        // unless it is as far off as the left one, as with margins that change sides)
         const canEndAt = (area, x) => Boolean(area.ragged) && x >= area.ragged.from - 1.5 && x <= area.ragged.to + 1.5;
-        const differs = (a, b) => Math.abs(a.left - b.left) > 4 && !canEndAt(a, b.right) && !canEndAt(b, a.right) && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
+        const isMoved = (a, b) => Math.abs((a.left - b.left) - (a.right - b.right)) <= 4;
+        const differs = (a, b) => Math.abs(a.left - b.left) > 4 && (isMoved(a, b) || (!canEndAt(a, b.right) && !canEndAt(b, a.right))) && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
         const sets = [];
         for (const { page, area } of own) {
             const set = sets.find(others => !differs(others[0].area, area) && Math.abs(others[0].area.left - area.left) <= 4);
@@ -4563,10 +4598,17 @@ class PdfParser {
             const parts = this.textAndTables(region, parsed, page);
             for (const group of this.levelPictures(own[i])) this.placePicture(parts, group, region, page);
 
+            for (const block of parts) if (block.type === 'table' && region.columns) block.isInColumn = true;
+
             const last = blocks[blocks.length - 1];
             const before = regions[i - 1];
-            if (before && region.columns && before.columns === region.columns && last && parts.length > 0 &&
-                last.bottom > region.columns.bottom - area.pitchOf(area.size) * 1.6 && parts[0].top < region.columns.top + area.size) {
+            const goesOver = before && region.columns && before.columns === region.columns && last && parts.length > 0 && parts[0].top < region.columns.top + area.size;
+            const room = goesOver ? region.columns.bottom - last.bottom : Infinity;
+            if (last && last.type === 'table' && parts.length > 0 && parts[0].type === 'table') {
+                // (A table stops where its next row didn't fit)
+                const [first] = parts;
+                if (room < Math.max(area.pitchOf(area.size) * 1.6, (first.bottom - first.top) / first.rows.length * 1.5) && this.joinTables(last, first, page)) parts.shift();
+            } else if (room < area.pitchOf(area.size) * 1.6) {
                 const joined = this.joinedOver(last, parts[0], page, parts[1]);
                 if (joined) {
                     blocks[blocks.length - 1] = { ...joined, top: last.top };
@@ -5702,10 +5744,18 @@ class PdfParser {
      * @returns {{found: ?Array<Object>, rest: Array<Object>}} found: regions, or null
      */
     columnsBefore(lines, areas, isNext) {
-        const columnOf = ({ x0, x1 }) => areas.findIndex(({ left, right }) => x0 >= left - 3 && x1 <= right + 3);
+        // (A table's lines stand outside its texts, by the margin of its cells)
+        const columnOf = ({ x0, x1, chars }) => {
+            const slack = chars.length === 0 ? 8 : 3;
+            return areas.findIndex(({ left, right }) => x0 >= left - slack && x1 <= right + slack);
+        };
+        // (A table or picture among them reaches further than its middle)
+        const footOf = ({ y, y1, table, picture }) => (table || picture ? y1 : y);
+        const headOf = ({ y, y0, table, picture }) => (table || picture ? y0 : y);
         let end = 0;
+        let foot = 0;
         while (end < lines.length && lines[end].words.every(word => columnOf(word) >= 0) &&
-            (end === 0 || lines[end].y - lines[end - 1].y < Math.max(lines[end].size, 12) * 3.5)) end++;
+            (end === 0 || headOf(lines[end]) - foot < Math.max(lines[end].size, 12) * 3.5)) foot = Math.max(foot, footOf(lines[end++]));
         const run = lines.slice(0, end);
         const parts = areas.map((area, i) => run.flatMap(line => {
             const words = line.words.filter(word => columnOf(word) === i);
@@ -6939,7 +6989,9 @@ class PdfParser {
         // (A line that stops a little short in the middle of a sentence, as close to the next, was broken there)
         const isBroken = goesOn && isInside && Math.abs(last.x0 - line.x0) <= 0.6 && last.x1 - last.x0 > (right - area.left) * 0.6;
         const edge = (isRagged ? area.ragged.from : right) - (isBroken ? last.size * 1.5 : 1.5);
-        const isFull = last.x1 + needed >= edge || (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= edge);
+        // (A cell can have less room than its lines show, see tableOf)
+        const isFull = (goesOn && last.x1 + needed >= last.reach) || last.x1 + needed >= edge ||
+            (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= edge);
         // A few words of another size can fill a line of their own
         const isAlike = Math.max(last.size, line.size) <= Math.min(last.size, line.size) * 1.6;
         if (Math.abs(last.size - line.size) > 1 && !((goesOn || isSplit) && isFull && isAlike)) return false;
@@ -7814,6 +7866,8 @@ class PdfParser {
                 top: line(table.has(true, cell.row, cell.x0, cell.x1)), bottom: line(table.has(true, cell.bottom, cell.x0, cell.x1)),
                 left: line(table.has(false, cell.column, cell.y0, cell.y1)), right: line(table.has(false, cell.right, cell.y0, cell.y1))
             };
+            const isDrawnNowhere = index => (table.has(false, index, cell.y0, cell.y1) || {}).virtual === true;
+            cell.isOpen = isDrawnNowhere(cell.column) || isDrawnNowhere(cell.right);
             // The cell's own color, which its text needn't repeat
             for (const letter of cell.letters || []) {
                 if (letter.background === cell.bgColor) delete letter.background;
@@ -7827,8 +7881,27 @@ class PdfParser {
         // The lines of text next to each other in the cells show their spacing, not the page's
         const pitchOf = this.pitchesOf(cells.map(cell => cell.lines));
         for (const cell of cells) cell.area = this.cellArea(cell, page.area, pitchOf);
+        // Where the sentences of a column go on over lines that all end before its edge, its widest line tells how
+        // much room there is, as beside a column nobody drew. One such line can be chance if the edge is drawn, and
+        // entries of a word or three are as likely a list: "fazla mesai ücreti" over "yıllık izin ücreti"
+        const columnOf = ({ column, right }) => `${column} ${right}`;
+        const reaches = new Map();
+        for (const cell of cells) {
+            if (!reaches.has(columnOf(cell))) reaches.set(columnOf(cell), { x1: -Infinity, turns: [] });
+            const own = reaches.get(columnOf(cell));
+            own.x1 = Math.max(own.x1, most(cell.lines.map(({ x1 }) => x1)));
+            own.turns.push(...cell.lines.slice(1).map((line, i) => [cell.lines[i], line]).filter(([last, line]) => this.goesOn(last, line)));
+        }
+        for (const own of reaches.values()) own.isShown = own.turns.every(([last, line]) => last.x1 + this.neededRoom(last, line) >= own.x1);
+        for (const cell of cells) {
+            const { x1, turns, isShown } = reaches.get(columnOf(cell));
+            const sentences = turns.filter(([last]) => last.words.length > 3).length;
+            // (With no edge drawn, entries that each begin with a capital go on in small letters)
+            const isBegun = turns.length > 0 && turns.every(([last]) => last.words.length > 1 && /^\p{Lu}/u.test(last.text));
+            if (isShown && (cell.borders.right ? sentences > 1 : sentences > 0 || isBegun)) cell.reach = x1;
+        }
         for (const cell of cells) cell.blocks = this.cellBlocks(cell, page);
-        this.alignColumns(cells);
+        this.alignCells(cells);
 
         // Rows of one height, though their lines were drawn a hair off, are written alike
         const heights = ys.slice(1).map((y, i) => y - ys[i]);
@@ -7861,7 +7934,7 @@ class PdfParser {
             rows.push({ type: 'row', cells: parsed, xs, height: Math.min(MOST_ROW_HEIGHT, Math.round(level.get(heights[row]) * 10) / 10) });
         }
         return {
-            type: 'table', rows, xs, top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
+            type: 'table', rows, xs, areaLeft: page.area.left, openEdges: xs.filter((x, i) => table.down[i].rules.every(rule => rule.virtual)), top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
             isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
             // Rows with no line between them: then a page's end without one says nothing
             hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
@@ -7895,7 +7968,7 @@ class PdfParser {
         const { insetLeft = 5.4, insetRight = 5.4 } = cell;
         const area = { ...pageArea, left: cell.x0 + insetLeft, right: cell.x1 - insetRight, middle: null, block: null, justified: false, tight: 0, pitchOf };
         const end = justifiedEnd(cell.lines);
-        if (end === null || end > area.right - 3) return area;
+        if (end === null || end > area.right - 1.5) return area;
         return { ...area, right: end, rightIndent: Math.round(area.right - end) };
     }
 
@@ -7923,10 +7996,13 @@ class PdfParser {
         for (const cell of cells) {
             const inset = Math.max(cell.insetLeft, cell.insetRight);
             const room = line => cell.x1 - cell.x0 - inset * 2 - (line.x1 - line.x0);
-            // No room for one more letter (a single one under a word tells the margins by where both start: "Madd" and "e")
-            const extra = (line, next) => (/^\p{Ll}$/u.test(next.text) && Math.abs(line.x0 - next.x0) <= 0.6 ? Math.max(0, line.x0 - cell.x0 - inset) * 2 : 0);
+            // No room for one more letter
+            // (Where no text shows the margins, they can be wider than usual: a letter alone, which is no word, shows it.
+            // So they can in one cell alone, by where both its lines start)
+            const isLetter = ({ words: [word] }) => /^\p{Ll}$/u.test(word.text) && word.text !== 'o';
+            const setIn = (line, next) => (isLetter(next) && Math.abs(line.x0 - next.x0) <= 0.6 ? Math.max(0, line.x0 - cell.x0 - inset) * 2 : 0);
             const isFull = (line, next) => !endsWithSpace(line) && !LINE_HYPHEN.test(line.text) && next.y - line.y < line.size * 2 &&
-                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) - extra(line, next) < letterWidth(next.words[0].chars[0]) + 0.3;
+                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) - setIn(line, next) < letterWidth(next.words[0].chars[0]) + (cell.hasMargin || !isLetter(next) ? 0.3 : 5.4);
             const { lines } = cell;
             for (let i = 0; i + 1 < lines.length; i++) {
                 let to = i;
@@ -7979,7 +8055,7 @@ class PdfParser {
             else if (above > 8 && above > below * 2.5) cell.vAlign = 'bottom';
         }
 
-        for (const line of lines) Object.assign(line, { cellWidth: cell.x1 - cell.x0, cellLines: lines.length });
+        for (const line of lines) Object.assign(line, { cellWidth: cell.x1 - cell.x0, cellLines: lines.length, reach: cell.reach });
         this.markTabs(lines, area);
         const blocks = [];
         // A picture or a table parts the text over it from the text under it
@@ -8041,111 +8117,97 @@ class PdfParser {
             if (result.leftIndent <= 6) result.leftIndent = 0;
             if (area.rightIndent > 6 && !isColumn) result.rightIndent = area.rightIndent;
         }
+        // (No text of a cell starts outside its margin)
+        if (result.firstLineIndent < 0) result.firstLineIndent = Math.max(result.firstLineIndent, 0 - (result.leftIndent || 0));
         return result;
     }
 
     /**
-     * Align the short texts of a column the way they line up with each other: at their ends, as
-     * amounts do, or in their middles. In one cell alone a wide margin looks like an indent.
+     * Align the texts of the cells. Each stands at its cell's left or right margin or in the middle; where
+     * no line is drawn beside the cell, or the text fills it, those over and under it and in its row tell.
+     * @param {Array<Object>} cells - See cellsOf, with their blocks and `isOpen`, whether a side isn't drawn
      */
-    alignColumns(cells) {
-        const columns = new Map();
-        const cellOf = new Map();
-        for (const cell of cells) {
-            for (const paragraph of cell.blocks) {
-                if (!paragraph.lines || paragraph.lines.length > 1 || paragraph.tabStops || paragraph.alignment === 'justify') continue;
-                const key = `${cell.column} ${cell.right}`;
-                if (!columns.has(key)) columns.set(key, []);
-                columns.get(key).push(paragraph);
-                cellOf.set(paragraph, cell);
+    alignCells(cells) {
+        const texts = cells.flatMap(cell => cell.blocks
+            .filter(({ lines, tabStops, area }) => lines && !tabStops && area && area.left === cell.area.left && area.right === cell.area.right)
+            .map(paragraph => ({ cell, paragraph, x0: least(paragraph.lines.map(line => line.x0)), x1: most(paragraph.lines.map(line => line.x1)) })));
+        const grouped = keyOf => {
+            const groups = new Map();
+            for (const text of texts) {
+                if (!groups.has(keyOf(text))) groups.set(keyOf(text), []);
+                groups.get(keyOf(text)).push(text);
+            }
+            return [...groups.values()];
+        };
+        const rangeOf = numbers => most(numbers) - least(numbers);
+        for (const column of grouped(({ cell }) => `${cell.column} ${cell.right}`)) {
+            // Values of nearly one width are nearly level on both sides: exactly so they are where they are aligned
+            const values = column.filter(({ cell, paragraph }) => cell.row > 0 && paragraph.lines.length === 1);
+            const ranges = { left: ({ x0 }) => x0, right: ({ x1 }) => x1, center: ({ x0, x1 }) => (x0 + x1) / 2 };
+            const [exact, ...others] = Object.keys(ranges).map(alignment => ({ alignment, range: rangeOf(values.map(ranges[alignment])) })).sort((a, b) => a.range - b.range);
+            const isExact = values.length > 1 && exact.range <= 0.02 && rangeOf(values.map(({ x0, x1 }) => x1 - x0)) > 0.3 && others[0].range > 0.1;
+            const shown = sharedAlignments(column.flatMap(({ paragraph }) => paragraph.lines));
+            for (const text of column) {
+                const { cell, paragraph: { lines } } = text;
+                const byColumn = shown.splice(0, lines.length);
+                // The lines of one text show it themselves
+                const own = lines.length > 1 ? sharedAlignments(lines).map(found => found && found.alignment) : [];
+                const apart = {
+                    left: Math.abs(text.x0 - cell.x0 - cell.insetLeft), right: Math.abs(cell.x1 - text.x1 - cell.insetRight),
+                    center: Math.abs(text.x0 - cell.x0 - (cell.x1 - text.x1)) / 2
+                };
+                const [nearest, next] = Object.keys(apart).sort((a, b) => apart[a] - apart[b]);
+                text.fits = Object.keys(apart).filter(key => apart[key] <= 1.3);
+                const isClear = text.fits.length > 0 && apart[next] - apart[nearest] >= 0.5;
+                text.margin = isClear ? nearest : null;
+                const [found] = byColumn.every(other => other && other.alignment === byColumn[0].alignment) ? byColumn : [null];
+                if (own.length > 0 && own.every(alignment => alignment === own[0] && alignment !== null && alignment !== 'left')) [text.alignment] = own;
+                else if (own.filter(alignment => alignment === 'left').length > own.length / 2) text.alignment = 'left';
+                // (Texts indented alike can stand in the middle of a cell by chance. That texts away from the
+                // right margin end alike is the chance, as with numbers nearly as wide)
+                else if (isClear && !cell.isOpen && !(nearest === 'center' && found && found.alignment !== 'right' && found.count > 2)) text.alignment = nearest;
+                // An amount that fills its cell begins where the heading does: the column's other values tell more
+                else if (found && !found.isSure && text.fits.length === 3) text.shared = found.alignment;
+                // What only two texts share can be chance, unless the cell's edges say so too
+                else if (found && (found.isSure || !isClear || text.fits.includes(found.alignment))) text.alignment = found.alignment;
+                else if (isClear) text.alignment = nearest;
+            }
+            // A text at its own margin that only happens to end or begin level with texts aligned otherwise isn't aligned with them
+            const isAlone = text => text.margin && text.alignment && !text.fits.includes(text.alignment) &&
+                !column.some(other => other !== text && other.alignment === text.alignment);
+            for (const text of column.filter(isAlone)) text.alignment = text.margin;
+            // (Those a little further from the margin than the others were read as aligned by themselves)
+            const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0).map(({ alignment, fits, paragraph }) => (
+                { alignment: alignment || (fits.length === 0 && paragraph.alignment !== 'left' ? paragraph.alignment : null) })));
+            for (const text of column) if (!text.alignment) text.alignment = text.fits.includes(usual) ? usual : text.shared;
+            if (isExact) for (const text of values) text.alignment = exact.alignment;
+        }
+        for (const row of grouped(({ cell }) => cell.row)) {
+            // (One text beside another says little)
+            const usual = row.filter(({ alignment }) => alignment).length > 1 ? this.sharedOf(row) : null;
+            for (const text of row) {
+                const { cell } = text;
+                // (Not where it would move the text)
+                const isNear = text.fits.includes(usual) || (cell.isOpen && usual === 'center' && Math.abs(text.x0 - cell.x0 - (cell.x1 - text.x1)) <= 12);
+                // A heading that fills its cell says nothing itself: the others beside it tell more than its column
+                const isFull = cell.row === 0 && row.length > 3 && text.fits.length === 3;
+                if ((!text.alignment || isFull) && isNear) text.alignment = usual;
             }
         }
-        const align = (paragraph, alignment) => {
-            Object.assign(paragraph, { alignment, leftIndent: 0 });
+        for (const { cell, paragraph, alignment, x0 } of texts) {
+            // (A justified text's lines end alike, whatever its first one starts at)
+            if (!alignment || alignment === paragraph.alignment || (paragraph.alignment === 'justify' && (alignment === 'left' || paragraph.lines.length > 1))) continue;
+            const indent = alignment === 'left' ? Math.floor(x0 - cell.area.left) : 0;
+            Object.assign(paragraph, { alignment, leftIndent: indent > 6 ? indent : 0 });
             delete paragraph.firstLineIndent;
-        };
-        const middleOf = ({ lines: [line] }) => (line.x0 + line.x1) / 2;
-        const slackOf = paragraph => {
-            const { x0, x1 } = cellOf.get(paragraph);
-            return { before: paragraph.lines[0].x0 - x0, after: x1 - paragraph.lines[0].x1 };
-        };
-        /** The widths of texts that differ, and by how much at most */
-        const widthsOf = texts => texts.map(({ lines: [line] }) => line.x1 - line.x0).sort((a, b) => a - b).reduce((own, width) => (width - (own[own.length - 1] || 0) > 1.6 ? [...own, width] : own), []);
-        const spreadOf = texts => { const widths = widthsOf(texts); return widths.length > 1 ? widths[widths.length - 1] - widths[0] : 0; };
-        // What the table's texts keep from the lines at their left
-        const margin = Math.max(0, least([...cellOf.keys()].map(paragraph => slackOf(paragraph).before)));
-        const isDrawn = paragraph => Boolean(cellOf.get(paragraph).borders.left && cellOf.get(paragraph).borders.right);
-        for (const paragraphs of columns.values()) {
-            const isInMiddle = own => slackOf(own).after > 8 && Math.abs(slackOf(own).before - slackOf(own).after) <= 1;
-            const values = paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0 && /\d/.test(paragraph.lines[0].text));
-            // (Dates a hair wider than others, yet starting exactly where they do, stand at the left of a cell they nearly fill)
-            const rangeOf = numbers => most(numbers) - least(numbers);
-            const told = values.length > 1 ? values : paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0);
-            const startAlike = rangeOf(told.map(({ lines: [line] }) => line.x1)) > 0.3 && rangeOf(told.map(({ lines: [line] }) => line.x0)) <= 0.02;
-            // Texts of one width are level at both ends and in their middles: what tells is where those of
-            // different widths are, exactly
-            const places = [
-                ['left', ({ lines: [line] }) => line.x0, () => true],
-                // (The more the widths of texts on one middle differ, the surer it is)
-                ['center', middleOf, (paragraph, own) => {
-                    const { before, after } = slackOf(paragraph);
-                    return Math.abs(before - after) <= Math.max(4, (before + after) * 0.1, spreadOf(own) * 0.5) || widthsOf(own).length > 2;
-                }],
-                ['right', ({ lines: [line] }) => line.x1, own => slackOf(own).after <= slackOf(own).before + 1]
-            ].map(([alignment, placeOf, isPlausible]) => {
-                const best = heaviestGroup(paragraphs.map(paragraph => [placeOf(paragraph), 1]), 0.6);
-                const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.6);
-                // (Between lines drawn at its sides, a text has to stand in its cell that way)
-                const at = own.map(placeOf);
-                return { alignment, own, range: most(at) - least(at), isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: (alignment === 'left' || !startAlike) &&
-                    // (A heading can end where values of one width do that stand in the middle of their cells, or at their left)
-                    !(alignment === 'right' && values.length > 1 && spreadOf(values) === 0 && (values.every(isInMiddle) || values.every(own => slackOf(own).before <= margin + 1.5 && slackOf(own).after > slackOf(own).before + 6))) && spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
-            });
-            // (A heading is often set another way than what is under it. Where widths differ by a point or two, all three
-            // places are nearly one, and exactly one only as the texts are set)
-            const [shown] = places.filter(({ isShown }) => isShown).sort((a, b) => b.isInValues - a.isInValues || b.own.length - a.own.length || (Math.abs(a.range - b.range) > 0.1 ? a.range - b.range : 0));
-            if (shown) {
-                for (const paragraph of shown.own) if (paragraph.alignment !== shown.alignment) align(paragraph, shown.alignment);
-                continue;
-            }
-            const [starts, ends] = [({ x0 }) => x0, ({ x1 }) => x1].map(place => heaviestGroup(paragraphs.map(({ lines: [line] }) => [place(line), 1]), 1.2));
-            const isAt = (value, best) => Math.abs(value - best.value) <= 1.2;
-            // Amounts all as wide: those that end at the cell's margin and start further from it
-            const amounts = paragraphs.filter(paragraph => {
-                const [line] = paragraph.lines;
-                const { before, after } = slackOf(paragraph);
-                return paragraph.alignment === 'left' && SUM_OF_MONEY.test(line.text) && isAt(line.x0, starts) && isAt(line.x1, ends) && after <= 7 && before >= after + 3;
-            });
-            if (amounts.length > 1 && amounts.length >= paragraphs.length * 0.6) {
-                // (Longer ones start before them)
-                for (const paragraph of paragraphs) if (SUM_OF_MONEY.test(paragraph.lines[0].text) && isAt(paragraph.lines[0].x1, ends)) align(paragraph, 'right');
-                continue;
-            }
-            // Numbers all as wide in the middle of their cells are centered, wherever a heading at the left happens to end
-            const centered = values.filter(paragraph => Math.abs(slackOf(paragraph).before - slackOf(paragraph).after) <= 3 && slackOf(paragraph).after > (isDrawn(paragraph) ? Math.min(8, margin + 3) : 8));
-            if (!startAlike && centered.length > 1 && centered.length === values.length && values.length >= paragraphs.length - 1) {
-                for (const paragraph of centered) align(paragraph, 'center');
-                for (const paragraph of paragraphs) if (!values.includes(paragraph) && Math.abs(middleOf(paragraph) - middleOf(centered[0])) <= 1.5) align(paragraph, 'center');
-            }
+            if (alignment !== 'left') delete paragraph.rightIndent;
         }
-        // In a row of centered texts, one that fills its cell is centered too
-        const rows = new Map();
-        for (const cell of cells.filter(({ lines }) => lines.length > 0)) {
-            if (!rows.has(cell.row)) rows.set(cell.row, []);
-            rows.get(cell.row).push(cell);
-        }
-        for (const row of rows.values()) {
-            const texts = row.flatMap(cell => cell.blocks.filter(block => block.lines).map(paragraph => ({ cell, paragraph })));
-            const centered = texts.filter(({ paragraph }) => paragraph.alignment === 'center');
-            if (centered.length < 2 || centered.length < texts.length * 0.5) continue;
-            for (const { cell, paragraph } of texts) {
-                const isEven = paragraph.lines.every(line => Math.abs(line.x0 - cell.x0 - (cell.x1 - line.x1)) <= 1.5);
-                // (Not where the column shows it isn't: other texts in it stand in another middle)
-                const others = columns.get(`${cell.column} ${cell.right}`) || [];
-                const isOff = paragraph.lines.length === 1 && others.some(other => widthsOf([other, paragraph]).length > 1 && Math.abs(middleOf(other) - middleOf(paragraph)) > 3);
-                if (paragraph.alignment === 'left' && !paragraph.tabStops && isEven && !isOff) align(paragraph, 'center');
-            }
-        }
+    }
+
+    /** How most of some texts are aligned, of those that show it; or null */
+    sharedOf(texts) {
+        const known = texts.map(({ alignment }) => alignment).filter(Boolean);
+        return ['left', 'center', 'right'].find(alignment => known.filter(other => other === alignment).length > known.length / 2) || null;
     }
 
     /** The text of a cell that runs up or down the page, written across */
@@ -8173,8 +8235,20 @@ class PdfParser {
      * @returns {boolean} Whether `next`, at the top of a page, does go on with it
      */
     joinTables(table, next, page) {
+        if (this.isSameForm(table, next)) return false;
+        // In the next column of text, or on a page whose margins are the other way round, it is the
+        // same table where its columns are as wide
+        const shift = table.xs[0] - next.xs[0];
+        const isMoved = ((table.isInColumn && next.isInColumn) || Math.abs(shift - table.areaLeft + next.areaLeft) <= SAME_POSITION * 1.5) &&
+            Math.abs(shift) > SAME_POSITION * 1.5 && table.xs.length === next.xs.length &&
+            table.xs.every((x, i) => Math.abs(x - next.xs[i] - shift) <= SAME_POSITION);
+        if (isMoved) {
+            next.xs = next.xs.map(x => x + shift);
+            next.openEdges = next.openEdges.map(x => x + shift);
+            for (const box of new Set(next.rows.flatMap(row => row.cells.map(cell => cell.box)))) Object.assign(box, { x0: box.x0 + shift, x1: box.x1 + shift });
+        }
         const xs = this.sharedColumns(table, next);
-        if (!xs || this.isSameForm(table, next)) return false;
+        if (!xs) return false;
         if (xs !== table.xs) for (const row of table.rows) this.fitColumns(row, xs);
         for (const row of next.rows) this.fitColumns(row, xs);
         Object.assign(table, { xs, columnWidths: this.widthsOf(xs) });
@@ -8231,7 +8305,12 @@ class PdfParser {
     sharedColumns(a, b) {
         const reach = SAME_POSITION * 1.5;
         const isIn = (x, xs) => xs.some(other => Math.abs(other - x) <= reach);
-        if (a.xs.length === b.xs.length && a.xs.every((x, i) => Math.abs(x - b.xs[i]) <= reach)) return a.xs;
+        // An edge nobody drew is solved from each page's own texts, up to a cell's margins apart
+        const reachOf = i => (a.openEdges.includes(a.xs[i]) || b.openEdges.includes(b.xs[i]) ? reach * 3 : reach);
+        // (Or anywhere between them: a page without the heading, or with dates alone, shows less)
+        const isBetweenTexts = i => a.openEdges.includes(a.xs[i]) && b.openEdges.includes(b.xs[i]) && b.rows.every(({ cells }) => cells.every(({ box, blocks }) => blocks.every(({ lines }) =>
+            (lines || []).every(line => (box.x0 < b.xs[i] - 1 ? box.x1 > b.xs[i] + 1 || line.x1 < a.xs[i] : line.x0 > a.xs[i])))));
+        if (a.xs.length === b.xs.length && a.xs.every((x, i) => Math.abs(x - b.xs[i]) <= reachOf(i) || isBetweenTexts(i))) return a.xs;
         const isAsWide = Math.abs(a.xs[0] - b.xs[0]) <= reach && Math.abs(a.xs[a.xs.length - 1] - b.xs[b.xs.length - 1]) <= reach;
         if (!isAsWide) return null;
         const [few, many] = a.xs.length <= b.xs.length ? [a.xs, b.xs] : [b.xs, a.xs];
@@ -8352,7 +8431,20 @@ class PdfParser {
                 const [end, [start]] = [lines[lines.length - 1], other.blocks[0].lines || []];
                 return lines[0].words.length > 2 || (written.length === 1 && Boolean(start) && /^\p{Ll}/u.test(start.text) && end.x1 + this.neededRoom(end, start) >= cell.box.area.right - 1.5);
             });
-        const isCut = written.length > 0 && written.every(carriesOn) && (isUnlabelled || written.some(isLong));
+        // A new sentence goes on there too, where every other row has a label
+        const isProse = text => text.split(/\s+/).length > 4;
+        const others = [...table.rows, ...next.rows].filter(row => row !== below);
+        const isAlwaysFilled = k => others.length > 2 && filled.includes(pairs[k]) && !written.includes(pairs[k]) &&
+            others.every(({ cells }) => !cells[k] || cells[k].vMergeContinue || this.cellText(cells[k]) !== '');
+        const isOnlyRest = isAlwaysFilled(0) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart &&
+            written.every(({ cell, text }) => isProse(text) && isProse(this.cellText(cell)));
+        // Nor is a row begun where a sentence of several lines has no end yet and a cell that all others fill is done
+        const isUnfinished = pairs.some((_, k) => isAlwaysFilled(k)) && written.every(({ cell, other, text }) => {
+            const { lines, runs } = cell.blocks[cell.blocks.length - 1];
+            return Boolean(lines) && lines.length > 1 && lines[0].words.length > 2 && /[\p{L},]\s*$/u.test(runs.map(run => run.text || '').join('')) &&
+                isProse(text) && this.runsOnInto(cell.blocks[cell.blocks.length - 1], other.blocks[0]);
+        });
+        const isCut = written.length > 0 && (isOnlyRest || isUnfinished || (written.every(carriesOn) && (isUnlabelled || written.some(isLong))));
         // Without a line at the page's end, the rows' other lines tell that a row goes on, if its
         // first text isn't followed by another one
         const isOpen = table.isOpenAtFoot && next.isOpenAtTop && !table.hasOpenRows && !next.hasOpenRows && written.length > 0 && written.every(pair => filled.includes(pair)) &&

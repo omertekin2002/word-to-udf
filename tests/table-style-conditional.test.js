@@ -19,9 +19,11 @@ const table = ({ tblPr = '', rows }) => '<w:tbl>' +
     rows.map(cells => `<w:tr>${cells.map(content => `<w:tc>${content}</w:tc>`).join('')}</w:tr>`).join('') +
     '</w:tbl>';
 const textRows = rows => rows.map(cells => cells.map(text => p(r(text))));
+// Word writes both band sizes in a style with banded formats: without them it draws no bands
+const BANDS = '<w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>';
 const tableStyle = (id, { basedOn = '', isDefault = false, conditional = '' } = {}) =>
     `<w:style w:type="table"${isDefault ? ' w:default="1"' : ''} w:styleId="${id}"><w:name w:val="${id}"/>` +
-    `${basedOn ? `<w:basedOn w:val="${basedOn}"/>` : ''}${conditional}</w:style>`;
+    `${basedOn ? `<w:basedOn w:val="${basedOn}"/>` : ''}<w:tblPr>${BANDS}</w:tblPr>${conditional}</w:style>`;
 const tblStylePr = (type, inner) => `<w:tblStylePr w:type="${type}">${inner}</w:tblStylePr>`;
 const shd = fill => `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
 const shading = fill => `<w:tcPr>${shd(fill)}</w:tcPr>`;

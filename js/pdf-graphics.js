@@ -174,6 +174,9 @@ function contrastOf(a, b) {
 /** Whether two colors look the same to a reader */
 const isSameColor = (a, b) => [1, 3, 5].every(i => Math.abs(parseInt(a.substring(i, i + 2), 16) - parseInt(b.substring(i, i + 2), 16)) <= 24);
 
+/** Whether two colors are so much alike that text in one on the other may not be seen, though they aren't the same */
+const isNearlyLost = (a, b) => contrastOf(a, b) < 1.1 && [1, 3, 5].every(i => Math.abs(parseInt(a.substring(i, i + 2), 16) - parseInt(b.substring(i, i + 2), 16)) <= 48);
+
 /** Whether text in a color can hardly be read on white, though its hue tells it apart: a pale yellow */
 const isLostOnWhite = (color, ground) => contrastOf(ground, '#FFFFFF') < 1.1 && contrastOf(color, ground) <= PALE_CONTRAST;
 
@@ -305,6 +308,8 @@ function coverFinder(covers, unclear) {
             if (!ground || !seemsAlike(ground, inkOn(ground))) {
                 // Light ink multiplied with what isn't known, or dark ink laid over it as light: it may not show
                 if (!ground && isMixed) char.isPartlyHidden = isLight === char.modes.some(mode => mode === 'multiply' || mode === 'darken');
+                // Dark on dark that is only a little different, it can hardly be made out
+                if (ground && isNearlyLost(ground.color, inkOn(ground))) char.isPartlyHidden = true;
                 return null;
             }
             // Fading into the end of a gradient, it shows up to somewhere: no letters are taken out of a word there
@@ -330,7 +335,11 @@ function coverFinder(covers, unclear) {
         if (isMixed && !seemsAlike(middle, char.solid)) return { image: null, ...middle.cover, color: null, glyph: null };
         // White on bare paper is white in the document too
         char.isBare = middle.cover === null;
-        if (char.faint || (!isLight && middle.isPicture && !isAllDark(char, groundOf))) return null;
+        if (char.faint) return null;
+        if (!isLight && middle.isPicture && !isAllDark(char, groundOf)) {
+            char.isPartlyHidden = true;
+            return null;
+        }
         return middle.cover && !middle.cover.isThin ? middle.cover : null;
     };
     return char => overIt(char) || underIt(char);

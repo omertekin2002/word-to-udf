@@ -337,7 +337,7 @@ test('a text box anchored in a hidden run of a note is left out and reported as 
     assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 Çapa']);
     assert.equal(doc.querySelectorAll('image').length, 0);
     assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), []);
-    assert.deepEqual(occurrencesOf(parsed, 'hiddenText'), [{ example: 'Kutu', location: inFootnote }]);
+    assert.deepEqual(occurrencesOf(parsed, 'hiddenText'), [{ example: '', location: inFootnote }]);
 });
 
 test('a note text box whose only picture is hidden, deleted or missing shows nothing, and isn\'t reported', async () => {
@@ -357,7 +357,7 @@ test('a note\'s text box text is read once: its hidden text reported once, the n
         footnotes: { 1: p(footnoteMark + r('Çapa') + textBoxRun(p(r('Kutu') + r('gizli', '<w:vanish/>')))) }
     });
     assert.deepEqual(findingSummaries(parsed.findings), [
-        { code: 'hiddenText', count: 1, examples: ['gizli'] },
+        { code: 'hiddenText', count: 1, examples: [] },
         { code: 'notesMoved', count: 1, examples: ['Çapa Kutu'] },
         { code: 'textBoxes', count: 1, examples: ['Kutu'] }
     ]);

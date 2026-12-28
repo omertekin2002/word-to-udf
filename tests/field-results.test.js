@@ -219,11 +219,11 @@ test('whether a result in a table cell shows follows the cell\'s table style, co
     const styles = NORMAL +
         tableStyle('Gizli', '<w:rPr><w:vanish/></w:rPr>') +
         tableStyle('BaslikGizli', '<w:tblStylePr w:type="firstRow"><w:rPr><w:vanish/></w:rPr></w:tblStylePr>') +
-        '<w:style w:type="paragraph" w:styleId="Goster"><w:name w:val="Goster"/><w:basedOn w:val="Normal"/><w:rPr><w:vanish/></w:rPr></w:style>';
+        '<w:style w:type="paragraph" w:styleId="Goster"><w:name w:val="Goster"/><w:basedOn w:val="Normal"/><w:rPr><w:vanish w:val="0"/></w:rPr></w:style>';
     const table = (style, rows) => `<w:tbl><w:tblPr><w:tblStyle w:val="${style}"/></w:tblPr><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>` +
         rows.map(cell => `<w:tr><w:tc>${cell}</w:tc></w:tr>`).join('') + '</w:tbl>';
     const { content, parsed } = await convertBody(
-        // Hidden by the table style; shown again where the paragraph style toggles it back off
+        // Hidden by the table style; shown again where the paragraph style turns it off
         table('Gizli', [p(r('A ') + field(' PAGE ', r('1'))), p(r('B ') + field(' NUMPAGES ', r('2')), '<w:pStyle w:val="Goster"/>')]) +
         p(r('ara')) +
         // Hidden in the first row only, by its conditional format
