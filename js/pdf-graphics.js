@@ -791,7 +791,7 @@ function standsInLine(page, box) {
 
 /**
  * Join letters drawn as shapes to the lines they make: words a space apart, and the digits, commas and
- * short words between them. Strokes that are straight, such as an l, are among the page's lines.
+ * short words between them
  * @param {Array<Object>} boxes - Drawings, from mergeTouchingBoxes
  * @returns {Array<Object>} The same, with those of one line as one
  */
@@ -803,22 +803,31 @@ function joinDrawnLetters(page, boxes) {
     const letters = boxes.length > 5000 ? [] : boxes.filter(isPart);
     if (letters.length === 0) return boxes;
     const used = new Set(letters);
-    const strokes = page.rules.filter(rule => rule.isArea && rule.to - rule.from <= (rule.horizontal ? 8 : MAX_DRAWN_LETTER) && brightness(rule.color) < DARK_FILL)
-        .map(rule => ({ ...thickenRule(rule), rule }));
+    // An l, an E or a dash is made of straight sides, and so among the page's lines and areas
+    const isDark = color => brightness(color) < DARK_FILL;
+    let straight = [...page.rules.filter(rule => rule.isArea && rule.to - rule.from <= (rule.horizontal ? 8 : MAX_DRAWN_LETTER) && isDark(rule.color)).map(thickenRule),
+        ...page.fills.filter(fill => boxHeight(fill) <= MAX_DRAWN_LETTER && boxWidth(fill) <= boxHeight(fill) * 1.2 && isDark(fill.color) && !letters.some(box => isWithin(fill, box)))
+    ].filter(box => lettersInBox(page, box).length === 0);
+    if (straight.length > 1000) straight = [];
+    // Those beside a letter as high as it, or between two, and then those beside these: "ll"
+    const near = [];
+    for (let from = letters, tries = 0; from.length > 0 && tries < 4; tries++) {
+        const next = straight.filter(box => from.some(letter => boxHeight(letter) >= 2 && box.y0 >= letter.y0 - boxHeight(letter) * 0.6 && box.y1 <= letter.y1 + boxHeight(letter) * 0.3 &&
+            boxesTouch({ ...box, y0: letter.y0, y1: letter.y1 }, letter, boxHeight(letter) * 0.8)));
+        straight = straight.filter(box => !next.includes(box));
+        near.push(...next);
+        from = next;
+    }
     // As far to each side as half a space of its size reaches
     const reach = box => ({ box, x0: box.x0 - boxHeight(box) * 0.4, x1: box.x1 + boxHeight(box) * 0.4, y0: box.y0, y1: box.y1 });
-    const joined = mergeTouchingBoxes(letters.map(reach), 0).flatMap(({ parts }) => {
-        const own = parts.map(({ box }) => box);
-        const whole = own.reduce(unionBoxes);
+    const joined = mergeTouchingBoxes([...letters, ...near].map(reach), 0).flatMap(({ parts }) => {
+        const all = parts.map(({ box }) => box);
+        const own = all.filter(box => used.has(box));
+        if (own.length === 0) return [];
+        const whole = all.reduce(unionBoxes);
         if (boxHeight(whole) > MAX_DRAWN_LETTER || lettersInBox(page, whole).length > 0) return own;
         return [{ ...whole, dpi: 0, parts: own.flatMap(box => box.parts) }];
     });
-    for (const line of joined) {
-        if (!line.parts.some(part => boxHeight(part) >= 4)) continue;
-        const near = strokes.filter(stroke => stroke.y0 >= line.y0 - 1 && stroke.y1 <= line.y1 + boxHeight(line) * 0.3).sort((a, b) => a.x0 - b.x0);
-        const isNext = stroke => boxesTouch(stroke, line, boxHeight(line) * 0.3) && !isWithin(stroke, line);
-        for (const stroke of [...near, ...[...near].reverse()]) if (isNext(stroke)) Object.assign(line, unionBoxes(line, stroke));
-    }
     return [...boxes.filter(box => !used.has(box)), ...joined];
 }
 

@@ -279,10 +279,13 @@ test('a digit drawn as a shape is written as a picture, alone and among words dr
     for (const x of [72, 77, 82, 87, 95, 104, 109, 114]) glyph(line, x, 300);
     glyph(line, 120, 302, { width: 1.5, height: 3 });
     line.fill(124, 291, 125.2, 300, '0 0 0');
+    // "yer ll" in small letters: two straight strokes after a space
+    for (const x of [297, 301, 305]) glyph(line, x, 300, { width: 3.6, height: 4 });
+    for (const x of [311, 313]) line.fill(x, 294, x + 0.8, 300, '0 0 0');
     // Another line under it, and a column further on
     for (const x of [72, 77, 82, 87, 200, 205, 210]) glyph(line, x, 316);
     const { drawn, codes } = await convert(line);
-    assert.deepEqual(drawn.map(({ box: own }) => [Math.round(own.x0), Math.round(own.x1)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), [[72, 92], [72, 125], [200, 215]]);
+    assert.deepEqual(drawn.map(({ box: own }) => [Math.round(own.x0), Math.round(own.x1)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), [[72, 92], [72, 125], [200, 215], [297, 314]]);
     assert.ok(!codes.includes('pdfDrawings'));
 });
 
