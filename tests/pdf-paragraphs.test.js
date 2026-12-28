@@ -1200,3 +1200,56 @@ test('an indented line over one back at the margin is not centered where their m
     const parsed = await convert(page);
     assert.ok(Array.from(parsed.elements || parsed).every(({ alignment }) => alignment !== 'center'));
 });
+
+test('a stretched first line beside a date has no columns where its wide spaces are alike', async () => {
+    const page = new PdfPage();
+    const write = (y, date, words, right, rest) => {
+        page.text(60, y, date);
+        const gap = (right - 160 - words.reduce((all, word) => all + widthOf(word, 12), 0)) / (words.length - 1);
+        words.reduce((x, word) => { page.text(x, y, word); return x + widthOf(word, 12) + gap; }, 160);
+        assert.ok(gap > 14.4 && gap < 20, `${gap}`);
+        page.text(160, y + 16, rest);
+    };
+    for (const y of [220, 236, 252]) justified(page, 60, y, filled(60, 515, y));
+    write(90, '01.02.2020', ['Kiracı', 'bedeli', 'ödemiş', 'ancak', 'makbuzu', 'süresi', 'içinde'], 523, 'değerlendirilmek üzere sunmamıştır.');
+    write(130, '05.03.2020', ['Kiracı', 'bedeli', 'makbuzu', 'ödemiş', 'süresi', 'ancak', 'içinde'], 523, 'gerçekleştirilen keşifte atmıştır.');
+    write(170, '09.04.2020', ['Taraflar', 'anlaşmış', 'fakat', 'kayıt', 'için', 'yeniden', 'gelip'], 523, 'gerçekleştirilmesi gereken işlem yapılmamıştır.');
+    const all = texts(await convert(page));
+    assert.ok(all.every(text => text.split('→').length <= 2), all.join('|'));
+});
+
+test('an item that stops short in a list whose lines reach the edge has ended, though a text hangs under it', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    const item = (mark, rows) => rows.forEach((row, i) => { if (i === 0) page.text(90, y, mark); if (i < rows.length - 1) justified(page, 114, y, row); else page.text(114, y, row); y += 16; });
+    item('1.', [filled(114, 505, 1), 'karar verilmiştir.']);
+    item('2.', [filled(114, 508, 4), 'karar verilmiştir.']);
+    item('3.', [`${filled(114, 502, 3)}.`]);
+    page.text(114, y, 'Tarafların anlaşması ayrıca tutanağa geçirilmiştir.');
+    y += 16;
+    item('4.', [filled(114, 505, 6), 'karar verilmiştir.']);
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('Tarafların anlaşması')), all.join('|'));
+});
+
+test('a line under words of one column underlines them though the other column\'s line stands higher', async () => {
+    const page = new PdfPage();
+    for (let i = 0; i < 8; i++) {
+        page.text(72, 90 + i * 14, i === 3 ? 'kabul etmiştir. Banka' : 'Tarafların sunduğu belgeler', i === 3 ? { font: 'B' } : {});
+        page.text(308, 86 + i * 14, 'incelenmiş ve karar verilmiştir');
+    }
+    page.line(72, 133.5, 72 + widthOf('kabul etmiştir. Banka', 12, 'B'), 133.5);
+    const parsed = await convert(page);
+    const runs = Array.from(parsed.elements || parsed).flatMap(({ runs: own }) => Array.from(own || []));
+    assert.ok(runs.some(({ text, underline }) => underline && text.includes('etmiştir')), JSON.stringify(runs.map(({ text, underline }) => [text, underline])).slice(0, 600));
+});
+
+test('the border under a bold heading in the second column is no underline', async () => {
+    const page = new PdfPage();
+    for (let i = 0; i < 10; i++) page.text(72, 90 + i * 14, 'Tarafların sunduğu belgeler');
+    page.text(308, 90, 'KİRA BEDELİNİN TESPİTİ', { font: 'B' }).line(308, 94, 523, 94);
+    for (let i = 2; i < 10; i++) page.text(308, 90 + i * 14, 'incelenmiş ve karar verilmiştir ayrıca');
+    const parsed = await convert(page);
+    const runs = Array.from(parsed.elements || parsed).flatMap(({ runs: own }) => Array.from(own || [])).filter(({ text }) => text);
+    assert.ok(runs.some(({ text }) => text.includes('TESPİTİ')) && !runs.some(({ text, underline }) => underline && text.includes('KİRA')));
+});
