@@ -7931,6 +7931,7 @@ class PdfParser {
                 const [nearest, next] = Object.keys(apart).sort((a, b) => apart[a] - apart[b]);
                 text.fits = Object.keys(apart).filter(key => apart[key] <= 1.3);
                 const isClear = text.fits.length > 0 && apart[next] - apart[nearest] >= 0.5;
+                text.margin = isClear ? nearest : null;
                 const [found] = byColumn.every(other => other && other.alignment === byColumn[0].alignment) ? byColumn : [null];
                 if (own.length > 0 && own.every(alignment => alignment === own[0] && alignment !== null && alignment !== 'left')) [text.alignment] = own;
                 else if (own.filter(alignment => alignment === 'left').length > own.length / 2) text.alignment = 'left';
@@ -7943,6 +7944,10 @@ class PdfParser {
                 else if (found && (found.isSure || !isClear || text.fits.includes(found.alignment))) text.alignment = found.alignment;
                 else if (isClear) text.alignment = nearest;
             }
+            // A text at its own margin that only happens to end or begin level with texts aligned otherwise isn't aligned with them
+            const isAlone = text => text.margin && text.alignment && !text.fits.includes(text.alignment) &&
+                !column.some(other => other !== text && other.alignment === text.alignment);
+            for (const text of column.filter(isAlone)) text.alignment = text.margin;
             // (Those a little further from the margin than the others were read as aligned by themselves)
             const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0).map(({ alignment, fits, paragraph }) => (
                 { alignment: alignment || (fits.length === 0 && paragraph.alignment !== 'left' ? paragraph.alignment : null) })));

@@ -1482,3 +1482,34 @@ test('single digits in the middle of a narrow column are centered, however wide 
     const target = set(page().table(xs, levels(4), []), xs, 120, rows, ['clc'], 5.4);
     assert.deepEqual(alignedOf(tablesOf(await convert(target))[0]), ['clc', 'clc', 'clc', 'clc']);
 });
+
+test('a heading at the left stays there though it ends where the centered values under it do', async () => {
+    const heading = 'Belge No';
+    const codes = ['A-4181', '0927 C', 'B-0492', '6047 B'];
+    // The codes end two thirds of a point before and after the heading's end
+    const center = 172 + 5.4 + widthOf(heading, 11) - (widthOf(codes[0], 11) + widthOf(codes[1], 11)) / 4;
+    const end = 172 + (center - 172) * 2;
+    const target = across(page(), levels(5), [72, end + 100]);
+    [['Tarih', 'Tutar'], ['14.04.2023', '207.818,47 TL'], ['19.03.2021', '2.212.494,85 TL'], ['26.08.2022', '754,81 TL'], ['14.11.2021', '973,60 TL']].forEach(([date, sum], i) => {
+        target.text(77.4, 133 + i * 18, date, { size: 11 }).text(end + 5.4, 133 + i * 18, sum, { size: 11 });
+        if (i === 0) target.text(177.4, 133, heading, { size: 11 });
+        else target.text(center - widthOf(codes[i - 1], 11) / 2, 133 + i * 18, codes[i - 1], { size: 11 });
+    });
+    assert.deepEqual(alignedOf(tablesOf(await convert(target))[0]), ['lll', 'lcl', 'lcl', 'lcl', 'lcl']);
+});
+
+test('a centered text stays whole in its box though two of its lines happen to begin at the same place', async () => {
+    const lines = ['Davalı idare on sekiz mayıs', 'tarihinde ortak alan giderlerini', 'resmî kanaldan sunmuştur. Kiracı', 'personel özlük dosyasını kısmen', 'de olsa kabul etmiştir. Saat 14.',
+        'sıralarında vekili hasar gören', 'bölümü teslim etmiştir.'];
+    // The third line is a point and a half wider than the second, so they begin closer to each other than they end
+    const spacing = 1.45 / lines[2].replace(/ /g, '').length;
+    const width = widthOf(lines[2], 13) + 1.45 + 14.7;
+    const target = page().table([72, 72 + width], [120, 230], []);
+    lines.forEach((line, i) => {
+        const start = 72 + (width - widthOf(line, 13)) / 2;
+        if (i === 2) target.spread(start - 0.6, 135 + i * 15, line, { size: 13, gap: 3.25, spacing, spaces: true });
+        else target.text(start, 135 + i * 15, line, { size: 13 });
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(blocksOf(table.rows[0].cells[0]), block => `${block.alignment} ${textOf(block)}`), [`center ${lines.join(' ')}`]);
+});

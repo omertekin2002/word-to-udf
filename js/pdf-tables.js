@@ -2594,7 +2594,11 @@ function measureCells(cells) {
         for (const cell of filled) {
             if (!all.has(cell[key])) all.set(cell[key], { slacks: [] });
             const { slacks } = all.get(cell[key]);
-            cell.lines.forEach((line, i) => slacks.push({ slack: slackOf(cell, line), goesOn: i < cell.lines.length - 1 }));
+            // (Lines in the middle of their cell begin and end where their words happen to, not at its margin)
+            const isEven = ({ x0, x1 }) => Math.abs(x0 - cell.x0 - (cell.x1 - x1)) <= 1.5;
+            const widths = cell.lines.map(({ x0, x1 }) => x1 - x0);
+            const isCentered = cell.lines.every(isEven) && most(widths) - least(widths) > 3;
+            cell.lines.forEach((line, i) => slacks.push({ slack: slackOf(cell, line), goesOn: !isCentered && i < cell.lines.length - 1 }));
         }
         for (const own of all.values()) {
             own.least = least(own.slacks.map(({ slack }) => slack));
