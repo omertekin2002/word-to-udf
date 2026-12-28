@@ -838,7 +838,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'tinyText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
@@ -4391,6 +4391,8 @@ const TEXT_BOX_INSETS = { side: 7.2, top: 3.6 };
 const OPEN_SHAPES = /^(?:line|arc|frame|halfFrame|donut|noSmoking|blockArc)$|connector|brac(?:e|ket)|arrow/i;
 
 const HAS_WORDS = /[\p{L}\p{N}]/u;
+// Text of this size or less, in points, can't be seen: the PDF conversion's limit (see MIN_TEXT_SIZE in pdf-parser.js)
+const UNSEEN_TEXT_SIZE = 1;
 
 // How far apart two colors' red, green or blue may be, and their contrast (see contrastRatio), for text in the one
 // to disappear on the other
@@ -4432,6 +4434,15 @@ function hideUnseenText(items, written) {
         if (HAS_WORDS.test(item.text)) found = true;
     }
     return found;
+}
+
+/**
+ * Whether any words of a paragraph are too small to be seen. They are written in their size, so they stay unreadable.
+ * @param {Array<Object>} items - Parsed items
+ * @returns {boolean}
+ */
+function hasTinyText(items) {
+    return items.some(item => item.type === 'text' && item.fontSize <= UNSEEN_TEXT_SIZE && HAS_WORDS.test(item.text));
 }
 
 /**
@@ -5662,7 +5673,11 @@ function keepsContent(para) {
         return readChildren(run).some(child => {
             if (child.namespaceURI !== WORD_NS) return isExtendedSymbol(child);
             if (child.localName === 't') return wordText(child).trim() !== '';
-            if (PICTURE_ELEMENTS.includes(child.localName)) return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0;
+            // The text boxes of a drawing are written on their own; a picture grouped with one, or filling it, is not
+            if (PICTURE_ELEMENTS.includes(child.localName)) {
+                return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0 ||
+                    [...child.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...child.getElementsByTagNameNS(VML_NS, 'imagedata')].some(own);
+            }
             return child.localName === 'ruby' || HIDDEN_CONTENT_ELEMENTS.includes(child.localName);
         });
     });
@@ -5862,6 +5877,17 @@ function tableRowDeleted(trPr) {
  */
 function nothingLeft(items) {
     return items.every(item => item.type === 'text' && item.text.trim() === '');
+}
+
+/**
+ * Whether Word's Accept All removes a parsed paragraph: its mark is deleted and nothing is left in it.
+ * What stands for a drawing holding text boxes doesn't count, as the boxes are written on their own.
+ * @param {Element} para - The w:p element
+ * @param {Array<Object>} items - Its parsed items (see parseRun)
+ * @returns {boolean}
+ */
+function removedByAccept(para, items) {
+    return paragraphMarkDeleted(para) && nothingLeft(items.filter(item => !item.holdsBoxes));
 }
 
 /**
@@ -7951,7 +7977,10 @@ class DocxParser {
                 const layoutFindings = [];
                 const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
                 this.noteParagraphs[type][id] = paragraphs;
-                for (const { items } of paragraphs) if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
+                for (const { items } of paragraphs) {
+                    if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
+                    if (hasTinyText(items)) findings.push(['tinyText', '']);
+                }
                 // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
                 if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
@@ -8468,7 +8497,7 @@ class DocxParser {
                 markBackdrop(parsed, backdrop);
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
                 // what was joined to it goes on to the paragraph after it
-                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed.filter(item => item.type !== 'noteMark'));
+                const removed = removedByAccept(para, parsed.filter(item => item.type !== 'noteMark'));
                 const own = removed ? [] : breakNotePages(parsed).filter(item => NOTE_RUN_TYPES.includes(item.type));
                 const before = carried.get(para);
                 const items = [...(before ? before.items : []), ...own];
@@ -10416,7 +10445,7 @@ class DocxParser {
         });
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
-        if ((paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) || this.onlyBreaks.has(paragraph)) paragraph = null;
+        if (removedByAccept(para, paragraph.runs) || this.onlyBreaks.has(paragraph)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
         const { tableParagraph, tableRun, boxFill, backgroundFill } = this;
@@ -10793,7 +10822,7 @@ class DocxParser {
 
         // Content controls still showing their placeholder text, written as Word shows it (see
         // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
-        const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
+        const removed = removedByAccept(para, paragraph.runs);
         if (!removed) this.meetPlaceholders(para);
         if (!removed) for (const example of this.refreshedIn(para)) this.addFinding('boundControls', example);
 
@@ -13116,7 +13145,8 @@ class DocxParser {
      * reported once as groupedDrawings. A floating drawing (wp:anchor) is reported once as
      * floatingImages, a group's pictures together.
      * @param {Element} drawing - The drawing element
-     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture
+     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture, with
+     *   holdsBoxes when it has text boxes (see removedByAccept)
      */
     parseDrawing(drawing) {
         const extent = extentPoints(drawing.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent')[0]);
@@ -13137,7 +13167,7 @@ class DocxParser {
                     this.nearestParagraphText(drawing));
             }
             return [{ type: 'image', ...pictureSize(extent, null, null), data: null }]
-                .map(({ guessed, ...image }) => image);
+                .map(({ guessed, ...image }) => (boxes.length > 0 && !isDiagram ? { ...image, holdsBoxes: true } : image));
         }
 
         // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box. A
@@ -13193,7 +13223,8 @@ class DocxParser {
     }
 
     /**
-     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it once per paragraph
+     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it, and text
+     * too small to be seen (see hasTinyText), once per paragraph
      * @param {Array<Object>} blocks - Parsed paragraphs and tables
      * @param {string} written - The fill they are written on, '' for one that isn't known
      */
@@ -13203,8 +13234,10 @@ class DocxParser {
                 for (const cell of block.rows.flatMap(row => row.cells)) this.keepUnseenText(cell.blocks || cell.paragraphs, cell.bgColor || written);
             } else if (block.type === 'paragraph') {
                 const place = this.paragraphPlaces.get(block);
+                const items = [...(block.marker || []), ...block.runs];
                 // A cell written empty has no place
-                if (hideUnseenText([...(block.marker || []), ...block.runs], written) && place) this.addFinding('sameColorText', '', place);
+                if (hideUnseenText(items, written) && place) this.addFinding('sameColorText', '', place);
+                if (hasTinyText(items) && place) this.addFinding('tinyText', '', place);
             }
         }
     }
