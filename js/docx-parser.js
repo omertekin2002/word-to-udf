@@ -4427,6 +4427,8 @@ const MIN_COVER_HEIGHT = 4;
 // How far off the place of a line is taken to be: a few points, and a share of its distance from where it is known
 const LAYOUT_SLACK = 3;
 const LAYOUT_DRIFT = 0.05;
+// The least room beside a drawing that Word sets a line of text in: an inch
+const MIN_WRAPPED_LINE = 72;
 // The part of a line under its baseline, and the height of its small letters over it, as shares of the font size
 const DESCENT = 0.22;
 const SMALL_LETTERS = 0.5;
@@ -13474,10 +13476,11 @@ class DocxParser {
      * A floating DrawingML drawing, or an inline group, as reportCovers looks at it
      * @param {Element} drawing - The w:drawing
      * @returns {{front: boolean, behind: boolean, depth: number, members: Array<{paint: Object|null, box: Object, text: boolean, picture: boolean}>,
-     *   inCell: boolean, at: Function|null}|null} front: it is drawn over the text, which doesn't wrap around it; behind:
+     *   inCell: boolean, size: {width: number, height: number}, wrap: Object|null, at: Function|null}|null} front: it is drawn over the text, which doesn't wrap around it; behind:
      *   it is drawn behind the text; depth: the higher, the nearer; members: its shapes and pictures, what each hides with
      *   (see drawingPaint), where it stands in the drawing and whether it has text of its own or is a picture; inCell: a
-     *   table cell it is in, not the page, places it; at: its place on a page (see placeOnPage), and whether that is its
+     *   table cell it is in, not the page, places it; wrap: the space the text keeps to it (above, below and, unless no line
+     *   may stand beside it, sides), null when the text runs on under or over it; at: its place on a page (see placeOnPage), and whether that is its
      *   distance from its paragraph, null for an inline group, whose members can only cover one another. null for an
      *   inline drawing that is no group
      */
@@ -13493,13 +13496,18 @@ class DocxParser {
             box: drawingMemberBox(member, drawing, size), text: this.findTextBoxes(member).some(box => this.textBoxShows(box)),
             picture: member.localName === 'pic'
         }));
-        if (!anchor) return { front: false, behind: false, depth: 0, members, inCell: false, at: null };
+        if (!anchor) return { front: false, behind: false, depth: 0, members, inCell: false, wrap: null, size, at: null };
         const vertical = childElement(anchor, 'positionV', WORDML_DRAWING_NS);
         const beside = ['', 'paragraph', 'line'].includes((vertical && vertical.getAttribute('relativeFrom')) || '');
         const behind = liesBehindText(anchor);
+        const distance = side => (Number(anchor.getAttribute(`dist${side}`)) || 0) / EMUS_PER_POINT;
+        const overAndUnder = Boolean(childElement(anchor, 'wrapTopAndBottom', WORDML_DRAWING_NS));
+        const wraps = overAndUnder || ['wrapSquare', 'wrapTight', 'wrapThrough'].some(name => childElement(anchor, name, WORDML_DRAWING_NS));
         return {
             front: !behind && Boolean(childElement(anchor, 'wrapNone', WORDML_DRAWING_NS)), behind,
-            depth: Number(anchor.getAttribute('relativeHeight')) || 0, members,
+            depth: Number(anchor.getAttribute('relativeHeight')) || 0, members, size,
+            // A picture with text only above and below it is laid out as a line of its own
+            wrap: wraps && !(overAndUnder && pictures.length > 0) ? { sides: overAndUnder ? null : ['L', 'R'].map(distance), above: distance('T'), below: distance('B') } : null,
             inCell: !['0', 'false', 'off'].includes((anchor.getAttribute('layoutInCell') || '').trim().toLowerCase()),
             at: page => ({ ...drawingPagePosition(anchor, size, page), beside })
         };
@@ -13521,11 +13529,18 @@ class DocxParser {
             paint: vmlPaint(shape), box: vmlMemberBox(shape, outer), text: this.findTextBoxes(shape).some(box => this.textBoxShows(box)),
             picture: Boolean(childElement(shape, 'imagedata', VML_NS))
         }));
-        if (!floats) return { front: false, behind: false, depth: 0, members, inCell: false, at: null };
         const size = vmlShapeSize(outer);
+        if (!floats) return { front: false, behind: false, depth: 0, members, inCell: false, wrap: null, size, at: null };
         const depth = Number(vmlStyleValue(outer, 'z-index')) || 0;
+        const distance = side => {
+            const length = vmlStyleLength(outer, `mso-wrap-distance-${side}`);
+            // Word's own distance beside a shape, and none above and below it, unless it says otherwise
+            return length ? vmlLengthToPoints(outer, 'width', length) || 0 : ['left', 'right'].includes(side) ? 9 : 0;
+        };
+        const overAndUnder = Array.from(outer.children).some(el => el.localName === 'wrap' && (el.getAttribute('type') || '').trim().toLowerCase() === 'topandbottom');
         return {
-            front: depth >= 0 && !isVmlWrapped(outer), behind: depth < 0, depth, members,
+            front: depth >= 0 && !isVmlWrapped(outer), behind: depth < 0, depth, members, size,
+            wrap: isVmlWrapped(outer) && !size.guessed ? { sides: overAndUnder ? null : ['left', 'right'].map(distance), above: distance('top'), below: distance('bottom') } : null,
             inCell: !['f', 'false', '0'].includes((outer.getAttributeNS(OFFICE_NS, 'allowincell') || '').trim().toLowerCase()),
             at: page => ({ ...vmlPagePosition(outer, size, page),
                 beside: ['', 'text', 'line'].includes((vmlStyleValue(outer, 'mso-position-vertical-relative') || '').toLowerCase()) })
@@ -13716,7 +13731,8 @@ class DocxParser {
     }
 
     /**
-     * About where the lines and paragraphs of a story, such as the body, stand
+     * About where the lines and paragraphs of a story, such as the body, stand. Text keeps clear of the drawings it wraps
+     * around where they leave it no room beside them, from the paragraph they are anchored in on.
      * @param {Array<Object>} blocks - Its paragraphs and tables
      * @param {number} top - Where it starts on the page, in points
      * @param {number} tabInterval - Points between the default tab stops
@@ -13728,10 +13744,27 @@ class DocxParser {
     storyLayout(blocks, top, tabInterval, column = null) {
         const { page } = this;
         const { left: start, width: across } = column || { left: page.left, width: page.width - page.left - page.right };
-        const own = new Set(blocks);
+        const given = new Set(blocks);
         const pageEnd = page.height - page.bottom;
         const lines = [];
         const places = new Map();
+        // The drawings the text keeps clear of, by paragraph, and the room they take from there on
+        const wrapped = new Map();
+        if (!column) {
+            for (const drawing of this.floating) {
+                if (drawing.wrap) wrapped.set(drawing.paragraph, [...(wrapped.get(drawing.paragraph) || []), drawing]);
+            }
+        }
+        let taken = [];
+        // Word sets a line that finds no room beside such a drawing below it
+        const clear = (at, height, from, to) => {
+            for (const { page: on, top: start, bottom, left, right } of taken) {
+                if (on !== at.page || at.y + height <= start || at.y >= bottom) continue;
+                if (Math.max(Math.min(to, left) - from, to - Math.max(from, right)) >= MIN_WRAPPED_LINE) continue;
+                at.flow += bottom - at.y;
+                at.y = bottom;
+            }
+        };
         const down = (at, height) => {
             at.flow += height;
             at.y += height;
@@ -13753,10 +13786,25 @@ class DocxParser {
                 return;
             }
             // A text box's text isn't in the lines (see liesOnContent), but in its own story's
-            if (block.type !== 'paragraph' || (this.textBoxBlocks.has(block) && !(column && own.has(block)))) return;
-            places.set(block, { ...at, top: at.y, left, width, cell, before: block.spaceBefore || 0 });
+            if (block.type !== 'paragraph' || (this.textBoxBlocks.has(block) && !(column && given.has(block)))) return;
+            const own = this.ownLayout(block);
+            const ownLines = paragraphLines(own, left, width, tabInterval, this.floatingImages);
+            const from = left + (own.leftIndent || 0);
+            const to = left + width - (own.rightIndent || 0);
+            taken = taken.filter(({ page: on }) => on === at.page);
+            clear(at, ownLines[0].height, from, to);
+            const place = { ...at, top: at.y, left, width, cell, before: block.spaceBefore || 0 };
+            places.set(block, place);
+            for (const drawing of wrapped.get(block) || []) {
+                const spot = this.drawingSpot(drawing, place);
+                const { sides, above, below } = drawing.wrap;
+                taken.push({ page: at.page, top: spot.top - above, bottom: spot.top + drawing.size.height + below,
+                    left: sides ? spot.left - sides[0] : -Infinity, right: sides ? spot.left + drawing.size.width + sides[1] : Infinity });
+            }
+            taken.sort((a, b) => a.top - b.top);
             down(at, block.spaceBefore || 0);
-            for (const { height, size, spans, pictures, ends } of paragraphLines(this.ownLayout(block), left, width, tabInterval, this.floatingImages)) {
+            for (const { height, size, spans, pictures, ends } of ownLines) {
+                clear(at, height, from, to);
                 if (at.y + height > pageEnd && at.y > page.top) nextPage(at);
                 if (spans.length > 0 || pictures.length > 0) {
                     // The small letters, from the baseline up, which is where a word is read
@@ -13795,6 +13843,25 @@ class DocxParser {
     }
 
     /**
+     * Where a drawing stands on the page its paragraph is on
+     * @param {Object} drawing - See meetFloating; one that has a place (at)
+     * @param {Object} place - Its paragraph's (see storyLayout)
+     * @returns {{place: Object, left: number, top: number, rise: number|null}} rise: how far below its paragraph's top that
+     *   is, null when it isn't placed by it. In a table cell Word places it by the cell's edges, unless it is told not to.
+     */
+    drawingSpot(drawing, place) {
+        const { page } = this;
+        if (place.cell && drawing.inCell) {
+            const inside = drawing.at({ width: place.width, height: page.height, left: 0, right: 0, top: 0, bottom: 0, header: 0 });
+            const start = inside.beside ? place : { top: place.cell.top, flow: place.cell.flow };
+            return { place, left: place.left + inside.left, top: start.top + inside.top, rise: start.flow + inside.top - place.flow };
+        }
+        const { left, top, beside } = drawing.at(page);
+        const rise = beside ? top - page.header : null;
+        return { place, left, top: beside ? place.top + rise : top, rise };
+    }
+
+    /**
      * Whether a member of a drawing lies on words or on a picture, as far as can be told. A picture on another one isn't
      * looked at, nor one behind the text, which is there to have something on it.
      * @param {Object} cover - See meetFloating
@@ -13820,19 +13887,9 @@ class DocxParser {
         // A header that isn't written; anywhere else, such as in a text box, only its paragraph's own words are known to be near
         if (!story) return !isInMargin(cover) && HAS_WORDS.test(paragraphText(cover.paragraph));
 
-        // Where a drawing stands on the page; rise is how far below its paragraph's top that is, null when it isn't placed by it.
-        // In a table cell Word places it by the cell's edges, unless it is told not to.
         const findSpot = drawing => {
             const place = story.places.get(drawing.paragraph);
-            if (!place || !drawing.at) return null;
-            if (place.cell && drawing.inCell) {
-                const inside = drawing.at({ width: place.width, height: page.height, left: 0, right: 0, top: 0, bottom: 0, header: 0 });
-                const start = inside.beside ? place : { top: place.cell.top, flow: place.cell.flow };
-                return { place, left: place.left + inside.left, top: start.top + inside.top, rise: start.flow + inside.top - place.flow };
-            }
-            const { left, top, beside } = drawing.at(page);
-            const rise = beside ? top - page.header : null;
-            return { place, left, top: beside ? place.top + rise : top, rise };
+            return place && drawing.at ? this.drawingSpot(drawing, place) : null;
         };
         // A drawing's paragraph is in one story only
         const spotOf = drawing => {
@@ -13869,7 +13926,7 @@ class DocxParser {
 
         // The text of another drawing behind it, or the picture
         return this.floating.some(other => {
-            if (other === cover || !(other.front ? other.depth < cover.depth : other.at)) return false;
+            if (other === cover || !other.at || !(other.behind || other.depth < cover.depth)) return false;
             if (!other.members.some(({ text, picture }) => text || (picture && !other.behind))) return false;
             const its = spotOf(other);
             return Boolean(its) && its.place.page === place.page &&

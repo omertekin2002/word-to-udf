@@ -169,6 +169,26 @@ test('a picture in front of a line covers it unless it is seen through', async (
     assert.equal(await covers(p(picture({ x: 330, width: 80 }) + NAME), media(png(() => 255))), 0, 'beside the text');
 });
 
+test('a tick box below a text box the text wraps around covers nothing, as Word sets its paragraph under that box', async () => {
+    const tick = options => box(solid('FFFFFF'), { x: 2, y: 3, width: 10, height: 10, text: '', depth: 9, ...options });
+    const list = options => ['Vekâletname', 'Nüfus kayıt örneği', 'Tapu kaydı'].map(name => p(tick(options) + r(name), '<w:ind w:left="720"/>')).join('');
+    const wraps = { 'top and bottom': '<wp:wrapTopAndBottom/>', square: '<wp:wrapSquare wrapText="bothSides"/>' };
+    const form = options => box(solid('FFFFFF'), { width: 440, height: 70, text: r('Başvuranın adı ve adresi'), depth: 1, ...options });
+    for (const [name, wrap] of Object.entries(wraps)) {
+        assert.equal(await covers(p(form({ wrap })) + list()), 0, name);
+        assert.equal(await covers(p(form({ wrap }) + tick({ width: 14 }))), 1, `${name}: in the box's own paragraph`);
+        assert.equal(await covers(p(form({ wrap, depth: 20 }) + tick({ width: 14 }) + r('Ek'), '<w:ind w:left="720"/>')), 0, `${name}: under the box`);
+        assert.equal(await covers(p(form({ wrap })) + p(tick({ y: -30, width: 14 }) + r('Tapu kaydı'))), 1, `${name}: pulled up over it`);
+        assert.equal(await covers(p(form({ wrap })) + p(box(solid('000000'), { width: 100 }) + r('Tapu kaydı'))), 1, `${name}: on the words under it`);
+    }
+    // Beside a narrow box the lines go on at its side, and without a wrap under it
+    assert.equal(await covers(p(form({ wrap: wraps.square, width: 100 })) + p(tick({ y: 10, width: 14 }) + r('Tapu kaydı'), '<w:ind w:left="2400"/>')), 1, 'narrow');
+    assert.equal(await covers(p(form({ y: 20 })) + p(tick({ width: 14, y: 20 }) + r('Tapu kaydı'), '<w:ind w:left="720"/>')), 2, 'no wrap');
+    const old = type => vml('height:70pt;width:440pt;z-index:1', '', `<w10:wrap xmlns:w10="urn:schemas-microsoft-com:office:word" type="${type}"/><v:textbox><w:txbxContent>${p(r('Başvuranın adı'))}</w:txbxContent></v:textbox>`);
+    assert.equal(await covers(p(old('topAndBottom')) + list()), 0, 'VML');
+    assert.equal(await covers(p(old('square')) + list()), 0, 'VML, square');
+});
+
 const INLINE_PICTURE = `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${200 * EMU}"/><wp:docPr id="3" name="Ekran"/>` +
     `${/<a:graphic>.*<\/a:graphic>/.exec(picture())[0]}</wp:inline></w:drawing></w:r>`;
 const opaque = { media: { 'image1.png': png(() => 255) } };
