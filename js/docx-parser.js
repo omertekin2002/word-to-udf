@@ -838,7 +838,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'tinyText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
@@ -4391,6 +4391,8 @@ const TEXT_BOX_INSETS = { side: 7.2, top: 3.6 };
 const OPEN_SHAPES = /^(?:line|arc|frame|halfFrame|donut|noSmoking|blockArc)$|connector|brac(?:e|ket)|arrow/i;
 
 const HAS_WORDS = /[\p{L}\p{N}]/u;
+// Text of this size or less, in points, can't be seen: the PDF conversion's limit (see MIN_TEXT_SIZE in pdf-parser.js)
+const UNSEEN_TEXT_SIZE = 1;
 
 // How far apart two colors' red, green or blue may be, and their contrast (see contrastRatio), for text in the one
 // to disappear on the other
@@ -4432,6 +4434,15 @@ function hideUnseenText(items, written) {
         if (HAS_WORDS.test(item.text)) found = true;
     }
     return found;
+}
+
+/**
+ * Whether any words of a paragraph are too small to be seen. They are written in their size, so they stay unreadable.
+ * @param {Array<Object>} items - Parsed items
+ * @returns {boolean}
+ */
+function hasTinyText(items) {
+    return items.some(item => item.type === 'text' && item.fontSize <= UNSEEN_TEXT_SIZE && HAS_WORDS.test(item.text));
 }
 
 /**
@@ -5865,17 +5876,6 @@ function nothingLeft(items) {
 }
 
 /**
- * Whether a parsed paragraph shows nothing at all: no items, or only empty text. Unlike
- * nothingLeft, a space counts: in a paragraph joined to the next (see parseParagraphAt) it
- * separates the words on either side.
- * @param {Array<Object>} items - Its parsed items (see parseRun)
- * @returns {boolean}
- */
-function showsNothing(items) {
-    return items.every(item => item.type === 'text' && item.text === '');
-}
-
-/**
  * Whether Word's Accept All removes a parsed paragraph: its mark is deleted and nothing is left in it.
  * What stands for a drawing holding text boxes doesn't count, as the boxes are written on their own.
  * @param {Element} para - The w:p element
@@ -5884,6 +5884,17 @@ function showsNothing(items) {
  */
 function removedByAccept(para, items) {
     return paragraphMarkDeleted(para) && nothingLeft(items.filter(item => !item.holdsBoxes));
+}
+
+/**
+ * Whether a parsed paragraph shows nothing at all: no items, or only empty text. Unlike
+ * nothingLeft, a space counts: in a paragraph joined to the next (see parseParagraphAt) it
+ * separates the words on either side.
+ * @param {Array<Object>} items - Its parsed items (see parseRun)
+ * @returns {boolean}
+ */
+function showsNothing(items) {
+    return items.every(item => item.type === 'text' && item.text === '');
 }
 
 /**
@@ -7962,7 +7973,10 @@ class DocxParser {
                 const layoutFindings = [];
                 const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
                 this.noteParagraphs[type][id] = paragraphs;
-                for (const { items } of paragraphs) if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
+                for (const { items } of paragraphs) {
+                    if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
+                    if (hasTinyText(items)) findings.push(['tinyText', '']);
+                }
                 // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
                 if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
@@ -13205,7 +13219,8 @@ class DocxParser {
     }
 
     /**
-     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it once per paragraph
+     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it, and text
+     * too small to be seen (see hasTinyText), once per paragraph
      * @param {Array<Object>} blocks - Parsed paragraphs and tables
      * @param {string} written - The fill they are written on, '' for one that isn't known
      */
@@ -13215,8 +13230,10 @@ class DocxParser {
                 for (const cell of block.rows.flatMap(row => row.cells)) this.keepUnseenText(cell.blocks || cell.paragraphs, cell.bgColor || written);
             } else if (block.type === 'paragraph') {
                 const place = this.paragraphPlaces.get(block);
+                const items = [...(block.marker || []), ...block.runs];
                 // A cell written empty has no place
-                if (hideUnseenText([...(block.marker || []), ...block.runs], written) && place) this.addFinding('sameColorText', '', place);
+                if (hideUnseenText(items, written) && place) this.addFinding('sameColorText', '', place);
+                if (hasTinyText(items) && place) this.addFinding('tinyText', '', place);
             }
         }
     }
@@ -13230,7 +13247,6 @@ class DocxParser {
      */
     meetFloating(paragraph, runs, styleRun) {
         if (this.inDiscardedCell) return;
-                const items = [...(block.marker || []), ...block.runs];
         const holds = [...PICTURE_ELEMENTS, 'AlternateContent'];
         for (const run of runs) {
             if (!Array.from(run.children).some(child => holds.includes(child.localName))) continue;
