@@ -605,7 +605,7 @@ class WordToUdfApp {
 
         // Update UI
         this.fileName.textContent = file.name;
-        this.fileSize.textContent = formatFileSize(file.size);
+        setTranslatedText(this.fileSize, 'fileSize.shown', { size: { fileSize: file.size } });
         this.fileIcon.setAttribute('href', getFileExtension(file.name) === 'pdf' ? '#i-pdf' : '#i-docx');
         this.uploadZone.classList.add('hidden');
         this.fileInfo.classList.remove('hidden');
@@ -685,7 +685,7 @@ class WordToUdfApp {
         // What the result will say about its source, read from the file this run converts
         const source = {
             name: file.name,
-            size: formatFileSize(file.size),
+            size: { fileSize: file.size },
             lastModified: Number.isFinite(file.lastModified) ? file.lastModified : null,
             output: outputFilename
         };

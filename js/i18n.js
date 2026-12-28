@@ -78,6 +78,8 @@ const I18N_STRINGS = {
         'checks.automaticLists': 'Otomatik listeler: numaraların ve madde işaretlerinin özgün belgedeki gibi sıralandığını, girintilendiğini ve biçimlendiğini, alt satırların hizasını kontrol edin.',
         'checks.superscriptStrike': 'Üst simge ve üstü çizili metin: dipnot işaretlerinin ve üst simgelerin yukarıda durduğunu, üstü çizili metnin çizili göründüğünü kontrol edin.',
         'checks.astralCharacters': 'Emoji gibi özel karakterler: bu karakterlerden sonra gelen metnin biçiminin kaymadığını kontrol edin.',
+        'fileSize.shown': '{size}',
+        'fileSize.bytes': 'bayt',
         'result.source': 'Kaynak: {name} ({size}, değiştirilme {modified})',
         'result.sourceUndated': 'Kaynak: {name} ({size})',
         'result.converted': 'Dönüştürüldü: {time}',
@@ -275,6 +277,7 @@ const I18N_STRINGS = {
         'merge.notes.mergeUnshownText': 'Bu dosyaların içinde, sayfalarında hiçbir yerde görünmeyen yazılar var (örneğin silinmiş bir metnin kalıntısı). Bunlar silinmedi: UYAP editöründe görünmez, ancak birleşik dosyanın içinde de duruyor. Belgede eksik bir metin olup olmadığını kontrol edin; gizli kalması gereken bir bilgi olabilirse dosyayı göndermeden önce metni yeni bir belgeye kopyalayın.',
         'merge.notes.mergeParts': 'Bu dosyalarda belge metninin dışında ek veri var (örneğin bir şablonun alan bilgileri); bu veri birleşik dosyaya aktarılmadı.',
         'merge.notes.mergePageSetup': 'Bu dosyaların kenar boşlukları ya da sayfa yönü ilk dosyanınkinden farklı. UDF’de tek bir sayfa düzeni vardır, ilk dosyanınki kullanıldı; satırlar ve sayfalar farklı yerden bölünebilir.',
+        'merge.notes.mergeFitted': 'Bu dosyaların sayfası ilk dosyanınkinden geniş ya da yüksek. İlk dosyanın sayfasından taşacak tablolar ve resimler küçültüldü, girintiler ve sekme durakları daraltıldı. Tablolardaki satırları ve resimlerin okunaklılığını kontrol edin; içerik bu genişlikte okunmuyorsa bu dosyaları ayrı gönderin.',
         'merge.notes.mergeBackground': 'Bu dosyaların sayfa arka planı ilk dosyanınkinden farklı ve yazılmadı: UDF’de tek bir arka plan vardır, ilk dosyanınki kullanıldı.',
         'merge.notes.mergeDefaultFont': 'Bu dosyalar metinlerinin bir bölümü için yazı tipi ya da boyutu belirtmiyor. Bu metin, ilk dosyanınkini almasın diye varsayılan yazı tipi ya da boyutuyla yazıldı (dosyada tanımlı değilse Times New Roman, 11 punto). UYAP editöründe özgün dosyayla karşılaştırın.',
         'merge.error.notUdf': '“{name}” bir UDF dosyası değil. Dosyayı listeden kaldırın; Word ya da PDF belgesiyse önce yukarıdaki DÖNÜŞTÜR bölümünde UDF’ye dönüştürün.',
@@ -364,6 +367,8 @@ const I18N_STRINGS = {
         'checks.automaticLists': 'Automatic lists: check that numbers and bullets run, are indented and are formatted as in the original document, and that the lines under the first one line up.',
         'checks.superscriptStrike': 'Superscript and strikethrough: check that note marks and superscript are raised, and struck-through text shows struck through.',
         'checks.astralCharacters': 'Special characters such as emoji: check that the formatting of the text after them hasn’t shifted.',
+        'fileSize.shown': '{size}',
+        'fileSize.bytes': 'bytes',
         'result.source': 'Source: {name} ({size}, modified {modified})',
         'result.sourceUndated': 'Source: {name} ({size})',
         'result.converted': 'Converted: {time}',
@@ -561,6 +566,7 @@ const I18N_STRINGS = {
         'merge.notes.mergeUnshownText': 'These files hold text that none of their pages show (such as what is left of deleted text). It was not removed: the UYAP editor doesn’t show it, but the merged file holds it too. Check that no text is missing from the document; if it could be something confidential, copy the text into a new document before you send the file.',
         'merge.notes.mergeParts': 'These files hold extra data outside the document text (such as a template’s field data), which was not carried over to the merged file.',
         'merge.notes.mergePageSetup': 'These files’ margins or page orientation differ from the first file’s. A UDF has one page setup, and the first file’s was used, so lines and pages may break differently.',
+        'merge.notes.mergeFitted': 'These files’ pages are wider or higher than the first file’s. Tables and pictures that would run off the first file’s page were made smaller, and indents and tab stops narrower. Check the lines in the tables and that the pictures can still be read; if the content can’t be read at this width, send these files separately.',
         'merge.notes.mergeBackground': 'These files’ page background differs from the first file’s and was not written: a UDF has one background, and the first file’s was used.',
         'merge.notes.mergeDefaultFont': 'These files don’t say which font or size some of their text has. So that it doesn’t take the first file’s, it was written in the default font or size (Times New Roman, 11 pt, where the file defines none). Compare it with the original file in the UYAP editor.',
         'merge.error.notUdf': '“{name}” is not a UDF file. Remove it from the list; if it is a Word or PDF document, convert it to UDF in the CONVERT section above first.',
@@ -612,13 +618,14 @@ function t(key, params = {}) {
 }
 
 /**
- * Write a placeholder value: a moment ({dateTime: ms} or {time: ms}) with Intl.DateTimeFormat
- * in the active language, anything else as a string
+ * Write a placeholder value in the active language: a moment ({dateTime: ms} or {time: ms}) with
+ * Intl.DateTimeFormat, a file's size ({fileSize: bytes}) with its unit, anything else as a string
  * @param {*} value
  * @returns {string}
  */
 function formatParam(value) {
     if (value !== null && typeof value === 'object') {
+        if (typeof value.fileSize === 'number') return formatFileSize(value.fileSize);
         for (const [style, options] of Object.entries(I18N_MOMENT_FORMATS)) {
             if (typeof value[style] === 'number') return new Intl.DateTimeFormat(currentLang, options).format(value[style]);
         }

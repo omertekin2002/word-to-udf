@@ -335,3 +335,103 @@ test('a line break typed in an equation keeps what is on either side apart', asy
     const display = `<m:oMathPara>${oMath(mr('a=1') + br)}${oMath(mr('b=2'))}</m:oMathPara>`;
     assert.equal((await convertBody(p(display))).content, 'a=1\nb=2');
 });
+
+// What each run of a document's text is written as: its text, foreground, background and size
+const written = ({ doc, content }) => [...doc.querySelectorAll('elements content')].map(piece => [textOf(piece, content),
+    ...['foreground', 'background', 'size'].map(name => piece.getAttribute(name))]);
+const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+const TRANSPARENT = `<w14:textFill ${W14}><w14:solidFill><w14:srgbClr w14:val="000000"><w14:alpha w14:val="100000"/></w14:srgbClr></w14:solidFill></w14:textFill>`;
+const WHITE = '<w:color w:val="FFFFFF"/>';
+
+test('a hidden line break in an equation is no hidden text, and is a space in the note on some', async () => {
+    const hiddenBreak = '<m:r><w:rPr><w:vanish/></w:rPr><w:br/></m:r>';
+    const alone = await convertBody(p(oMath(mr('a') + hiddenBreak + mr('b'))));
+    assert.equal(alone.content, 'ab');
+    assert.equal(finding(alone.parsed, 'hiddenText'), undefined);
+    const within = await convertBody(p(oMath(mr('a') + mrWith('x', '<w:vanish/>') + hiddenBreak + mrWith('y', '<w:vanish/>'))));
+    assert.deepEqual(finding(within.parsed, 'hiddenText').examples, ['x y']);
+});
+
+test('an equation that can\'t be seen in Word stays unseen, and no note quotes it', async () => {
+    const cases = [
+        ['white', WHITE, ['-1', '-1', '12'], 'sameColorText'],
+        ['blacked out', '<w:color w:val="000000"/><w:highlight w:val="black"/>', ['-16777216', '-16777216', '12'], 'sameColorText'],
+        ['transparent', TRANSPARENT, ['-1', '-1', '12'], 'sameColorText'],
+        ['tiny', '<w:sz w:val="2"/>', [null, null, '1'], 'tinyText']
+    ];
+    for (const [name, rPr, look, code] of cases) {
+        for (const math of [mrWith('Gizli ad', rPr), frac(mrWith('Gizli', rPr), mrWith('ad', rPr))]) {
+            const result = await convertBody(p(r('Metin ') + oMath(math) + r(' son')));
+            const [text, foreground, background, size] = written(result).find(piece => piece[0].includes('Gizli'));
+            assert.match(text, /^Gizli[ /]ad$/, name);
+            assert.deepEqual([foreground, size], [look[0], look[2]], name);
+            if (name === 'blacked out') assert.equal(background, look[1]);
+            assert.equal(finding(result.parsed, code)?.count, 1, name);
+            assert.deepEqual([finding(result.parsed, 'equations').count, finding(result.parsed, 'equations').examples], [1, []], name);
+
+            const note = await convertBody(p(r('Metin') + footnoteRef(1)), { footnotes: { 1: p(footnoteMark + r('Oran ') + oMath(math)) } });
+            assert.equal(finding(note.parsed, code)?.count, 1, `${name} in a footnote`);
+            assert.deepEqual(finding(note.parsed, 'equations').examples, [], `${name} in a footnote`);
+        }
+    }
+});
+
+test('only the unseen part of an equation is, and what is around it is written as before', async () => {
+    const result = await convertBody(p(r('Faiz: ') + oMath(mr('3') + frac(mr('a') + mrWith('+gizli', WHITE), mr('365')) + sup(mrWith('x', WHITE), mr('2'))) + r(' TL')));
+    assert.equal(result.content.replace(/\n$/, ''), 'Faiz: 3(a+gizli)/365 x^2 TL');
+    assert.deepEqual(written(result).filter(([, foreground]) => foreground === '-1').map(([text]) => text), ['+gizli', 'x']);
+    assert.deepEqual(finding(result.parsed, 'equations').examples, ['3(a)/365 ^2']);
+    assert.equal(finding(result.parsed, 'sameColorText').count, 1);
+
+    // An accent stays with its letter, and a number in a look of its own is still a simple operand
+    const parts = await convertBody(p(oMath(el('acc', el('e', mrWith('x', WHITE))) + mr('=') + frac(mrWith('10', WHITE), mr('2')))));
+    assert.equal(parts.content.replace(/\n$/, ''), 'x\u0302=10/2');
+    assert.deepEqual(written(parts).map(([text]) => text).filter(text => text.trim()), ['x\u0302', '=', '10', '/2']);
+});
+
+test('an equation that can be seen keeps the color, background and size of its runs', async () => {
+    const dark = '<w:shd w:val="clear" w:color="auto" w:fill="1F3864"/>';
+    const inCell = tbl(p(oMath(mrWith('x+1', WHITE)))).replace('</w:tcPr>', `${dark}</w:tcPr>`);
+    for (const body of [inCell, p(oMath(mrWith('x+1', WHITE)), dark), p(oMath(mrWith('x+1', WHITE + dark)))]) {
+        const result = await convertBody(body + p(r('Son')));
+        assert.equal(written(result).find(([text]) => text === 'x+1')[1], '-1');
+        assert.equal(finding(result.parsed, 'sameColorText'), undefined);
+        assert.deepEqual(finding(result.parsed, 'equations').examples, ['x+1']);
+    }
+    const red = await convertBody(p(oMath(frac(mrWith('a', '<w:color w:val="FF0000"/><w:sz w:val="28"/>'), mrWith('b', '<w:color w:val="FF0000"/><w:sz w:val="28"/>')))));
+    assert.deepEqual(written(red).find(([text]) => text === 'a/b'), ['a/b', '-65536', null, '14']);
+
+    // White words in a text box with no fill are unseen on the page, and on its picture, which can't be told, written to be read.
+    // Neither is quoted, but what can be seen in the equation is
+    const inBox = (fill, math) => textBox(p(oMath(math))).replace('<wps:wsp>', `<wps:wsp><wps:spPr>${fill}</wps:spPr>`);
+    const boxes = [['<a:noFill/>', 'sameColorText', '-1'], ['<a:blipFill><a:blip r:embed="yok"/></a:blipFill>', 'doubtfulText', null]];
+    for (const [fill, code, foreground] of boxes) {
+        for (const [math, examples] of [[mrWith('x+1', WHITE), []], [mr('a') + mrWith('x+1', WHITE), ['a']]]) {
+            const box = inBox(fill, math);
+            for (const result of [await convertBody(p(r('Metin') + box)), await convertBody(p(r('Metin') + footnoteRef(1)), { footnotes: { 1: p(footnoteMark + r('Not') + box) } })]) {
+                assert.equal(written(result).find(([text]) => text.trim() === 'x+1')[1], foreground, code);
+                assert.equal(finding(result.parsed, code)?.count, 1, code);
+                assert.deepEqual(finding(result.parsed, 'equations').examples, examples, code);
+                assert.ok(!JSON.stringify(finding(result.parsed, 'textBoxes') || '').includes('x+1'), code);
+            }
+        }
+    }
+    // On a dark gradient they can be read, so they are quoted
+    const seen = await convertBody(p(inBox('<a:gradFill><a:gsLst><a:gs pos="0"><a:srgbClr val="1F3864"/></a:gs><a:gs pos="100000"><a:srgbClr val="000000"/></a:gs></a:gsLst></a:gradFill>', mrWith('x+1', WHITE))));
+    assert.deepEqual(finding(seen.parsed, 'equations').examples, ['x+1']);
+
+    // A run that only breaks the line has no words, so its look says nothing about the operators, nor is a letter in an accent
+    for (const rPr of ['', '<w:sz w:val="28"/>']) {
+        const breaks = `<m:r><w:rPr>${rPr}</w:rPr><w:br/></m:r>`;
+        const hidden = await convertBody(p(oMath(frac(mrWith('a', WHITE), mrWith('b', WHITE)) + breaks + mrWith('c', WHITE))));
+        assert.deepEqual(written(hidden).filter(([text]) => text.trim()).map(piece => piece.slice(0, 2)), [['a/b', '-1'], ['c', '-1']]);
+        assert.deepEqual(finding(hidden.parsed, 'equations').examples, []);
+        assert.equal((await convertBody(p(oMath(mr('a') + el('acc', el('e', breaks)) + mr('b'))))).content, 'a b');
+    }
+
+    // A run's automatic color overrides the paragraph's white
+    const styles = '<w:style w:type="paragraph" w:styleId="Beyaz"><w:name w:val="Beyaz"/><w:rPr><w:color w:val="FFFFFF"/></w:rPr></w:style>';
+    const automatic = await convertBody(p(oMath(mrWith('x', '<w:color w:val="auto"/>')), '<w:pStyle w:val="Beyaz"/>'), { styles });
+    assert.equal(written(automatic).find(([text]) => text === 'x')[1], null);
+    assert.equal(finding(automatic.parsed, 'sameColorText'), undefined);
+});

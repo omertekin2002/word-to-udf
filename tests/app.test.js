@@ -654,9 +654,26 @@ test('a file without a last-modified time gets a source line without one', async
     const { window, document, strings } = await loadPage({ app: true });
     window.app.processFile(fileOf('dilekce.docx', await docxWith('Dilekçe metni')));
     await window.app.handleConvert();
-    assert.match(sourceLines(document)[0], /^Kaynak: dilekce\.docx \([^,]+\)$/);
+    assert.match(sourceLines(document)[0], /^Kaynak: dilekce\.docx \([\d.]+(?:,\d+)? KB\)$/);
     assert.equal(document.getElementById('resultSourceFile').dataset.i18n, 'result.sourceUndated');
     assert.ok(strings.en['result.sourceUndated']);
+});
+
+test('sizes are written the way the page\'s language does, and again when it changes', async () => {
+    const { window, document, run } = await loadPage({ app: true });
+    const sizes = () => run('[0, 500, 1536, 1572864, 37417].map(formatFileSize)').join(' | ');
+    assert.equal(sizes(), '0 bayt | 500 bayt | 1,5 KB | 1,5 MB | 36,54 KB');
+    const file = fileOf('dilekce.docx', await docxWith('Dilekçe metni'), REVISION_1);
+    file.size = 1536;
+    window.app.processFile(file);
+    assert.equal(document.getElementById('fileSize').textContent, '1,5 KB');
+    await window.app.handleConvert();
+    assert.ok(run('buildReceipt(window.app.receipt)').includes('(1,5 KB, '));
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.equal(sizes(), '0 bytes | 500 bytes | 1.5 KB | 1.5 MB | 36.54 KB');
+    assert.equal(document.getElementById('fileSize').textContent, '1.5 KB');
+    assert.ok(sourceLines(document)[0].includes('(1.5 KB, '));
+    assert.ok(run('buildReceipt(window.app.receipt)').includes('(1.5 KB, '));
 });
 
 test('a file name with markup in it is shown as literal text', async () => {
@@ -1241,7 +1258,7 @@ test('a conversion with no notes saves a receipt that says so, and the printed c
     document.getElementById('saveNotesBtn').click();
     const { lines } = await receiptOf(downloads[0]);
     assert.equal(lines[1], strings.tr['receipt.notVerified']);
-    assert.match(lines[3], /^Kaynak: temiz\.docx \([^,]+\)$/);
+    assert.match(lines[3], /^Kaynak: temiz\.docx \([\d.]+(?:,\d+)? KB\)$/);
     assert.equal(lines[4], `Kaynak SHA-256: ${sha256(docx)}`);
     assert.deepEqual(lines.slice(-2), [strings.tr['notes.title'], strings.tr['receipt.noNotes']]);
 });
