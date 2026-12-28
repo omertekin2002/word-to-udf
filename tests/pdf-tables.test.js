@@ -1303,3 +1303,20 @@ test('the band of color behind a heading is no row of the colored table under it
         assert.ok(!JSON.stringify(table).includes('Kaynağı') && !JSON.stringify(table).includes('Denetim'));
     }
 });
+
+test('in a frame without other lines, each date in the first column starts a row', async () => {
+    const target = page();
+    const [xs, ys] = [[72, 172, 523], [120, 206]];
+    across(target, ys, [72, 523]);
+    down(target, [72, 523], ys);
+    const rows = [['18-09-2022', ['Örnek kuruluşu belgeyi her ayın ilk haftasında sunmuştur ve sonra', 'geri almıştır.']],
+        ['08-02-2023', ['Deneme bedeli ödenmemiştir.', 'Ayrıca bir belge sunulmuştur.']], ['19-12-2016', ['Örnek kişi belgeyi kabul etmiştir.']]];
+    let y = 133;
+    for (const [date, lines] of rows) {
+        target.text(xs[0] + 5, y, date, { size: 11 });
+        lines.forEach((line, i) => target.text(xs[1] + 5, y + i * 14, line, { size: 11 }));
+        y += lines.length * 14 + 1;
+    }
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).map(text => text.slice(0, 18)), ['18-09-2022 · Örnek', '08-02-2023 · Denem', '19-12-2016 · Örnek']);
+});

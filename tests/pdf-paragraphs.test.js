@@ -1295,3 +1295,15 @@ test('an amount goes on with its currency in the next line, though the sign alon
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.includes('38.946,29 $ tutar')), all.join('|'));
 });
+
+test('a number at the start of a line is no item after a comma', async () => {
+    const target = new PdfPage();
+    const size = 11;
+    target.text(72, 90, 'ÖRNEKÇİ, Sözleşme Üzerine Bir İnceleme ve Kapsam Sorunu, Deneme Hukuk Yayınları,', { size });
+    target.text(100, 104, '6. Bası, Örnekşehir 2016.', { size });
+    target.text(72, 118, 'DENEMECİ, Taşınmaz Üzerine Bir İnceleme ve Amaç Sorunu, İkinci Deneme Yayınları,', { size });
+    target.text(100, 132, '2. Bası, Örnekşehir 2020.', { size });
+    target.text(72, 146, 'ÖRNEKSEL, Kira Sorunu, Deneme Yayınları, Örnekşehir 2021.', { size });
+    const { parsed: result } = await convertPdf(buildPdf([target]));
+    assert.deepEqual(texts(result).map(text => text.slice(0, 8)), ['ÖRNEKÇİ,', 'DENEMECİ', 'ÖRNEKSEL']);
+});

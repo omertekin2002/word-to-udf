@@ -6998,10 +6998,14 @@ class PdfParser {
         if (goesOn) return true;
         const hasNext = Boolean(ahead) && Math.abs(ahead.x0 - line.x0) <= SAME_POSITION && ahead.y - line.y < line.size * MAX_PITCH;
         // As other entries of the list do, or alone between two lines at the margin, where no heading or quotation is
-        const isBack = Boolean(ahead) && Math.abs(ahead.x0 - first.x0) <= 1 && ahead.y - line.y < line.size * MAX_PITCH && (!SENTENCE_END.test(first.text) || ORDINAL_END.test(first.text)) &&
+        // (or as the page's last line, where the next word had no room)
+        const isLast = !ahead && /[\p{L},]$/u.test(first.text) && first.x1 + this.neededRoom(first, line) >= (first.right || Infinity) - 1.5;
+        const isBack = (isLast || (Boolean(ahead) && Math.abs(ahead.x0 - first.x0) <= 1 && ahead.y - line.y < line.size * MAX_PITCH)) && (!SENTENCE_END.test(first.text) || ORDINAL_END.test(first.text)) &&
             this.weightOf(first) !== 'bold' && !this.isUpper(first) && !/^["“”'‘(]/.test(line.text) && line.x0 - first.x0 < 100 &&
             (!first.pitchInside || line.y - first.y <= first.pitchInside + 1.5);
-        if (!line.startsIn && !first.words.some(word => word.tab) && (line.hangsAlike || (isBack && !startsWithMarker(line)))) return true;
+        // (The number after a comma is no item's: "Örnek Yayınları, / 6. Bası, 2016.")
+        const isItem = startsWithMarker(line) && (line.inSequence || isMarked || !/,$/.test(first.text));
+        if (!line.startsIn && !first.words.some(word => word.tab) && (line.hangsAlike || (isBack && !isItem))) return true;
         // A number wider than the indent: "MADDE 12 -" and a tab
         const isNumbered = first.words.slice(1, 5).some((word, i) => word.tab && word.x0 >= line.x0 - SAME_POSITION && /[\d.)–-]$/.test(first.words[i].text));
         return isNumbered || (hasNext && !SENTENCE_END.test(first.text));
@@ -7019,10 +7023,12 @@ class PdfParser {
         const first = group[0];
         const isUsual = (last.pitches || []).some(other => Math.abs(other - pitch) <= 0.7);
         const isUnderItem = isFull && (isUsual || !(last.pitches || []).length) && startsWithMarker(first) && first.words.length > 1 && !startsWithMarker(line) && first.words[1].x0 > first.x0 + SAME_POSITION && Math.abs(line.x0 - first.words[1].x0) <= 0.6;
+        // (nor does the value beside a label, where its next line starts right under it)
+        const isUnderValue = isFull && isUsual && group.length === 1 && !line.words.some(word => word.tab) && first.words.some(word => word.tab && Math.abs(word.x0 - line.x0) <= 0.6);
         // (and so does one back at the margin under a first line set in, as far below as other sentences go on)
         const isBack = isFull && group.length === 1 && !line.isItem && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
             (last.pitches || []).filter(other => Math.abs(other - pitch) <= 0.3).length > 1;
-        const isOpen = goesOn || isUnderItem || isBack || (isFull && (!SENTENCE_END.test(last.text) || !this.isFinished(last, line)));
+        const isOpen = goesOn || isUnderItem || isUnderValue || isBack || (isFull && (!SENTENCE_END.test(last.text) || !this.isFinished(last, line)));
         const largest = Math.max(line.size, ...line.words.flatMap(word => word.chars.map(char => char.size)));
         const slack = usual => (isOpen || isUneven ? usual * 0.31 : 1.5) + (largest - line.size) * 1.2;
         if (group.length > 1) {
@@ -7277,7 +7283,9 @@ class PdfParser {
         if (/^[EK]\.$/.test(text) && /\d{4}\/\d+$/.test(last.text)) return false;
         if (line.hangsAlike && !SENTENCE_END.test(last.text)) return false;
         // (One alone at the top of a page can follow the last one of the page before)
-        const isNext = startsAlike && Math.abs(first.x0 - line.x0) <= SAME_POSITION && isNextMarker(markerOrder(first.words[0].text), markerOrder(text));
+        // (Numbers of other widths can end at one place)
+        const isLevel = Math.abs(first.x0 - line.x0) <= SAME_POSITION || (startsAlike && line.words.length > 1 && Math.abs(first.words[1].x0 - line.words[1].x0) <= SAME_POSITION);
+        const isNext = startsAlike && isLevel && isNextMarker(markerOrder(first.words[0].text), markerOrder(text));
         return Boolean(line.inSequence) || ((Boolean(line.isFirst) || isNext) && SENTENCE_END.test(last.text));
     }
 
@@ -7322,7 +7330,9 @@ class PdfParser {
         const isFlush = line => Math.abs(line.x1 - edgeOf(line)) <= SAME_POSITION;
         const isLevel = lines.some(line => line.isLevel) || (lines.length > 1 && lines.slice(1, -1).some(line => this.isStretched(line)));
         // Of a centered paragraph's lines, one can fill the width
-        const isNumbered = startsWithMarker(first) && (Math.abs(first.x0 - left) <= SAME_POSITION || Boolean(first.isListed));
+        // (An item is not, whose lines hang under the text after its number)
+        const hangs = lines.length > 1 && first.words.length > 1 && lines.slice(1).every(line => Math.abs(line.x0 - first.words[1].x0) <= 0.6);
+        const isNumbered = startsWithMarker(first) && (Math.abs(first.x0 - left) <= SAME_POSITION || Boolean(first.isListed) || hangs);
         // A paragraph of one line that is indented like the others, and ends as far from the edge by chance
         const isOff = Math.abs(first.x0 - left - (right - first.x1)) > 5;
         const isIndented = !block && lines.length === 1 && (first.isIndentedAlike || isOff) && width > 0 && first.x1 - first.x0 > width * 0.6 &&
@@ -8075,8 +8085,8 @@ class PdfParser {
                 // (Between lines drawn at its sides, a text has to stand in its cell that way)
                 const at = own.map(placeOf);
                 return { alignment, own, range: most(at) - least(at), isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: (alignment === 'left' || !startAlike) &&
-                    // (A heading that fills its cell can end where values in the middle of theirs do)
-                    !(alignment === 'right' && values.length > 1 && spreadOf(values) === 0 && values.every(isInMiddle)) && spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
+                    // (A heading can end where values of one width do that stand in the middle of their cells, or at their left)
+                    !(alignment === 'right' && values.length > 1 && spreadOf(values) === 0 && (values.every(isInMiddle) || values.every(own => slackOf(own).before <= margin + 1.5 && slackOf(own).after > slackOf(own).before + 6))) && spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
             });
             // (A heading is often set another way than what is under it. Where widths differ by a point or two, all three
             // places are nearly one, and exactly one only as the texts are set)

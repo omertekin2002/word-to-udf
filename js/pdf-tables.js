@@ -740,6 +740,17 @@ function labelRows(lines, xs) {
 }
 
 /**
+ * The rows of a table whose first column has the dates: each starts at one, with a text that isn't the rest of a sentence
+ * @returns {?Array<Array<Object>>}
+ */
+function dateRows(lines, xs) {
+    const heads = lines.flatMap((line, i) => (line.spans[0].from < xs[0] ? [i] : []));
+    const isDate = ({ words }) => /^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(words.map(({ text }) => text).join(' '));
+    const isStart = i => isDate(lines[i].spans[0]) && lines[i].spans.length > 1 && !/^\p{Ll}/u.test(lines[i].spans[1].words[0].text);
+    return heads.length > 1 && heads[0] === 0 && heads.every(isStart) ? heads.map((from, k) => lines.slice(from, heads[k + 1])) : null;
+}
+
+/**
  * The rows some lines of text between two lines of a table are, or null if they can as well be the
  * lines of one: each row has text in the first column and another, and no prose is cut
  * @param {boolean} [isRuled] - Whether lines part the columns: then a row of single lines can have nothing in the first
@@ -1167,7 +1178,8 @@ function splitByText(table, page) {
             if (!columns) return null;
         }
         const xs = down.length > 2 ? table.xs.slice(1, -1) : columns.xs;
-        const begins = prose ? prose.map(([first]) => own.indexOf(first)) : textRows(joinCells(own, xs), xs, down.length > 2);
+        const dated = xs.length > 0 && dateRows(own, xs);
+        const begins = prose || dated ? (dated || prose).map(([first]) => own.indexOf(first)) : textRows(joinCells(own, xs), xs, down.length > 2);
         rows = begins.map((from, i) => own.slice(from, begins[i + 1]));
         const added = rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         lines = [across[0], ...added, across[1]];
@@ -1290,7 +1302,7 @@ function addTextRows(table, page) {
         const { heading, body } = headedLines(lines, inner);
         if (body.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
         // (Labels, each of a row of its own, can fill their column as prose does)
-        const found = body.length < 2 ? null : (areProse(body, inner) ? null : tableRows(body, inner, true)) || labelRows(body, inner) || proseRows(body, inner) ||
+        const found = body.length < 2 ? null : dateRows(body, inner) || (areProse(body, inner) ? null : tableRows(body, inner, true)) || labelRows(body, inner) || proseRows(body, inner) ||
             (heading.length > 0 ? valueRows(body, inner) : null) || (areRowsOfOneLine(body, xs) ? body.map(line => [line]) : null);
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
         const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;
