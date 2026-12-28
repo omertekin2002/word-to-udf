@@ -322,3 +322,15 @@ test('spaces left out in some places only, a little under the usual width, are s
     }
     assert.equal(texts(await convert(page))[0], 'MADDE 7-(Ek: 5 Mart tarihli ve 39 sayılı Yönetim toplantısında alınan karar) yürürlüktedir');
 });
+
+test('two bold rows of columns in a frame stay two lines', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, BODY, { right: RIGHT, leading: 14, justify: true });
+    for (const y of [150, 189]) page.line(72, y, RIGHT, y, 0.75);
+    for (const x of [72, RIGHT]) page.line(x, 150, x, 189, 0.75);
+    page.text(121, 165, 'Ay', { font: 'B' }).text(255, 165, 'Kira Bedeli (TL)', { font: 'B' }).text(456, 165, 'Fark', { font: 'B' });
+    page.text(221, 184, 'Ödenen', { font: 'B' }).text(329, 184, 'Ödenecek', { font: 'B' });
+    const parsed = await convert(page);
+    const cells = Array.from(parsed.elements).filter(({ type }) => type === 'table').flatMap(({ rows }) => Array.from(rows)).flatMap(({ cells }) => Array.from(cells));
+    assert.deepEqual(cells.flatMap(({ paragraphs }) => Array.from(paragraphs).map(textOf)), ['Ay→Kira Bedeli (TL)→Fark', 'Ödenen→Ödenecek']);
+});
