@@ -467,8 +467,13 @@ class WordToUdfApp {
 
         // Drag and drop: the whole card takes a file, as the upload zone is hidden while a file or a result is shown
         this.uploadCard.addEventListener('dragover', (e) => this.handleDragOver(e));
-        this.uploadCard.addEventListener('dragleave', () => this.uploadCard.classList.remove('drag-over'));
+        this.uploadCard.addEventListener('dragleave', (e) => {
+            if (!this.uploadCard.contains(e.relatedTarget)) this.uploadCard.classList.remove('drag-over');
+        });
         this.uploadCard.addEventListener('drop', (e) => this.handleDrop(e));
+        // A link dropped on the upload zone, such as an attachment dragged out of a web mail, isn't a file:
+        // the browser would leave the page for it
+        for (const type of ['dragover', 'drop']) this.uploadZone.addEventListener(type, (e) => e.preventDefault());
         // Anywhere else the browser would open a dropped file in place of the page, or in a new tab
         for (const type of ['dragover', 'drop']) document.addEventListener(type, (e) => this.refuseDrop(e));
 

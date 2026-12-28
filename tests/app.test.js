@@ -1499,6 +1499,9 @@ test('a file dropped outside the drop areas is kept from the browser, and dragge
     for (const place of [document.body, document.getElementById('uploadCard')]) {
         assert.deepEqual(dragOnto(window, place, { types: ['text/plain'] }), [[false, 'copy'], [false, 'copy']]);
     }
+    // A link let go over the upload zone, as an attachment dragged out of a web mail, doesn't open in place of the page
+    assert.deepEqual(dragOnto(window, document.getElementById('uploadZone'), { types: ['text/uri-list'] }), [[true, 'copy'], [true, 'copy']]);
+    assert.equal(window.app.selectedFile, null);
 });
 
 test('the converter\'s card takes a dropped file beside a chosen one and a result, but not during a conversion', async () => {

@@ -2614,6 +2614,11 @@ function solidOrFill(shd) {
     return solidColor === null ? hexColor(shd.getAttribute('w:fill') || 'auto') : solidColor;
 }
 
+/** Whether a table's grid has more than one column, all equally wide, as programs write one without laying the table out */
+function equalColumns(grid) {
+    return grid.length > 1 && grid.every(width => Math.abs(width - grid[0]) <= 0.1);
+}
+
 /**
  * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill,
  * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell, unless
@@ -12818,8 +12823,11 @@ class DocxParser {
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         // The alignment the rows give the table together (see rowsAlignment)
         const rowsPlacement = this.rowsAlignment(rowProperties);
-        // How much of its room the table leaves free, which is how far its alignment can move it
+        // How much of its room the table leaves free, which is how far its alignment can move it. A row that
+        // skips columns is narrower than the table, so it moves further
         const free = width === null ? null : outerSpace.width - width;
+        const skipsColumns = ({ gridBefore, gridAfter }) => table.columnWidths.reduce((sum, w, c) =>
+            sum + (c < gridBefore || c >= table.columnWidths.length - gridAfter ? w : 0), 0) * 20 > TABLE_INDENT_TOLERANCE;
         try {
             table.rows.forEach((row, i) => {
                 reportOmitted(omittedRows[i]);
@@ -12885,7 +12893,7 @@ class DocxParser {
                 // The exceptions the row's cells can't be written with, located at its first cell
                 if (!flattened) {
                     const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
-                    const rowFree = row.gridBefore || row.gridAfter ? null : free;
+                    const rowFree = skipsColumns(row) ? null : free;
                     for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), rowsPlacement, rowFree)) {
                         if (enterCell) enterCell(rowNumbers[i], 1);
                         this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
@@ -12911,7 +12919,7 @@ class DocxParser {
             };
             // A table written as a table that Word doesn't draw at the left margin, inline: the
             // <table> has no alignment, indent or position
-            if (!flattened && this.tableMoved(tblPr, rowsPlacement, free)) tableNote('tablePlacement');
+            if (!flattened && this.tableMoved(tblPr, rowsPlacement, table.rows.some(skipsColumns) ? null : free)) tableNote('tablePlacement');
             // A table clearly narrower than the room it has: its widths are written, but whether the
             // editor keeps the table's own width isn't known
             if (!flattened && narrow) tableNote('tableWidth');
@@ -13621,7 +13629,7 @@ class DocxParser {
      * @param {Element|null} trPr - The row's w:trPr
      * @param {Array<Element>} tcs - The row's w:tc elements
      * @param {{jc?: string}} rowsPlacement - The alignment the table's rows set together (see rowsAlignment)
-     * @param {number|null} free - See alignmentMoves; null too for a row that skips grid columns
+     * @param {number|null} free - See alignmentMoves; null too for a row that skips columns
      * @returns {string[]} Finding codes
      */
     rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, rowsPlacement, free) {
@@ -13635,7 +13643,8 @@ class DocxParser {
             const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
             const rowPlacement = Object.assign({}, tablePlacement, own);
             const side = ({ jc }) => !this.alignmentMoves(jc, free) ? 'left' : jc === 'center' ? 'center' : 'right';
-            const indent = ({ ind }) => !ind ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
+            // Word reads no indent for a row that isn't left-aligned
+            const indent = ({ jc, ind }) => !ind || MOVED_TABLE_ALIGNMENTS.includes(jc) ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
             const [tableIndent, rowIndent] = [indent(tablePlacement), indent(rowPlacement)];
             if (side(rowPlacement) !== side(tablePlacement) || (side(rowPlacement) === 'left' &&
                 tableIndent !== undefined && rowIndent !== undefined && Math.abs(rowIndent - tableIndent) > TABLE_INDENT_TOLERANCE)) {
@@ -13985,9 +13994,13 @@ class DocxParser {
         widths = widths.slice(0, columns);
         this.widenTextSlivers(table, widths, cellElements);
         table.columnWidths = widths.map(width => Math.round(width * 100) / 100);
-        // Token widths of a table that gives none of its own say nothing about how wide Word draws it
-        const width = this.tableSpace.known && !guessed && (tableWidth || !placeholder) ? total(widths) : null;
-        return { narrow: width !== null && width < this.tableSpace.width * NARROW_TABLE_SHARE, width };
+        const isKnown = this.tableSpace.known && !guessed;
+        const narrow = isKnown && total(widths) < this.tableSpace.width * NARROW_TABLE_SHARE;
+        // Word fits a table to its text when nothing but token or equal grid columns, as programs write
+        // without laying the table out, says how wide it is. A share of the page holds whatever the grid says
+        const fitted = !tableWidth && (placeholder || (!fixed && equalColumns(grid) && !cellWidths.flat().some(Boolean)));
+        const drawn = preferred && preferred.share && !fixed ? tableWidth : total(widths);
+        return { narrow, width: isKnown && !fitted ? drawn : null };
     }
 
     /**
@@ -14004,7 +14017,7 @@ class DocxParser {
     isPlaceholderGrid(grid, cells, fixed) {
         const sum = list => list.reduce((total, width) => total + width, 0);
         const [gridTotal, cellTotal] = [sum(grid), sum(cells)];
-        const alike = grid.length > 1 && grid.every(width => Math.abs(width - grid[0]) <= 0.1);
+        const alike = equalColumns(grid);
         if (!fixed && !alike && gridTotal >= NO_ROOM_COLUMN * grid.length) return false;
         return Math.abs(cellTotal - gridTotal) > gridTotal * 0.1 || grid.some((width, c) => {
             const share = cells[c] / cellTotal;
