@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PdfPage, buildPdf, convertPdf } = require('./helpers/pdf');
+const { PdfPage, buildPdf, compositeFont, convertPdf, numberOf, numbersOf } = require('./helpers/pdf');
 
 // What a PDF page shows, and what it hides: the order things are painted in, scans with text printed
 // over them, drawings, check boxes and damaged pictures
@@ -561,4 +561,39 @@ test('a page printed sideways is still turned, with an upright page number and a
     assert.equal(texts(parsed.elements).filter(text => text === 'Yan basılmış satır').length, 5, texts(parsed.elements).join('|'));
     const title = await convert(new PdfPage().text(72, 600, 'EK-1 KEŞİF KROKİSİ', { angle: 90, size: 14 }));
     assert.deepEqual(texts(title.parsed.elements), ['EK-1 KEŞİF KROKİSİ']);
+});
+
+test('a picture is drawn with what hides a part of it on the screen, though it may not print', async () => {
+    const drawnWith = async flags => (await convert(letterPage().picture(100, 200, 300, 350)
+        .annotate(`/Subtype /Highlight /Rect [100 540 300 600] /QuadPoints [100 600 300 600 100 540 300 540] /C [0 0 0] /F ${flags}`))).drawn[0];
+    assert.equal((await drawnWith(0)).unprinted, true);
+    assert.equal((await drawnWith(4)).unprinted, false);
+    // One that is hidden changes nothing
+    assert.equal((await drawnWith(2)).unprinted, false);
+    // With the layers as the page was read
+    assert.equal(typeof (await drawnWith(4)).layers.isVisible, 'function');
+});
+
+test('blocks typed over a picture are drawn on it, and only there unless they are in a line of text', async () => {
+    const grey = { gray: () => 230 };
+    const blocks = Array(12).fill(numberOf('█'));
+    const { font, objects } = compositeFont(Object.fromEntries(Array.from('█Tutanak ', letter => [numberOf(letter), letter])));
+    const typed = draw => {
+        const page = letterPage();
+        draw(page);
+        return convertPdf(buildPdf([page], { fonts: { C: font }, objects }));
+    };
+    const over = await typed(page => page.picture(100, 200, 300, 350, grey).codes(110, 280, blocks));
+    assert.equal(over.drawn[0].blocks.length, 12);
+    assert.ok(over.drawn[0].blocks.every(({ isAlone }) => isAlone));
+    assert.ok(!over.content.includes('█'));
+    // In one piece with other letters
+    const mixed = await typed(page => page.picture(100, 200, 300, 350, grey).codes(110, 280, [...numbersOf('Tutanak '), ...blocks]));
+    assert.equal(mixed.drawn[0].blocks.length, 12);
+    assert.ok(mixed.drawn[0].blocks.every(({ isAlone }) => !isAlone));
+    assert.ok(mixed.content.includes('█'));
+    // Under the picture, or beside it
+    for (const draw of [page => page.codes(110, 280, blocks).picture(100, 200, 300, 350, grey), page => page.picture(100, 200, 300, 350, grey).codes(320, 280, blocks)]) {
+        assert.equal((await typed(draw)).drawn[0].blocks.length, 0);
+    }
 });

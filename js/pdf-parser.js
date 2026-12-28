@@ -671,6 +671,7 @@ class PdfParser {
                 kind = isDrawing;
             } else {
                 pictures = kept;
+                this.blackOutPictures(page, pictures);
                 for (let i = 0; i < left; i++) this.addFinding('pdfDrawings', '', number);
                 for (const label of text) this.addFinding('pdfFigureText', label, number);
             }
@@ -686,8 +687,8 @@ class PdfParser {
             for (let i = 0; i < unread.boxes.length; i++) this.addFinding('pdfUnreadableLines', '', number);
             for (let i = 0; i < page.lost.length; i++) this.addFinding('pdfLostPictures', '', number);
             for (const text of page.repeated) this.addFinding('pdfRotatedText', text, number);
-            for (const { box, dpi, rulings, whole } of pictures) {
-                const data = await draw(box, dpi, { rulings, whole });
+            for (const { box, dpi, rulings, whole, blocks } of pictures) {
+                const data = await draw(box, dpi, { rulings, whole, blocks });
                 if (data === undefined) this.addFinding('pdfLostPictures', '', number);
                 else if (data !== null) page.pictures.push({ x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1, data, outlines: outlinesOf(box) });
             }
@@ -704,6 +705,8 @@ class PdfParser {
         page.images = [...page.images, ...page.lost];
         for (const name of ['images', 'drawings']) page[name] = page[name].map(({ x0, y0, x1, y1, order }) => ({ x0, y0, x1, y1, order }));
         page.shapes = [];
+        page.blocks = [];
+        page.layers = null;
         page.detail = null;
         page.lost = false;
         source.cleanup();
@@ -918,7 +921,7 @@ class PdfParser {
      *   whether it is a whole page
      * @returns {Promise<?string|undefined>} null if nothing shows there, undefined if it can't be drawn
      */
-    async drawPicture(library, source, page, box, dpi, { whole = false, rulings = false, isPage = false }) {
+    async drawPicture(library, source, page, box, dpi, { whole = false, rulings = false, isPage = false, blocks = [] }) {
         const inches = Math.max(boxWidth(box), boxHeight(box)) / 72;
         const canvasLimit = Math.min(MAX_CANVAS_SIDE / inches, Math.sqrt(MAX_CANVAS_AREA / boxArea(box)) * 72);
         const limited = Math.min(dpi, canvasLimit, isPage ? Infinity : PICTURE_MAX_PIXELS / inches);
@@ -928,7 +931,7 @@ class PdfParser {
             if (tries === MAX_DRAWING_TRIES) return undefined;
             try {
                 data = await this.renderRegion(library, source, {
-                    box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, dpi: limited / 2 ** tries, whole, rulings, isPage, written,
+                    box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, dpi: limited / 2 ** tries, whole, rulings, isPage, written, blocks, layers: page.layers,
                     rotation: page.rotation, skew: isPage ? 0 : page.skew, icons: page.annotations.icons, unprinted: page.annotations.unprinted
                 });
             } catch (error) {
@@ -1156,6 +1159,30 @@ class PdfParser {
         // Outlined in the same step, or in the one right after
         const isOutline = rule => bars.some(bar => rule.order >= bar.order && rule.order <= bar.order + 6 && isWithin(ruleBox(rule), growBox(bar, 2)));
         if (bars.length > 0) page.rules = page.rules.filter(rule => !isOutline(rule));
+    }
+
+    /**
+     * Give the pictures kept the solid blocks typed over them (█), which black out what they show: a
+     * picture is drawn without the page's text. In a line of other text they are written there too.
+     */
+    blackOutPictures(page, pictures) {
+        for (const picture of pictures) {
+            if (picture.whole || page.blocks.length === 0) continue;
+            const under = [...page.images, ...page.drawings, ...page.fills].filter(item => boxesTouch(item, picture.box));
+            picture.blocks = page.blocks.filter(({ box, char }) => boxesTouch(box, picture.box) && under.some(item => item.order < char.painted && boxesTouch(item, box)));
+            const over = new Set(picture.blocks.map(({ char }) => char));
+            const gone = new Set();
+            for (const char of over) {
+                if (!isInBox(picture.box, ...letterPoint(char))) continue;
+                const row = [...over].filter(other => Math.abs(other.y - char.y) < char.size * 0.3);
+                const [from, to] = [least(row.map(({ x0 }) => x0)), most(row.map(({ x1 }) => x1))];
+                const isInLine = page.chars.some(other => !over.has(other) && other.text !== ' ' && Math.abs(other.y - char.y) < char.size * 0.3 &&
+                    Math.max(other.x0 - to, from - other.x1) < char.size * 2);
+                if (!isInLine) gone.add(char);
+            }
+            page.chars = page.chars.filter(char => !gone.has(char));
+            page.turned = page.turned.filter(({ chars }) => !chars.every(char => gone.has(char) || char.text === ' '));
+        }
     }
 
     /** Whether a dark area is a bar in a line of text, as names are blacked out: as high as the line */

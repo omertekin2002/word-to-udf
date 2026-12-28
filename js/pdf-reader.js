@@ -1167,6 +1167,8 @@ class PdfPageInterpreter {
         this.given = null;  // The text the file gives for what is drawn now, see givenTexts
         this.scope = '';    // The annotation being drawn, '' for the page itself
         this.paths = 0;     // How many paths were drawn in it: see pathKey
+        this.texts = 0;     // The same for its pieces of text: see blocks
+        this.blocks = [];   // Letters that are solid blocks: { char, key, box, points, color, isAlone }
         this.drawn = 0;     // How many letters were drawn, for a letter's `order`
         this.repeated = []; // Text repeated all over an area: the letters of each, once
         this.masked = [];   // Letters a transparency mask hides altogether
@@ -1387,7 +1389,7 @@ class PdfPageInterpreter {
         this.stack = [];
         this.resetState();
         this.scope = String(id);
-        this.paths = 0;
+        this.paths = this.texts = 0;
         this.contentStack.push(!this.icons.has(this.scope));
         if (rect) this.state.clip = intersectBoxes(this.pageBox, mapBox(this.state.ctm, ...rect));
         if (transform) this.transform(...transform);
@@ -1548,6 +1550,7 @@ class PdfPageInterpreter {
     showText(glyphs) {
         const state = this.state;
         const { font, fontSize } = state;
+        const key = `${this.scope}#${++this.texts}`;
         if (!font || fontSize === 0) return;
         const show = this.shows++;
         const text = multiplyMatrix(state.ctm, state.textMatrix);
@@ -1578,6 +1581,8 @@ class PdfPageInterpreter {
         const scale = Math.hypot(text[0], text[1]) * Math.abs(hScale);
         const startX = mapPoint(text, state.x, state.y + state.rise)[0];
         const clipped = [];
+        const blocks = [];
+        let isAlone = true; // Whether nothing but blocks is drawn in this piece
         const masks = state.masked && state.softMask ? [...state.group.masks, state.softMask] : state.group.masks;
         // A letter cut off at the side of an area narrower than the page is noted, if the rest of its line is written
         const isCut = state.clip.x0 > 0 || state.clip.x1 < this.pageBox.x1 || state.clipShapes.length > 0;
@@ -1609,6 +1614,7 @@ class PdfPageInterpreter {
             if (hidden) continue;
             const string = glyphText(glyph, font);
             if (string === '') continue;
+            if (string !== ' ' && !BLOCKS[string] && !(font.isType3 && font.solidBox(glyph))) isAlone = false;
             if (this.given) this.given.drawn++;
             const place = isCut ? `${Math.round(y0)} ${clipSides}` : null;
             if (middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) {
@@ -1672,10 +1678,13 @@ class PdfPageInterpreter {
                     const at = (along, up) => mapPoint(text, state.x + (x - width - spacing * state.direction + along) * hScale, state.y + state.rise + up);
                     const [left, bottom, right, top] = solidBox ? solidBox.map((value, i) => value * font.matrix[i % 2 ? 3 : 0] * fontSize)
                         : share.map((value, i) => value * (i % 2 ? fontSize : seen));
+                    const points = [at(left, bottom), at(right, bottom), at(right, top), at(left, top)];
+                    blocks.push({ char, key, box: boxAround(points), points, color: blendColor(state.fill || '#000000', this.opacity()) });
                     if (Math.abs(angle) <= 2) this.addCover({ ...boxAround([at(left, bottom), at(right, top)]), glyph: char, paint: state.fill }, blendColor(state.fill, this.opacity()), this.hiding(state.fill));
                 }
             }
         }
+        for (const block of blocks) this.blocks.push({ ...block, isAlone });
         // A new list: the ones saved with `q` are clipped to only their own letters
         if (clipped.length > 0) state.clipLetters = [...state.clipLetters, ...clipped];
         if (font.vertical) state.y -= x;
@@ -1706,8 +1715,8 @@ class PdfPageInterpreter {
     showPattern(box) {
         const [, color, operators, matrix, bbox, xStep, yStep] = this.state.pattern;
         let repeats = false;
-        const { stack, state, order, paths } = this;
-        const counts = [this.rules, this.fills, this.whites, this.backdrops, this.images, this.drawings, this.covers, this.unclear, this.veils, this.shapes, this.absent].map(list => [list, list.length]);
+        const { stack, state, order, paths, texts } = this;
+        const counts = [this.blocks, this.rules, this.fills, this.whites, this.backdrops, this.images, this.drawings, this.covers, this.unclear, this.veils, this.shapes, this.absent].map(list => [list, list.length]);
         const letters = this.chars.length;
         const group = { ...state.group, alpha: this.opacity() };
         const { clip } = state;
@@ -1728,7 +1737,7 @@ class PdfPageInterpreter {
         this.state.group = group;
         if (color) this.state.fill = this.state.stroke = pdfColor(color);
         this.run(operators);
-        Object.assign(this, { stack, state, order, paths });
+        Object.assign(this, { stack, state, order, paths, texts });
         // All of it is painted when the area is
         for (let i = letters; i < this.chars.length; i++) this.chars[i].painted = order;
         for (const [list, count] of counts) list.length = count;
@@ -2142,6 +2151,8 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         drawings: interpreter.drawings,
         shapes: interpreter.shapes,
         hidden,
+        blocks: interpreter.blocks,
+        layers,
         lost,
         absent: interpreter.absent.length,
         width: viewport.width,
@@ -2204,6 +2215,10 @@ async function readPdfAnnotations(page) {
     }
     for (const annotation of annotations) {
         const { subtype } = annotation;
+        const flags = annotation.annotationFlags || 0;
+        // Marks on the text and boxes over it are read as the screen shows them: without them, a
+        // picture would show what they hide
+        if (!(flags & ANNOTATION_HIDDEN_FLAGS) && !(flags & ANNOTATION_PRINT_FLAG) && !['Link', 'FileAttachment', ...ICON_ANNOTATIONS].includes(subtype)) result.unprinted = true;
         const text = ((annotation.contentsObj && annotation.contentsObj.str) || '').replace(/\s+/g, ' ').trim();
         if (subtype === 'Link') {
             const address = annotation.unsafeUrl || annotation.url;
@@ -2225,11 +2240,11 @@ async function readPdfAnnotations(page) {
             continue;
         }
         // A text box or stamp whose look the file doesn't hold: pdf.js draws nothing for it
-        if ((subtype === 'FreeText' || subtype === 'Stamp') && !annotation.hasAppearance && !((annotation.annotationFlags || 0) & ANNOTATION_HIDDEN_FLAGS)) {
+        if ((subtype === 'FreeText' || subtype === 'Stamp') && !annotation.hasAppearance && !(flags & ANNOTATION_HIDDEN_FLAGS)) {
             result.remarks.push(text || (subtype === 'Stamp' ? 'Stamp' : ''));
             continue;
         }
-        if (subtype === 'Widget' && ['Tx', 'Ch'].includes(annotation.fieldType) && !annotation.password && !((annotation.annotationFlags || 0) & ANNOTATION_HIDDEN_FLAGS)) {
+        if (subtype === 'Widget' && ['Tx', 'Ch'].includes(annotation.fieldType) && !annotation.password && !(flags & ANNOTATION_HIDDEN_FLAGS)) {
             // A choice is stored by a value of its own, shown by its name
             const nameOf = value => ((annotation.options || []).find(({ exportValue }) => exportValue === value) || { displayValue: value }).displayValue;
             const value = [annotation.fieldValue].flat().filter(one => typeof one === 'string').map(nameOf).join(', ').replace(/\s+/g, ' ').trim();
@@ -2239,7 +2254,6 @@ async function readPdfAnnotations(page) {
             const hasSize = Math.abs(rect[2] - rect[0]) > 1 && Math.abs(rect[3] - rect[1]) > 1;
             if (value && hasSize) result.fields.push({ id: String(annotation.id), value, rect, text: label ? `${label}: ${value}` : value });
         }
-        if (!((annotation.annotationFlags || 0) & ANNOTATION_PRINT_FLAG)) result.unprinted = true;
     }
     return result;
 }
@@ -2257,12 +2271,15 @@ async function readPdfAnnotations(page) {
  * @param {boolean} options.rulings - Draw every straight line and rectangle too
  * @param {Set<string>} options.written - The paths left out otherwise, which the document writes
  *   itself: its tables' borders and its underlines (see PdfPageInterpreter.pathKey)
+ * @param {Array<Object>} [options.blocks] - Letters that are solid blocks and cover a part of the picture, see
+ *   PdfPageInterpreter: the only text drawn when not everything is
+ * @param {?Object} [options.layers] - The document's optional content as the page was read with it
  * @param {Set<string>} options.icons - The annotations left out, see readPdfAnnotations
  * @param {boolean} options.unprinted - Whether the page has annotations that show but don't print
  * @param {boolean} [options.isPage] - The box is the whole page, which is a picture even if it is blank
  * @returns {Promise<?string>} A PNG or JPEG, whichever suits it, in Base64; null if nothing shows there
  */
-async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, whole, rulings, written, icons, unprinted, isPage = false }) {
+async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, whole, rulings, written, blocks = [], layers = null, icons, unprinted, isPage = false }) {
     const scale = dpi / 72;
     const { OPS } = library;
     const viewport = page.getViewport({ scale, rotation, offsetX: -box.x0 * scale, offsetY: -box.y0 * scale });
@@ -2274,16 +2291,19 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
     const canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.round(boxWidth(box) * scale));
     canvas.height = Math.max(1, Math.round(boxHeight(box) * scale));
-    const isDrawn = operatorFilter(OPS, { whole, written: rulings ? new Set() : written, icons });
+    const hasLayers = Boolean(layers && layers.getOrder());
+    const isDrawn = operatorFilter(OPS, { whole, written: rulings ? new Set() : written, icons, texts: new Set(blocks.filter(({ isAlone }) => isAlone).map(({ key }) => key)) });
     try {
         const task = page.render({
             canvas,
             viewport,
             transform,
             background: '#FFFFFF',
-            // Only an annotation that never prints needs the page drawn as on the screen
-            intent: unprinted ? 'display' : 'print',
+            // Only annotations that never print, and layers, which can print otherwise than they show, need
+            // the page drawn as on the screen, which is how it was read
+            intent: unprinted || hasLayers ? 'display' : 'print',
             annotationMode: library.AnnotationMode.ENABLE,
+            ...(hasLayers ? { optionalContentConfigPromise: Promise.resolve(layers) } : {}),
             operationsFilter: isDrawn
         });
         // For the screen, pdf.js draws a part in each animation frame, and a tab in the background gets
@@ -2291,7 +2311,17 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
         if (task._internalRenderTask) task._internalRenderTask._useRequestAnimationFrame = false;
         await task.promise;
 
-        if (!isPage && isBlank(canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data)) return null;
+        // Blocks drawn in one piece with other text, which the document writes
+        const context = canvas.getContext('2d');
+        context.setTransform(scale, 0, 0, scale, -box.x0 * scale, -box.y0 * scale);
+        for (const { points, color } of whole ? [] : blocks.filter(({ isAlone }) => !isAlone)) {
+            context.fillStyle = color;
+            context.beginPath();
+            for (const point of points) context.lineTo(...point);
+            context.fill();
+        }
+
+        if (!isPage && isBlank(context.getImageData(0, 0, canvas.width, canvas.height).data)) return null;
 
         const encode = type => new Promise(resolve => canvas.toBlob(resolve, type, PICTURE_JPEG_QUALITY));
         const [png, jpeg] = [await encode('image/png'), await encode('image/jpeg')];
@@ -2309,22 +2339,24 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
  * the paths are counted as PdfPageInterpreter does, so both name them alike.
  * @returns {function(number, {fnArray: Array<number>, argsArray: Array}): boolean}
  */
-function operatorFilter(OPS, { whole, written, icons }) {
+function operatorFilter(OPS, { whole, written, icons, texts = new Set() }) {
     let at = 0;
     let scope = '';
     let paths = 0;
+    let shows = 0;
     return (i, { fnArray, argsArray }) => {
         for (; at <= i; at++) {
-            if (fnArray[at] === OPS.beginAnnotation) [scope, paths] = [String(argsArray[at][0]), 0];
+            if (fnArray[at] === OPS.beginAnnotation) [scope, paths, shows] = [String(argsArray[at][0]), 0, 0];
             else if (fnArray[at] === OPS.endAnnotation) scope = '';
             else if (fnArray[at] === OPS.constructPath) paths++;
+            else if (fnArray[at] === OPS.showText) shows++;
         }
         const operator = fnArray[i];
         const paints = operator === OPS.showText || operator === OPS.constructPath || operator === OPS.shadingFill ||
             operator === OPS.paintImageXObject || operator === OPS.paintInlineImageXObject || operator === OPS.paintImageMaskXObject;
         if (paints && icons.has(scope)) return false;
         if (whole) return true;
-        if (operator === OPS.showText) return false;
+        if (operator === OPS.showText) return texts.has(`${scope}#${shows}`);
         return operator !== OPS.constructPath || !written.has(`${scope}#${paths}`);
     };
 }
