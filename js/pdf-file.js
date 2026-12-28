@@ -202,6 +202,48 @@ function readUnicodeMap(text) {
     return map;
 }
 
+/**
+ * The characters a TrueType font's own table (cmap) gives its glyphs
+ * @param {string} data - The font file, a character for each byte
+ * @returns {Map<number, Set<string>>} By glyph number; empty for a font without such a table
+ */
+function readGlyphLetters(data) {
+    const found = new Map();
+    const at16 = at => data.charCodeAt(at) * 256 + data.charCodeAt(at + 1);
+    const at32 = at => at16(at) * 65536 + at16(at + 2);
+    const add = (glyph, code) => {
+        if (!glyph || code > 0x10FFFF) return;
+        if (!found.has(glyph)) found.set(glyph, new Set());
+        found.get(glyph).add(String.fromCodePoint(code));
+    };
+    const table = Array.from({ length: Math.min(at16(4) || 0, 100) }, (_, i) => 12 + i * 16).find(at => data.startsWith('cmap', at));
+    if (table === undefined) return found;
+    const start = at32(table + 8);
+    let steps = 0; // Damaged ranges can be endless
+    for (let i = 0; i < Math.min(at16(start + 2) || 0, 50); i++) {
+        const [platform, encoding] = [at16(start + 4 + i * 8), at16(start + 6 + i * 8)];
+        if (!(platform === 0 || (platform === 3 && (encoding === 1 || encoding === 10)))) continue; // Unicode
+        const at = start + at32(start + 8 + i * 8);
+        if (at16(at) === 4) {
+            const size = at16(at + 6); // Two bytes for each segment
+            const [ends, starts, deltas, offsets] = [14, 16 + size, 16 + size * 2, 16 + size * 3].map(offset => at + offset);
+            for (let k = 0; k < size; k += 2) {
+                const [last, delta, offset] = [at16(ends + k), at16(deltas + k), at16(offsets + k)];
+                for (let code = at16(starts + k); code <= last && code < 0xFFFF && steps < MAX_MAPPED_CODES; code++, steps++) {
+                    const glyph = offset === 0 ? code : at16(offsets + k + offset + (code - at16(starts + k)) * 2);
+                    if (glyph) add((glyph + delta) % 65536, code);
+                }
+            }
+        } else if (at16(at) === 12) {
+            for (let k = 0; k < Math.min(at32(at + 12) || 0, MAX_MAPPED_CODES); k++) {
+                const [first, last, glyph] = [0, 4, 8].map(offset => at32(at + 16 + k * 12 + offset));
+                for (let code = first; code <= last && steps < MAX_MAPPED_CODES; code++, steps++) add(glyph + code - first, code);
+            }
+        }
+    }
+    return found;
+}
+
 class PdfFile {
     /**
      * @param {Uint8Array} bytes - The file
@@ -441,8 +483,10 @@ class PdfFile {
      * What the file says of the letters of its fonts
      * @returns {Map<string, Array<Object>>} By kind and name, as in 'composite ABCDEF+Arial' or
      *   'simple Arial', each font of that name: hasEncoding; isSymbolic; type, as in '/TrueType';
-     *   hasMap, and readMap(), which gives its map to Unicode, or null if that can't be read. Empty
-     *   for a locked file, whose names and maps are locked too.
+     *   hasMap, and readMap(), which gives its map to Unicode, or null if that can't be read;
+     *   readGlyphs(), which gives the letters the embedded font has for its codes (see readGlyphLetters),
+     *   or null where they aren't its glyphs' numbers. Empty for a locked file, whose names and maps are
+     *   locked too.
      */
     fonts() {
         const fonts = new Map();
@@ -459,12 +503,16 @@ class PdfFile {
             const map = font.get('/ToUnicode');
             const read = this.streamReader(map);
             let known;
+            const isByGlyph = isComposite && font.get('/Encoding') === '/Identity-H' && descendant instanceof Map &&
+                [undefined, '/Identity'].includes(this.resolved(descendant.get('/CIDToGIDMap')));
+            const readFont = isByGlyph ? this.streamReader(own.get('/FontFile2')) : null;
             const entry = {
                 type, hasEncoding: font.has('/Encoding'), isSymbolic: (Number(own.get('/Flags')) & 4) !== 0, hasMap: Boolean(map),
                 readMap: () => {
                     known = known || (read ? read().then(readUnicodeMap) : Promise.resolve(null));
                     return known;
-                }
+                },
+                readGlyphs: async () => (readFont ? readGlyphLetters(await readFont()) : null)
             };
             // pdf.js calls a font by its descriptor's name, or by its own where that has none
             const names = [font.get('/BaseFont'), own.get('/FontName'), descendant instanceof Map ? descendant.get('/BaseFont') : null];

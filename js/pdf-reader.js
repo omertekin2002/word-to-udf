@@ -736,11 +736,50 @@ const isSpaceWide = width => width > 0.15 && width < 0.4;
  */
 const sameFontKey = ({ key, id }) => `${key} ${String(id).replace(/^g_d\d+_/, '')}`;
 
+// The letters Word 2007 and 2010 name wrongly in a font's map: Turkish ones that stand next to each
+// other among the glyphs of Microsoft's fonts, but not in Unicode
+const GLYPH_NEIGHBORS = 'ĞğİŞş';
+
+/**
+ * Find the Turkish letters a font's map gives as others. Word 2007 and 2010 write glyphs that follow each
+ * other as a range that counts up from the first one's letter, so after `Ğ` and `ğ` the map has `İ`, `Ş`
+ * and `ş` as `Ġ`, `ġ` and `Ģ`; after `İ`, `Ş` and `ş` are `ı` and `Ĳ`.
+ * @param {Map<number, string>} map - The letters by code
+ * @param {?function(): Promise<?Map<number, Set<string>>>} readGlyphs - See PdfFile.fonts: asked only when
+ *   the map has letters Turkish doesn't
+ * @returns {Promise<Map<number, string>>} The right letters by code
+ */
+async function misnamedLetters(map, readGlyphs) {
+    const letters = [...map];
+    const found = new Map();
+    const isTwice = letters.filter(([, text]) => text === 'ı').length > 1;
+    const odd = letters.filter(([, text]) => /^[ĠġĢĲ]$/.test(text) || (isTwice && text === 'ı'));
+    if (odd.length === 0) return found;
+    // The embedded font itself tells, if it still has its table of letters
+    const glyphs = readGlyphs ? await readGlyphs() : null;
+    const unknown = odd.filter(([code, text]) => {
+        const own = glyphs && glyphs.get(code);
+        const right = own && !own.has(text) && [...own].find(letter => /^[ĞğİıŞş]$/.test(letter));
+        if (right) found.set(code, right);
+        return !own;
+    });
+    // Else such a run, in a font that has none of the letters it hides
+    for (const [first, text] of unknown.length > 0 ? letters : []) {
+        const at = GLYPH_NEIGHBORS.indexOf(text);
+        if (at < 0 || at > 2) continue;
+        const run = [...GLYPH_NEIGHBORS.slice(at)].map((right, i) => ({ code: first + i, right, read: String.fromCharCode(text.charCodeAt(0) + i) }))
+            .filter(({ code, right, read }) => read !== right && map.get(code) === read);
+        const isHidden = run.every(({ code, read, right }) => !letters.some(([, other]) => other === right) && (read !== 'ı' || isTwice) && unknown.some(([own]) => own === code));
+        if (isHidden) for (const { code, right } of run) if (!found.has(code)) found.set(code, right);
+    }
+    return found;
+}
+
 /**
  * Learn what the file says of a font's letters. Sets its map: the letters by code, or null if there is
  * none or it isn't known; isNumbered: whether that map shows the font numbers its letters as it likes,
- * so a code it lacks tells nothing; and isUndeclared: a TrueType font of single bytes that says nothing
- * at all of its letters.
+ * so a code it lacks tells nothing; isUndeclared: a TrueType font of single bytes that says nothing
+ * at all of its letters; and misnamed: see misnamedLetters.
  * @param {Object} font - See PdfPageInterpreter.fontNamed
  * @param {Object} letters - inFile: see PdfFile.fonts; known: what a first reading of the pages found
  *   of the fonts, by sameFontKey, or null: see PdfParser.lateFonts
@@ -760,6 +799,10 @@ async function learnLetters(font, { inFile, known }) {
         font.isNumbered = maps.every(isNumbered);
         // Which of them this is, and so which codes it lacks, isn't known
         if (maps.length > 1 && maps.some(map => map.size !== font.map.size)) font.isNumbered = false;
+        if (font.composite) {
+            const [first, ...others] = await Promise.all(maps.map((map, i) => misnamedLetters(map, own[i].readGlyphs)));
+            font.misnamed = new Map([...first].filter(([code, letter]) => others.every(other => other.get(code) === letter)));
+        }
     }
     font.isUndeclared = own.length > 0 && !font.composite && own.every(entry => entry.type === '/TrueType' && !entry.hasEncoding && !entry.hasMap && entry.isSymbolic);
     font.hasEncoding = own.length === 0 || own.some(entry => entry.hasEncoding);
@@ -784,7 +827,7 @@ function markUnidentified(chars) {
         if (!byFont.has(char.font)) byFont.set(char.font, []);
         byFont.get(char.font).push(char);
     }
-    const repaired = [...byFont].flatMap(([font, own]) => (font.composite ? repairCutLetters(font, own, chars) : []));
+    const repaired = [...byFont].flatMap(([font, own]) => [...renameLetters(font, own), ...(font.composite ? repairCutLetters(font, own, chars) : [])]);
     const words = drawnWords(chars);
     for (const [font, own] of byFont) {
         const { codes: unidentified, isAll } = unidentifiedCodes(font, words);
@@ -813,6 +856,23 @@ function markUnidentified(chars) {
                 char.unread = false;
             }
         }
+    }
+    return repaired;
+}
+
+/**
+ * Put right the letters of a font whose map names others for them, see misnamedLetters
+ * @param {Array<Object>} own - The page's letters in this font
+ * @returns {Array<string>} What was put right, as 'read → written'
+ */
+function renameLetters(font, own) {
+    const repaired = [];
+    for (const char of font.misnamed && font.misnamed.size > 0 ? own : []) {
+        const letter = font.misnamed.get(char.code);
+        if (!letter || char.isGiven || char.unread) continue;
+        if (char.text !== letter) repaired.push(`${char.text} → ${letter}`);
+        Object.assign(char, { text: letter, isRepaired: true });
+        Object.assign(font.codes.get(char.code), { text: letter, raw: false });
     }
     return repaired;
 }

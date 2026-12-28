@@ -4376,6 +4376,28 @@ class PdfParser {
     }
 
     /**
+     * The lines of running text that justifying stretches over their column's whole width. In a narrow one
+     * the gaps between their words are as wide as those after a form's labels.
+     * @returns {Set<Object>}
+     */
+    justifiedLines(lines) {
+        const isNear = (a, b) => Math.abs(a - b) <= 1.5;
+        const stretched = lines.filter(line => this.isStretched(line));
+        const isSpread = line => {
+            const gaps = line.words.slice(1).map((word, i) => word.x0 - line.words[i].x1);
+            return gaps.length > 0 && most(gaps) <= least(gaps) * 1.7;
+        };
+        const found = new Set();
+        // From one line of a paragraph to the next: two words alone could be a label and its value
+        const goesOn = (line, other) => found.has(other) && Math.abs(line.y - other.y) <= line.size * 2.2;
+        const isFull = line => isSpread(line) && stretched.filter(other => isNear(other.x0, line.x0) && isNear(other.x1, line.x1)).length > 1;
+        lines.forEach((line, i) => {
+            if (isFull(line) && (line.words.length > 2 || goesOn(line, lines[i - 1]))) found.add(line);
+        });
+        return found;
+    }
+
+    /**
      * Join the lines of labels too long for their column, in forms and tables without lines: a line
      * right under a label whose first word had no room there, where the form's entries stand further
      * apart. Read line by line, its end would be an entry of its own, or stand inside the value.
@@ -4384,12 +4406,13 @@ class PdfParser {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
         const isWide = (line, i) => line.words[i].x0 - line.words[i - 1].x1 > line.size * 1.2;
         const firstGap = line => line.words.findIndex((word, i) => i > 0 && i <= 5 && isWide(line, i));
-        const forms = lines.map(line => [line, firstGap(line)]).filter(([, i]) => i > 0).map(([line, i]) => ({ x: line.x0, start: line.words[i].x0 }));
+        const running = this.justifiedLines(lines);
+        const forms = lines.map(line => [line, running.has(line) ? -1 : firstGap(line)]).filter(([, i]) => i > 0).map(([line, i]) => ({ x: line.x0, start: line.words[i].x0 }));
         const joined = new Map();
         for (const { x, start } of forms.filter((own, i) => forms.findIndex(other => isNear(other.x, own.x) && isNear(other.start, own.start)) === i)) {
             // Each line's label and value in this form: either can be missing
             const parts = lines.map(line => {
-                if (joined.has(line)) return null;
+                if (joined.has(line) || running.has(line)) return null;
                 if (isNear(line.x0, start)) return { label: [], value: line.words };
                 if (!isNear(line.x0, x)) return null;
                 const at = line.words.findIndex((word, i) => i > 0 && isNear(word.x0, start) && word.x0 - line.words[i - 1].x1 > line.size * 0.5);
@@ -4465,7 +4488,8 @@ class PdfParser {
     raiseLabels(lines, isCarriedOn) {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
         // What stands before each wide gap of a line: "Label   34   1.250,00" has two
-        const labelled = lines.map(line => line.words.flatMap((word, i) => (i > 0 && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
+        const running = this.justifiedLines(lines);
+        const labelled = lines.map(line => (running.has(line) ? [] : line.words).flatMap((word, i) => (i > 0 && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
             ? [{ label: line.words.slice(0, i), x: line.x0, start: word.x0 }] : [])));
         // (a label alone between two lines of its value stands before them, too)
         lines.forEach((line, i) => {

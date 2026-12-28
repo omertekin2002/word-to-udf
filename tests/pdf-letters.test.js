@@ -878,3 +878,43 @@ test('a sliver of the next page\'s letters at a page\'s foot isn\'t text, in a f
     assert.ok(!texts(await convert(page(716), { fonts, objects })).join().includes('baslik'));
     assert.ok(texts(await convert(page(702), { fonts, objects })).join().includes('baslik'));
 });
+
+/** The letters by code of a font whose glyphs from 0xF6 on are `letters`, and the codes of a text in it */
+function mapWithRun(text, letters, named) {
+    const run = Object.fromEntries(Array.from(letters, (char, i) => [char, 0xF6 + i]));
+    const codeOf = char => run[char] || numberOf(char);
+    const map = Object.fromEntries(Array.from(text, char => [codeOf(char), run[char] ? Array.from(named)[run[char] - 0xF6] : char]));
+    return { map, codes: Array.from(text, codeOf) };
+}
+
+/** A TrueType file with only a table that says which letters the glyphs from 0xF6 on are */
+function fontWithLetters(letters) {
+    const bytes = (value, count) => Array.from({ length: count }, (_, i) => String.fromCharCode(value / 256 ** (count - 1 - i) & 255)).join('');
+    const groups = Array.from(letters, (char, i) => bytes(char.codePointAt(0), 4) + bytes(char.codePointAt(0), 4) + bytes(0xF6 + i, 4));
+    const table = bytes(0, 2) + bytes(1, 2) + bytes(3, 2) + bytes(1, 2) + bytes(12, 4) +
+        bytes(12, 2) + bytes(0, 2) + bytes(16 + groups.length * 12, 4) + bytes(0, 4) + bytes(groups.length, 4) + groups.join('');
+    return bytes(0x00010000, 4) + bytes(1, 2) + bytes(0, 6) + 'cmap' + bytes(0, 4) + bytes(28, 4) + bytes(table.length, 4) + table;
+}
+
+test('Turkish letters that Word names by their glyphs\' order get their own names', async () => {
+    const write = async (text, letters, named, file = null) => {
+        const { map, codes } = mapWithRun(text, letters, named);
+        const { font, objects } = compositeFont(map, { widths: narrowSpace });
+        const fonts = { C: file ? font.replace('/StemV 80', '/StemV 80 /FontFile2 @file') : font };
+        return convert(new PdfPage().codes(72, 100, codes), { fonts, objects: file ? { ...objects, file: { dictionary: '', data: file } } : objects });
+    };
+    const text = 'DAĞ İŞ YERİ değişik eşya';
+    // By the run alone, and by the embedded font's own table
+    for (const file of [null, fontWithLetters('ĞğİŞş')]) {
+        const result = await write(text, 'ĞğİŞş', 'ĞğĠġĢ', file);
+        assert.deepEqual(texts(result), [text]);
+        assert.deepEqual([...new Set(examples(result, 'pdfTurkishLetters'))].sort(), ['Ġ → İ', 'ġ → Ş', 'Ģ → ş'].sort());
+    }
+    assert.deepEqual(texts(await write('İŞ taşı yarı', '  İŞş', '  İıĲ')), ['İŞ taşı yarı']);
+    // Letters of another language, a font that has the Turkish ones too, and one that says they are right
+    for (const [other, letters, file] of [['Ġurnata ta ġimgħa', '  Ġġ', null], ['DAĞ değ Ġġ İş', 'ĞğĠġ', null], ['DAĞ değ Ġġ', 'ĞğĠġ', fontWithLetters('ĞğĠġ')]]) {
+        const result = await write(other, letters, letters, file);
+        assert.deepEqual(texts(result), [other]);
+        assert.ok(!result.codes.includes('pdfTurkishLetters'));
+    }
+});
