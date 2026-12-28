@@ -121,7 +121,7 @@ const DEFAULT_IMAGE_SIZE = 100;
 const SHOWN_WITHOUT_TEXT = ['sym', 'noBreakHyphen', 'footnoteReference', 'endnoteReference'];
 
 // Text that shows nothing to read: white space and the characters without a width
-const BLANK_TEXT = /^[\s\u00AD\u200B-\u200F\u2060]*$/;
+const BLANK_TEXT = /^[\s\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F]*$/;
 
 // Graphics of a w:drawing that hold several shapes and pictures: a group (wpg:wgp, Insert › Shapes
 // then Group) and a drawing canvas (wpc:wpc, Insert › Shapes › New Drawing Canvas)

@@ -203,7 +203,7 @@ test('hidden blanks, tabs and breaks are left out without a note, unless somethi
     const math = inner => `<m:oMath>${inner}<m:r><m:t>x=1</m:t></m:r></m:oMath>`;
     const hiddenMath = text => `<m:r><w:rPr>${HIDDEN}</w:rPr><m:t xml:space="preserve">${text}</m:t></m:r>`;
     for (const [name, inner] of Object.entries({
-        space: r(' ', HIDDEN), 'characters without a width': r('\u200B\u00A0\u2060', HIDDEN),
+        space: r(' ', HIDDEN), 'characters without a width': r('\u200B\u00A0\u2060', HIDDEN), 'direction marks': r('\u200E\u202B\u202C\u2066\u2069', HIDDEN),
         tab: hiddenRun('<w:tab/>'), break: hiddenRun('<w:br/>'), blanks: r(' ', HIDDEN) + r('\u3000', HIDDEN), equation: math(hiddenMath(' '))
     })) {
         const { doc, content, parsed } = await convertBody(p(r('Metin') + inner) + tbl([p(r('Hücre') + inner)]) +
