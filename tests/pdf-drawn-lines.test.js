@@ -183,3 +183,18 @@ test('the lines around the names of a table\'s columns are no blank after the se
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.endsWith('almıştır.')), all.slice(0, 3).join('|'));
 });
+
+test('the first line of a table under a list\'s last item is no blank after the item', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, BODY);
+    ['2 Ağustos 2011 günlü şartname,', 'Örnek bakım kartı'].forEach((text, i) => page.text(127.6, 664 + i * 23, '-', { size: 14 }).text(147, 664 + i * 23, text, { size: 14 }));
+    page.line(139.9, 697.5, 469.5, 697.5).line(139.9, 756.8, 469.5, 756.8);
+    [['Bedel', '6.060,17 TL'], ['İlgili Kişi', 'Örnek Kişi'], ['Teminat', '4.427,07 TL']].forEach(([label, value], i) => page.text(147, 712 + i * 19.6, label, { size: 13 }).text(255, 712 + i * 19.6, value, { size: 13 }));
+    const parsed = await convert(page);
+    assert.ok(texts(parsed).some(text => text.endsWith('Örnek bakım kartı')), texts(parsed).join('|'));
+    // A blank after a mark still is one
+    const form = new PdfPage();
+    form.paragraph(80, BODY);
+    form.text(72, 200, '1.').line(90, 202, 300, 202).text(72, 230, 'Son satır burada biter.');
+    assert.ok(texts(await convert(form)).some(text => /^1\.\s*_{5,}$/.test(text)));
+});

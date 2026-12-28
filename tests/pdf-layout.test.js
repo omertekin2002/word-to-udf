@@ -114,6 +114,14 @@ test('headers of odd and even pages are both written, and the pages without them
     assert.deepEqual(examples(later.parsed, 'pdfVaryingHeaders'), ['1:Dosya: Örnek davası']);
 });
 
+test('a header with the page number that the first page lacks is one, however close the text is under it', async () => {
+    const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => {
+        if (i > 0) page.text(72, 57, 'Genel Hükümler', { size: 10 }).right(523, 57, `Sayfa ${i + 1}`, { size: 10 }).centered(68.7, 'Örnek Mahallesi, Deneme Sokak No: 1', { size: 10 });
+    }, { top: 82, bottom: 480, length: 3000 })));
+    assert.deepEqual(texts(parsed.elements).filter(text => /Sayfa|Mahallesi/.test(text)), []);
+    assert.deepEqual(texts(parsed.header), ['Genel Hükümler', 'Örnek Mahallesi, Deneme Sokak No: 1']);
+});
+
 test('the changing names of chapters in the margin don\'t cut the text that runs over the page', async () => {
     const names = ['Giriş', 'Olaylar', 'Sonuç'];
     const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => page.text(72, 45, names[i], { size: 9 }).right(523, 45, String(i + 1), { size: 9 }))));

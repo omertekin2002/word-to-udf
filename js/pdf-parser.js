@@ -3667,7 +3667,9 @@ class PdfParser {
                 !byText.get(other.text).some(({ units: alike }) => alike.length > 1 && alike.some(({ page: its }) => having.has(its)));
         };
         if (lacking.some(isTaken)) return false;
-        if (isAfterFirst) return units.every(({ blockGap, size }) => blockGap > size * 0.8);
+        // (A page number written with its word, in the same line or the one beside it, tells however close the text is)
+        const isNumbered = ({ page, size }) => byPage.get(page).some(({ number, group, y: at }) => number && number.hasWord && number.value === page.place && group && group.units.length === units.length && Math.abs(at - y) <= size * 1.6);
+        if (isAfterFirst) return units.every(({ blockGap, size }) => blockGap > size * 0.8) || (units.length > 1 && units.every(isNumbered));
         // (Of so many pages, a few can have their text right up to it)
         if (pages.length > 4 && units.length >= pages.length * 0.6 && clear.length >= units.length * 0.8) return true;
         if (!isApart) return false;
@@ -5324,7 +5326,9 @@ class PdfParser {
         if (this.isTopOfRows(stroke, line, lines)) return false;
         const before = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4);
         const depth = (stroke.at - line.y) / line.size;
-        return before.length > 0 && depth > -0.2 && depth < 0.9;
+        // (An item's mark is no label: under its text is the first line of what comes next)
+        const isMark = before.length === 1 && (BULLET.test(before[0].text) || LIST_MARKER.test(before[0].text)) && line.words.some(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+        return before.length > 0 && !(isMark && depth > 0.45) && depth > -0.2 && depth < 0.9;
     }
 
     /**
