@@ -4036,8 +4036,11 @@ class PdfParser {
         const isSetIn = ({ page, area }) => area.left > main.left + 4 && linesOf(page).every(line => line.x1 <= main.right + 3) &&
             linesOf(page).some(({ x0 }) => x0 < area.left - 4 && x0 >= main.left - SAME_POSITION &&
                 (Math.abs(x0 - main.left) <= SAME_POSITION || starts.some((own, i) => group[i] !== page && isAt(own, x0) > 1)));
+        // (A few small lines alone on a page, set in alike on both sides, are the rest of a quotation)
+        const isQuotation = ({ page, area }) => linesOf(page).length <= 8 && linesOf(page).every(line => line.size < main.size - 0.5) &&
+            area.left > main.left + 4 && Math.abs(area.left - main.left - (main.right - area.right)) <= 3;
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
-            .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }));
+            .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;
         // (Where uneven lines only show between which places they end, the other's edge can be among those)
         const canEndAt = (area, x) => Boolean(area.ragged) && x >= area.ragged.from - 1.5 && x <= area.ragged.to + 1.5;
@@ -4271,7 +4274,7 @@ class PdfParser {
         // A line of its own at the top of a column, such as "Cevap", heads what is below it
         const [top] = first.lines;
         const isHead = isColumn && first.lines.length === 1 && /^["“(]*\p{Lu}/u.test(top.text) && !/[.,:;!?]["”)]*$/.test(top.text) &&
-            top.x1 - top.x0 < (area.right - area.left) * 0.5;
+            (top.x1 - top.x0 < (area.right - area.left) * 0.5 || (this.weightOf(top) === 'bold' && last.lines.every(line => this.weightOf(line) !== 'bold')));
         if (isHead) return null;
         // Two texts side by side often end alike: after the end of a sentence only a justified line that
         // fills its column shows that more follows
@@ -6655,10 +6658,12 @@ class PdfParser {
             line.hasTab = line.isItem && Boolean(second.tab);
             return line.isItem;
         });
-        const indents = lines.slice(0, -1).filter((line, i) => line.x0 - lines[i + 1].x0 > 8 && this.goesOn(line, lines[i + 1])).map(line => line.x0);
+        const going = lines.slice(0, -1).filter((line, i) => this.goesOn(line, lines[i + 1])).map(line => ({ x0: line.x0, further: line.x0 - lines[lines.indexOf(line) + 1].x0 }));
         for (const line of lines) {
-            const count = indents.filter(x => Math.abs(x - line.x0) <= 1).length;
-            Object.assign(line, { startsIn: count > 0, isIndentedAlike: count > 2 });
+            const own = going.filter(({ x0 }) => Math.abs(x0 - line.x0) <= 1);
+            const count = own.filter(({ further }) => further > 8).length;
+            // (Where more lines go on level, as under the number of an item, one that does otherwise is an exception)
+            Object.assign(line, { startsIn: count > 0 && own.filter(({ further }) => Math.abs(further) <= 1).length <= count * 2, isIndentedAlike: count > 2 });
         }
         const orders = marked.map(line => markerOrder(line.words[0].text));
         marked.forEach((line, i) => {

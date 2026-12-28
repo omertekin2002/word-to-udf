@@ -1257,3 +1257,13 @@ test('the end of a small quotation alone at the top of the next page is no heade
     const all = texts((await convertPdf(buildPdf([first, second]))).parsed.elements);
     assert.equal(all.length, 3, all.map(text => text.slice(0, 40)).join('|'));
 });
+
+test('a page of nothing but the rest of a quotation keeps the margins of the others', async () => {
+    const [first, second, third] = [new PdfPage(), new PdfPage(), new PdfPage()];
+    run(first, prose('Başlangıç', 500).split(' '), 90, 740);
+    second.paragraph(90, prose('Alıntı', 75), { left: 108, right: 487, size: 9, justify: true });
+    run(third, prose('Kiracı', 300).split(' '), 90, 740);
+    const { parsed } = await convertPdf(buildPdf([first, second, third]));
+    const quotation = Array.from(parsed.elements).find(({ runs }) => runs && Array.from(runs).some(({ text }) => text && text.startsWith('Alıntı')));
+    assert.ok(quotation.leftIndent > 30, `${quotation.leftIndent}`);
+});

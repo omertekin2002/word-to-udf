@@ -1251,9 +1251,23 @@ test('codes of nearly one width in the middle of their cells are centered', asyn
 test('dates that start at one place stay at the left of a cell they nearly fill, though they are not all as wide', async () => {
     const page = new PdfPage();
     const ys = [90, 112, 134, 156, 178, 200];
-    page.table([72, 144.2, 300, 420], ys, ys.slice(1).map((_, i) => ['', i === 0 ? 'Açıklama' : 'Dosya gideri', i === 0 ? 'Tutar' : `${i}87,74`]));
+    page.table([72, 136.7, 300, 420], ys, ys.slice(1).map((_, i) => ['', i === 0 ? 'Açıklama' : 'Dosya gideri', i === 0 ? 'Tutar' : `${i}87,74`]));
     const dates = [['Tarih', 10], ['11.06.2022', 10.8], ['13.10.2019', 10.9], ['04.12.2024', 10.8], ['27.12.2025', 10.9]];
-    dates.forEach(([text, size], i) => page.text(i === 0 ? 95.6 : 81, 105 + i * 22, text, { size }));
+    dates.forEach(([text, size], i) => page.text(i === 0 ? 92 : 77.4, 105 + i * 22, text, { size }));
     const [table] = tablesOf((await convertPdf(buildPdf([page]))).parsed);
     for (const row of Array.from(table.rows).slice(1)) assert.equal(row.cells[0].paragraphs[0].alignment, 'left');
+});
+
+test('the colors of a heading of two rows show the columns of a frame, though some cells are as high as both', async () => {
+    const page = new PdfPage();
+    const fill = (x0, y0, x1, y1) => page.fill(x0, y0, x1, y1, '0.95 0.95 0.95');
+    fill(72, 100, 185, 133); fill(185, 100, 410, 116); fill(410, 100, 523, 133); fill(185, 116, 297, 133); fill(297, 116, 410, 133);
+    for (const y of [100, 133, 197]) page.line(72, y, 523, y);
+    page.line(72, 100, 72, 197).line(523, 100, 523, 197);
+    for (const [x, y, text] of [[122, 119, 'Ay'], [258, 111, 'Kira Bedeli (TL)'], [455, 119, 'Fark'], [222, 128, 'Ödenen'], [330, 128, 'Ödenecek']]) page.text(x, y, text, { font: 'B', size: 11 });
+    [['Ekim 2015', '841,88', '19.653,85', '554,54'], ['Haziran 2016', '137,48', '29.529,27', '2.432.488,67'], ['Ekim 2018', '27.946,26', '19.482,36', '326.439,34']]
+        .forEach((row, i) => row.forEach((text, k) => page.text([78, 191, 303, 416][k], 148 + i * 18, text, { size: 11 })));
+    const [table] = tablesOf((await convertPdf(buildPdf([page]))).parsed);
+    const row = Array.from(table.rows).find(({ cells }) => /Haziran/.test(JSON.stringify(cells)));
+    assert.equal(row.cells.length, 4);
 });

@@ -1358,6 +1358,10 @@ function openTables(rules, fills, page, letters) {
             const isRow = stack.slice(1).map((rule, i) => {
                 const own = textSpans(page.lines, { ...box, y0: stack[i].at, y1: rule.at });
                 // (An item's number stands as close to its text as some columns do, but there are only the two)
+                // Under a line of the page's header, a title in the middle of the page isn't in a table's first row
+                const [title, ...rest] = own;
+                const isTitle = i === 0 && rest.length > 0 && title.spans.length === 1 && Math.abs(title.spans[0].from + title.spans[0].to - box.x0 - box.x1) <= 3 && title.size > rest[rest.length - 1].size * 1.1;
+                if (isTitle) return null;
                 const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });
@@ -1365,6 +1369,7 @@ function openTables(rules, fills, page, letters) {
             const lined = isRow.some(Boolean) || stack.some(rule => headingBefore(rule, page)) ? cutFullCells(textSpans(page.lines, { ...box, y0: stack[0].at, y1: stack[stack.length - 1].at })) : [];
             const linesOf = i => lined.filter(({ y, size }) => isBetween(y - size / 3, stack[i].at, stack[i + 1].at));
             isRow.forEach((isOne, i) => {
+                if (isOne === null) return;
                 const near = isOne ? [] : [i - 1, i + 1].filter(k => isRow[k] === true).map(linesOf).filter(own => own.length > 0);
                 const spans = near.length > 0 && stack[i + 1].at - stack[i].at < page.height * 0.5 ? linesOf(i).flatMap(line => line.spans) : [];
                 const isParted = xs => xs.length > 0 && xs.every(x => spans.some(({ to }) => to <= x + 1) && spans.some(({ from }) => from >= x - 1) && !spans.some(({ from, to }) => from < x - 1 && to > x + 1));
@@ -1926,9 +1931,9 @@ function splitByFills(table, fills) {
         const width = horizontal ? boxWidth(table) : 0;
         const added = edges.filter(({ at, rules }) => {
             if (!isNew(lines, at)) return false;
-            // A row's color goes all across. Down, two colors have to meet.
+            // A row's color goes all across. Down, two colors have to meet (one cell can be as high as two beside it).
             if (horizontal) return coveredLength(rules, table.x0, table.x1) > width * 0.8;
-            return own.some(a => Math.abs(a.x1 - at) <= RULE_JOIN && own.some(b => Math.abs(b.x0 - at) <= RULE_JOIN && Math.abs(a.y0 - b.y0) <= 2 && Math.abs(a.y1 - b.y1) <= 2));
+            return own.some(a => Math.abs(a.x1 - at) <= RULE_JOIN && own.some(b => Math.abs(b.x0 - at) <= RULE_JOIN && (Math.abs(a.y0 - b.y0) <= 2 || Math.abs(a.y1 - b.y1) <= 2)));
         });
         return added.length === 0 ? lines : [...lines, ...added].sort((a, b) => a.at - b.at);
     };
