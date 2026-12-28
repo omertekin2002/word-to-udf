@@ -1083,6 +1083,7 @@ function readSubpaths(data, matrix) {
                 current.points.push(...through);
                 for (let step = 1; step <= 6; step++) current.outline.push(curvePoint([from, ...through], step / 6));
                 current.curved = true;
+                current.isBent = current.isBent || !isUprightLine([from, ...through]);
             }
             i += count;
         } else if (operator === 4) {
@@ -1091,7 +1092,21 @@ function readSubpaths(data, matrix) {
             break;
         }
     }
+    // Some programs draw a border's sides with curves that are straight, or have no length at its square corners
+    for (const subpath of subpaths) {
+        if (!subpath.curved || subpath.isBent) continue;
+        const corners = subpath.outline.filter((point, i) => i === 0 || Math.hypot(point[0] - subpath.outline[i - 1][0], point[1] - subpath.outline[i - 1][1]) > 0.01);
+        if (corners.length < 2) continue;
+        const ends = corners.filter((point, i) => i === 0 || i === corners.length - 1 || !isUprightLine([corners[i - 1], point, corners[i + 1]]));
+        Object.assign(subpath, { points: ends, outline: ends, curved: false });
+    }
     return subpaths;
+}
+
+/** Whether points lie on one line across or down the page, in order */
+function isUprightLine(points) {
+    return [0, 1].some(axis => points.every(point => Math.abs(point[axis] - points[0][axis]) < 0.01) &&
+        [1, -1].some(step => points.slice(1).every((point, i) => (point[1 - axis] - points[i][1 - axis]) * step > -0.01)));
 }
 
 /** The point some way (0 to 1) along a Bézier curve */

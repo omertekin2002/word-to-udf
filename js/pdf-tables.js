@@ -117,7 +117,9 @@ function levelRules(rules, tolerance) {
 }
 
 /** The line some pieces in a row make, or null if they aren't alike, evenly apart and four or more */
-function dashedRule(chain, horizontal) {
+function dashedRule(pieces, horizontal) {
+    // (The edge two cells share can be drawn for each of them, one on the other)
+    const chain = pieces.filter((piece, i) => i === 0 || piece.from - pieces[i - 1].from > 0.1 || Math.abs(piece.to - pieces[i - 1].to) > 0.1);
     if (chain.length < 4) return null;
     const lengths = chain.map(({ from, to }) => to - from);
     const length = median(lengths);
@@ -129,7 +131,7 @@ function dashedRule(chain, horizontal) {
     const thickness = median(chain.map(piece => piece.thickness));
     return {
         horizontal, at: sum(chain.map(({ at }) => at)) / chain.length, from: chain[0].from, to: most(chain.map(({ to }) => to)),
-        thickness, color, order, path, paths: chain.map(({ source }) => source.path), style: length <= thickness * 1.5 ? 'dotted' : 'dashed'
+        thickness, color, order, path, paths: pieces.map(({ source }) => source.path), style: length <= thickness * 1.5 ? 'dotted' : 'dashed'
     };
 }
 
@@ -700,7 +702,10 @@ function centeredRows(lines, [start]) {
     const rows = middles.map(() => []);
     for (const line of lines) {
         const steps = middles.map(({ y }) => Math.abs(y - line.y));
-        rows[steps.indexOf(least(steps))].push(line);
+        const nearest = least(steps);
+        // In the middle between two, as where labels stand beside the first lines of their values, it can be either's
+        if (steps.filter(step => step - nearest < line.size * 0.1).length > 1) return null;
+        rows[steps.indexOf(nearest)].push(line);
     }
     return rows.every((own, i) => Math.abs((own[0].y + own[own.length - 1].y) / 2 - middles[i].y) <= middles[i].size * 0.1) ? rows : null;
 }
@@ -837,16 +842,21 @@ function proseRows(lines, xs) {
  * lines, and the rest at their first line (where it can have been put, see PdfParser.levelRows)
  * @returns {?Array<Array<Object>>}
  */
-function mixedRows(lines, [start]) {
+function mixedRows(lines, xs) {
+    const [start] = xs;
     const heads = lines.flatMap((line, i) => (line.spans[0].from < start ? [i] : []));
     if (heads.length < 3 || lines.length > 300 || heads.filter(i => lines[i].spans.length < 2).length > heads.length / 2) return null;
     const isEven = (from, head, to) => Math.abs((lines[from].y + lines[to - 1].y) / 2 - lines[head].y) <= lines[head].size * 0.1;
+    // No further from the line above than from the one below, a line begins no row that carries on the text
+    // above, nor where every label can as well stand at its row's first line
+    const carried = carriedOn(lines, xs);
+    const isCarried = i => (carried[i] || heads[0] === 0) && lines[i].y - lines[i - 1].y <= (lines[i + 1].y - lines[i].y) * 1.1;
     let tries = 2000;
     // Which line each row ends before, from the k-th on, that one beginning at `from`
     const ends = (k, from) => {
         const last = k === heads.length - 1;
         const next = last ? lines.length : heads[k + 1];
-        const isWhole = to => from === heads[k] || isEven(from, heads[k], to);
+        const isWhole = to => from === heads[k] || (!isCarried(from) && isEven(from, heads[k], to));
         if (last) return isWhole(next) ? [next] : null;
         // Rows part where the widest step is
         const places = Array.from({ length: next - heads[k] }, (_, i) => heads[k] + 1 + i).sort((a, b) => (lines[b].y - lines[b - 1].y) - (lines[a].y - lines[a - 1].y));
@@ -1018,6 +1028,29 @@ function rowLine(above, first, { x0, x1 }) {
 const virtualRule = (horizontal, at, from, to) => ({ horizontal, at, from, to, thickness: 0, color: null, virtual: true });
 
 /**
+ * Where the columns of a table are written to part. Texts that end level but start anywhere stand at
+ * their column's right edge, so it ends a cell's margin after them. How far to the left the first such
+ * column reaches nothing shows: as far as makes it as wide as the next, if there is room.
+ * @param {Array<Object>} spans - The table's texts
+ * @param {Array<number>} xs - Places between the columns
+ */
+function writtenEdges(spans, xs, { x0, x1 }) {
+    const columns = [x0, ...xs].map((start, i) => {
+        const own = spans.filter(({ from, to }) => from >= start - 1 && to <= (i < xs.length ? xs[i] : x1) + 1);
+        const spread = values => (values.length > 1 ? most(values) - least(values) : 0);
+        const [from, to] = [least(own.map(span => span.from)), most(own.map(span => span.to))];
+        return { from, to, isAtRight: spread(own.map(span => span.to)) <= 1 && spread(own.map(span => span.from)) > 1 };
+    });
+    const edges = [...xs.map((x, i) => (columns[i].isAtRight && columns[i].to + 5.4 < columns[i + 1].from ? columns[i].to + 5.4 : x)), x1];
+    for (let i = xs.length - 2; i >= 0; i--) {
+        if (columns[i].isAtRight || !columns[i + 1].isAtRight || !columns[i + 2].isAtRight) continue;
+        const start = edges[i + 1] - (edges[i + 2] - edges[i + 1]);
+        if (start > columns[i].to + 5.4 && start < edges[i]) edges[i] = start;
+    }
+    return edges.slice(0, -1);
+}
+
+/**
  * Give a table its missing columns, and one with lines only around it or down it its missing rows,
  * where the text in it stands in them
  * @returns {?Object} The table with them, or null if its text isn't in columns
@@ -1076,9 +1109,10 @@ function splitByText(table, page) {
             drawnBetween(drawn, parts[i][k], first, table) || rowLine(parts[i][k], first, table))]);
         rows = parts.flat();
     }
-    const added = columns.xs.map(x => ({
-        at: x,
-        rules: rows.flatMap((row, i) => (columns.isCrossed(row, x) ? [] : [virtualRule(false, x, lines[i].at, lines[i + 1].at)]))
+    const edges = writtenEdges(rows.flat(2).flatMap(line => line.spans), columns.xs, table);
+    const added = columns.xs.map((x, k) => ({
+        at: edges[k],
+        rules: rows.flatMap((row, i) => (columns.isCrossed(row, x) ? [] : [virtualRule(false, edges[k], lines[i].at, lines[i + 1].at)]))
     }));
     const result = makeTable(lines, [...down, ...added].sort((a, b) => a.at - b.at));
     result.rules = drawn.length > 0 ? new Set([...table.rules, ...drawn.flatMap(({ parts }) => parts)]) : table.rules;
@@ -1128,6 +1162,10 @@ function openTables(rules, fills, page, letters) {
                 const [first] = stack;
                 const table = gridOf(withOuterColumns(stack, page), page, letters);
                 if (!table || table.xs.length < 3) continue;
+                // Between columns of prose they are the columns', unless paragraphs beside each other are rows
+                const isOpen = [table.down[0], table.down[table.down.length - 1]].every(({ rules: own }) => own.every(rule => rule.virtual));
+                const text = isOpen ? joinCells(textSpans(page.lines, table), table.xs.slice(1, -1)) : [];
+                if (isOpen && areProse(text, table.xs.slice(1, -1)) && !proseRows(text, table.xs.slice(1, -1))) continue;
                 if (first.to - first.from > page.height * 0.6) {
                     // Rules between columns of prose, down the page, aren't a table's, but it may go
                     // on over a whole page between its outer lines
@@ -1201,10 +1239,10 @@ function rowsOver(table, rules, page, fills) {
     const { x0, x1, y0, xs } = table;
     if (xs.length < 4) return [];
     const linesIn = (from, to) => textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0: from, y1: to });
-    const rows = rules.slice(1).map(({ at }, i) => ({ height: at - rules[i].at, lines: linesIn(rules[i].at, at) })).filter(({ lines }) => lines.length > 0);
+    const rows = rules.slice(1).map(({ at }, i) => ({ at, height: at - rules[i].at, lines: linesIn(rules[i].at, at) })).filter(({ lines }) => lines.length > 0);
     const inside = rows.flatMap(({ lines }) => lines.flatMap(line => line.spans));
     const restOf = (lines, at) => at - lines[lines.length - 1].y;
-    const rest = median(rows.map(({ lines }, i) => restOf(lines, rules[i + 1].at)));
+    const rest = median(rows.map(({ lines, at }) => restOf(lines, at)));
     const tallest = most(rows.map(({ height }) => height));
     const isRow = (lines, count) => {
         const spans = lines.flatMap(line => line.spans);
@@ -1489,29 +1527,32 @@ function shadedTables(fills, rules, page, letters) {
         // Such a row ends at its line, if it has one
         const wide = rules.filter(rule => rule.horizontal && Math.abs(rule.from - split.x0) <= RULE_JOIN && Math.abs(rule.to - split.x1) <= RULE_JOIN).map(({ at }) => at);
         const edgeFrom = (at, step) => wide.find(y => (y - at) * step > height * 0.6 && (y - at) * step < height * 2) || at + step * height;
-        const edges = [edgeFrom(split.y0, -1), edgeFrom(split.y1, 1)];
+        const isLined = at => wide.some(y => Math.abs(y - at) <= RULE_JOIN);
+        // Without one, it is as high as its text, however high the others are
+        const rowEdge = (grid, step) => {
+            const at = edgeFrom(step < 0 ? grid.y0 : grid.y1, step);
+            const found = isLined(at) ? null : plainRow(grid, page, step < 0);
+            if (!found) return at;
+            const { last, next } = found;
+            return step < 0 ? Math.max(Math.min(at, last.y - last.size), next ? Math.min(next.y + next.size * 0.3, last.y - last.size * 0.8) : -Infinity)
+                : Math.min(Math.max(at, last.y + last.size * 0.4), next ? Math.max(next.y - next.size * 0.9, last.y + last.size * 0.3) : Infinity);
+        };
+        const edges = [rowEdge(split, -1), rowEdge(split, 1)];
         const bands = [{ y0: edges[0], y1: split.y0 }, { y0: split.y1, y1: edges[1] }];
         // Where it goes on from the page before, one band is enough, and a cell's rest can stand over it
         const isRest = goesOnFrom(split, page);
         const [over, under] = bands.map((band, i) => isRow({ x0: split.x0, x1: split.x1, ...band }) || (isRest && i === 0 && plainLines(split, page, true).length > 0));
-        // Without a line, they are as high as their text
-        [over, under].forEach((isIn, i) => {
-            if (!isIn || wide.some(at => Math.abs(at - edges[i]) <= RULE_JOIN)) return;
-            const own = plainLines(split, page, i === 0);
-            const last = own[own.length - 1];
-            if (last) edges[i] = i === 0 ? Math.min(edges[0], last.y - last.size) : Math.max(edges[1], last.y + last.size * 0.4);
-        });
         // Two over them, where the upper one is the heading
         const overs = [];
         if (over && stack.length > 1) {
-            const [top, y0, y1] = [edgeFrom(edges[0], -1), edges[0], split.y0];
+            const [top, y0, y1] = [rowEdge({ ...split, y0: edges[0] }, -1), edges[0], split.y0];
             if (isHeadingOver({ x0: split.x0, x1: split.x1, y0: top, y1: y0 }, { x0: split.x0, x1: split.x1, y0, y1 }, page, wide) && isRow({ x0: split.x0, x1: split.x1, y0: top, y1: y0 })) {
                 overs.push({ at: top, rules: [] });
             }
         }
         let result = split.ys.length === 2 && split.xs.length > 3 && parts.length === split.xs.length - 1 ? withPlainRows(split, page) : split;
         if ((stack.length > 1 || isRest) && (over || under)) {
-            const isDrawn = wide.some(at => Math.abs(at - edges[0]) <= RULE_JOIN);
+            const isDrawn = isLined(edges[0]);
             if (over) overs.push({ at: edges[0], rules: overs.length > 0 && !isDrawn ? [virtualRule(true, edges[0], split.x0, split.x1)] : [] });
             const across = [...overs, ...split.across, ...(under ? [{ at: edges[1], rules: [] }] : [])];
             const down = split.down.map(({ at, rules }) => ({ at, rules: [...rules,
@@ -1528,6 +1569,38 @@ function shadedTables(fills, rules, page, letters) {
 /** Whether a page's first table can go on from the last one of the page before: it has the same columns */
 const goesOnFrom = ({ xs, y0 }, { over, lines }) => Boolean(over) && over.xs.length === xs.length && over.xs.every((x, i) => Math.abs(x - xs[i]) <= RULE_JOIN) &&
     !lines.some(line => line.y < y0 && (line.x0 < xs[0] - 1 || line.x1 > xs[xs.length - 1] + 1));
+
+/**
+ * The row without a color over or under a table's bands, up to the last line of its text (see plainLines):
+ * around the one that has the row's texts in the first column and others, more lines belong to it where
+ * their texts broke because the next word had no room in the column, or stand around that one's middle
+ * @returns {?{last: Object, next: ?Object}} Its line furthest from the bands, and the one beyond it
+ */
+function plainRow(table, page, isOver) {
+    const { xs, y0, y1 } = table;
+    const own = plainLines(table, page, isOver);
+    const main = own.findIndex(({ spans }) => spans.length > 1 && spans[0].from < xs[1]);
+    if (own.length === 0) return null;
+    const columnOf = ({ from }) => xs.findLastIndex(x => from >= x - 1);
+    const isWrapped = (above, below) => (isOver ? above : below).spans.every(span => {
+        const [upper, lower] = [above, below].map(({ spans }) => spans.find(other => columnOf(other) === columnOf(span)));
+        if (!upper || !lower) return false;
+        const [word] = lower.words;
+        const margin = Math.max(0, upper.from - xs[columnOf(upper)]);
+        return /^(?:\(|\p{Ll})/u.test(word.text) || upper.to + word.x1 - word.x0 + above.size * 0.2 > xs[columnOf(upper) + 1] - Math.min(margin, above.size);
+    });
+    let count = main < 0 ? own.length : main + 1;
+    while (main >= 0 && count < own.length) {
+        const [near, line] = [own[count - 1], own[count]];
+        const isAround = line.spans.every(span => columnOf(span) > 0) && count - main <= main;
+        if (!isAround && !(isOver ? isWrapped(line, near) : isWrapped(near, line))) break;
+        count++;
+    }
+    const last = own[count - 1];
+    const beyond = textSpans(page.lines, { x0: -Infinity, x1: Infinity, ...(isOver ? { y0: -Infinity, y1: y0 } : { y0: y1, y1: Infinity }) });
+    const next = isOver ? beyond.findLast(({ y }) => y < last.y - 1) : beyond.find(({ y }) => y > last.y + 1);
+    return { last, next: next || null };
+}
 
 /**
  * The lines right over or under a table that keep to its columns and stand no further apart than those
