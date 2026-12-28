@@ -83,11 +83,18 @@ const TEXT_EFFECT_PROPERTIES = ['emboss', 'imprint', 'outline', 'shadow'];
 // draws something (see readWord2010Effects). Unlike the older ones, a later layer simply overrides them.
 const WORD_2010_EFFECTS = { textOutline: 'w14Outline', shadow: 'w14Shadow', glow: 'w14Glow', reflection: 'w14Reflection', props3d: 'w14Bevel' };
 
-// On/off properties that toggle, rather than override, between the paragraph and
-// character style levels (ECMA-376 Part 1, 17.7.3). Double strikethrough (w:dstrike) isn't
+// On/off properties that toggle, rather than override, between a character style and the
+// styles under it (ECMA-376 Part 1, 17.7.3). Double strikethrough (w:dstrike) isn't
 // one: unlike w:strike, the standard doesn't call it a toggle property (17.3.2.9), so a later
 // layer simply overrides it. The text effects (TEXT_EFFECT_PROPERTIES) are toggle properties too.
 const TOGGLE_PROPERTIES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hidden', 'caps', 'smallCaps', ...TEXT_EFFECT_PROPERTIES];
+
+// The w:uri of the compatibility options Word added to w:compat as w:compatSetting ([MS-DOCX] 2.3)
+const WORD_COMPATIBILITY_URI = 'http://schemas.microsoft.com/office/word';
+
+// The styles whose own properties Word ignores: a document always has them, and they set nothing (MS-OI29500,
+// 17.7.4.17)
+const EMPTY_STYLES = ['NoList', 'DefaultParagraphFont', 'TableNormal'];
 
 // The run properties that decide only whether a run is reported, never how its text is written:
 // character spacing, position, scale and fit text (characterSpacing), a character border (characterBorders),
@@ -100,6 +107,20 @@ const UNSEEN_TRANSPARENCY = 0.9;
 
 // The indents a parsed paragraph has: points to a tenth, and the exact twips clampMarginIndents reads
 const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips'];
+
+// The paragraph measures Word also keeps in lines or characters (w:beforeLines, w:leftChars...), by the
+// property that says a layer sets them so: they hold against a later layer's plain ones (see layParagraphLayers)
+const UNIT_MEASURES = {
+    linesBefore: ['spaceBefore'],
+    linesAfter: ['spaceAfter'],
+    charsLeft: ['leftIndent', 'leftIndentTwips'],
+    charsRight: ['rightIndent'],
+    charsFirst: ['firstLineIndent', 'firstLineIndentTwips']
+};
+
+// The font sizes and the alignment of the default paragraph style that give way to a table style's (see
+// defaultStyleYields), in points
+const YIELDING_FONT_SIZES = [11, 12];
 
 // From where on in the written line, as a share of it, a position of a wider page's or column's layout has
 // that layout scaled (see scaleWideLayout): a list's hanging indent or a short label's column fits either
@@ -2878,10 +2899,11 @@ function equalColumns(grid) {
  * mixed into its fill (see patternShade)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#RRGGBB'; null when it is "auto" or missing, which
- *   overrides an earlier layer; undefined without the element, or for a color that can't be read
+ *   overrides an earlier layer; undefined without the element, for a color that can't be read, or for
+ *   "nil", which Word reads as no shading set (MS-OI29500, 17.18.78)
  */
 function cellFill(shd) {
-    if (!shd) return undefined;
+    if (!shd || shd.getAttribute('w:val') === 'nil') return undefined;
     const shade = patternShade(shd);
     if (shade !== undefined) return shade;
     return solidOrFill(shd);
@@ -6412,15 +6434,44 @@ function tabStopKey(position) {
 }
 
 /**
+ * Lay paragraph properties over each other, outermost first: the nearest layer that sets one wins. A space
+ * or indent a layer gives in lines or characters (see UNIT_MEASURES) holds against the plain ones of the layers
+ * after it, until one gives it in lines or characters again (MS-OI29500, 17.3.1.12 and 17.3.1.33). A 0 in lines or
+ * characters only takes the held one away, so the plain ones count again: Word writes w:firstLineChars="0" alone on
+ * a list item whose style has a first-line indent in characters, and the numbering level's hanging indent shows.
+ * @param {Array<Object>} layers - Paragraph properties, outermost (inherited) first
+ * @returns {Object} Only the properties set somewhere; with plainMeasures, the plain values under those that hold,
+ *   for layers laid over these
+ */
+function layParagraphLayers(layers) {
+    const plain = {};
+    const held = {};
+    for (const layer of layers) {
+        Object.assign(plain, layer, layer.plainMeasures);
+        for (const [unit, keys] of Object.entries(UNIT_MEASURES)) {
+            for (const key of keys) {
+                if (layer[unit] && layer[key] !== undefined) held[key] = layer[key];
+                else if (layer[unit] === false) delete held[key];
+            }
+        }
+    }
+    delete plain.plainMeasures;
+    if (Object.keys(held).length === 0) return plain;
+    const plainMeasures = {};
+    for (const key of Object.keys(held)) plainMeasures[key] = plain[key];
+    return { ...plain, ...held, plainMeasures };
+}
+
+/**
  * Merge layers of paragraph properties (see readParagraphProperties), outermost first: the
- * nearest layer that sets a property wins. Tab stops add to and clear the inherited ones instead
+ * nearest layer that sets a property wins (see layParagraphLayers). Tab stops add to and clear the inherited ones instead
  * of replacing them, so every layer's tab operations are kept, outermost first; border edges
  * inherit one by one, not as a whole w:pBdr.
  * @param {Array<Object>} layers - Paragraph properties, outermost (inherited) first
  * @returns {Object} Only the properties set somewhere
  */
 function mergeParagraphLayers(layers) {
-    const paragraph = Object.assign({}, ...layers);
+    const paragraph = layParagraphLayers(layers);
     const tabs = layers.flatMap(layer => layer.tabs || []);
     if (tabs.length > 0) paragraph.tabs = tabs;
     else delete paragraph.tabs;
@@ -6979,8 +7030,12 @@ class DocxParser {
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
         // rather than its paragraph style (see applyAutoSpacing)
         this.listItems = new WeakMap();
+        // Resolved styles' run and paragraph properties of which one gives way to a table style's (see defaultStyleYields)
+        this.yieldingStyles = new WeakSet();
+        // The compatibility options the document turns on (see readCompatibility)
+        this.compatibility = new Set();
         // Whether HTML auto spacing follows Word's HTML rules, which the compatibility option
-        // w:doNotUseHTMLParagraphAutoSpacing turns off (see readHtmlAutoSpacing)
+        // w:doNotUseHTMLParagraphAutoSpacing turns off
         this.htmlAutoSpacing = true;
         // Where a displayed equation with no m:jc of its own goes (see displayEquationAlignment)
         this.displayMathAlignment = 'centerGroup';
@@ -7109,6 +7164,8 @@ class DocxParser {
             this.pageNumber = null;
             this.lineHeights = new WeakMap();
             this.listItems = new WeakMap();
+            this.yieldingStyles = new WeakSet();
+            this.compatibility = new Set();
             this.htmlAutoSpacing = true;
             this.displayMathAlignment = 'centerGroup';
             this.endnotesMoved = false;
@@ -7156,8 +7213,9 @@ class DocxParser {
             // Parse style definitions
             await this.parseStyles();
 
-            // How paragraphs with HTML auto spacing are spaced (see applyAutoSpacing)
-            this.htmlAutoSpacing = await this.readHtmlAutoSpacing();
+            // The options for older layouts, one of which says how HTML auto spacing is spaced (see applyAutoSpacing)
+            this.compatibility = await this.readCompatibility();
+            this.htmlAutoSpacing = !this.compatibility.has('doNotUseHTMLParagraphAutoSpacing');
 
             // Parse the main document content. A malformed one isn't read in part, as the other parts are
             // (see readXmlDocument): what a petition would be missing couldn't be told
@@ -8620,8 +8678,8 @@ class DocxParser {
      */
     noteParagraphLayout(para, style, table, list, styleRun) {
         const pPr = childElement(para, 'pPr');
-        const layers = [this.styles.defaults.paragraph, table, ...(list ? list.layers : [style.paragraph]), this.readParagraphProperties(pPr)];
-        const merged = Object.assign({}, ...layers);
+        const layers = this.paragraphLayers(table, style, list, this.readParagraphProperties(pPr));
+        const merged = layParagraphLayers(layers);
         const rightToLeft = this.mirrorRightToLeft(merged);
         const layout = { alignment: merged.alignment || 'left' };
         for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips']) {
@@ -9493,15 +9551,22 @@ class DocxParser {
     }
 
     /**
-     * Whether paragraphs with HTML auto spacing follow Word's HTML rules (see applyAutoSpacing):
-     * unless the settings part's w:compat has w:doNotUseHTMLParagraphAutoSpacing
-     * @returns {Promise<boolean>}
+     * The compatibility options the settings part turns on: the elements of its w:compat, such as
+     * w:doNotUseHTMLParagraphAutoSpacing, by name, and Word's later ones, its w:compatSetting elements, by w:name
+     * @returns {Promise<Set<string>>}
      */
-    async readHtmlAutoSpacing() {
+    async readCompatibility() {
         const settings = await this.settingsRoot();
         const compat = settings && childElement(settings, 'compat');
-        const option = compat && childElement(compat, 'doNotUseHTMLParagraphAutoSpacing');
-        return !(option && this.isOn(option));
+        const options = new Set();
+        for (const option of compat ? childElements(compat) : []) {
+            if (option.localName !== 'compatSetting') {
+                if (this.isOn(option)) options.add(option.localName);
+            } else if (option.getAttribute('w:uri') === WORD_COMPATIBILITY_URI && this.isOn(option, 'w:val', false)) {
+                options.add(option.getAttribute('w:name'));
+            }
+        }
+        return options;
     }
 
     /**
@@ -9589,6 +9654,8 @@ class DocxParser {
             start: listNumberInRange(integerValue(property('start')) ?? 0),
             suffix: value('suff') || 'tab',
             justify: value('lvlJc'),
+            // The paragraph style whose paragraphs are at this level (see listItem)
+            style: value('pStyle'),
             run: this.readRunProperties(property('rPr')),
             runStyle: (property('rPr') && childElement(property('rPr'), 'rStyle') || { getAttribute: () => null }).getAttribute('w:val'),
             layout: levelLayout(this.readParagraphProperties(property('pPr')))
@@ -9698,8 +9765,9 @@ class DocxParser {
             const plain = !Number.isFinite(tint) && !Number.isFinite(shade);
             const color = this.themeColors[name];
             if (!color || (element.localName === 'color' && plain && ['text1', 'dark1'].includes(name))) return;
-            const tinted = Number.isFinite(tint) ? withLuminance(color, tint / 255, 1 - tint / 255) : color;
-            element.setAttributeNS(WORD_NS, attribute, Number.isFinite(shade) ? withLuminance(tinted, shade / 255) : tinted);
+            // Word ignores the shade beside a tint (MS-OI29500, 17.3.2.6)
+            element.setAttributeNS(WORD_NS, attribute, Number.isFinite(tint) ? withLuminance(color, tint / 255, 1 - tint / 255)
+                : Number.isFinite(shade) ? withLuminance(color, shade / 255) : color);
         };
         for (const element of doc.getElementsByTagNameNS(WORD_NS, '*')) {
             if (element.hasAttribute('w:themeColor')) settle(element, element.localName === 'color' ? 'w:val' : 'w:color', 'themeColor');
@@ -9743,10 +9811,11 @@ class DocxParser {
             // The last style marked as its type's default is the default (ECMA-376 Part 1, 17.7.4.17). With
             // no paragraph style marked, it is the one named Normal, which other programs may leave unmarked.
             let normalStyle = null;
-            for (const style of childElements(root, 'style')) {
-                const type = style.getAttribute('w:type') || 'paragraph'; // An omitted w:type means paragraph (17.7.4.17)
+            for (const element of childElements(root, 'style')) {
+                const type = element.getAttribute('w:type') || 'paragraph'; // An omitted w:type means paragraph (17.7.4.17)
                 const definitions = this.styles.definitions[type];
-                const id = style.getAttribute('w:styleId');
+                const id = element.getAttribute('w:styleId');
+                const style = EMPTY_STYLES.includes(id) ? element.cloneNode(false) : element;
                 if (!(type === 'paragraph' || type === 'character' || type === 'table') || !id || definitions.has(id)) continue;
 
                 const basedOn = childElement(style, 'basedOn');
@@ -9810,8 +9879,9 @@ class DocxParser {
      * chain that loops or names a missing style, stops the chain there.
      * @param {string} type - 'paragraph' or 'character'
      * @param {string|null} styleId - The style id (null: no style)
-     * @returns {{run: Object, paragraph: Object, numPr: Object, aroundNumbering: ?{under: Object, over: Object}}}
-     *   Only the properties set somewhere. aroundNumbering, for a style that numbers its paragraphs, is
+     * @returns {{run: Object, paragraph: Object, numPr: Object, numberedBy: ?string, ownLevel: boolean, aroundNumbering: ?{under: Object, over: Object}}}
+     *   Only the properties set somewhere. numberedBy: the style of the chain whose w:numPr names the list; ownLevel:
+     *   whether a style based on that one sets the level. aroundNumbering, for a style that numbers its paragraphs, is
      *   its paragraph properties split where the numbering level's go: over those of the styles below
      *   the one whose w:numPr names the list, under that style's own.
      */
@@ -9820,17 +9890,24 @@ class DocxParser {
         if (!resolved.has(styleId)) {
             const definitions = this.styles.definitions[type];
             const chain = [];
+            const ids = [];
             for (let id = styleId; definitions.has(id) && !chain.includes(definitions.get(id)); id = definitions.get(id).basedOn) {
                 chain.unshift(definitions.get(id));
+                ids.unshift(id);
             }
 
             const paragraph = mergeParagraphLayers(chain.map(style => style.paragraph));
             const numbered = chain.findLastIndex(style => style.numPr && style.numPr.numId !== undefined);
 
+            const run = Object.assign({}, ...chain.map(style => style.run));
+            if (type === 'paragraph') this.defaultStyleYields(chain, run, paragraph);
+
             resolved.set(styleId, {
-                run: Object.assign({}, ...chain.map(style => style.run)),
+                run,
                 paragraph,
                 numPr: Object.assign({}, ...chain.map(style => style.numPr)),
+                numberedBy: numbered < 0 ? null : ids[numbered],
+                ownLevel: chain.slice(numbered + 1).some(style => style.numPr && style.numPr.level !== undefined),
                 aroundNumbering: numbered < 0 ? null : {
                     under: mergeParagraphLayers(chain.slice(0, numbered).map(style => style.paragraph)),
                     over: mergeParagraphLayers(chain.slice(numbered).map(style => style.paragraph))
@@ -9838,6 +9915,39 @@ class DocxParser {
             });
         }
         return resolved.get(styleId);
+    }
+
+    /**
+     * Note what a resolved paragraph style has from the default paragraph style itself that doesn't override
+     * a table style's in its cells: a font size of 11 or 12 pt and left alignment, unless the document has the
+     * compatibility option overrideTableStyleFontSizeAndJustification, as Word 2010 and later write ([MS-DOCX] 2.3.1)
+     * @param {Array<Object>} chain - The style's definitions, outermost first
+     * @param {Object} run - Its resolved run properties
+     * @param {Object} paragraph - Its resolved paragraph properties
+     */
+    defaultStyleYields(chain, run, paragraph) {
+        if (this.compatibility.has('overrideTableStyleFontSizeAndJustification')) return;
+        const base = this.styles.definitions.paragraph.get(this.styles.defaultParagraph);
+        const setBy = (part, key) => chain.findLast(style => key in style[part]);
+        if (YIELDING_FONT_SIZES.includes(run.fontSize) && setBy('run', 'fontSize') === base) this.yieldingStyles.add(run);
+        if (paragraph.alignment === 'left' && setBy('paragraph', 'alignment') === base) this.yieldingStyles.add(paragraph);
+    }
+
+    /**
+     * The layers of a paragraph's properties, outermost first: the document defaults, in a table cell the table
+     * style's, the paragraph style chain's with a list level's among them, and its own
+     * @param {Object} table - The table style's (see tableParagraphLayer)
+     * @param {Object} style - The paragraph's style (see resolveStyle)
+     * @param {?Object} list - The list it is an item of (see listItem)
+     * @param {Object} own - Its own w:pPr's properties
+     * @returns {Array<Object>}
+     */
+    paragraphLayers(table, style, list, own) {
+        let layers = list ? list.layers : [style.paragraph];
+        if (table.alignment !== undefined && this.yieldingStyles.has(style.paragraph)) {
+            layers = layers.map(({ alignment, ...others }) => others);
+        }
+        return [this.styles.defaults.paragraph, table, ...layers, own];
     }
 
     /**
@@ -10065,6 +10175,15 @@ class DocxParser {
                 props.firstLineIndent = twipsToTenths(firstLine);
                 props.firstLineIndentTwips = firstLine;
             }
+            // An indent in characters (w:leftChars...), whose length Word writes beside it, holds against
+            // later plain ones (see UNIT_MEASURES). Without that length it isn't read, so it holds nothing.
+            for (const [unit, names] of Object.entries({ charsLeft: ['w:leftChars', 'w:startChars'],
+                charsRight: ['w:rightChars', 'w:endChars'], charsFirst: ['w:hangingChars', 'w:firstLineChars'] })) {
+                const counts = names.map(name => parseInt(ind.getAttribute(name), 10)).filter(Number.isFinite);
+                if (counts.length === 0) continue;
+                const nonzero = counts.some(count => count !== 0);
+                if (!nonzero || props[UNIT_MEASURES[unit][0]] !== undefined) props[unit] = nonzero;
+            }
         }
 
         const spacing = childElement(pPr, 'spacing');
@@ -10074,25 +10193,26 @@ class DocxParser {
                 const points = this.measureToPoints(spacing.getAttribute(attribute));
                 return points !== null && points >= 0 ? Math.round(points * 10) / 10 : null;
             };
-            const before = space('w:before');
-            if (before !== null) props.spaceBefore = before;
-            const after = space('w:after');
-            if (after !== null) props.spaceAfter = after;
-
             // HTML auto spacing (w:beforeAutospacing, w:afterAutospacing), which replaces the space
-            // on its side (see applyAutoSpacing). Each side inherits on its own; an explicit space on
-            // a side, without the flag, turns an inherited one off.
-            for (const [side, value] of [['before', before], ['after', after]]) {
+            // on its side (see applyAutoSpacing). Each flag inherits on its own: only an explicit off turns an
+            // inherited one off, not a plain space beside it (ECMA-376 Part 1, 17.3.1.33).
+            // A space in hundredths of a line (w:beforeLines, w:afterLines) holds against later plain ones
+            // (see UNIT_MEASURES); Word writes its length beside it, else a line is 12 pt.
+            for (const [side, key, unit, auto] of [['before', 'spaceBefore', 'linesBefore', 'autoBefore'],
+                ['after', 'spaceAfter', 'linesAfter', 'autoAfter']]) {
                 const flag = `w:${side}Autospacing`;
-                const key = side === 'before' ? 'autoBefore' : 'autoAfter';
-                if (spacing.hasAttribute(flag)) props[key] = this.isOn(spacing, flag);
-                else if (value !== null) props[key] = false;
+                if (spacing.hasAttribute(flag)) props[auto] = this.isOn(spacing, flag);
+                const lines = parseInt(spacing.getAttribute(`w:${side}Lines`), 10);
+                if (Number.isFinite(lines)) props[unit] = lines > 0;
+                const value = space(`w:${side}`) ?? (lines > 0 ? Math.round(lines * 1.2) / 10 : null);
+                if (value !== null) props[key] = value;
             }
 
-            // The line height and its rule inherit separately; lineSpacing combines them after the merge
+            // A line height without a rule is a multiple of lines, whatever rule is inherited (ECMA-376
+            // Part 1, 17.3.1.33); lineSpacing combines the two after the merge.
             // A line height with a unit is a length, whose twips are the 240ths of a line w:line counts
             const line = this.measureToTwips(spacing.getAttribute('w:line'));
-            if (line > 0) props.line = line;
+            if (line > 0) Object.assign(props, { line, lineRule: 'auto' });
             if (spacing.getAttribute('w:lineRule')) props.lineRule = spacing.getAttribute('w:lineRule');
         }
 
@@ -10377,6 +10497,7 @@ class DocxParser {
                 }
                 openSection();
                 append(elements, blocks);
+                if (paragraph && !sectionBreakOf(last) && children.slice(next).some(({ localName }) => ['p', 'tbl'].includes(localName))) append(elements, this.markAfterPageBreak(paragraph));
                 if (paragraph) startSection(shortExample(paragraphText(paragraph)));
                 const sectPr = sectionBreakOf(last);
                 const ended = sectPr ? this.sections.findIndex((other, index) => index >= section && other.sectPr === sectPr) : -1;
@@ -10446,6 +10567,23 @@ class DocxParser {
         const letterheads = new Set([...this.letterheads.values()].flat());
         this.collapseSpacing(elements.filter(element => !letterheads.has(element)));
         return this.writeParagraphBoxes(elements);
+    }
+
+    /**
+     * The empty line a paragraph that ends with a page break has on the next page, where Word puts its mark
+     * with the compatibility option w:splitPgBreakAndParaMark
+     * @param {Object} paragraph - The parsed paragraph
+     * @returns {Array<Object>} One paragraph without text, or none
+     */
+    markAfterPageBreak(paragraph) {
+        const { runs } = paragraph;
+        if (!this.compatibility.has('splitPgBreakAndParaMark') || paragraph.numbering ||
+            runs.length === 0 || runs[runs.length - 1].type !== 'pageBreak') return [];
+        const { spaceBefore, ...layout } = paragraph;
+        const mark = { ...layout, runs: [] };
+        // The space after the paragraph is that of its last line
+        if (!holdsOnlyPageBreaks(paragraph)) delete paragraph.spaceAfter;
+        return [mark];
     }
 
     /**
@@ -10646,7 +10784,7 @@ class DocxParser {
         // A cell's first and last paragraphs, and a text box's first, are at its edges
         const cell = container.localName === 'tc';
         this.applyAutoSpacing(sequence, { start: cell || container.localName === 'txbxContent', end: cell });
-        this.applyContextualSpacing(sequence);
+        this.applyContextualSpacing(sequence, inCell);
         // A header's or footer's own paragraphs aren't all written: their spaces are settled after (see headerFooterParagraphs)
         if (!['hdr', 'ftr'].includes(container.localName)) this.collapseSpacing(elements, inCell);
         return elements;
@@ -10657,7 +10795,7 @@ class DocxParser {
      * in a sequence of paragraphs (see applyContextualSpacing), before contextual spacing. ECMA-376
      * has a side with it match the spacing of an HTML paragraph with no spacing of its own, and
      * parseParagraph has given that side Word's automatic space (see HTML_AUTO_SPACE). With Word's
-     * HTML rules on (see readHtmlAutoSpacing), it is then adjusted as LibreOffice's Word import
+     * HTML rules on (see readCompatibility), it is then adjusted as LibreOffice's Word import
      * models Word (DomainMapper_Impl::finishParagraph and ClearPreviousParagraph): the first
      * paragraph of the document, of a table cell or of a text box has no auto space before, and the
      * last paragraph of a table cell has no auto space after, unless it is numbered. Between two
@@ -10715,8 +10853,11 @@ class DocxParser {
      * parseParagraphBlocks), and text boxes anchored in a paragraph are sequences of their own.
      * @param {Array<Object|null>} sequence - Parsed paragraphs in document order, with null where
      *   a table (or other block) stands between two of them
+     * @param {boolean} [inCell] - Whether they are in a table cell, where the compatibility option
+     *   w:allowSpaceOfSameStyleInTable keeps their space
      */
-    applyContextualSpacing(sequence) {
+    applyContextualSpacing(sequence, inCell = false) {
+        if (inCell && this.compatibility.has('allowSpaceOfSameStyleInTable')) return;
         for (let i = 1; i < sequence.length; i++) {
             const previous = sequence[i - 1];
             const next = sequence[i];
@@ -10732,7 +10873,7 @@ class DocxParser {
      * Leave the larger of two adjacent paragraphs' spaces between them: like the margins of HTML
      * paragraphs, Word doesn't add the first's space after and the second's space before up, unless
      * the document has the compatibility option that turns its HTML rules off (see
-     * readHtmlAutoSpacing). The UDF's spaces do add up, so the second paragraph's space before is
+     * readCompatibility). The UDF's spaces do add up, so the second paragraph's space before is
      * written as what it has over the first's space after. Run once auto and contextual spacing are
      * settled. Paragraphs are adjacent when nothing is written between them: not a table, a text
      * box's text or a page break.
@@ -11033,19 +11174,17 @@ class DocxParser {
 
     /**
      * Whether a paragraph's mark is hidden, so Word shows the paragraph as part of the next one
-     * (ECMA-376 Part 1, 17.3.1.37): w:specVanish on the mark (Word's Style Separator, which always
-     * hides it), or w:vanish resolved as a run's is (see parseRunFormatting), with the mark's own
+     * (ECMA-376 Part 1, 17.3.1.37): w:vanish resolved as a run's is (see parseRunFormatting), with the mark's own
      * w:pPr/w:rPr as the run's w:rPr, through the paragraph style chain, the document defaults
      * and a cell's table style. An explicit w:vanish w:val="0" on the mark turns an inherited one off.
-     * A mark in a field's code is hidden with it (see markInFieldInstruction).
+     * Word's Style Separator sets w:specVanish beside w:vanish, and Word ignores it alone (MS-OI29500,
+     * 17.3.2.36). A mark in a field's code is hidden with it (see markInFieldInstruction).
      * @param {Element} para - The w:p element
      * @returns {boolean}
      */
     paragraphMarkHidden(para) {
         const pPr = childElement(para, 'pPr');
-        const rPr = pPr && childElement(pPr, 'rPr');
-        const specVanish = rPr && childElement(rPr, 'specVanish');
-        if ((specVanish && this.isOn(specVanish)) || markInFieldInstruction(para)) return true;
+        if (markInFieldInstruction(para)) return true;
         return this.parseRunFormatting(pPr || para, this.paragraphStyle(pPr).run).hidden === true;
     }
 
@@ -11472,8 +11611,9 @@ class DocxParser {
         const own = this.readParagraphProperties(pPr);
         const table = this.tableParagraph;
         const list = this.listItem(pPr, style);
-        const layers = [this.styles.defaults.paragraph, table, ...(list ? list.layers : [style.paragraph]), own];
-        Object.assign(paragraph, ...layers);
+        const layers = this.paragraphLayers(table, style, list, own);
+        Object.assign(paragraph, layParagraphLayers(layers));
+        for (const key of [...Object.keys(UNIT_MEASURES), 'plainMeasures']) delete paragraph[key];
         const rightToLeft = this.mirrorRightToLeft(paragraph);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
 
@@ -11550,6 +11690,8 @@ class DocxParser {
             for (const name of Object.keys(lost)) lost[name] = false;
         }
         separateEquations(paragraph.runs);
+        // Space before a line that follows a page break, which the compatibility option w:suppressSpBfAfterPgBrk drops
+        if (!inCell && paragraph.runs[0]?.type === 'pageBreak' && this.compatibility.has('suppressSpBfAfterPgBrk')) paragraph.spaceBefore = 0;
 
         // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
         if (settleRaisedText(paragraph.runs)) lost.characterSpacing = true;
@@ -11704,7 +11846,8 @@ class DocxParser {
 
     /**
      * The list a paragraph is an item of, from its own w:numPr over its paragraph style chain's, each
-     * value on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0.
+     * value on its own. numId 0 switches numbering off, and a missing w:ilvl means level 0, except for a style
+     * a level names (w:lvl/w:pStyle), whose level that is.
      * A numId with no w:num in a readable numbering part, or with no numbering part at all,
      * names no list: Word and LibreOffice draw no marker, so the paragraph isn't a list item.
      * @param {Element|null} pPr - The paragraph's w:pPr
@@ -11718,8 +11861,13 @@ class DocxParser {
      */
     listItem(pPr, style) {
         const own = this.readNumberingProperties(pPr);
-        const { numId, level = 0 } = { ...style.numPr, ...own };
+        const { numId, level: setLevel = 0 } = { ...style.numPr, ...own };
         const list = numId !== undefined ? this.numbering[numId] : undefined;
+        // The level that names the style a list comes from is that style's, over the style's own w:ilvl
+        // (ECMA-376 Part 1, 17.3.1.19 and 17.9.23)
+        const linked = own.numId === undefined && own.level === undefined && !style.ownLevel && list
+            ? Object.keys(list).find(key => list[key].style !== null && list[key].style === style.numberedBy) : undefined;
+        const level = linked === undefined ? setLevel : Number(linked);
         if (numId === undefined || numId === '0' || (list === undefined && !this.numberingUnreadable)) return null;
 
         const numbering = { level, numId };
@@ -11745,7 +11893,7 @@ class DocxParser {
      * @returns {{leftIndent?: number, rightIndent?: number, firstLineIndent?: number, tabStops: Array<Object>}}
      */
     textMarkerLayout(layers) {
-        const merged = Object.assign({}, ...layers);
+        const merged = layParagraphLayers(layers);
         this.mirrorRightToLeft(merged);
         const layout = levelLayout(merged).indents;
         this.clampMarginIndents(layout);
@@ -12075,7 +12223,8 @@ class DocxParser {
             delete layout.tabStops;
             if (tabStops.length > 0) layout.tabStops = [...tabStops];
         }
-        this.hangingIndent(layout);
+        // With w:doNotUseIndentAsNumberingTabStop, the marker's tab goes on to the next real stop
+        this.hangingIndent(layout, !['noTabHangInd', 'doNotUseIndentAsNumberingTabStop'].some(option => this.compatibility.has(option)));
         if (marker.text === '') {
             this.settleLabelStop(layout, items);
             return null;
@@ -12175,8 +12324,9 @@ class DocxParser {
      * List paragraphs are those with numbering whose level is a list (format other than none) and
      * whose marker isn't written as text.
      * @param {Object} paragraph - The parsed paragraph, with its numbering and tabStops resolved
+     * @param {boolean} [impliedStop] - Whether Word implies that stop: not with the compatibility option w:noTabHangInd
      */
-    hangingIndent(paragraph) {
+    hangingIndent(paragraph, impliedStop = !this.compatibility.has('noTabHangInd')) {
         if (!(paragraph.firstLineIndent < 0)) return;
         const numbering = paragraph.numbering;
         if (numbering && numbering.format !== 'none' && !numbering.asText) {
@@ -12186,7 +12336,7 @@ class DocxParser {
 
         const leftIndent = Math.max(paragraph.leftIndent || 0, 0);
         paragraph.firstLineIndent = Math.max(paragraph.firstLineIndent, -leftIndent) || 0;
-        if (paragraph.firstLineIndent === 0) return;
+        if (paragraph.firstLineIndent === 0 || !impliedStop) return;
 
         const stops = paragraph.tabStops || [];
         if (stops.some(({ position }) => position === leftIndent)) return;
@@ -14046,12 +14196,13 @@ class DocxParser {
      * document defaults, in a table cell the table style's run properties (see tableRunLayer),
      * the paragraph style chain, the character style chain (w:rStyle), then the run's own w:rPr.
      * Later layers override earlier ones, so a paragraph style that sets a property wins over the
-     * table style, the default paragraph style (Normal) included (as for paragraph properties,
-     * see tableParagraphLayer). The on/off properties in TOGGLE_PROPERTIES (bold, italic,
-     * strike, hidden, caps, small caps and the text effects) set by the style levels (table, paragraph and
-     * character) toggle instead (17.7.3): each style level that turns one on flips it, so on in
-     * two of them is off, and off in a style leaves the value unchanged (unless the document
-     * defaults turn it on). Direct formatting always sets them outright.
+     * table style, the default paragraph style (Normal) included (but see defaultStyleYields).
+     * The on/off properties in TOGGLE_PROPERTIES (bold, italic, strike, hidden, caps, small caps and
+     * the text effects) toggle between a character style and what is under it (17.7.3): on in both is
+     * off, and off in the character style leaves the value unchanged. A paragraph style resets a table style's instead, as Word does
+     * (MS-OI29500, 17.7.6 and 17.7.8), so a bold heading stays bold in a bold header row. Each of the two takes the
+     * document defaults' value where it sets none, and where those turn the property on, it is on when both are
+     * on or both off. Direct formatting always sets them outright.
      * @param {Element} run - The run element, or a paragraph's w:pPr, whose w:rPr formats its mark
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @returns {Object} Text item template (without text)
@@ -14075,17 +14226,15 @@ class DocxParser {
             ...direct
         };
 
-        const styleLevels = [tableRun, paragraphRun, characterRun];
+        if (tableRun.fontSize !== undefined && this.yieldingStyles.has(paragraphRun) &&
+            characterRun.fontSize === undefined && direct.fontSize === undefined) formatting.fontSize = tableRun.fontSize;
+
         for (const key of TOGGLE_PROPERTIES) {
             if (key in direct) continue;
-            if (defaults[key] === true) {
-                // On in the document defaults: a style level that leaves it unset counts as on, and
-                // Word shows it on when an even number of levels turn it off (MS-OI29500, 17.7.3)
-                formatting[key] = styleLevels.filter(level => level[key] === false).length % 2 === 0;
-            } else {
-                // 17.7.3: each style level that turns it on toggles it
-                formatting[key] = styleLevels.filter(level => level[key] === true).length % 2 === 1;
-            }
+            const byDefault = defaults[key] === true;
+            const under = paragraphRun[key] ?? tableRun[key] ?? byDefault;
+            const character = characterRun[key] ?? byDefault;
+            formatting[key] = (under !== character) !== byDefault;
         }
         // A run Word lays out as complex script (w:rtl or w:cs on) shows its Arabic or Hebrew text by the
         // complex-script properties. Text with Latin letters keeps the ordinary ones, which is what
@@ -15746,7 +15895,7 @@ class DocxParser {
         };
 
         const tblGrid = childElement(tbl, 'tblGrid');
-        const tblPr = childElement(tbl, 'tblPr');
+        const tblPr = this.withFirstRowExceptions(tbl, childElement(tbl, 'tblPr'));
         const edges = this.tableBorders(tblPr);
         // Where the table's first cell is: a nested table's findings are located at its outer cell
         const startLocation = this.location;
@@ -16056,7 +16205,7 @@ class DocxParser {
      * @returns {number}
      */
     repeatedHeaderRows(tblPr, headerRows) {
-        if (tblPr && childElement(tblPr, 'tblpPr')) return 0;
+        if (this.floatsTable(tblPr)) return 0;
         let count = 0;
         while (count < headerRows.length && headerRows[count]) count++;
         return count;
@@ -16325,8 +16474,9 @@ class DocxParser {
      * enabled first and last row, w:tblStyleRowBandSize rows per band, when horizontal banding is
      * on, band1Vert and band2Vert the same over the grid columns a cell starts at (after the row's
      * w:gridBefore and the w:gridSpan of the cells before it; w:tblStyleColBandSize); nwCell,
-     * neCell, swCell and seCell where both their row and column apply. A band size of 0 turns that
-     * banding off.
+     * neCell, swCell and seCell where both their row and column apply. A band size of 0, Word's
+     * default (MS-OI29500, 17.7.6.5 and 17.7.6.7), turns that banding off. A format's vertical alignment goes to
+     * every cell of the rows it touches, a column's or a corner cell's too (17.7.6.8).
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {Object} table - The parsed table
      * @param {boolean[]} [headerRows] - Whether each of its rows repeats as a header row
@@ -16349,7 +16499,7 @@ class DocxParser {
         const style = this.resolvedTableStyle(tblPr);
         if (!style) return table.rows.map(row => row.cells.map(() => ({ run: {}, paragraph: {}, fill: null, vAlign: undefined, diagonals: {}, borders: {}, borderLayers: {}, types: [] })));
         const look = this.tableLook(tblPr);
-        const sizes = Object.assign({ row: 1, col: 1 }, style.bandSizes, this.readBandSizes(tblPr));
+        const sizes = Object.assign({ row: 0, col: 0 }, style.bandSizes, this.readBandSizes(tblPr));
         // Which band an index past the header falls in: 1 or 2, 0 with banding off
         const band = (index, size) => size > 0 ? Math.floor(index / size) % 2 + 1 : 0;
         const lastRowIndex = table.rows.length - 1;
@@ -16394,13 +16544,17 @@ class DocxParser {
                     run: Object.assign({}, style.run, ...formats.map(format => format.run)),
                     paragraph: mergeParagraphLayers([style.paragraph, ...formats.map(format => format.paragraph)]),
                     fill: formats.reduce((fill, format) => format.cellFill === undefined ? fill : format.cellFill, style.cellFill) || null,
-                    vAlign: formats.reduce((align, format) => format.vAlign ?? align, style.vAlign),
                     diagonals: Object.assign({}, style.diagonals, ...formats.map(format => format.diagonals)),
                     types,
                     regions,
                     span: [start, column]
                 };
             });
+        });
+        cells.forEach(row => {
+            const vAlign = CONDITIONAL_FORMAT_ORDER.filter(type => row.some(cell => cell.types.includes(type)))
+                .reduce((align, type) => style.conditional[type].vAlign ?? align, style.vAlign);
+            for (const cell of row) cell.vAlign = vAlign;
         });
         cells.forEach((row, i) => row.forEach((cell, j) => {
             Object.assign(cell, this.conditionalCellBorders(style, cells, i, j));
@@ -16475,6 +16629,26 @@ class DocxParser {
     }
 
     /**
+     * A table's properties with the width and indent its first row's exceptions set (w:tblPrEx/w:tblW and
+     * w:tblInd), which Word gives the whole table; in any other row it ignores them (MS-OI29500, 17.4.51 and 17.4.64)
+     * @param {Element} tbl - The w:tbl element; its w:tblPr is changed
+     * @param {Element|null} tblPr - Its w:tblPr
+     * @returns {Element|null} The w:tblPr
+     */
+    withFirstRowExceptions(tbl, tblPr) {
+        const first = this.contentChildren(tbl).find(child => child.localName === 'tr');
+        const tblPrEx = first && childElement(first, 'tblPrEx');
+        for (const name of tblPr && tblPrEx ? ['tblW', 'tblInd'] : []) {
+            const exception = childElement(tblPrEx, name);
+            if (!exception) continue;
+            const own = childElement(tblPr, name);
+            if (own) own.remove();
+            tblPr.appendChild(exception.cloneNode(true));
+        }
+        return tblPr;
+    }
+
+    /**
      * Read the alignment (w:jc), indent (w:tblInd) and right-to-left column order (w:bidiVisual) a
      * table's or table style's w:tblPr sets
      * @param {Element|null} tblPr - The w:tblPr
@@ -16508,12 +16682,30 @@ class DocxParser {
      * @returns {boolean}
      */
     tableMoved(tblPr, rowsPlacement, free) {
-        if (tblPr && childElement(tblPr, 'tblpPr')) return true;
+        if (this.floatsTable(tblPr)) return true;
         const style = this.resolvedTableStyle(tblPr);
         const { jc, ind, rightToLeft } = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
         if (rightToLeft) return true;
         if (MOVED_TABLE_ALIGNMENTS.includes(jc)) return this.alignmentMoves(jc, free);
         return Boolean(ind) && ind.type === 'dxa' && Math.abs(ind.w) > TABLE_INDENT_TOLERANCE;
+    }
+
+    /**
+     * Whether a table floats, with the text around it (w:tblpPr). Word ignores one without attributes, one in a
+     * text box, footnote, endnote or comment, and one that is no distance from the text and not placed down
+     * from it (MS-OI29500, 17.4.57), and lays the table out in the text.
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @returns {boolean}
+     */
+    floatsTable(tblPr) {
+        const tblpPr = tblPr && childElement(tblPr, 'tblpPr');
+        if (!tblpPr || tblpPr.attributes.length === 0) return false;
+        for (let el = tblPr.parentElement; el; el = el.parentElement) {
+            if (el.namespaceURI === WORD_NS && ['txbxContent', 'footnote', 'endnote', 'comment'].includes(el.localName)) return false;
+        }
+        const [x, y] = ['w:tblpX', 'w:tblpY'].map(name => this.measureToTwips(tblpPr.getAttribute(name)) || 0);
+        return x !== 0 || y !== 0 || tblpPr.hasAttribute('w:tblpXSpec') || tblpPr.hasAttribute('w:tblpYSpec') ||
+            (tblpPr.getAttribute('w:horzAnchor') || 'text') !== 'text' || tblpPr.getAttribute('w:vertAnchor') === 'text';
     }
 
     /**
@@ -16701,9 +16893,9 @@ class DocxParser {
     /**
      * The notes for a row's table property exceptions (w:tr/w:tblPrEx) and its own alignment
      * (w:trPr/w:jc) that the UDF can't keep, in order (its borders are applied, see rowBorders; its
-     * w:tblW, w:tblLayout and w:tblLook aren't reported: the widths are the table's, see
-     * settleColumns, and the look only drives conditional formatting, see tableStyleConditional):
-     * - tablePlacement: its w:jc (its w:trPr's over its exceptions') or w:tblInd moves the row from
+     * w:tblW, w:tblInd, w:tblLayout and w:tblLook aren't reported: the widths and the indent are the table's, see
+     * settleColumns and withFirstRowExceptions, and the look only drives conditional formatting, see tableStyleConditional):
+     * - tablePlacement: its w:jc (its w:trPr's over its exceptions') moves the row from
      *   where its table is. The table's
      *   alignment and indent resolve as in tableMoved; the row's are those with its own over them.
      *   Center differs from right or end, and either from left (start, both or none), unless the table
@@ -16728,10 +16920,10 @@ class DocxParser {
         const codes = [];
         const style = this.resolvedTableStyle(tblPr);
 
-        const own = this.readTablePlacement(tblPrEx);
+        const { ind, ...own } = this.readTablePlacement(tblPrEx);
         const { jc } = this.readTablePlacement(trPr);
         if (jc !== undefined) own.jc = jc;
-        if (own.jc !== undefined || own.ind !== undefined) {
+        if (own.jc !== undefined) {
             const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
             const rowPlacement = Object.assign({}, tablePlacement, own);
             const side = ({ jc }) => !this.alignmentMoves(jc, free) ? 'left' : jc === 'center' ? 'center' : 'right';
@@ -16801,7 +16993,7 @@ class DocxParser {
 
     /**
      * A cell spacing measurement (w:tblCellSpacing, ST_TblWidth), in twips: as readTableWidth,
-     * except explicit w:type="auto" or "pct" resolve to 0 instead of inheriting an outer layer
+     * except explicit w:type="auto", "pct" or "nil" resolve to 0 instead of inheriting an outer layer
      * (MS-OI29500 2.1.153).
      * @param {Element|null} el - The w:tblCellSpacing element
      * @returns {number|undefined}
@@ -16809,21 +17001,20 @@ class DocxParser {
     readCellSpacing(el) {
         if (!el) return undefined;
         const type = el.getAttribute('w:type') || 'dxa';
-        if (type === 'auto' || type === 'pct') return 0;
+        if (type === 'auto' || type === 'pct' || type === 'nil') return 0;
         return this.readTableWidth(el);
     }
 
     /**
      * A table measurement (ST_TblWidth: a cell margin, w:tblCellSpacing), in twips: its w:w when
-     * its w:type is dxa or missing, 0 when its w:type is nil. A pct or auto width, and a w:w that
-     * can't be read, give nothing.
+     * its w:type is dxa or missing. A pct or auto width, a nil one, which Word ignores (MS-OI29500, 17.4.6),
+     * and a w:w that can't be read, give nothing.
      * @param {Element|null} el - The element, with w:w and w:type
      * @returns {number|undefined}
      */
     readTableWidth(el) {
         if (!el) return undefined;
         const type = el.getAttribute('w:type') || 'dxa';
-        if (type === 'nil') return 0;
         if (type !== 'dxa') return undefined;
         const points = this.measureToPoints(el.getAttribute('w:w'));
         return points === null ? undefined : Math.round(points * 20);
@@ -17033,7 +17224,7 @@ class DocxParser {
         const style = this.resolvedTableStyle(tblPr);
         const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
         if (fixed) this.fixedTables.add(table);
-        if (tblPr && childElement(tblPr, 'tblpPr')) this.placedApart.add(table);
+        if (this.floatsTable(tblPr)) this.placedApart.add(table);
         const preferred = this.preferredWidth(tblPr && childElement(tblPr, 'tblW'));
         const tableWidth = preferred && (preferred.points || preferred.share * this.tableSpace.width);
         const room = tableWidth || this.tableSpace.width;
@@ -17190,7 +17381,7 @@ class DocxParser {
      * set overrides that, an edge its conditional formats set overrides those (see
      * conditionalCellBorders), and an edge the cell's own w:tcBorders sets overrides all. An edge two
      * cells share then has a line when either cell's edge does, and the heavier of their lines
-     * is set on both (see heavierBorderLine). Cells above and below each other share an edge
+     * is set on both (see winningBorderLine). Cells above and below each other share an edge
      * where their grid columns (w:gridSpan included) overlap; such a line is set on a cell only
      * when it runs along that cell's whole edge, so it doesn't reach past a narrower cell along
      * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
@@ -17255,10 +17446,12 @@ class DocxParser {
         }));
 
         // A conditional w:val="nil" suppresses a shared edge when it wins the cascade over the
-        // opposing cell's border (MS-OI29500 2.1.169); otherwise the heavier drawn line wins
+        // opposing cell's border (MS-OI29500 2.1.169); otherwise Word's weights decide. A cell's own nil
+        // doesn't, whatever 2.1.169 says: Word itself writes a grid, such as one pasted from Excel, with a line in
+        // one cell and nil in the next one.
         const resolveShared = (a, b) => {
             if ((a.nil && a.layer > b.layer) || (b.nil && b.layer > a.layer)) return { suppressed: true, line: null };
-            const line = heavierBorderLine(a.line, b.line);
+            const line = winningBorderLine(a.line, b.line);
             return line ? { suppressed: false, line } : null;
         };
 

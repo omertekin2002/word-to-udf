@@ -20,7 +20,9 @@ const table = ({ tblPr = '', rows }) => '<w:tbl>' +
         return `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${content.startsWith('<') ? content : p(r(content))}</w:tc>`;
     }).join('')}</w:tr>`).join('') +
     '</w:tbl>';
-const tableStyle = (id, { basedOn = 'TableNormal', tblPr = '', rPr = '', conditional = '' } = {}) =>
+// Word writes both band sizes in a style with banded formats: without them it draws no bands
+const BANDS = '<w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>';
+const tableStyle = (id, { basedOn = 'TableNormal', tblPr = BANDS, rPr = '', conditional = '' } = {}) =>
     `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>` +
     `${basedOn ? `<w:basedOn w:val="${basedOn}"/>` : ''}${tblPr ? `<w:tblPr>${tblPr}</w:tblPr>` : ''}` +
     `${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}${conditional}</w:style>`;
@@ -157,7 +159,7 @@ test('a conditional format inherited through w:basedOn applies; a child\'s own p
     assert.deepEqual(fills(result, ['Başlık', 'Satır']), [argb('4472C4'), argb('D9E2F3')]);
 });
 
-test('a cell\'s own shading, a paragraph style\'s color and a run\'s own formatting win; bold toggles', async () => {
+test('a cell\'s own shading, a paragraph style\'s color and a run\'s own formatting win; bold in both styles is bold', async () => {
     const paragraphStyle = (id, rPr) =>
         `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${id}"/><w:basedOn w:val="Normal"/><w:rPr>${rPr}</w:rPr></w:style>`;
     const styles = STYLES + paragraphStyle('Renkli', '<w:color w:val="00B050"/>') + paragraphStyle('Kalin', '<w:b/>') +
@@ -175,7 +177,7 @@ test('a cell\'s own shading, a paragraph style\'s color and a run\'s own formatt
 
     assert.deepEqual(fills(result, ['Kendi', 'Paragraf']), [argb('FFFF00'), argb('4472C4')]);
     assert.deepEqual(runs(result, ['Kendi', 'Paragraf', 'Doğrudan', 'Toggle', 'İkisi de']), [
-        HEADER, ['true', argb('00B050')], [null, argb('000000')], [null, argb('FFFFFF')], HEADER
+        HEADER, ['true', argb('00B050')], [null, argb('000000')], ['true', argb('FFFFFF')], HEADER
     ]);
 });
 

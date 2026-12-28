@@ -112,6 +112,14 @@ test('a cell with w:tcBorders all nil loses its own edges; a neighbour keeps a s
     assert.deepEqual(attributes(doc, 'borderSpec'), [['6', null], [null, null]]);
 });
 
+test('a grid Word writes with a line in one cell and nil in the next one keeps its lines', async () => {
+    const lined = tcBorders(edges('single', 'top', 'left', 'bottom', 'right'));
+    const right = tcBorders(edges('single', 'top') + edges('nil', 'left') + edges('single', 'bottom', 'right'));
+    const below = tcBorders(edges('nil', 'top') + edges('single', 'left', 'bottom', 'right'));
+    const { doc } = await convertBody(table([[['A1', lined], ['B1', right]], [['A2', below], ['B2', below]]]), { styles: STYLES });
+    assert.deepEqual(attributes(doc, 'borderSpec'), [[null, null], [null, null]]);
+});
+
 test('a shared edge both cells set to nil is drawn on neither', async () => {
     const nil = tcBorders(edges('nil', 'top', 'left', 'bottom', 'right'));
     const { doc } = await convertBody(table([
