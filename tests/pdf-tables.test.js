@@ -886,4 +886,12 @@ test('labels and quantities at the middle of amounts broken over two lines are w
     });
     const lines = outline(await convert(target)).slice(1, -1).filter(text => /\p{L}/u.test(text));
     assert.deepEqual(lines, rows.map(([label, count, value]) => `${label}→${count}→${value.join('')}`));
+    // Not where a further cell stands level with the amount's first line
+    const more = page({ after: 320 });
+    rows.slice(1).forEach(([label, , value], i) => {
+        const y = 118 + i * 32;
+        more.text(77, y, label, { size: 11 }).text(420, y - (value.length - 1) * 6.3, 'Ödendi', { size: 11 });
+        value.forEach((text, k) => more.text(240, y + (k - (value.length - 1) / 2) * 12.6, text, { size: 11 }));
+    });
+    assert.ok(!outline(await convert(more)).some(text => /Ödendi 0 TL/.test(text)));
 });

@@ -3689,8 +3689,11 @@ class PdfParser {
                 if (from === to) return;
                 const value = lines.slice(from, to + 1).filter(other => other !== line || isBeside);
                 const isMiddle = Math.abs((yOf(value[0]) + yOf(value[value.length - 1])) / 2 - labelY) <= pitch * 0.15;
+                // The text of a further cell on a line of the value would come to stand inside it
+                const isLast = value.every(other => (other === line ? line.words.slice(beside.label.length) : other.words)
+                    .every((word, k, all) => k === 0 || word.x0 - all[k - 1].x1 <= line.size * 1.2));
                 const isAtTop = Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
-                values.push({ pitch, isAtTop, isRaised: from < i && isMiddle, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
+                values.push({ pitch, isAtTop, isRaised: from < i && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
             // Lines further apart than the closest are values of one line in rows under each other
             const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);
