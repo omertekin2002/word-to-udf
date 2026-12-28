@@ -94,6 +94,30 @@ const UNSEEN_TRANSPARENCY = 0.9;
 // The indents a parsed paragraph has: points to a tenth, and the exact twips clampMarginIndents reads
 const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips'];
 
+// From where on in the written line, as a share of it, a position of a wider page's or column's layout has
+// that layout scaled (see scaleWideLayout): a list's hanging indent or a short label's column fits either
+// one, and as the letters aren't scaled, would no longer hold its text
+const KEPT_LAYOUT = 1 / 3;
+// How far scaling has to move something for it, in points: less, on a page a few millimetres wider such as
+// Letter paper, changes little to see, and only what is past the edge is scaled
+const LEAST_LAYOUT_SHIFT = 20;
+
+// The least room the indents leave for a line, in points: less would break words letter by letter
+const LEAST_LINE = 60;
+
+// How much smaller than its own size a picture is made for its paragraph's indents, as a share, where the
+// paragraph has text too; beyond that the indents give way
+const LEAST_PICTURE_SHARE = 0.75;
+
+// The least a column keeps when another is widened for its picture (see widenPictureColumns), in points
+const LEAST_COLUMN = 36;
+
+// How far a picture may reach past its room without being made smaller, in points: only rounding
+const PICTURE_ROUNDING = 1;
+
+// A picture made smaller by less than this share looks the same, and isn't reported (shrunkImages)
+const SHOWN_SHRINKING = 0.05;
+
 // The largest number a Word list level starts at (MS-DOC, LVLF iStartAt)
 const MAX_LIST_NUMBER = 32767;
 
@@ -838,8 +862,8 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'nestedTables', 'missingImage', 'unsupportedImage',
-    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'tinyText', 'nestedTables', 'missingImage', 'unsupportedImage',
+    'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'shrunkImages', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
@@ -1162,7 +1186,7 @@ const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP', 'JPEG (CMYK)'];
 // loader doesn't, so the canvas pass writes it as an ordinary JPEG
 const CMYK_JPEG = 'JPEG (CMYK)';
 
-// The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
+// The edges of a DrawingML picture's crop (a:srcRect) and of a picture fill's offsets (a:fillRect), ECMA-376 Part 4, ST_Percentage, as
 // either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
 // hiding the picture's right half
 const CROP_EDGES = [['left', 'l'], ['top', 't'], ['right', 'r'], ['bottom', 'b']];
@@ -1211,20 +1235,41 @@ const NO_TURN = Object.freeze({ rotation: 0, flipH: false, flipV: false });
 const QUARTER_TURN_COS_SIN = { 0: [1, 0], 90: [0, 1], 180: [-1, 0], 270: [0, -1] };
 
 /**
- * The crop a DrawingML picture shows: the a:srcRect beside its a:blip, as fractions of the
- * source picture cut off each edge
+ * The edges of an a:srcRect or a:fillRect, as fractions; one that is missing or unreadable is 0
+ * @param {Element|undefined} rect
+ * @returns {{left: number, top: number, right: number, bottom: number}}
+ */
+function relativeRect(rect) {
+    const edges = {};
+    for (const [edge, attribute] of CROP_EDGES) {
+        const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec(((rect && rect.getAttribute(attribute)) || '').trim());
+        edges[edge] = match ? (Number(match[1]) / (match[2] ? 100 : CROP_UNITS)) || 0 : 0;
+    }
+    return edges;
+}
+
+/**
+ * The crop a DrawingML picture shows, as fractions of the source picture cut off each edge: the
+ * a:srcRect beside its a:blip, and what of that a stretched picture fill with negative offsets (a:fillRect in
+ * a:stretch) puts outside its shape, which cuts it off. A positive offset only leaves room beside the picture.
  * @param {Element} blip - The picture's a:blip
  * @returns {{left: number, top: number, right: number, bottom: number}|null} null when the
- *   picture isn't cropped: no a:srcRect, or every edge 0. An edge that is missing or unreadable is 0.
+ *   picture isn't cropped: no a:srcRect or offset, or every edge 0
  */
 function pictureCrop(blip) {
-    const srcRect = Array.from(blip.parentElement ? blip.parentElement.children : [])
-        .find(el => el.namespaceURI === DRAWING_NS && el.localName === 'srcRect');
-    if (!srcRect) return null;
-    const crop = {};
-    for (const [edge, attribute] of CROP_EDGES) {
-        const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((srcRect.getAttribute(attribute) || '').trim());
-        crop[edge] = match ? (Number(match[1]) / (match[2] ? 100 : CROP_UNITS)) || 0 : 0;
+    const beside = name => Array.from(blip.parentElement ? blip.parentElement.children : [])
+        .find(el => el.namespaceURI === DRAWING_NS && el.localName === name);
+    const crop = relativeRect(beside('srcRect'));
+    const stretch = beside('stretch');
+    const offsets = relativeRect((stretch && childElement(stretch, 'fillRect', DRAWING_NS)) || undefined);
+    for (const [first, last] of [['left', 'right'], ['top', 'bottom']]) {
+        // The part of the source that is stretched, and how many times the shape's size it is drawn at
+        const source = 1 - crop[first] - crop[last];
+        const drawn = 1 - offsets[first] - offsets[last];
+        if (!(source > 0 && drawn > 0)) continue;
+        for (const edge of [first, last]) {
+            if (offsets[edge] < 0) crop[edge] += source * -offsets[edge] / drawn;
+        }
     }
     return CROP_EDGES.some(([edge]) => crop[edge] !== 0) ? crop : null;
 }
@@ -4396,6 +4441,8 @@ const TEXT_BOX_INSETS = { side: 7.2, top: 3.6 };
 const OPEN_SHAPES = /^(?:line|arc|frame|halfFrame|donut|noSmoking|blockArc)$|connector|brac(?:e|ket)|arrow/i;
 
 const HAS_WORDS = /[\p{L}\p{N}]/u;
+// Text of this size or less, in points, can't be seen: the PDF conversion's limit (see MIN_TEXT_SIZE in pdf-parser.js)
+const UNSEEN_TEXT_SIZE = 1;
 
 // How far apart two colors' red, green or blue may be, and their contrast (see contrastRatio), for text in the one
 // to disappear on the other
@@ -4437,6 +4484,15 @@ function hideUnseenText(items, written) {
         if (HAS_WORDS.test(item.text)) found = true;
     }
     return found;
+}
+
+/**
+ * Whether any words of a paragraph are too small to be seen. They are written in their size, so they stay unreadable.
+ * @param {Array<Object>} items - Parsed items
+ * @returns {boolean}
+ */
+function hasTinyText(items) {
+    return items.some(item => item.type === 'text' && item.fontSize <= UNSEEN_TEXT_SIZE && HAS_WORDS.test(item.text));
 }
 
 /**
@@ -5667,7 +5723,11 @@ function keepsContent(para) {
         return readChildren(run).some(child => {
             if (child.namespaceURI !== WORD_NS) return isExtendedSymbol(child);
             if (child.localName === 't') return wordText(child).trim() !== '';
-            if (PICTURE_ELEMENTS.includes(child.localName)) return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0;
+            // The text boxes of a drawing are written on their own; a picture grouped with one, or filling it, is not
+            if (PICTURE_ELEMENTS.includes(child.localName)) {
+                return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0 ||
+                    [...child.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...child.getElementsByTagNameNS(VML_NS, 'imagedata')].some(own);
+            }
             return child.localName === 'ruby' || HIDDEN_CONTENT_ELEMENTS.includes(child.localName);
         });
     });
@@ -5870,6 +5930,17 @@ function nothingLeft(items) {
 }
 
 /**
+ * Whether Word's Accept All removes a parsed paragraph: its mark is deleted and nothing is left in it.
+ * What stands for a drawing holding text boxes doesn't count, as the boxes are written on their own.
+ * @param {Element} para - The w:p element
+ * @param {Array<Object>} items - Its parsed items (see parseRun)
+ * @returns {boolean}
+ */
+function removedByAccept(para, items) {
+    return paragraphMarkDeleted(para) && nothingLeft(items.filter(item => !item.holdsBoxes));
+}
+
+/**
  * Whether a parsed paragraph shows nothing at all: no items, or only empty text. Unlike
  * nothingLeft, a space counts: in a paragraph joined to the next (see parseParagraphAt) it
  * separates the words on either side.
@@ -5878,6 +5949,34 @@ function nothingLeft(items) {
  */
 function showsNothing(items) {
     return items.every(item => item.type === 'text' && item.text === '');
+}
+
+/**
+ * Scale a paragraph's indents and tab stops, which are measured on a page or in a column of another width.
+ * Where its first line starts is rounded as a stop's position is, so that a line starting at a stop still does,
+ * and a hanging indent's stop stays at the left indent. Stops of positional tabs are already the written page's.
+ * @param {Object} layout - Its indents and tab stops, changed in place
+ * @param {number} factor
+ */
+function scaleLayout(layout, factor) {
+    const scaled = points => Math.round(points * factor * 10) / 10;
+    const start = scaled((layout.leftIndent || 0) + (layout.firstLineIndent || 0));
+    for (const key of ['leftIndent', 'rightIndent']) if (layout[key]) layout[key] = scaled(layout[key]);
+    if (layout.firstLineIndent) layout.firstLineIndent = Math.round((start - (layout.leftIndent || 0)) * 10) / 10 || 0;
+    if (layout.tabStops && !layout.positionalTabStops) {
+        layout.tabStops = layout.tabStops.map(stop => ({ ...stop, position: scaled(stop.position) }));
+    }
+}
+
+/**
+ * How far from either edge of the text a paragraph's layout says something stands: its indents, where its
+ * first line starts, and the last stop its tabs can lead to
+ * @param {Object} paragraph - A parsed paragraph
+ * @returns {number} Points
+ */
+function layoutReach({ leftIndent = 0, rightIndent = 0, firstLineIndent = 0, tabStops = [], positionalTabStops, runs }) {
+    const stops = !positionalTabStops && runs.some(item => item.type === 'tab') ? tabStops.map(({ position }) => position) : [];
+    return Math.max(leftIndent, leftIndent + firstLineIndent, rightIndent, ...stops);
 }
 
 /**
@@ -6477,6 +6576,9 @@ class DocxParser {
         this.lineHeights = new WeakMap();
         // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
         this.textWidth = writtenTextWidth({});
+        this.textHeight = writtenTextHeight({ topMargin: MISSING_MARGIN, bottomMargin: MISSING_MARGIN });
+        // How far from the left edge of the text the written page's paper ends
+        this.paperEdge = this.textWidth + MISSING_MARGIN;
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
         // rather than its paragraph style (see applyAutoSpacing)
         this.listItems = new WeakMap();
@@ -6511,6 +6613,10 @@ class DocxParser {
         this.floating = [];
         this.floatingImages = new WeakSet();
         this.paragraphPlaces = new WeakMap();
+        // How much the layout of a paragraph of a wider page was scaled (see scaleWideLayout)
+        this.layoutFactors = new WeakMap();
+        // The parsed tables whose layout is fixed (see widenPictureColumns)
+        this.fixedTables = new WeakSet();
         // Whether a column break (w:br w:type="column") starts a new page: in a section with one
         // column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -6608,6 +6714,8 @@ class DocxParser {
             this.floating = [];
             this.floatingImages = new WeakSet();
             this.paragraphPlaces = new WeakMap();
+            this.layoutFactors = new WeakMap();
+            this.fixedTables = new WeakSet();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -6659,6 +6767,9 @@ class DocxParser {
             const { sectPr } = this.sections[this.mainSection] || {};
             const pageSetup = await this.parsePageSetup(sectPr);
             this.textWidth = writtenTextWidth(pageSetup);
+            this.textHeight = writtenTextHeight(pageSetup);
+            this.paperEdge = this.textWidth + pageSetup.rightMargin;
+            for (const section of this.sections) Object.assign(section, await this.sectionLines(section.sectPr));
             this.page = this.pageGeometry(sectPr, pageSetup);
             const pgMar = sectPr && childElement(sectPr, 'pgMar');
             const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
@@ -6675,6 +6786,9 @@ class DocxParser {
             // One default header and footer and the first pages' own headers are converted; other
             // header and footer text, and comments, are not, and are noted
             const headersFooters = await this.parseHeadersFooters();
+            for (const blocks of [headersFooters.header, headersFooters.footer]) {
+                this.scaleMarginLayout(blocks || [], this.sections[this.mainSection]);
+            }
             await this.detectComments();
 
             // Whether converting moves endnotes Word places per section or renumbers;
@@ -6712,6 +6826,7 @@ class DocxParser {
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
             await this.applyTransforms();
+            for (const blocks of [headersFooters.header, headersFooters.footer, elements]) this.fitToPage(blocks || [], this.textWidth);
             const pageBackground = this.finishBackground(headersFooters.background);
             // What text stands on over a picture isn't known
             for (const blocks of [headersFooters.header, headersFooters.footer, elements]) {
@@ -7960,11 +8075,18 @@ class DocxParser {
                 const layoutFindings = [];
                 const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
                 this.noteParagraphs[type][id] = paragraphs;
-                for (const { items } of paragraphs) if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
+                for (const { items } of paragraphs) {
+                    if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
+                    if (hasTinyText(items)) findings.push(['tinyText', '']);
+                }
                 // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
                 if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
                 await this.transformPictures(pictures.transforms, (code, example) => findings.push([code, example]));
+                // A note's text is written after the document's, as wide as its lines
+                for (const { items, layout } of paragraphs) {
+                    this.fitParagraph(layout, items, this.textWidth, LEAST_LINE, () => findings.push(['shrunkImages', shortExample(paragraphText({ runs: items }))]));
+                }
             }
             this.assignNoteMarkers(type);
         } catch (error) {
@@ -8477,7 +8599,7 @@ class DocxParser {
                 markBackdrop(parsed, backdrop);
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
                 // what was joined to it goes on to the paragraph after it
-                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed.filter(item => item.type !== 'noteMark'));
+                const removed = removedByAccept(para, parsed.filter(item => item.type !== 'noteMark'));
                 const own = removed ? [] : breakNotePages(parsed).filter(item => NOTE_RUN_TYPES.includes(item.type));
                 const before = carried.get(para);
                 const items = [...(before ? before.items : []), ...own];
@@ -9699,6 +9821,8 @@ class DocxParser {
             opened.add(section);
         };
         const opened = new Set();
+        // The blocks of each section, for its layout (see scaleSection)
+        const sectionStarts = [0];
         this.columnBreaksPage = !(sectPrOf(0) && hasColumns(sectPrOf(0)));
         // Whether a section's layout can't be kept beside the one page setup
         const layoutLost = sectPr => Boolean(sectPr) && (this.sectionLayoutDiffers(sectPr, main) || hasColumns(sectPr));
@@ -9744,7 +9868,7 @@ class DocxParser {
                 const sectPr = sectionBreakOf(last);
                 const ended = sectPr ? this.sections.findIndex((other, index) => index >= section && other.sectPr === sectPr) : -1;
                 if (ended !== -1) {
-                    section = ended + 1;
+                    while (section <= ended) sectionStarts[++section] = elements.length;
                     const next = this.sections[section];
                     this.noteSection = { index: section, sectPr: next.sectPr };
                     if (next.startsPage) elements.push({ type: 'pageBreak' });
@@ -9786,6 +9910,7 @@ class DocxParser {
 
         openSection();
         this.columnBreaksPage = false;
+        sectionStarts.forEach((start, index) => this.scaleSection(elements.slice(start, sectionStarts[index + 1]), index));
 
         // The last section's layout, as the others' is reported where they end. A document in columns
         // throughout, or one section, has no place of its own to name.
@@ -9808,6 +9933,75 @@ class DocxParser {
         const letterheads = new Set([...this.letterheads.values()].flat());
         this.collapseSpacing(elements.filter(element => !letterheads.has(element)));
         return this.writeParagraphBoxes(elements);
+    }
+
+    /**
+     * How wide a section's own page has room for text, where that is known and one column wide, and how far from
+     * the left edge of the text its paper ends
+     * @param {Element|null} sectPr - The section's w:sectPr
+     * @returns {Promise<{textWidth: number|null, paperEdge: number}>} Points
+     */
+    async sectionLines(sectPr) {
+        const pgSz = sectPr && childElement(sectPr, 'pgSz');
+        const width = pgSz && this.measureToPoints(pgSz.getAttribute('w:w'));
+        if (!(width > 0) || hasColumns(sectPr)) return { textWidth: null, paperEdge: Infinity };
+        const { leftMargin, rightMargin } = await this.parsePageSetup(sectPr);
+        return { textWidth: width - leftMargin - rightMargin, paperEdge: width - leftMargin };
+    }
+
+    /**
+     * Bring the layout of a section whose text is wider than the written page's, such as an annex on
+     * landscape paper, to that width: its paragraphs' indents and tab stops are measured on its own page, where a
+     * signature block or a right-aligned stop can stand past the written one's edge. Tables are
+     * scaled where they are written, and a text box's text isn't laid out on the page.
+     * @param {Array<Object>} blocks - The section's blocks
+     * @param {number} index - Its index in this.sections
+     */
+    scaleSection(blocks, index) {
+        const section = this.sections[index];
+        const letterhead = this.letterheads.get(index) || [];
+        this.scaleMarginLayout(letterhead, section);
+        const own = new Set(letterhead);
+        this.scaleWideLayout(blocks.filter(block => block.type === 'paragraph' && !own.has(block) && !this.textBoxBlocks.has(block)),
+            section, this.textWidth);
+    }
+
+    /**
+     * Do the same for a header or footer, each paragraph on its own: those that were a table are
+     * already laid out on the written page (see tableLines)
+     * @param {Array<Object>} blocks - Its paragraphs
+     * @param {{textWidth: number|null, paperEdge: number}|undefined} section - The section whose page it is laid out on
+     */
+    scaleMarginLayout(blocks, section) {
+        for (const block of blocks) {
+            if (block.type === 'paragraph' && layoutReach(block) > this.textWidth + 1) this.scaleWideLayout([block], section, this.textWidth);
+        }
+    }
+
+    /**
+     * Scale the indents and tab stops of paragraphs that are written in a narrower column than their own, by
+     * the ratio of the two, so that everything keeps its share of the line. They are scaled
+     * together, to stay in line with each other. Where none stands far from where it would be scaled to, all but those
+     * past the edge fit as they are.
+     * One that starts past the edge of its own paper stays there: scaled, text nobody saw would come into view.
+     * @param {Array<Object>} all - The paragraphs
+     * @param {{textWidth: number|null, paperEdge?: number}|undefined} lines - How wide the text is they were laid
+     *   out in, and where its paper ends, in points
+     * @param {number} written - How wide it is written
+     */
+    scaleWideLayout(all, { textWidth: own, paperEdge = Infinity } = {}, written) {
+        if (!(own > written + 1 && written > 0)) return;
+        const paragraphs = all.filter(({ leftIndent = 0, firstLineIndent = 0 }) => leftIndent + Math.max(0, firstLineIndent) < paperEdge);
+        const standsFar = reach => reach > written * KEPT_LAYOUT && reach * (1 - written / own) > LEAST_LAYOUT_SHIFT;
+        const together = paragraphs.some(paragraph => standsFar(layoutReach(paragraph)));
+        for (const paragraph of paragraphs) {
+            if (!together && !(layoutReach(paragraph) > written)) continue;
+            scaleLayout(paragraph, written / own);
+            this.layoutFactors.set(paragraph, written / own);
+            // A list marker written as text brings its own layout later (see placeTextMarker)
+            const place = paragraph.numbering && this.listPlaces.get(paragraph.numbering);
+            if (place) scaleLayout(place.layout, written / own);
+        }
     }
 
     /**
@@ -10441,7 +10635,7 @@ class DocxParser {
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
         if (this.onlyBreaks.has(paragraph)) this.onlyBreaks.add(para);
-        if ((paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) || this.onlyBreaks.has(paragraph)) paragraph = null;
+        if (removedByAccept(para, paragraph.runs) || this.onlyBreaks.has(paragraph)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
         const { tableParagraph, tableRun, boxFill, backgroundFill } = this;
@@ -10818,7 +11012,7 @@ class DocxParser {
 
         // Content controls still showing their placeholder text, written as Word shows it (see
         // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
-        const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
+        const removed = removedByAccept(para, paragraph.runs);
         if (!removed) this.meetPlaceholders(para);
         if (!removed) for (const example of this.refreshedIn(para)) this.addFinding('boundControls', example);
 
@@ -13141,7 +13335,8 @@ class DocxParser {
      * reported once as groupedDrawings. A floating drawing (wp:anchor) is reported once as
      * floatingImages, a group's pictures together.
      * @param {Element} drawing - The drawing element
-     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture
+     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture, with
+     *   holdsBoxes when it has text boxes (see removedByAccept)
      */
     parseDrawing(drawing) {
         const extent = extentPoints(drawing.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent')[0]);
@@ -13162,7 +13357,7 @@ class DocxParser {
                     this.nearestParagraphText(drawing));
             }
             return [{ type: 'image', ...pictureSize(extent, null, null), data: null }]
-                .map(({ guessed, ...image }) => image);
+                .map(({ guessed, ...image }) => (boxes.length > 0 && !isDiagram ? { ...image, holdsBoxes: true } : image));
         }
 
         // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box. A
@@ -13218,7 +13413,8 @@ class DocxParser {
     }
 
     /**
-     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it once per paragraph
+     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it, and text
+     * too small to be seen (see hasTinyText), once per paragraph
      * @param {Array<Object>} blocks - Parsed paragraphs and tables
      * @param {string} written - The fill they are written on, '' for one that isn't known
      */
@@ -13228,8 +13424,10 @@ class DocxParser {
                 for (const cell of block.rows.flatMap(row => row.cells)) this.keepUnseenText(cell.blocks || cell.paragraphs, cell.bgColor || written);
             } else if (block.type === 'paragraph') {
                 const place = this.paragraphPlaces.get(block);
+                const items = [...(block.marker || []), ...block.runs];
                 // A cell written empty has no place
-                if (hideUnseenText([...(block.marker || []), ...block.runs], written) && place) this.addFinding('sameColorText', '', place);
+                if (hideUnseenText(items, written) && place) this.addFinding('sameColorText', '', place);
+                if (hasTinyText(items) && place) this.addFinding('tinyText', '', place);
             }
         }
     }
@@ -13500,6 +13698,20 @@ class DocxParser {
     }
 
     /**
+     * A paragraph as it stands on its own page, before its layout was scaled to the written one
+     * (see scaleWideLayout), as the drawings on it are placed on that page
+     * @param {Object} paragraph
+     * @returns {Object}
+     */
+    ownLayout(paragraph) {
+        const factor = this.layoutFactors.get(paragraph);
+        if (!factor) return paragraph;
+        const own = { ...paragraph };
+        scaleLayout(own, 1 / factor);
+        return own;
+    }
+
+    /**
      * About where the lines and paragraphs of a story, such as the body, stand
      * @param {Array<Object>} blocks - Its paragraphs and tables
      * @param {number} top - Where it starts on the page, in points
@@ -13540,7 +13752,7 @@ class DocxParser {
             if (block.type !== 'paragraph' || (this.textBoxBlocks.has(block) && !(column && own.has(block)))) return;
             places.set(block, { ...at, top: at.y, left, width, cell, before: block.spaceBefore || 0 });
             down(at, block.spaceBefore || 0);
-            for (const { height, size, spans, pictures, ends } of paragraphLines(block, left, width, tabInterval, this.floatingImages)) {
+            for (const { height, size, spans, pictures, ends } of paragraphLines(this.ownLayout(block), left, width, tabInterval, this.floatingImages)) {
                 if (at.y + height > pageEnd && at.y > page.top) nextPage(at);
                 if (spans.length > 0 || pictures.length > 0) {
                     // The small letters, from the baseline up, which is where a word is read
@@ -13664,15 +13876,204 @@ class DocxParser {
     /**
      * Shrink a picture that lies behind the text, which it takes no room from in Word, or that floats in a header or
      * footer, to what the page's text area holds: written in the text, one as large as the page would leave a page of its
-     * own that can't hold it, and a letterhead's band across the page would run off its right edge
+     * own that can't hold it, and a letterhead's band across the page would run off its right edge. (Other pictures
+     * are fitted once their paragraph's layout and column are settled, see fitToPage.)
      * @param {Object} image - The parsed image
      */
     fitPage(image) {
-        const { width, height, top, bottom } = this.page || {};
-        const scale = Math.min(this.textWidth / image.width, (height - top - bottom) / image.height);
-        if (!(width > 0 && scale > 0 && scale < 1)) return;
+        this.shrinkPicture(image, this.textWidth, this.textHeight);
+    }
+
+    /**
+     * Shrink a picture, keeping its proportions, to a room it doesn't fit
+     * @param {Object} image - The parsed image
+     * @param {number} width - Points
+     * @param {number} height
+     * @returns {number} How large it is now, as a share of its size before
+     */
+    shrinkPicture(image, width, height) {
+        const scale = Math.min(width / image.width, height / image.height);
+        if (!(scale > 0 && scale < 1)) return 1;
         image.width = Math.max(1, Math.floor(image.width * scale));
         image.height = Math.max(1, Math.floor(image.height * scale));
+        return scale;
+    }
+
+    /**
+     * Fit what is written to the page and to the columns of its tables, as neither may be as wide as those Word
+     * shows it on: whatever reached past the paper's edge or a cell's would be lost. This comes last, once
+     * the pictures' sizes and all layouts are settled.
+     * @param {Array<Object>} blocks - Paragraphs and tables
+     * @param {number} width - The width of their lines, in points
+     */
+    fitToPage(blocks, width) {
+        for (const block of blocks) {
+            if (block.type === 'table') this.fitTable(block, width);
+            else if (block.type === 'paragraph') this.fitParagraph(block, block.runs, width, LEAST_LINE, () => this.reportShrunk(block));
+        }
+    }
+
+    /**
+     * Fit a table's cells to its columns as they are written. In a table that is made narrower, the
+     * paragraphs' layout is scaled as its columns are.
+     * @param {Object} table - A parsed table
+     * @param {number} space - The width it can take, in points
+     */
+    fitTable(table, space) {
+        if (!this.fixedTables.has(table)) this.widenPictureColumns(table, space);
+        const widths = writtenColumnWidths(table, space);
+        const total = table.columnWidths.reduce((sum, width) => sum + width, 0);
+        for (const row of table.rows) {
+            let column = row.gridBefore || 0;
+            for (const cell of row.cells) {
+                const width = widths.slice(column, column += Math.max(1, cell.colspan || 1)).reduce((sum, own) => sum + own, 0);
+                const room = Math.max(1, width - CELL_SIDE_MARGINS);
+                const blocks = cell.blocks || cell.paragraphs;
+                const paragraphs = blocks.filter(block => block.type === 'paragraph');
+                const before = paragraphs.map(({ leftIndent = 0, rightIndent = 0 }) => leftIndent + rightIndent);
+                const own = total > space ? width * total / space - CELL_SIDE_MARGINS : room;
+                this.scaleWideLayout(paragraphs, { textWidth: own }, room);
+                for (const block of blocks) {
+                    if (block.type === 'table') this.fitTable(block, room);
+                }
+                // Word shows a cell's narrow lines too: only those the table made narrower get room
+                paragraphs.forEach((paragraph, i) => this.fitParagraph(paragraph, paragraph.runs, room,
+                    own > room + 1 ? Math.min(LEAST_LINE, own - before[i], room) : 0, () => this.reportShrunk(paragraph), CELL_SIDE_MARGINS));
+            }
+        }
+    }
+
+    /**
+     * Give a column narrower than a picture in it the width that holds it, as Word does when it opens a table whose layout
+     * isn't fixed: from the room the table leaves free, then from what the other columns don't need for their own
+     * pictures and longest words. Programs that don't lay tables out write columns their pictures don't fit.
+     * @param {Object} table - A parsed table, its columnWidths changed in place
+     * @param {number} space - The width it can take, in points
+     */
+    widenPictureColumns(table, space) {
+        const widths = table.columnWidths;
+        const sum = list => list.reduce((total, width) => total + width, 0);
+        const limit = Math.max(sum(widths), space);
+        const cells = table.rows.flatMap(row => {
+            let column = row.gridBefore || 0;
+            return row.cells.map(cell => {
+                const start = column;
+                column += Math.max(1, cell.colspan || 1);
+                return { start, end: column, paragraphs: this.flattenToParagraphs(cell.blocks || cell.paragraphs) };
+            });
+        }).filter(({ end }) => end <= widths.length).sort((a, b) => (a.end - a.start) - (b.end - b.start));
+        /** The most room an item of a cell needs, its paragraph's indents and the cell's margins included */
+        const most = (paragraphs, widthOf) => paragraphs.reduce((max, { runs, leftIndent = 0, rightIndent = 0 }) =>
+            runs.reduce((widest, item) => Math.max(widest, (widthOf(item) || -Infinity) + leftIndent + rightIndent + CELL_SIDE_MARGINS), max), 0);
+        const picture = item => (item.type === 'image' && item.data && !this.floatingImages.has(item) ?
+            Math.min(limit, item.width * Math.min(1, this.textHeight / item.height)) : 0);
+
+        // What each column lacks: a cell across several shares it out among them
+        const short = widths.map(() => 0);
+        for (const { start, end, paragraphs } of cells) {
+            const own = sum(widths.slice(start, end));
+            const lacks = most(paragraphs, picture) - own - sum(short.slice(start, end));
+            // A picture may reach into its cell's margins, which can be 0 in Word
+            if (!(lacks > CELL_SIDE_MARGINS + PICTURE_ROUNDING)) continue;
+            for (let c = start; c < end; c++) short[c] += lacks * widths[c] / own;
+        }
+        const missing = sum(short);
+        if (missing === 0) return;
+        const needed = widths.map(() => LEAST_COLUMN);
+        const word = item => (item.type !== 'text' ? picture(item) :
+            item.text.split(/\s+/).reduce((widest, text) => Math.max(widest, estimatedWidth({ ...item, text }).most), 0));
+        for (const { start, end, paragraphs } of cells) {
+            if (end - start === 1) needed[start] = Math.max(needed[start], most(paragraphs, word));
+        }
+        const free = limit - sum(widths);
+        const spare = widths.map((width, c) => (short[c] ? 0 : Math.max(0, width - needed[c])));
+        const taken = Math.min(sum(spare), Math.max(0, missing - free));
+        const given = Math.min(missing, free + taken);
+        table.columnWidths = widths.map((width, c) => width + short[c] * given / missing - (taken ? spare[c] * taken / sum(spare) : 0));
+    }
+
+    /**
+     * Report a picture of a paragraph that was made clearly smaller to fit (shrunkImages), where the paragraph is
+     * @param {Object} paragraph - A parsed paragraph
+     */
+    reportShrunk(paragraph) {
+        const place = this.paragraphPlaces.get(paragraph);
+        // null in a cell that is written empty
+        if (place !== null) this.addFinding('shrunkImages', shortExample(paragraphText(paragraph)), place || { kind: 'document' });
+    }
+
+    /**
+     * Make room for a paragraph's words between its indents, and shrink its pictures to the room they have there. Where
+     * wide indents leave a picture little, the indents give way, all of it in a paragraph without text.
+     * @param {Object} layout - Its indents and tab stops, changed in place
+     * @param {Array<Object>} items - Its parsed items
+     * @param {number} width - The width of its lines, in points
+     * @param {number} least - The least room for a line
+     * @param {function(): void} report - Called for each picture made clearly smaller
+     * @param {number} [margin] - The room beside the lines a picture may still reach into: a cell's margins, which
+     *   can be 0 in Word
+     */
+    fitParagraph(layout, items, width, least, report, margin = 0) {
+        const pictures = items.filter(item => item.type === 'image' && item.data && item.width > 0 && item.height > 0);
+        const text = items.some(item => item.type === 'text' && item.text.trim() !== '');
+        if (!text && pictures.length === 0) return;
+        const start = () => Math.max(0, (layout.leftIndent || 0) + (layout.firstLineIndent || 0));
+        const firstBreak = items.findIndex(item => item.type === 'break' || item.type === 'pageBreak');
+        // One that starts the paragraph is on its first line, one after a break isn't, and any other may be on either
+        const first = items.find(item => item.type !== 'text' || item.text !== '');
+        const edgeOf = image => (image === first ? start() : firstBreak === -1 || items.indexOf(image) < firstBreak ?
+            Math.max(start(), layout.leftIndent || 0) : layout.leftIndent || 0);
+        const roomFor = image => width - (layout.rightIndent || 0) - edgeOf(image);
+        const slack = margin + PICTURE_ROUNDING;
+
+        const needed = pictures.filter(image => image.width > roomFor(image) + slack)
+            .map(image => Math.min(image.width * Math.min(1, this.textHeight / image.height), width) * (text ? LEAST_PICTURE_SHARE : 1));
+        this.makeRoom(layout, width, Math.max(text && !this.fitsLine(layout, items, width) ? least : 0, ...needed));
+        for (const image of pictures) {
+            const room = image.width > roomFor(image) + slack ? roomFor(image) : Infinity;
+            if (room === Infinity && image.height <= this.textHeight + PICTURE_ROUNDING) continue;
+            if (this.shrinkPicture(image, room, this.textHeight) < 1 - SHOWN_SHRINKING) report();
+        }
+    }
+
+    /**
+     * Whether a paragraph is one line that fits between its indents, such as a page number far to the right,
+     * which then need not give way
+     * @param {Object} layout - Its indents
+     * @param {Array<Object>} items - Its parsed items
+     * @param {number} width - The width of its lines, in points
+     * @returns {boolean} false where that can't be told
+     */
+    fitsLine({ leftIndent = 0, rightIndent = 0, firstLineIndent = 0 }, items, width) {
+        return items.every(item => item.type === 'text' || item.type === 'image') &&
+            Math.max(0, leftIndent + firstLineIndent) + items.reduce((sum, item) => sum + estimatedWidth(item).most, 0) <= width - rightIndent;
+    }
+
+    /**
+     * Narrow a paragraph's indents where they leave its lines less than some width, the left one and the first
+     * line's first. A hanging indent's stop stays at the left indent. A paragraph Word starts past the
+     * edge of the paper stays there: nobody saw it.
+     * @param {Object} layout - Changed in place
+     * @param {number} width - The width of its lines, in points
+     * @param {number} least - The least room between the indents
+     */
+    makeRoom(layout, width, least) {
+        const left = layout.leftIndent || 0;
+        const start = left + (layout.firstLineIndent || 0);
+        if (width - (layout.rightIndent || 0) - Math.max(left, start) >= least || Math.max(left, start) >= this.paperEdge) return;
+        const tenths = points => Math.floor(Math.max(0, points) * 10) / 10;
+        if (width - (layout.rightIndent || 0) < least) layout.rightIndent = tenths(width - least);
+        const most = tenths(width - (layout.rightIndent || 0) - least);
+        layout.leftIndent = Math.min(left, most);
+        if (layout.firstLineIndent) {
+            // A hanging line hangs as far as before, as far as the margin lets it
+            const first = layout.firstLineIndent < 0 ? Math.max(0, layout.leftIndent + layout.firstLineIndent) : Math.min(start, most);
+            layout.firstLineIndent = Math.round((first - layout.leftIndent) * 10) / 10 || 0;
+        }
+        if (layout.tabStops && layout.leftIndent !== left) {
+            layout.tabStops = layout.tabStops.map(stop => (stop.position === left ? { ...stop, position: layout.leftIndent } : stop))
+                .sort((a, b) => a.position - b.position);
+        }
     }
 
     /**
@@ -15375,6 +15776,7 @@ class DocxParser {
 
         const style = this.resolvedTableStyle(tblPr);
         const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
+        if (fixed) this.fixedTables.add(table);
         const preferred = this.preferredWidth(tblPr && childElement(tblPr, 'tblW'));
         const tableWidth = preferred && (preferred.points || preferred.share * this.tableSpace.width);
         const room = tableWidth || this.tableSpace.width;

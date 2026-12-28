@@ -64,6 +64,7 @@ const FINDING_KEYS = {
     coveredText: 'notes.coveredText',
     clippedText: 'notes.clippedText',
     sameColorText: 'notes.sameColorText',
+    tinyText: 'notes.tinyText',
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
@@ -73,6 +74,7 @@ const FINDING_KEYS = {
     pictureEffects: 'notes.pictureEffects',
     unconvertedDrawing: 'notes.unconvertedDrawing',
     groupedDrawings: 'notes.groupedDrawings',
+    shrunkImages: 'notes.shrunkImages',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
     noteNumbering: 'notes.noteNumbering',
@@ -190,6 +192,7 @@ const FINDING_TIERS = {
     coveredText: 'content',
     clippedText: 'content',
     sameColorText: 'content',
+    tinyText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',
     damagedImage: 'content',
@@ -250,6 +253,8 @@ const FINDING_TIERS = {
     dropCaps: 'layout',
     joinedParagraphs: 'layout',
     rotatedImages: 'layout',
+    // Whole and in proportion, but its small print may be hard to read
+    shrunkImages: 'layout',
     tableBorders: 'formatting',
     subscript: 'formatting',
     doubleStrikethrough: 'formatting',
@@ -334,7 +339,7 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft',
+const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'shrunkImages', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
