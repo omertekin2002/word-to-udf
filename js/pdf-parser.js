@@ -31,7 +31,7 @@ const MAX_CANVAS_AREA = 4096 * 4096;
 const MAX_DRAWING_TRIES = 3;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfWhiteText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
@@ -1222,6 +1222,8 @@ class PdfParser {
         page.chars = page.chars.concat(bars);
         // Once a page: how much is hidden is no one's business either
         if (page.hidden.length + page.masked > 0) this.addFinding('pdfCoveredText', '', page.number);
+        // White on the white page: words of it, not a stray dot
+        if (drawnWords(page.chars.filter(({ isBare }) => isBare)).some(word => word.filter(({ text }) => /[\p{L}\p{N}]/u.test(text)).length > 1)) this.addFinding('pdfWhiteText', '', page.number);
         for (let i = 0; i < page.cut; i++) this.addFinding('pdfCutText', '', page.number);
         if (page.faded > 0) this.addFinding('pdfFadedText', '', page.number);
         page.hidden = [];

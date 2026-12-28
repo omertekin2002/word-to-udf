@@ -199,3 +199,52 @@ test('letters filled in one font and outlined in a Type 3 one, as browsers write
     const runs = parsed.elements.flatMap(({ runs: own }) => own || []).filter(({ text }) => text === 'aaaaaa');
     assert.deepEqual(Array.from(runs, ({ bold }) => bold), [true]);
 });
+
+test('white words on the bare page are reported, a stray white dot isn\'t', async () => {
+    const white = await convert(page => page.text(72, 200, SECRET, { color: '1 1 1' }));
+    assert.ok(white.content.includes(SECRET));
+    assert.ok(white.codes.includes('pdfWhiteText') && !white.codes.includes('pdfCoveredText'));
+    assert.ok(!JSON.stringify(white.parsed.findings).includes('Ayşe'));
+    const cases = [
+        page => page.text(72, 200, '.', { color: '1 1 1' }),
+        page => page.fill(60, 180, 300, 210, '0 0 0.4').text(72, 200, SECRET, { color: '1 1 1' })
+    ];
+    for (const draw of cases) assert.ok(!(await convert(draw)).codes.includes('pdfWhiteText'), draw.toString());
+});
+
+test('text as dark as the picture it stands on is left out, if the picture is dark all around it', async () => {
+    await without(page => page.picture(60, 180, 400, 210, { gray: () => 0 }).text(72, 200, SECRET));
+    const cases = [
+        // Light behind the top of the letters, light in stripes, and a photo of middling grey
+        (x, y) => (y < 5 ? 250 : 0),
+        x => (x % 2 ? 0 : 200),
+        () => 90
+    ];
+    for (const gray of cases) {
+        const result = await convert(page => page.picture(60, 188, 400, 206, { rows: 18, gray }).text(72, 200, SECRET));
+        assert.ok(result.content.includes(SECRET), gray.toString());
+        assert.ok(!result.codes.includes('pdfCoveredText'));
+    }
+});
+
+test('text too transparent to be seen is left out; text that is only hard to see is written and reported', async () => {
+    const at = opacity => [page => page.raw('q /Faint gs').text(72, 200, SECRET).raw('Q'), { resources: `/ExtGState << /Faint << /ca ${opacity} >> >>` }];
+    await without(...at(0.01));
+    await without(...at(0.03));
+    const faint = await convert(...at(0.08));
+    assert.ok(faint.content.includes(SECRET) && faint.codes.includes('pdfFadedText') && !faint.codes.includes('pdfCoveredText'));
+    const pale = await convert(...at(0.3));
+    assert.ok(pale.content.includes(SECRET) && !pale.codes.includes('pdfFadedText') && !pale.codes.includes('pdfCoveredText'));
+    // Drawn faintly and again in full, it shows
+    const twice = await convert(page => page.raw('q /Faint gs').text(72, 200, SECRET).raw('Q').text(72, 200, SECRET), { resources: '/ExtGState << /Faint << /ca 0.02 >> >>' });
+    assert.equal(twice.content.split(SECRET).length, 2);
+    assert.ok(!twice.codes.includes('pdfCoveredText'));
+});
+
+test('letters of a font that draws nothing for them aren\'t written', async () => {
+    const font = '<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 500 900] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 98 /Widths [500 500] ' +
+        '/Encoding << /Differences [97 /a /b] >> /CharProcs << /a @blank /b @drawn >> /Resources << >> >>';
+    const objects = { blank: { dictionary: '', data: '500 0 d0 0 0 m 100 100 l n' }, drawn: { dictionary: '', data: '500 0 d0 60 w 100 0 m 100 700 l 400 300 l 100 0 l S' } };
+    const { content } = await convert(page => page.codes(72, 200, [97, 97, 97, 98, 98], { bytes: 1 }), { fonts: { C: font }, objects });
+    assert.ok(content.includes('bb') && !content.includes('aa'), content);
+});

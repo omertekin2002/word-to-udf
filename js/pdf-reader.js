@@ -1486,6 +1486,7 @@ class PdfPageInterpreter {
                     (font.isType3Font && drawsBars(this.library, font)))),
                 key: `${font && font.composite ? 'composite' : 'simple'} ${(font && font.name) || ''}`, // As PdfFile.fonts has it
                 solidBox: this.solidGlyphs(font),
+                isEmpty: this.emptyGlyphs(font),
                 codes: new Map() // Every code drawn: { text, raw, width, unread }, see markUnidentified
             });
         }
@@ -1511,6 +1512,27 @@ class PdfPageInterpreter {
                 }
             }
             return boxes.get(id);
+        };
+    }
+
+    /** Tells whether a glyph of a font that draws its letters itself (Type 3) draws nothing at all */
+    emptyGlyphs(font) {
+        const drawn = font && font.isType3Font ? font.charProcOperatorList : null;
+        const known = new Map();
+        const isPainted = (operator, args) => {
+            const name = this.names.get(operator) || '';
+            if (name === 'constructPath') return args[0] !== this.library.OPS.endPath;
+            return /^(?:show|nextLine.*Show|shading|paint(?!Form)|fill|stroke|eoFill|closeFill|closeEOFill|closeStroke|rawFill)/.test(name);
+        };
+        return ({ operatorListId: id }) => {
+            if (!drawn || !id) return false;
+            if (!known.has(id)) {
+                const operators = typeof drawn.get === 'function' ? drawn.get(id) : drawn[id];
+                // (One that couldn't be read has no operators at all, not even its width)
+                known.set(id, Boolean(operators && operators.fnArray && operators.fnArray.length > 0) &&
+                    !operators.fnArray.some((operator, i) => isPainted(operator, operators.argsArray[i] || [])));
+            }
+            return known.get(id);
         };
     }
 
@@ -1621,11 +1643,11 @@ class PdfPageInterpreter {
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
                 color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid,
-                ...(isGuessed ? { isGuessed } : {}), isOutline: usesStroke, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+                ...(isGuessed ? { isGuessed } : {}), isOutline: usesStroke, alpha, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
                 this.maskStack[this.maskStack.length - 1].push(char);
-            } else if (invisible) {
+            } else if (invisible || (font.isType3 && string !== null && string !== ' ' && font.isEmpty(glyph))) {
                 if (string !== ' ') {
                     this.invisible++;
                     char.invisible = true;
@@ -2084,7 +2106,8 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     const hidden = takeHiddenLetters(interpreter);
     const isWritten = writtenPlaces(interpreter.chars);
     const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
-    const faded = interpreter.faded + (interpreter.veils.length > 0 ? interpreter.chars.filter(char => char.text !== ' ' && isVeiled(char)).length : 0);
+    // (Those almost transparent are written darker than the page shows them)
+    const faded = interpreter.faded + interpreter.chars.filter(char => char.text !== ' ' && (char.alpha < MIN_TEXT_OPACITY || isVeiled(char))).length;
     // What a font calls a block it covers others with is no letter: the page shows a bar
     const typedOver = new Set(hidden.filter(({ cover }) => cover.glyph && cover.glyph.isBar).map(({ cover: { glyph } }) => `${glyph.font.id} ${glyph.code}`));
     for (const char of interpreter.chars) if (char.isBar && typedOver.has(`${char.font.id} ${char.code}`)) char.text = '█';

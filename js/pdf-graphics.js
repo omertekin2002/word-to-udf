@@ -175,9 +175,10 @@ function coverFinder(covers, unclear) {
     };
     // The color a letter's ink stands on at a point, seen through what lets some of it through:
     // { color, cover }, the latest thing painted there or none on bare paper; null if it isn't known
-    const groundAt = (char, [x, y], takesPictures) => {
+    const groundAt = (char, [x, y]) => {
         const candidates = near(y);
         const layers = [];
+        let isPicture = false;
         const blend = color => layers.reduceRight((under, { paint, opacity }) => blendColor(paint, opacity, under), color);
         let top = null;
         for (let i = candidates.length - 1; i >= 0; i--) {
@@ -186,25 +187,39 @@ function coverFinder(covers, unclear) {
             let { paint, opacity } = cover;
             if (cover.image) {
                 if (cover.sample === undefined) cover.sample = pictureSampler(cover.image);
-                const seen = takesPictures && cover.sample ? cover.sample(x, y) : null;
+                const seen = cover.sample ? cover.sample(x, y) : null;
                 if (!seen) return null;
+                isPicture = true;
                 paint = `#${Math.round(seen[0]).toString(16).padStart(2, '0').repeat(3)}`;
                 opacity *= seen[1] / 255;
             }
             if (!paint) return null;
             top = top || cover;
             layers.push({ paint, opacity });
-            if (opacity >= OPAQUE) return { color: blend(paint), cover: top, order: cover.order };
+            if (opacity >= OPAQUE) return { color: blend(paint), cover: top, order: cover.order, isPicture };
         }
-        return { color: blend('#FFFFFF'), cover: top, order: -1 };
+        return { color: blend('#FFFFFF'), cover: top, order: -1, isPicture };
     };
-    // Letters typed in the color they stand on are as unreadable as under it
+    // Whether a picture is as dark as a letter all around it. In a scan, or beside a letterhead's emblem,
+    // a dark spot under a part of a letter still leaves it readable.
+    const isAllDark = (char, groundOf) => {
+        const [[x0, y0], , [x1, y1]] = char.body;
+        return Array.from({ length: 9 }, (_, i) => -0.5 + i * 0.35).every(up => {
+            const middle = [x0 + (x1 - x0) * up, y0 + (y1 - y0) * up];
+            const shifted = { body: [char.body[0], middle, char.body[2]] };
+            return pointsAcross(shifted, letterWidth(char) / 2 + char.size * 0.1, 9).every(point => groundOf(point));
+        });
+    };
+    // Letters typed in the color they stand on, or so transparent that they look so, are as unreadable as under it
     const underIt = char => {
-        if (!char.solid || char.faint || char.isBlock) return null;
+        if (!char.solid || char.isBlock) return null;
         const isLight = brightness(char.solid) > DARK_BAR;
         const groundOf = point => {
-            const ground = groundAt(char, point, isLight);
-            if (!ground || !isSameColor(ground.color, char.solid) || (isLight && contrastOf(ground.color, char.solid) >= 1.1)) return null;
+            const ground = groundAt(char, point);
+            if (!ground) return null;
+            const isAlike = char.faint ? contrastOf(ground.color, blendColor(char.solid, char.alpha, ground.color)) < 1.1
+                : isSameColor(ground.color, char.solid) && !(isLight && contrastOf(ground.color, char.solid) >= 1.1);
+            if (!isAlike) return null;
             const isUnclear = unclear.some(box => box.order < char.painted && box.order > ground.order && isInBox(box, ...point));
             return isUnclear ? null : ground;
         };
@@ -212,8 +227,11 @@ function coverFinder(covers, unclear) {
         if (!middle) return null;
         const points = [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 5)];
         if (!points.every(point => groundOf(point))) return null;
+        // It would be written darker than it is
+        if (char.alpha < MIN_TEXT_OPACITY) return { image: null, ...middle.cover, color: null, glyph: null };
         // White on bare paper is white in the document too
         char.isBare = middle.cover === null;
+        if (char.faint || (!isLight && middle.isPicture && !isAllDark(char, groundOf))) return null;
         return middle.cover && !middle.cover.isThin ? middle.cover : null;
     };
     return char => overIt(char) || underIt(char);
