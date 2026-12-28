@@ -31,7 +31,7 @@ function assertPageIn(document, dictionary, lang) {
     }
 }
 
-// How a moment param is written: {dateTime: ms} as date and time, {time: ms} as the time of day
+// How a moment param is written: {dateTime: ms} as date and time, {time: ms} as the time of day; {fileSize: bytes} is a size
 const MOMENT_FORMATS = {
     dateTime: { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' },
     time: { hour: '2-digit', minute: '2-digit', second: '2-digit' }
@@ -39,6 +39,8 @@ const MOMENT_FORMATS = {
 
 function formatValue(value, lang) {
     if (value !== null && typeof value === 'object') {
+        // The page counts in units of 1024, and none of these files is a megabyte or under a kilobyte
+        if (typeof value.fileSize === 'number') return `${(value.fileSize / 1024).toLocaleString(lang, { maximumFractionDigits: 2 })} KB`;
         for (const [style, options] of Object.entries(MOMENT_FORMATS)) {
             if (typeof value[style] === 'number') return new Intl.DateTimeFormat(lang, options).format(value[style]);
         }
@@ -345,7 +347,7 @@ for (const lang of ['tr', 'en']) {
 test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
-    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'tinyText', 'nestedTables', 'missingImage', 'unsupportedImage',
+    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'doubtfulText', 'tinyText', 'nestedTables', 'missingImage', 'unsupportedImage',
         'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'shrunkImages', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
         'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
         'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',

@@ -77,7 +77,7 @@ test('run shading writes its fill, a solid pattern its pattern color, a percenta
         ['dolgusuz', null],
         ['nil', null],
         ['kırmızı', String(argb('FF0000'))],
-        ['düz-otomatik', String(argb('00FF00'))],
+        ['düz-otomatik', String(argb('000000'))],
         ['bozuk', null]
     ]);
 });

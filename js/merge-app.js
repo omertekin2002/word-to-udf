@@ -19,6 +19,7 @@ const MERGE_FINDING_KEYS = {
     mergeUnshownText: 'merge.notes.mergeUnshownText',
     mergeParts: 'merge.notes.mergeParts',
     mergePageSetup: 'merge.notes.mergePageSetup',
+    mergeFitted: 'merge.notes.mergeFitted',
     mergeBackground: 'merge.notes.mergeBackground',
     mergeDefaultFont: 'merge.notes.mergeDefaultFont'
 };
@@ -167,7 +168,7 @@ class UdfMergeApp {
         name.textContent = file.name;
         const size = document.createElement('p');
         size.className = 'file-size';
-        size.textContent = formatFileSize(file.size);
+        setTranslatedText(size, 'fileSize.shown', { size: { fileSize: file.size } });
         details.append(name, size);
 
         const buttons = document.createElement('div');

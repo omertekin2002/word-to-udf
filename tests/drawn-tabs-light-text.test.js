@@ -250,15 +250,17 @@ const box = (shape, inner) => p(r('Üst') + `<w:r><mc:AlternateContent xmlns:mc=
     <wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${shape}<wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>`);
 const vmlBox = (attributes, inner) => p(`<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" ${attributes}><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
 
-test('white text in a filled text box gets the fill behind it, and loses its color when the fill is unknown', async () => {
+test('white text in a filled text box gets the fill behind it, loses its color when that is unknown, and keeps it on the page', async () => {
     const white = p(r('KUTU', WHITE));
     const cases = [
         [box('<wps:spPr><a:solidFill><a:srgbClr val="1F3864"/></a:solidFill></wps:spPr>', white), '-1', '-14731164'],
         [box('<wps:spPr><a:gradFill/></wps:spPr>', white), null, null],
-        [box('<wps:spPr><a:noFill/></wps:spPr>', white), null, null],
+        // No fill, and nothing else drawn: white on the white page in Word too
+        [box('<wps:spPr><a:noFill/></wps:spPr>', white), '-1', null],
         [vmlBox('fillcolor="#1f3864 [3204]"', white), '-1', '-14731164'],
         [vmlBox('fillcolor="navy"', white), '-1', '-16777088'],
-        [vmlBox('filled="f" fillcolor="navy"', white), null, null],
+        [vmlBox('filled="f" fillcolor="navy"', white), '-1', null],
+        [p('<w:r><w:pict><v:rect fillcolor="navy" style="position:absolute;width:300pt;height:90pt;z-index:-1"/></w:pict></w:r>') + vmlBox('fillcolor="navy" filled="f"', white), null, null],
         // A white box: white on white in Word too
         [vmlBox('', white), '-1', null]
     ];
