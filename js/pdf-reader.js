@@ -546,6 +546,39 @@ function drawnWords(chars) {
 const isSpaceWide = width => width > 0.15 && width < 0.4;
 
 /**
+ * Learn what the file says of a font's letters. Sets its map: the letters by code, or null if there is
+ * none or it isn't known; isNumbered: whether that map shows the font numbers its letters as it likes,
+ * so a code it lacks tells nothing; and isUndeclared: a TrueType font of single bytes that says nothing
+ * at all of its letters.
+ * @param {Object} font - See PdfPageInterpreter.fontNamed
+ * @param {Object} letters - inFile: see PdfFile.fonts; known: what a first reading of the pages found
+ *   of the fonts, by their key, or null: see PdfParser.lateFonts
+ */
+async function learnLetters(font, { inFile, known }) {
+    if (font.map !== undefined) return;
+    font.map = null;
+    const own = inFile.get(font.key) || [];
+    const maps = await Promise.all(own.map(entry => entry.readMap()));
+    // Of several fonts with one name, only what is said of all of them
+    if (maps.length > 0 && maps.every(map => map && map.size > 0)) {
+        font.map = maps.length === 1 ? maps[0] : new Map([...maps[0]].filter(([code]) => maps.every(map => map.has(code))));
+        const isNumbered = map => {
+            const low = [...map].filter(([code, text]) => code < 0x250 && !/^[\s\0-\x1F\xAD-]*$/.test(text));
+            return low.filter(([code, text]) => text !== String.fromCharCode(code)).length > low.length / 2;
+        };
+        font.isNumbered = maps.every(isNumbered);
+        // Which of them this is, and so which codes it lacks, isn't known
+        if (maps.length > 1 && maps.some(map => map.size !== font.map.size)) font.isNumbered = false;
+    }
+    font.isUndeclared = own.length > 0 && !font.composite && own.every(entry => entry.type === '/TrueType' && !entry.hasEncoding && !entry.hasMap && entry.isSymbolic);
+    font.hasEncoding = own.length === 0 || own.some(entry => entry.hasEncoding);
+    const before = known && known.get(font.key);
+    if (!before) return;
+    for (const [code, entry] of before.codes) if (!font.codes.has(code)) font.codes.set(code, entry);
+    font.isUnnamed = before.isUnnamed;
+}
+
+/**
  * Find the letters a PDF doesn't identify although pdf.js gives a character for them. A font can
  * number its glyphs as it likes and say in a map (ToUnicode) which letter each number stands for;
  * for one the map lacks, pdf.js gives the character whose Unicode number that happens to be, so
@@ -561,12 +594,19 @@ function markUnidentified(chars) {
     }
     const words = drawnWords(chars);
     for (const [font, own] of byFont) {
-        const unidentified = unidentifiedCodes(font, words);
+        const { codes: unidentified, isAll } = unidentifiedCodes(font, words);
+        font.trusted = font.trusted || new Set();
         for (const char of own) {
-            if (!unidentified.has(char.code)) continue;
+            if (!unidentified.has(char.code)) {
+                if (!char.unread && char.text !== ' ') font.trusted.add(char.code);
+                continue;
+            }
             char.text = '\uFFFD';
             char.unread = true;
+            // Pages before this one, where there was less of the font to go by, took it for a letter
+            if (font.trusted.has(char.code)) font.isLate = true;
         }
+        if (isAll) font.isUnnamed = true;
         // Only where the font's letters are known: in another, any code can be a letter's
         const codes = [...font.codes.keys()];
         const known = codes.filter(code => !unidentified.has(code) && !font.codes.get(code).unread).length;
@@ -583,24 +623,31 @@ function markUnidentified(chars) {
 
 /**
  * The codes of a font whose character is only the code's own number, not what the PDF says
- * @param {Object} font - See PdfPageInterpreter.fontNamed; font.codes holds every code seen so far
+ * @param {Object} font - See PdfPageInterpreter.fontNamed and learnLetters; font.codes holds every code
+ *   seen so far
  * @param {Array<Array<Object>>} words - The page's words (see drawnWords)
- * @returns {Set<number>}
+ * @returns {{codes: Set<number>, isAll: boolean}} isAll: nothing says which letters the font has
  */
 function unidentifiedCodes(font, words) {
     const entries = [...font.codes].map(([code, entry]) => ({ code, ...entry }));
-    const raw = entries.filter(entry => entry.raw);
-    const none = new Set();
-    if (raw.length === 0) return none;
+    // A letter's number can be its own code by chance: the font's map says so then
+    const raw = entries.filter(entry => entry.raw && !(font.isNumbered && font.map.has(entry.code)));
+    const found = (codes, isAll = false) => ({ codes: new Set(codes.map(entry => entry.code)), isAll });
+    if (raw.length === 0) return found([]);
+    if (font.isUnnamed) return found(raw, true);
+    // An encoding can name what the map leaves out
+    if (font.isNumbered && (font.composite || !font.hasEncoding)) return found(raw);
     // Codes that would be common characters if they were Unicode, but stand for others
     const renumbered = entries.filter(entry => !entry.raw && entry.code < 0x250 && !/^[\s\0-\x1F\xAD-]*$/.test(entry.text)).length;
     if (renumbered <= (font.composite ? raw.length / 2 : raw.length)) {
-        if (font.composite ? renumbered > 0 && raw.length < 3 || isUnicodeCoded(font, raw, words) : !isGarbled(font, raw, words)) return none;
-        return new Set(raw.map(entry => entry.code));
+        const isRead = font.composite ? renumbered > 0 && raw.length < 3 || isUnicodeCoded(font, raw, words) : !isGarbled(font, raw, words);
+        return isRead ? found([]) : found(raw, true);
     }
 
     const mapped = new Set(entries.filter(entry => !entry.raw).map(entry => entry.text));
-    const digitWidth = (entries.find(entry => !entry.raw && /^\d$/.test(entry.text)) || {}).width;
+    // Most fonts' digits are all of one width, and there another width shows it isn't a digit
+    const digits = entries.filter(entry => !entry.raw && /^\d$/.test(entry.text)).map(({ width }) => width);
+    const digitWidth = digits.length > 1 && most(digits) - least(digits) <= 0.005 ? digits[0] : undefined;
     const seen = new Map(raw.map(entry => [entry.code, { good: 0, bad: 0 }]));
     for (const word of words) {
         word.forEach((char, i) => {
@@ -609,9 +656,9 @@ function unidentifiedCodes(font, words) {
         });
     }
     // Now and then a letter's number is its own code: such a letter fits its words
-    return new Set(raw.filter(({ code, text, width }) => code >= 0x80 || code <= 0x20 || mapped.has(text) || width === 0 ||
+    return found(raw.filter(({ code, text, width }) => code >= 0x80 || code <= 0x20 || mapped.has(text) || width === 0 ||
         (/\d/.test(text) && digitWidth !== undefined && Math.abs(digitWidth - width) > 0.005) ||
-        (seen.get(code).bad > 0 && seen.get(code).bad >= seen.get(code).good)).map(entry => entry.code));
+        (seen.get(code).bad > 0 && seen.get(code).bad >= seen.get(code).good)));
 }
 
 /** Whether an ASCII character can't be what stands where it does in a word: "sa2ın", "taNık", "%edel" */
@@ -1070,6 +1117,7 @@ class PdfPageInterpreter {
                 failed: !font || typeof font !== 'object',
                 barcode: Boolean(font && ((font.data && BARCODE_FONT.test(description.name.toLowerCase().replace(/[\s_-]/g, ''))) ||
                     (font.isType3Font && drawsBars(this.library, font)))),
+                key: `${font && font.composite ? 'composite' : 'simple'} ${(font && font.name) || ''}`, // As PdfFile.fonts has it
                 codes: new Map() // Every code drawn: { text, raw, width, unread }, see markUnidentified
             });
         }
@@ -1512,6 +1560,7 @@ function levelingMatrix(skew, { width, height }) {
  * @param {Object} page - pdf.js's page
  * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
  * @param {?Object} layers - The document's optional content, or null
+ * @param {Object} letters - What is known of the fonts' letters, see learnLetters
  * @returns {Promise<Object>} chars, invisible, missing, rules, fills, images, drawings... (see PdfPageInterpreter);
  *   chars without the letters something later is painted over, which are in hidden (see
  *   takeHiddenLetters); lost: the places of the pictures that can't be read, and absent how many of
@@ -1521,7 +1570,7 @@ function levelingMatrix(skew, { width, height }) {
  *   height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
  *   annotations: see readPdfAnnotations
  */
-async function readPdfPage(library, page, fonts, layers) {
+async function readPdfPage(library, page, fonts, layers, letters) {
     const operators = await page.getOperatorList({ annotationMode: library.AnnotationMode.ENABLE });
     const annotations = await readPdfAnnotations(page);
     const interpret = (rotation, skew = 0) => {
@@ -1540,6 +1589,7 @@ async function readPdfPage(library, page, fonts, layers) {
     if (skew !== 0) result = interpret(result.rotation, skew);
 
     const { interpreter, viewport, rotation } = result;
+    for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
     markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
     const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));

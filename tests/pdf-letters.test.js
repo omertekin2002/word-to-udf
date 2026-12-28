@@ -550,3 +550,82 @@ test('a letter drawn twice in two colors isn\'t bold on a page with a line drawn
     assert.deepEqual(texts(result), ['Kabartma', '[image]']);
     assert.ok(!runWith(result, 'Kabartma').bold);
 });
+
+/** A font of single bytes that numbers its letters in the order they are used, as LibreOffice's are, and says which is which */
+const numberedFont = (letters, { widths = {}, ranges = false } = {}) => {
+    const hex = (value, length) => value.toString(16).padStart(length, '0');
+    const codes = Array.from(letters, (char, i) => i + 1);
+    const unicode = i => hex(letters.charCodeAt(i), 4);
+    const rows = ranges ? `1 beginbfrange <01> <${hex(codes.length, 2)}> [${codes.map((_, i) => `<${unicode(i)}>`).join(' ')}] endbfrange`
+        : `${codes.length} beginbfchar ${codes.map((code, i) => `<${hex(code, 2)}> <${unicode(i)}>`).join('\n')} endbfchar`;
+    const map = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange ${rows} endcmap end end`;
+    return {
+        encode: text => Array.from(text, char => letters.indexOf(char) + 1),
+        font: `<< /Type /Font /Subtype /TrueType /BaseFont /BAAAAA+Ornek /FirstChar 1 /LastChar ${codes.length} /Widths [${Array.from(letters, char => widths[char] || (char === ' ' ? 250 : 500)).join(' ')}] ` +
+            `/FontDescriptor << /Type /FontDescriptor /FontName /BAAAAA+Ornek /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >> /ToUnicode @map >>`,
+        objects: { map: { dictionary: '', data: map } }
+    };
+};
+
+test('a digit whose number in its font is its own code is read, whatever the digits\' widths', async () => {
+    const [first, second] = ['Esas no: 6. Dava, 6098 sayılı Kanun uyarınca açılmıştır.', 'Dava değeri 16.350,46 TL olarak gösterilmiştir.'];
+    const others = [...new Set(`${first}${second}ABCÇEFGĞHIİJMNOÖPRSŞUÜVYZbfhjkpüvz`)].filter(char => char !== '6').join('');
+    const letters = `${others.slice(0, 0x35)}6${others.slice(0x35)}`;
+    assert.equal(letters.indexOf('6') + 1, 0x36);
+    for (const ranges of [false, true]) {
+        const { font, objects, encode } = numberedFont(letters, { ranges, widths: { 0: 520, 1: 362, 3: 480, 4: 510, 5: 470, 6: 500, 8: 515, 9: 495 } });
+        const page = new PdfPage().codes(72, 100, encode(first), { bytes: 1 }).codes(72, 140, encode(second), { bytes: 1 });
+        const result = await convert(page, { fonts: { C: font }, objects });
+        assert.deepEqual(texts(result), [first, second]);
+        assert.deepEqual(result.codes, ['pdfLayout']);
+    }
+});
+
+test('letters nothing identifies are told on every page, wherever the font shows it', async () => {
+    const map = compositeFont(mapOf(SENTENCE, 'şi'), { widths: narrowSpace });
+    const mapped = await convert([new PdfPage().codes(72, 100, numbersOf('eşi')), new PdfPage().codes(72, 100, numbersOf(SENTENCE))], { fonts: { C: map.font }, objects: map.objects });
+    assert.deepEqual(texts(mapped), ['[image]', '<pageBreak>', '[image]']);
+
+    // A font without any map, of which the first page has too little to tell
+    const letters = [...new Set(SENTENCE)];
+    const own = text => Array.from(text, char => 0x21 + letters.indexOf(char));
+    const pages = [new PdfPage().text(72, 60, REPLY).codes(72, 100, own('vekil'), { font: 'G', bytes: 1 }), new PdfPage().codes(72, 100, own(SENTENCE), { font: 'G', bytes: 1 }).text(72, 200, REPLY)];
+    const garbled = await convert(pages, { fonts: { G: '<< /Type /Font /Subtype /Type1 /BaseFont /TTE1A2B3C0t00 >>' } });
+    assert.deepEqual(texts(garbled), [REPLY, '[image]', '<pageBreak>', '[image]', REPLY]);
+    assert.equal(garbled.parsed.findings.find(({ code }) => code === 'pdfUnreadableLines').count, 2);
+});
+
+const WINDOWS = { '€': 0x80, '…': 0x85, '‘': 0x91, '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96 };
+const windowsCodes = text => Array.from(text, char => WINDOWS[char] || char.codePointAt(0));
+/** A font as Ghostscript leaves Word's: nothing in the file says which letters its codes are */
+const undeclared = (type = 'TrueType', encoding = '') => `<< /Type /Font /Subtype /${type} /BaseFont /ABCDEF+TimesNewRomanPSMT /FirstChar 32 /LastChar 255 /Widths [250 ${'500 '.repeat(223)}] ${encoding} ` +
+    '/FontDescriptor << /Type /FontDescriptor /FontName /ABCDEF+TimesNewRomanPSMT /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >> >>';
+
+test('signs and letters of a font the file says nothing of are read as Windows has them', async () => {
+    const lines = ['Kanunu’nun 344. maddesi “kira bedeli” hâkim – 5237 sayılı…'.replace(/ı/g, 'i'), 'ÇAĞLAYAN'.replace('Ğ', 'G'), '€ 1.500,00 ve 18° ile %½, 20 m² • § 12 «ek» 2 × 4'];
+    for (const line of lines) {
+        const result = await convert(new PdfPage().codes(72, 100, windowsCodes(line), { bytes: 1 }), { fonts: { C: undeclared() } });
+        assert.deepEqual(texts(result), [line]);
+        assert.ok(result.codes.includes('pdfTurkishLetters'));
+    }
+});
+
+test('signs that stand where no letter can show the code page where the font names a wrong one', async () => {
+    const line = 'Ali’nin “kira” bedeli 1.500,00 € – 20 m²';
+    const font = undeclared('TrueType', '/Encoding /MacRomanEncoding');
+    assert.deepEqual(texts(await convert(new PdfPage().codes(72, 100, windowsCodes(line), { bytes: 1 }), { fonts: { C: font } })), [line]);
+    // Letters that are what the font says stay: "María está aquí"
+    const spanish = Array.from('María está aquí', char => ({ 'í': 0x92, 'á': 0x87 })[char] || char.charCodeAt(0));
+    const right = await convert(new PdfPage().codes(72, 100, spanish, { bytes: 1 }), { fonts: { C: font } });
+    assert.deepEqual(texts(right), ['María está aquí']);
+    assert.ok(!right.codes.includes('pdfTurkishLetters'));
+});
+
+test('a title page is put right by what the pages after it show of the code page', async () => {
+    const bytes = { 'ğ': 0xDB, 'İ': 0xDC, 'ı': 0xDD, 'Ş': 0xDE, 'ş': 0xDF, 'ü': 0x9F, 'Ö': 0x85, 'ö': 0x9A, 'ç': 0x8D };
+    const codes = text => Array.from(text, char => bytes[char] || char.charCodeAt(0));
+    const font = '<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /MacRomanEncoding >>';
+    const pages = ['KİRA SÖZLEŞMESİ', 'Şirketin yükümlülüğü davacı tarafından yerine getirilmemiş'].map(text => new PdfPage().codes(72, 100, codes(text), { bytes: 1 }));
+    const result = await convert(pages, { fonts: { C: font } });
+    assert.deepEqual(texts(result), ['KİRA SÖZLEŞMESİ', '<pageBreak>', 'Şirketin yükümlülüğü davacı tarafından yerine getirilmemiş']);
+});

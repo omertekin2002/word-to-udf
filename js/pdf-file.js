@@ -2,7 +2,8 @@
  * PDF File Module
  * Reads just enough of a PDF's own objects to tell what pdf.js passes over in a damaged file: pages
  * whose content isn't in the file any more, and places in the page tree with no page in them, which
- * stop pdf.js from finding the pages after them. js/pdf-reader.js reads what the pages draw.
+ * stop pdf.js from finding the pages after them; and what the file says of its fonts' letters, where
+ * pdf.js gives a guess and doesn't say it is one. js/pdf-reader.js reads what the pages draw.
  *
  * An object is `12 0 obj ... endobj`. Its value is read as a Map for a dictionary, an array, a
  * { number, generation } for a reference to another object, a number, null, or the text it is
@@ -15,6 +16,9 @@ const MAX_LOST_PAGES = 5000;
 const MAX_PDF_VALUE = 4 * 1024 * 1024;
 // The most the packed objects of a file are unpacked to, in bytes
 const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
+
+// The most codes read from a font's map to Unicode
+const MAX_MAPPED_CODES = 70000;
 
 const isPdfSpace = code => code === 32 || code === 10 || code === 13 || code === 9 || code === 12 || code === 0;
 const isPdfDigit = code => code >= 48 && code <= 57;
@@ -126,6 +130,38 @@ function writePdfValue(value) {
     if (value instanceof Map) return `<< ${[...value].map(([key, entry]) => `${key} ${writePdfValue(entry)}`).join(' ')} >>`;
     if (Array.isArray(value)) return `[${value.map(writePdfValue).join(' ')}]`;
     return isPdfReference(value) ? `${value.number} ${value.generation} R` : String(value);
+}
+
+/**
+ * The letters a font's map to Unicode (ToUnicode) gives its codes
+ * @param {string} text - The map, a small PostScript program
+ * @returns {?Map<number, string>} null for a map that builds on another one
+ */
+function readUnicodeMap(text) {
+    if (/\busecmap\b/.test(text)) return null;
+    const map = new Map();
+    const textOf = hex => {
+        const digits = hex.replace(/\s/g, '').padStart(4, '0');
+        return String.fromCharCode(...(digits.match(/.{4}/g) || []).map(unit => parseInt(unit, 16)));
+    };
+    for (const [, kind, body] of text.matchAll(/beginbf(char|range)([^]*?)endbf/g)) {
+        if (kind === 'char') {
+            for (const [, code, value] of body.matchAll(/<([\da-f\s]+)>\s*<([\da-f\s]*)>/gi)) if (value.trim() !== '') map.set(parseInt(code.replace(/\s/g, ''), 16), textOf(value));
+            continue;
+        }
+        for (const [, first, last, value, list] of body.matchAll(/<([\da-f\s]+)>\s*<([\da-f\s]+)>\s*(?:<([\da-f\s]*)>|\[([^\]]*)\])/gi)) {
+            const [from, to] = [first, last].map(code => parseInt(code.replace(/\s/g, ''), 16));
+            const values = list === undefined ? null : [...list.matchAll(/<([\da-f\s]*)>/gi)].map(([, one]) => one);
+            for (let code = from; code <= to && map.size < MAX_MAPPED_CODES; code++) {
+                const start = values ? values[code - from] : value;
+                if (start === undefined || start.trim() === '') continue;
+                const own = textOf(start);
+                // A range counts up in its last letter
+                map.set(code, values ? own : own.slice(0, -1) + String.fromCharCode(own.charCodeAt(own.length - 1) + code - from));
+            }
+        }
+    }
+    return map;
 }
 
 class PdfFile {
@@ -243,6 +279,71 @@ class PdfFile {
             if (Array.isArray(content) ? content.some(isMissing) : isMissing(content)) lost.add(number);
         }
         return lost;
+    }
+
+    /** An object's value, or the value itself where it isn't a reference to one */
+    resolved(value) {
+        return isPdfReference(value) ? this.valueOf(value) : value;
+    }
+
+    /**
+     * A stream's data, as text once it is read. A copy, so the file itself isn't kept for it.
+     * @returns {?function(): Promise<string>} null when the file doesn't have it, or packs it in
+     *   another way than /FlateDecode
+     */
+    streamReader(reference) {
+        if (!isPdfReference(reference) || !this.objects.has(reference.number) || !this.isStream(reference)) return null;
+        const object = this.objects.get(reference.number);
+        const dictionary = this.valueOf(reference);
+        if (!(dictionary instanceof Map)) return null;
+        const filters = [this.resolved(dictionary.get('/Filter')) || []].flat();
+        const length = this.resolved(dictionary.get('/Length'));
+        if (filters.length > 1 || (filters.length === 1 && !['/FlateDecode', '/Fl'].includes(filters[0])) || !Number.isInteger(length)) return null;
+        let start = object.start + this.textOf(object).length + 'stream'.length;
+        if (this.bytes[start] === 13) start++;
+        if (this.bytes[start] === 10) start++;
+        const data = this.bytes.slice(start, start + length);
+        return async () => bytesAsText(filters.length > 0 ? await inflatePdfStream(data) : data);
+    }
+
+    /**
+     * What the file says of the letters of its fonts
+     * @returns {Map<string, Array<Object>>} By kind and name, as in 'composite ABCDEF+Arial' or
+     *   'simple Arial', each font of that name: hasEncoding; isSymbolic; type, as in '/TrueType';
+     *   hasMap, and readMap(), which gives its map to Unicode, or null if that can't be read. Empty
+     *   for a locked file, whose names and maps are locked too.
+     */
+    fonts() {
+        const fonts = new Map();
+        const candidates = [...this.objects.values()].map(object => this.textOf(object)).filter(text => text.includes('/BaseFont') && /\/Type\s*\/Font(?![A-Za-z])/.test(text));
+        if (candidates.length === 0 || this.trailers().some(trailer => trailer.has('/Encrypt'))) return fonts;
+        for (const text of candidates) {
+            const font = parsePdfValue(text);
+            const type = font instanceof Map ? font.get('/Subtype') : '';
+            if (!type || /^\/CIDFont/.test(type)) continue;
+            const isComposite = type === '/Type0';
+            const [descendant] = isComposite ? [this.resolved(font.get('/DescendantFonts'))].flat().map(value => this.resolved(value)) : [font];
+            const descriptor = descendant instanceof Map ? this.resolved(descendant.get('/FontDescriptor')) : null;
+            const own = descriptor instanceof Map ? descriptor : new Map();
+            const map = font.get('/ToUnicode');
+            const read = this.streamReader(map);
+            let known;
+            const entry = {
+                type, hasEncoding: font.has('/Encoding'), isSymbolic: (Number(own.get('/Flags')) & 4) !== 0, hasMap: Boolean(map),
+                readMap: () => {
+                    known = known || (read ? read().then(readUnicodeMap) : Promise.resolve(null));
+                    return known;
+                }
+            };
+            // pdf.js calls a font by its descriptor's name, or by its own where that has none
+            const names = [font.get('/BaseFont'), own.get('/FontName'), descendant instanceof Map ? descendant.get('/BaseFont') : null];
+            for (const name of new Set(names.filter(value => typeof value === 'string'))) {
+                const key = `${isComposite ? 'composite' : 'simple'} ${name.slice(1).replace(/#([\da-f]{2})/gi, (_, code) => String.fromCharCode(parseInt(code, 16)))}`;
+                if (!fonts.has(key)) fonts.set(key, []);
+                fonts.get(key).push(entry);
+            }
+        }
+        return fonts;
     }
 
     /**
