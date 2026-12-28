@@ -718,8 +718,11 @@ test('a small cross or tick of two strokes in a form is written as a character',
     shape(page, [[416, 195], [418, 198], [423, 190]], { operator: 'S' });
     // Specks and an arrow's head away from all text are no marks
     shape(shape(page, [[300, 400], [305, 405]], { operator: 'S' }), [[300, 405], [305, 400]], { operator: 'S' });
+    // Nor is the arrow of a list to choose from
+    shape(page.text(72, 300, 'Seçiniz'), [[112, 294], [116, 298], [120, 294]], { operator: 'S' });
     const { parsed, codes } = await convert(page);
     assert.deepEqual(cellTexts(parsed), [['Belge eklendi', 'X', ''], ['Harç yatırıldı', '', '✓']]);
+    assert.ok(texts(parsed.elements).includes('Seçiniz'), texts(parsed.elements).join('|'));
     assert.ok(codes.includes('pdfDrawings'));
 });
 

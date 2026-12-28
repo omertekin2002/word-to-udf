@@ -1150,11 +1150,14 @@ class PdfParser {
         for (const box of lines) {
             if (isLarge(box) || lettersInBox(page, box).length > 0) continue;
             if (!isDrawnLetter(box)) {
-                // An answer in a form can be a cross of two strokes
-                if (isFormMark(page, box, lines)) {
-                    const mark = drawnMark(box);
-                    if (mark) writeMark(page, box, mark);
-                    else kept.push(box);
+                // An answer in a form can be a cross of two strokes. Two that make no mark are the arrow of
+                // a list to choose from.
+                const isOther = box.parts.some(({ curved }) => curved) || sum(box.parts.map(({ outline }) => outline.length - 1)) > 2;
+                const mark = isFormMark(page, box, lines) ? drawnMark(box) || isOther : false;
+                if (mark === true) {
+                    kept.push(box);
+                } else if (mark) {
+                    writeMark(page, box, mark);
                 } else if (box.parts.some(part => part.strokes && part.points.length > 0) && Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE) {
                     result.left++;
                 }
