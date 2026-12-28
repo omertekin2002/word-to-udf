@@ -2102,7 +2102,7 @@ class PdfPageInterpreter {
         const isWhite = shape.color !== null && brightness(shape.color) > 250;
         if (isWhite && ![this.fills, this.images, this.backdrops, this.drawings].some(items => items.some(item => boxesTouch(item, shown)))) return;
         const { points, outline, curved, closed, fills, strokes, color } = shape;
-        this.drawings.push({ ...shown, points, outline, curved, closed, fills, strokes, color, order: this.order, path: this.pathKey() });
+        this.drawings.push({ ...shown, points, outline, curved, closed, fills, strokes, color, width, order: this.order, path: this.pathKey() });
     }
 
     /**
@@ -2332,12 +2332,15 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     };
 }
 
-/** Give each area painted with a gradient its colors: colorAt, see gradientColors */
+/** Give each area painted with a gradient its colors: colorAt, see gradientColors, and all of them */
 async function readShadings(page, covers) {
     await Promise.all(covers.filter(({ shading }) => shading && shading.id).map(async cover => {
         const objects = String(cover.shading.id).startsWith('g_') ? page.commonObjs : page.objs;
         const shading = await new Promise(resolve => { objects.get(cover.shading.id, resolve, () => resolve(null)); });
         cover.colorAt = gradientColors(shading, cover.shading.matrix);
+        // (Without those pdf.js puts at the ends of one that stops there)
+        const isOwn = (stop, i, stops) => !(i === 0 && stops[1][0] < 1e-4) && !(i === stops.length - 1 && stops[i - 1][0] > 1 - 1e-4);
+        if (cover.colorAt) cover.colors = shading[3].filter(isOwn).map(([, color]) => pdfColor(color));
     }));
 }
 

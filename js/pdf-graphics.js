@@ -77,6 +77,8 @@ function joinPictures(page) {
         const [first, second] = a[near] <= b[near] ? [a, b] : [b, a];
         const [from, to] = [Math.max(a[start], b[start]), Math.min(a[end], b[end])];
         const gap = second[near] - first[far];
+        // Two that meet at a corner only are joined through those beside them, if at all
+        if (to - from <= 0) return true;
         if (gap < -0.5 || to - from < MIN_PICTURE_SIDE) return false;
         // A line under both shows only in a gap between them
         const between = rules.filter(rule => rule.horizontal === isStacked && rule.at > first[far] - 1 && rule.at < second[near] + 1 &&
@@ -84,16 +86,23 @@ function joinPictures(page) {
         if (coveredLength(between, from, to) > (to - from) * 0.7) return true;
         // Strips are cut much wider than high, or the other way around
         const isWhole = image => Math.min(boxWidth(image), boxHeight(image)) >= 40 && (image[end] - image[start]) < (image[far] - image[near]) * 4;
-        if (gap < 0.02 || !isWhole(a) || !isWhole(b)) return false;
+        // As wide as the page only a scan is, whatever its bands show where they meet
+        if (gap < 0.02 || !isWhole(a) || !isWhole(b) || to - from > (isStacked ? page.width : page.height) * 0.85) return false;
         if (a.id !== null && a.id === b.id) return uses.get(a.id) < 12;
         const samples = [first, second].map(pictureSampler);
         if (!samples.every(Boolean)) return false;
-        const differences = Array.from({ length: 40 }, (_, i) => {
+        /** How much two lines along the seam differ, each a distance into one of the pictures */
+        const differenceOf = (one, other) => sum(Array.from({ length: 40 }, (_, i) => {
             const along = from + (to - from) * (i + 0.5) / 40;
-            const [before, after] = [[samples[0], first[far] - 0.4], [samples[1], second[near] + 0.4]].map(([sample, at]) => (isStacked ? sample(along, at) : sample(at, along)));
+            const [before, after] = [one, other].map(([sample, at]) => (isStacked ? sample(along, at) : sample(at, along)));
             return before && after ? Math.abs(before[0] - after[0]) : 0;
-        });
-        return sum(differences) / differences.length > 25;
+        })) / 40;
+        const [above, below] = [first[far], second[near]];
+        const seam = differenceOf([samples[0], above - 0.4], [samples[1], below + 0.4]);
+        // More than one picture differs from a line of its pixels to the next itself, as a photo of leaves does
+        const [stepAbove, stepBelow] = [first, second].map(image => Math.max(0.8, (image[far] - image[near]) / (isStacked ? image.pixels.height : image.pixels.width)));
+        const usual = Math.max(differenceOf([samples[0], above - 0.4 - stepAbove], [samples[0], above - 0.4]), differenceOf([samples[1], below + 0.4], [samples[1], below + 0.4 + stepBelow]));
+        return seam > 25 && seam > usual * 1.5;
     };
     return mergeTouchingBoxes(images, 1, areApart);
 }
@@ -172,6 +181,8 @@ const isLostOnWhite = (color, ground) => contrastOf(ground, '#FFFFFF') < 1.1 && 
 const BLEND_MODES = {
     multiply: (ink, ground) => ink * ground, screen: (ink, ground) => ink + ground - ink * ground,
     darken: Math.min, lighten: Math.max, difference: (ink, ground) => Math.abs(ink - ground), exclusion: (ink, ground) => ink + ground - 2 * ink * ground,
+    overlay: (ink, ground) => (ground <= 0.5 ? 2 * ink * ground : 1 - 2 * (1 - ink) * (1 - ground)),
+    'hard-light': (ink, ground) => (ink <= 0.5 ? 2 * ink * ground : 1 - 2 * (1 - ink) * (1 - ground)),
     'color-burn': (ink, ground) => (ground >= 1 ? 1 : ink <= 0 ? 0 : 1 - Math.min(1, (1 - ground) / ink)),
     'color-dodge': (ink, ground) => (ground <= 0 ? 0 : ink >= 1 ? 1 : Math.min(1, ground / (1 - ink)))
 };
@@ -294,6 +305,12 @@ function coverFinder(covers, unclear) {
             if (!ground || !seemsAlike(ground, inkOn(ground))) {
                 // Light ink multiplied with what isn't known, or dark ink laid over it as light: it may not show
                 if (!ground && isMixed) char.isPartlyHidden = isLight === char.modes.some(mode => mode === 'multiply' || mode === 'darken');
+                return null;
+            }
+            // Fading into the end of a gradient, it shows up to somewhere: no letters are taken out of a word there
+            const { colors } = ground.cover || {};
+            if (colors && !colors.every(color => color && seemsAlike({ ...ground, color }, inkOn({ ...ground, color })))) {
+                char.isPartlyHidden = true;
                 return null;
             }
             const isUnclear = unclear.some(box => box.order < char.painted && box.order > ground.order && isInBox(box, ...point));
@@ -616,13 +633,18 @@ function cellAround(rules, box) {
  * table, clear of its lines, and two or more of a size
  */
 function oblongCheckBoxes(page) {
-    const found = ruledSquares(page.rules, 30).filter(box => {
-        if (boxWidth(box) <= MAX_CHECK_BOX || boxHeight(box) < 10 || boxHeight(box) > 24) return false;
+    const isMark = ({ text }) => TICKS.test(text) || CROSSES.test(text);
+    const isAlike = (box, other) => Math.abs(boxWidth(box) - boxWidth(other)) <= 1 && Math.abs(boxHeight(box) - boxHeight(other)) <= 1;
+    const closed = ruledSquares(page.rules, 30).filter(box => boxWidth(box) > MAX_CHECK_BOX && boxHeight(box) >= 10 && boxHeight(box) <= 24);
+    // One with a value typed in it is a field to fill in, and so are those like it
+    const fields = closed.filter(box => lettersInBox(page, box).some(char => !isMark(char)));
+    const found = closed.filter(box => {
+        if (fields.some(field => isAlike(field, box))) return false;
         const cell = cellAround(page.rules.filter(rule => !isWithin(ruleBox(rule), growBox(box, 1.7))), box);
         if (!cell || !isWithin(growBox(box, 1), cell) || lettersInBox(page, cell).length > lettersInBox(page, box).length) return false;
         return !page.rules.some(rule => boxesTouch(ruleBox(rule), box, 1) && !isWithin(ruleBox(rule), growBox(box, 1.7)));
     });
-    return found.filter(box => found.some(other => !boxesTouch(other, box, 2) && Math.abs(boxWidth(box) - boxWidth(other)) <= 1 && Math.abs(boxHeight(box) - boxHeight(other)) <= 1));
+    return found.filter(box => found.some(other => !boxesTouch(other, box, 2) && isAlike(box, other)));
 }
 
 /**
@@ -658,6 +680,17 @@ function isFormMark(page, box, others) {
         (Math.abs(char.x0 - box.x1) < char.size * 2.5 || Math.abs(box.x0 - char.x1) < char.size * 2.5));
     const cell = isBeside ? null : cellAround(page.rules, box);
     return isBeside || Boolean(cell && lettersInBox(page, cell).length === 0 && !others.some(other => other !== box && boxesTouch(other, cell)));
+}
+
+/**
+ * Tick a box that is a character (☐), as programs that write on a PDF leave it: they draw over it
+ * @returns {boolean} Whether the drawing is such a mark
+ */
+function tickTypedBox(page, box) {
+    const inside = lettersInBox(page, box);
+    const mark = inside.length === 1 && /^[☐□▢]$/.test(inside[0].text) && Math.max(boxWidth(box), boxHeight(box)) < inside[0].size * 2 ? drawnMark(box) : null;
+    if (mark) inside[0].text = mark === 'X' ? '☒' : '☑';
+    return Boolean(mark);
 }
 
 /** Put a mark drawn with strokes among a page's letters */
@@ -1032,11 +1065,26 @@ function joinDrawings(page, boxes) {
 
 // Where a stroke over a letter crosses it out, in parts of its size above its foot: not under it, nor over it
 const CROSSED_BAND = [0.1, 0.6];
+// The same for the middle of a line along them: one drawn under a word by hand can run into its last letters
+const MIN_CROSSED_MIDDLE = 0.2;
 // The most paths on a page to look for crossed out text in
 const MAX_PEN_STROKES = 500;
 
 /** Every straight stroke of a drawing's paths, from left to right */
 const segmentsOf = part => part.outline.slice(1).map((point, i) => (point[0] >= part.outline[i][0] ? [part.outline[i], point] : [point, part.outline[i]]));
+
+/**
+ * A stroke with two points only if it is a line drawn by hand, which wavers a little
+ * @returns {Object} The path, or a straight one, with the path as `source`
+ */
+function asStraight(source) {
+    const { outline } = source;
+    const [[x0, y0], [x1, y1]] = [outline[0], outline[outline.length - 1]];
+    const length = Math.hypot(x1 - x0, y1 - y0);
+    const run = sum(outline.slice(1).map(([x, y], i) => Math.hypot(x - outline[i][0], y - outline[i][1])));
+    const isStraight = length >= 8 && run < length * 1.1 && outline.every(([x, y]) => Math.abs((x - x0) * (y1 - y0) - (y - y0) * (x1 - x0)) / length <= Math.min(3, Math.max(1, length * 0.03)));
+    return isStraight ? { ...source, outline: [outline[0], outline[outline.length - 1]], curved: false, source } : { ...source, source };
+}
 
 /** Letters by the lines of text they are on */
 function rowsOfLetters(letters) {
@@ -1060,7 +1108,7 @@ function rowsOfLetters(letters) {
  */
 function takeCrossings(page, drawings) {
     const letters = page.chars.filter(char => char.text !== ' ' && !char.isMark && !char.font.symbol && isShown(char));
-    const [texts, used] = [[], new Set()];
+    const [texts, used, reported] = [[], new Set(), new Set()];
     const report = chars => {
         const text = rowsOfLetters(chars).map(row => row.sort((a, b) => a.x0 - b.x0)
             .map((char, i) => (i > 0 && char.x0 - row[i - 1].x1 > char.size * 0.15 ? ' ' : '') + char.text).join('')).join(' ');
@@ -1079,11 +1127,16 @@ function takeCrossings(page, drawings) {
             return words.filter(word => word.filter(char => own.has(char)).length > word.length * share).flat();
         });
     };
+    const hasWords = chars => chars.some(({ text }) => /[\p{L}\p{N}]/u.test(text));
     const strike = (chars, parts) => {
         const words = wordsOf(chars, 0.45);
-        if (words.length === 0) return;
+        if (words.length === 0) {
+            // A part of one: the year of a date
+            report(wordsOf(chars, 0));
+            return;
+        }
         for (const char of words) char.strike = true;
-        for (const part of parts) used.add(part);
+        for (const part of parts) used.add(part).add(part.source);
         report(words);
     };
     const sizeOf = chars => most(chars.map(({ size }) => size));
@@ -1094,7 +1147,10 @@ function takeCrossings(page, drawings) {
         const over = (char.y - heightAt(line, (char.x0 + char.x1) / 2)) / char.size;
         return over > CROSSED_BAND[0] && over < CROSSED_BAND[1];
     };
-    const inked = drawings.filter(({ strokes, fills, closed, outline }) => strokes && !fills && !closed && outline.length > 1);
+    // (Not a highlighter's, which is as wide as the letters or pale)
+    const usual = median(letters.map(({ size }) => size));
+    const inked = drawings.filter(({ strokes, fills, closed, outline, width, color }) => strokes && !fills && !closed && outline.length > 1 &&
+        !(width > usual * 0.35) && !(color && brightness(color) > DARK_FILL)).map(asStraight);
     // A map or a plan, not a few strokes of a pen
     if (inked.length > MAX_PEN_STROKES) return { left: drawings, texts };
     // A signature can have straight strokes too, also where a program writes each piece of it as a path
@@ -1107,7 +1163,7 @@ function takeCrossings(page, drawings) {
     const crossLine = part => {
         const line = [part.outline[0], part.outline[part.outline.length - 1]].sort((a, b) => a[0] - b[0]);
         const [length, rise] = [line[1][0] - line[0][0], Math.abs(line[1][1] - line[0][1])];
-        if (length < 8 || rise > length) return;
+        if (length < 8) return;
         const near = between(line[0][0], line[1][0]);
         const rows = rowsOfLetters(near).filter(row => row.some(char => isCrossed(line, char)));
         const crossed = near.filter(char => isCrossed(line, char));
@@ -1115,7 +1171,7 @@ function takeCrossings(page, drawings) {
             const [row] = rows;
             const { size, y } = row[0];
             const middle = (y - (line[0][1] + line[1][1]) / 2) / size;
-            const isAlong = rise <= size * 1.6 && rise <= length * 0.6 && middle > CROSSED_BAND[0] && middle < CROSSED_BAND[1] && row.length > 1;
+            const isAlong = rise <= size * 1.6 && rise <= length * 0.6 && middle > MIN_CROSSED_MIDDLE && middle < CROSSED_BAND[1] && row.length > 1;
             // Most of what stands there: a line between two columns' values passes none of them
             const covered = row.filter(char => crossed.includes(char)).length;
             if (isAlong && covered >= row.length * 0.4 && widthOf(row) > length * 0.45) {
@@ -1123,28 +1179,42 @@ function takeCrossings(page, drawings) {
                 return;
             }
         }
-        if (crossed.length > 3 && widthOf(crossed) > sizeOf(crossed) * 1.5) report(rows.length === 1 ? rows[0] : wordsOf(crossed, 0));
+        if (crossed.length > 3 && widthOf(crossed) > sizeOf(crossed) * 1.5) {
+            report(rows.length === 1 ? rows[0] : wordsOf(crossed, 0));
+        } else if (rows.length === 1 && hasWords(crossed)) {
+            // Through a digit, or the letter of an answer
+            const words = wordsOf(crossed, 0.45);
+            if (words.length > 2 || widthOf(words) > length * 0.4) report(words);
+        }
     };
 
     // Two strokes across each other over the same text, or one path that makes both
     const strokes = loose.filter(part => !part.curved && part.outline.length <= 5).flatMap(part => segmentsOf(part).map(line => ({ part, line, box: boxAround(line) })));
     const isRising = ({ line }) => line[0][1] > line[1][1];
     for (const first of strokes) {
-        if (used.has(first.part) || boxWidth(first.box) < 8 || boxHeight(first.box) < 2) continue;
+        if (used.has(first.part) || boxWidth(first.box) < 5 || boxHeight(first.box) < 2) continue;
         const second = strokes.find(other => !used.has(other.part) && isRising(other) !== isRising(first) &&
             boxWidth(intersectBoxes(first.box, other.box)) > Math.max(boxWidth(first.box), boxWidth(other.box)) * 0.7 &&
             boxHeight(intersectBoxes(first.box, other.box)) > Math.max(boxHeight(first.box), boxHeight(other.box)) * 0.5);
         if (!second) continue;
         const box = unionBoxes(first.box, second.box);
         const inside = letters.filter(char => isInBox(box, (char.x0 + char.x1) / 2, char.y - char.size * 0.3));
-        if (inside.length < 2 || !inside.some(char => isCrossed(first.line, char)) || !inside.some(char => isCrossed(second.line, char))) continue;
+        if (!hasWords(inside) || !inside.some(char => isCrossed(first.line, char)) || !inside.some(char => isCrossed(second.line, char))) continue;
         const rows = rowsOfLetters(inside);
+        // Over the letter of an answer (E / H) it can also be how that one was chosen
+        if (inside.length === 1) {
+            if (boxWidth(box) < inside[0].size * 1.8) {
+                report(wordsOf(inside, 0));
+                reported.add(first.part).add(second.part);
+            }
+            continue;
+        }
         // Over the text rather than in a drawing that some labels stand in
         if (widthOf(inside) >= boxWidth(box) * rows.length * 0.35 && sizeOf(inside) * rows.length >= boxHeight(box) * 0.4) strike(inside, [first.part, second.part]);
     }
 
     for (const part of loose) {
-        if (used.has(part)) continue;
+        if (used.has(part) || reported.has(part)) continue;
         const { outline } = part;
         const [start, end] = [outline[0], outline[outline.length - 1]];
         const isRing = part.curved && Math.hypot(start[0] - end[0], start[1] - end[1]) < Math.max(boxWidth(part), boxHeight(part)) * 0.15;

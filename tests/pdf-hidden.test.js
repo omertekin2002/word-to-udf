@@ -279,6 +279,10 @@ test('text in the color its gradient has there is left out, other text on it isn
     await without(on('1 1 1'), gradient('1 1 1', '0.98 0.98 0.98'));
     const light = await convert(on('1 1 1'), gradient('0 0 0.4', '0 0.2 0.5'));
     assert.ok(light.content.includes(SECRET) && !light.codes.includes('pdfCoveredText'));
+    // White that fades into the light end of one: no letters are taken out of its words
+    const long = 'Bu satır soldan sağa doğru gittikçe soluklaşır ve sonunda okunmaz olur';
+    const fading = await convert(page => page.raw(`/Pattern cs /G scn 60 ${page.height - 215} 460 35 re f`).text(72, 200, long, { color: '1 1 1' }), gradient('0 0 0.4', '1 1 1'));
+    assert.ok(fading.content.includes(long) && fading.codes.includes('pdfFadedText') && !fading.codes.includes('pdfCoveredText'));
 });
 
 test('text its blend mode makes the color of the page is left out', async () => {
@@ -288,6 +292,7 @@ test('text its blend mode makes the color of the page is left out', async () => 
     }, { resources: `/ExtGState << /Mix << /BM /${mode} >> >>` }];
     await without(...mixed('Screen', '0 0 0'));
     await without(...mixed('Multiply', '1 1 1', '0 0 0.4'));
+    await without(...mixed('Overlay', '0 0 0'));
     // As printers lay black over what is there
     for (const [mode, color, ground] of [['Multiply', '0 0 0'], ['Multiply', '0 0 0', '1 1 0.6'], ['Darken', '0.5 0 0'], ['Screen', '1 1 1', '0 0 0.4']]) {
         const result = await convert(...mixed(mode, color, ground));

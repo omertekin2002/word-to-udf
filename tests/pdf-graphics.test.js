@@ -769,3 +769,73 @@ test('a scanned sheet with only a signature on it stays a picture under a printe
     // An empty sheet, and a line that is no margin's
     for (const page of [signed(250), signed(190, 300)]) assert.ok(!(await convert(page)).codes.includes('pdfScannedPages'));
 });
+
+test('a pen\'s wavering lines cross text out too, a highlighter doesn\'t, and one letter or a page is only reported', async () => {
+    const run = async draw => {
+        const page = letterPage();
+        page.text(72, 200, 'Kiracı: Selin Denemeci').text(72, 230, 'E / H');
+        draw(page);
+        const { parsed } = await convert(page);
+        const crossed = parsed.findings.find(({ code }) => code === 'pdfCrossedText');
+        return {
+            struck: parsed.elements.flatMap(({ runs }) => runs || []).filter(({ strike }) => strike).map(({ text }) => text).join('').trim(),
+            noted: crossed ? Array.from(crossed.examples) : [], images: imagesOf(parsed.elements).length
+        };
+    };
+    const line = (page, x0, y0, x1, y1, more = {}) => shape(page, [[x0, y0], [x1, y1]], { operator: 'S', ...more });
+    const wavering = [[72, 199], [100, 198.2], [130, 196], [150, 195.4], [170, 193], [198, 192]];
+    const name = 'Kiracı: Selin Denemeci';
+    assert.equal((await run(page => shape(page, wavering, { operator: 'S' }))).struck, name);
+    // With curves, and another across it
+    const curves = await run(page => page.raw(`q 0 G 1 w 72 ${page.height - 199} m 100 ${page.height - 196} 140 ${page.height - 195} 198 ${page.height - 191} c S ` +
+        `72 ${page.height - 191} m 100 ${page.height - 193} 140 ${page.height - 197} 198 ${page.height - 200} c S Q`));
+    assert.equal(curves.struck, name);
+    for (const more of [{ width: 9, color: '0 1 0 RG' }, { width: 2, color: '1 1 0 RG' }]) assert.equal((await run(page => line(page, 72, 199, 180, 193, more))).struck, '');
+    // Under the name, though its end runs into the last letters
+    assert.equal((await run(page => line(page, 72, 201, 180, 196))).struck, '');
+    const letter = await run(page => line(line(page, 70, 231, 79, 222), 70, 222, 79, 231));
+    assert.deepEqual([letter.struck, letter.noted, letter.images], ['', ['E'], 1]);
+    const steep = await run(page => {
+        for (let i = 0; i < 12; i++) page.text(72, 300 + i * 16, 'Bu satır da geçersizdir');
+        line(page, 72, 490, 190, 280);
+    });
+    assert.equal(steep.struck, '');
+    assert.equal(steep.noted.length, 1);
+});
+
+test('a mark drawn over a box that is a character ticks it', async () => {
+    const { font, objects } = compositeFont({ 300: '☐' }, { widths: { 300: 800 } });
+    const form = () => letterPage().codes(72, 200, [300]).text(86, 200, 'Evet').codes(130, 200, [300]).text(144, 200, 'Hayır');
+    const read = async page => texts((await convertPdf(buildPdf([page], { fonts: { C: font }, objects }))).parsed.elements).find(text => text.includes('Hayır')).replace(/[→ ]/g, '');
+    assert.equal(await read(form()), '☐Evet☐Hayır');
+    for (const grow of [0, 2]) {
+        const [x0, y0, x1, y1] = [73 - grow, 191 - grow, 81 + grow, 200 + grow];
+        assert.equal(await read(shape(shape(form(), [[x0, y0], [x1, y1]], { operator: 'S' }), [[x0, y1], [x1, y0]], { operator: 'S' })), '☒Evet☐Hayır');
+    }
+    assert.equal(await read(shape(form(), [[131, 195], [134, 200], [143, 188]], { operator: 'S' })), '☐Evet☑Hayır');
+});
+
+test('photos in a grid stay apart and are each there once; the bands of a scan and the tiles of a photo are one', async () => {
+    const photo = tone => ({ columns: 30, rows: 30, gray: (x, y) => (tone + x * 3 + y * 2) % 256 });
+    for (const gap of [0.05, 0.6]) {
+        const page = letterPage();
+        for (const row of [0, 1]) for (const column of [0, 1]) page.picture(80 + column * (150 + gap), 200 + row * (100 + gap), 230 + column * (150 + gap), 300 + row * (100 + gap), photo(90 * row + 50 * column));
+        assert.equal((await convert(page)).drawn.length, 4, String(gap));
+    }
+    const bands = new PdfPage();
+    for (const i of [0, 1, 2]) bands.picture(0, i * 280.6, bands.width, (i + 1) * 280.6 - 0.05, { columns: 120, rows: 57, gray: (column, row) => written(column, row + i * 57) });
+    const { codes, drawn } = await convert(bands);
+    assert.ok(codes.includes('pdfScannedPages'));
+    assert.equal(drawn.length, 1);
+    // Whose neighboring pixels differ as much everywhere
+    const leaves = letterPage();
+    for (const row of [0, 1]) leaves.picture(80, 200 + row * 150.05, 230, 350 + row * 150.05, { columns: 100, rows: 100, gray: (x, y) => ((x * 7919 + (y + row * 100) * 104729) % 251) });
+    assert.equal((await convert(leaves)).drawn.length, 1);
+});
+
+test('oblong boxes like one with a value typed in it are fields, not check boxes', async () => {
+    const page = letterPage().table([72, 300, 380, 460], ROW_EDGES, [['Oda sayısı', '', ''], ['Kat sayısı', '', '']]);
+    for (const y of [159, 189]) for (const x of [329, 409]) shape(page, [[x, y], [x + 22, y], [x + 22, y + 12], [x, y + 12]], { close: true, operator: 'S', width: 0.7 });
+    const { content } = await convert(page.text(334, 169, '12', { size: 9 }));
+    assert.ok(content.includes('12') && !content.includes('☐'), content);
+});

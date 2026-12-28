@@ -867,3 +867,14 @@ test('a font of drawn letters Ghostscript wrote at ten times its scale has the s
         assert.ok(Math.abs(run.fontSize - 12) <= 1, `${scale}: ${run.fontSize}`);
     }
 });
+
+test('a sliver of the next page\'s letters at a page\'s foot isn\'t text, in a font of drawn letters either', async () => {
+    const letters = Array.from('abcdefghijklmnopqrstuvwxyz');
+    const fonts = { C: `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 2048 2048] /FontMatrix [${1 / 2048} 0 0 ${1 / 2048} 0 0] /FirstChar 97 /LastChar 122 /Widths [${Array(26).fill(1024).join(' ')}] ` +
+        `/Encoding << /Differences [97 ${letters.map(letter => `/${letter}`).join(' ')}] >> /CharProcs << ${letters.map(letter => `/${letter} @glyph`).join(' ')} >> /Resources << >> >>` };
+    const objects = { glyph: { dictionary: '', data: '1024 0 0 0 1024 2048 d1 0 0 700 1400 re f' } };
+    const page = baseline => new PdfPage().text(72, 100, 'Sayfanın tek satırı').raw(`q 0 ${841.89 - 700} 595 600 re W n`)
+        .codes(72, baseline, Array.from('baslik', letter => letter.charCodeAt(0)), { bytes: 1, size: 24 }).raw('Q');
+    assert.ok(!texts(await convert(page(716), { fonts, objects })).join().includes('baslik'));
+    assert.ok(texts(await convert(page(702), { fonts, objects })).join().includes('baslik'));
+});

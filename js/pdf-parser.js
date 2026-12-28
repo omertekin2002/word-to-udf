@@ -1144,11 +1144,16 @@ class PdfParser {
             if (drawings.length > MAX_SEPARATE_DRAWINGS) return { ...result, isDrawing: 'pdfUnreadableText' };
         }
         // Letters drawn as shapes: a "7" by itself is as small as a speck, and yet no one's to leave out
-        const lines = joinDrawnLetters(page, words);
+        const lines = joinDrawnLetters(page, words).filter(box => !tickTypedBox(page, box));
         const kept = lines.filter(isLarge);
         const beside = kept.filter(box => boxHeight(box) <= MAX_DRAWN_LETTER);
         for (const box of lines) {
-            if (isLarge(box) || lettersInBox(page, box).length > 0) continue;
+            if (isLarge(box)) continue;
+            if (lettersInBox(page, box).length > 0) {
+                // A mark over a letter chooses it or takes it out
+                if (drawnMark(box) && box.parts.every(part => part.strokes)) kept.push(box);
+                continue;
+            }
             if (!isDrawnLetter(box)) {
                 // An answer in a form can be a cross of two strokes. Two that make no mark are the arrow of
                 // a list to choose from.
