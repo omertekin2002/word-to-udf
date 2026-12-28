@@ -195,6 +195,13 @@ test('the compatibility options for hanging indents, contextual spacing and page
     assert.ok(stops(await convertBody(hanging, { styles: normal() })).includes('50.0'));
     assert.ok(!stops(await convertBody(hanging, { styles: normal(), ...compat('<w:noTabHangInd/>') })).includes('50.0'));
 
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="lowerLetter"/>' +
+        '<w:lvlText w:val="%1-)"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="1000" w:hanging="1000"/></w:pPr></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const item = p('Veli', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>');
+    assert.ok(stops(await convertBody(item, { styles: normal(), numbering })).includes('50.0'));
+    assert.ok(!stops(await convertBody(item, { styles: normal(), numbering, ...compat('<w:doNotUseIndentAsNumberingTabStop/>') })).includes('50.0'));
+
     const SPACED = '<w:spacing w:after="200"/><w:contextualSpacing/>';
     const cell = table('', [[p('Bir', SPACED) + p('İki', SPACED)]]);
     const after = result => ['Bir', 'Üç'].map(text => attributeOf(result, text, 'SpaceBelow'));
