@@ -88,3 +88,10 @@ test('text condensed until its letters lie on each other is unseen, and condense
     assert.equal(await note('<w:w w:val="1"/>'), true);
     assert.equal(await note('<w:w w:val="66"/>'), false);
 });
+
+test('the reading over a word that is left out is quoted only if it can be seen', async () => {
+    const guide = rPr => `<w:r><w:ruby><w:rubyPr/><w:rt>${r('Perihan', rPr)}</w:rt><w:rubyBase>${r('Temel')}</w:rubyBase></w:ruby></w:r>`;
+    const quoted = async rPr => Array.from((await convertBody(p(guide(rPr)))).parsed.findings).find(({ code }) => code === 'phoneticGuides').examples[0];
+    assert.equal(await quoted(''), 'Temel → Perihan');
+    for (const rPr of ['<w:vanish/>', '<w:color w:val="FFFFFF"/>', '<w:sz w:val="2"/>']) assert.doesNotMatch(await quoted(rPr), /Perihan/, rPr);
+});

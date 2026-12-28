@@ -12371,6 +12371,13 @@ class DocxParser {
         const base = text(childElement(ruby, 'rubyBase'), true).trim();
         if (base === '') return null;
         const guide = text(childElement(ruby, 'rt'), false).trim();
+        // The guide text isn't written, so nothing else tells whether it can be seen
+        for (const run of childElement(ruby, 'rt') ? this.paragraphRuns(childElement(ruby, 'rt')).filter(({ namespaceURI }) => namespaceURI === WORD_NS) : []) {
+            const formatting = this.parseRunFormatting(run, paragraphRun);
+            const item = { type: 'text', text: readChildren(run).map(child => runChildText(child, formatting)).join(''), ...formatting };
+            settleSight([item], this.backgroundFill || '#FFFFFF', this.onPictures);
+            this.unseenWords.read([{ text: item.text, isSeen: !formatting.hidden && !UNSEEN_ITEMS.has(item) }]);
+        }
         return guide ? `${shortExample(base)} → ${shortExample(guide)}` : shortExample(base);
     }
 
