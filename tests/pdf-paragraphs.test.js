@@ -266,6 +266,15 @@ test('a missing space at the end of one full line says nothing where paragraphs 
     }
 });
 
+test('two words set apart to fill a line of the second of two justified columns have no tab between them', async () => {
+    const page = new PdfPage();
+    const text = `${prose('Metin', 24)} Borçlunun açıkça yapmaksızın kaçınması değerlendirilmelidir ${prose('Uyuşmazlık', 24)}`;
+    for (const left of [72, 318]) page.paragraph(80, text, { left, right: left + 205, justify: true });
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed), [text, text]);
+    assert.ok(written(parsed).every(paragraph => paragraph.alignment === 'justify'));
+});
+
 test('a wrapped line of a column that ends a sentence goes on, though the space after it stands between two columns', async () => {
     const page = new PdfPage();
     const column = (left, start) => {
@@ -510,9 +519,13 @@ test('lines between the rows of a table without upright ones underline nothing',
     // The line of a frame, and the lower edge of a small box, aren't underlines either
     page.text(72, 200, 'Daha önce başvuru yapıldı mı?').line(180, 192, 191, 192).line(180, 203, 191, 203).line(180, 192, 180, 203).line(191, 192, 191, 203);
     const parsed = await convert(page);
-    assert.deepEqual(texts(parsed).slice(0, 2), ['Sıra→Açıklama→Tutar', '1→Kira alacağı→12.500,00']);
+    const [table] = parsed.elements.filter(element => element.type === 'table');
+    const written = Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join('|')));
+    assert.deepEqual(written, rows);
+    assert.ok(!table.rows.some(row => row.cells.some(cell => cell.paragraphs.some(paragraph => paragraph.runs.some(run => run.underline)))));
     assert.deepEqual(underlined(parsed), []);
-    assert.equal(parsed.findings.find(({ code }) => code === 'pdfDrawings').count, 1);
+    // The lines are the table's, so none was left out
+    assert.ok(!parsed.findings.some(({ code }) => code === 'pdfDrawings'));
 });
 
 test('underlines are found whole: thick, dashed, wavy, drawn as a thin picture, or past the last letter', async () => {

@@ -30,10 +30,7 @@ const { DOMParser } = new JSDOM('').window;
  * text in a paragraph. The pool is keyed `template > content`; it takes no attributes.
  *
  * Intentionally unused:
- * - <bgImage> (background image) and <space> (an extra space between <content> elements):
- *   nothing in a Word document is converted to them.
- * - <footer pageNumber-*>: the pageNumber-spec format isn't documented well enough to
- *   produce (see the README's "Headers and footers").
+ * - <space> (an extra space between <content> elements): nothing in a Word document is converted to it.
  * - <paragraph family size description> (only in the <header> example), SecListTypeLevel1,
  *   <row border height>: not written, the editor's defaults apply.
  *
@@ -58,10 +55,8 @@ const DOCUMENTED = {
             'paperOrientation', 'headerFOffset', 'footerFOffset']
     },
     bgImage: {
-        notWritten: true,
-        written: [],
         // bgImageRigtMargin is spelled this way in the format
-        unused: ['bgImageSource', 'bgImageData', 'bgImageBottomMargin', 'bgImageUpMargin',
+        written: ['bgImageSource', 'bgImageData', 'bgImageBottomMargin', 'bgImageUpMargin',
             'bgImageRigtMargin', 'bgImageLeftMargin']
     },
     // "Elemanlar Bölümü"
@@ -72,8 +67,7 @@ const DOCUMENTED = {
     // "Üstbilgi" and "Altbilgi"
     header: { written: [] },
     footer: {
-        written: [],
-        unused: ['pageNumber-spec', 'pageNumber-fontBold', 'pageNumber-fontItalic', 'pageNumber-fontFace',
+        written: ['pageNumber-spec', 'pageNumber-fontBold', 'pageNumber-fontItalic', 'pageNumber-fontFace',
             'pageNumber-fontSize', 'pageNumber-color']
     },
     // "Paragraf" and "Liste Özellikleri"
@@ -361,8 +355,20 @@ const FEATURES = [
                 '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
                 '<w:pgMar w:top="1418" w:right="1134" w:bottom="1418" w:left="1701" w:header="709" w:footer="709" w:gutter="0"/>',
             parts: [part('header', p(picture('rIdLogo') + r('Header text')), { rIdLogo: 'media/logo.png' }),
-                part('footer', p(r('Footer text')))],
+                part('footer', p(r('Footer text')) + p('<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'))],
             files: { 'word/media/logo.png': PNG }
+        }
+    },
+    {
+        // A page-sized picture behind the text, in the header, is the page's background (<bgImage>)
+        name: 'page background picture',
+        body: p(r('Body')),
+        options: {
+            sectPr: '<w:headerReference w:type="default" r:id="rId_header1"/>',
+            parts: [part('header', p(picture('rIdPage').replace('<wp:inline>', '<wp:anchor behindDoc="1">')
+                .replace('<wp:extent cx="914400" cy="457200"/>', '<wp:extent cx="7560310" cy="10692130"/><wp:wrapNone/>')
+                .replace('</wp:inline>', '</wp:anchor>')), { rIdPage: 'media/page.png' })],
+            files: { 'word/media/page.png': PNG }
         }
     }
 ];
@@ -449,6 +455,8 @@ test('the corpus writes every documented element and attribute the generator is 
  * reason, and cover it with a check in js/editor-checks.js.
  */
 const DOCUMENTED_VALUES = {
+    // "Altbilgi": the only specification given
+    'footer pageNumber-spec': { written: ['BSP32_40'] },
     // "Kök Eleman": format_id is "her zaman 1.8"
     'template format_id': { written: ['1.8'] },
     // "Elemanlar Bölümü"
@@ -536,6 +544,10 @@ const VALUE_FORMATS = {
     'content foreground': 'color',
     'content background': 'color',
     'style foreground': 'color',
+    'footer pageNumber-fontBold': 'boolean',
+    'footer pageNumber-fontItalic': 'boolean',
+    'footer pageNumber-fontSize': 'integer',
+    'footer pageNumber-color': 'color',
     'cell fillColor': 'color',
     'cell borderColor': 'color',
     'content size': 'points',
@@ -547,6 +559,10 @@ const VALUE_FORMATS = {
     'pageFormat bottomMargin': 'points',
     'pageFormat headerFOffset': 'points',
     'pageFormat footerFOffset': 'points',
+    'bgImage bgImageBottomMargin': 'points',
+    'bgImage bgImageUpMargin': 'points',
+    'bgImage bgImageRigtMargin': 'points',
+    'bgImage bgImageLeftMargin': 'points',
     'paragraph LeftIndent': 'points',
     'paragraph RightIndent': 'points',
     'paragraph SpaceAbove': 'points',
@@ -572,7 +588,8 @@ const VALUE_FORMATS = {
 // Attributes whose value is free text: names, font families, the style's Swing font key and the
 // list id (the document's own w:numId). Every other attribute written needs a value check above.
 const FREE_TEXT = new Set(['content family', 'tab family', 'style family', 'style name', 'style description',
-    'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId']);
+    'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId',
+    'footer pageNumber-fontFace', 'bgImage bgImageSource', 'bgImage bgImageData']);
 
 /** The values an attribute in DOCUMENTED_VALUES may take: documented, or a known exception */
 const allowedValues = name => [

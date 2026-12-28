@@ -105,11 +105,20 @@ test('a tab has the font and size of its run', async () => {
     assert.deepEqual([el.getAttribute('family'), el.getAttribute('size')], ['Arial', '6']);
 });
 
+const TABLE = `<w:tbl><w:tblGrid><w:gridCol w:w="2000"/></w:tblGrid><w:tr><w:tc>${p(r('hücre'))}</w:tc></w:tr></w:tbl>`;
+
+/** What is behind a <content>: its own background, else its cell's fill */
+const behind = el => el.getAttribute('background') || (el.closest('cell') && el.closest('cell').getAttribute('fillColor'));
+
 test('white text on dark paragraph shading gets that color behind it; readable text gets nothing', async () => {
     const { doc, content } = await convertBody(
-        p(r('BAŞLIK', WHITE), shaded('1F3864')) + p(r('Kırmızı', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('Beyaz', WHITE)));
+        p(r('BAŞLIK', WHITE), shaded('1F3864')) + p(r('Kırmızı', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('Beyaz', WHITE)) +
+        // A paragraph before a table isn't written as one, so its shading is behind the letters only
+        p(r('TABLO', WHITE), shaded('1F3864')) + p(r('Gri', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + TABLE);
     const runs = paragraphs(doc).map(paragraph => partsOf(paragraph, content)[0][1]);
-    assert.deepEqual(runs.map(el => el.getAttribute('background')), ['-14731164', null, null]);
+    assert.deepEqual(runs.slice(0, 5).map(el => el.getAttribute('background')), [null, null, null, '-14731164', null]);
+    // The body's own shaded paragraphs stand in cells with that fill
+    assert.deepEqual(runs.slice(0, 5).map(behind), ['-14731164', '-855310', null, '-14731164', null]);
     assert.equal(runs[0].getAttribute('foreground'), '-1');
 });
 
@@ -121,7 +130,9 @@ test('white text on dark shading from its style, in a joined paragraph and in a 
         footnotes: { 1: p(r('Dipnot', WHITE), shaded('1F3864')) }
     });
     const white = Array.from(doc.querySelectorAll('content[foreground="-1"]'));
-    assert.deepEqual(white.map(el => el.getAttribute('background')), ['-16777216', '-14731164', '-14731164']);
+    // The style's and the joined paragraph's shading are cell fills, the note's is behind its letters
+    assert.deepEqual(white.map(behind), ['-16777216', '-14731164', '-14731164', '-14731164']);
+    assert.deepEqual(white.map(el => el.getAttribute('background')), [null, null, null, '-14731164']);
 });
 
 /** A text box holding a paragraph, whose shape has the given properties */

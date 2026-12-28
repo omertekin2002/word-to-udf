@@ -268,7 +268,7 @@ function ownDetail(page, images, box) {
 
 /** Whether a picture lies behind text that runs over it: painted first, with nothing dark in it */
 function isBehindText(page, box) {
-    const first = Math.min(...box.parts.map(part => part.order));
+    const first = least(box.parts.map(part => part.order));
     const letters = lettersInBox(page, box).filter(char => char.painted > first);
     if (letters.length <= MAX_LABEL_LETTERS || rowsOf(letters) < 3) return false;
     // Lines of text that run through it, not labels written on it
@@ -310,7 +310,7 @@ function edgeOutline({ outline }) {
     const reaches = [([x]) => x - box.x0, ([x]) => box.x1 - x, ([, y]) => y - box.y0, ([, y]) => box.y1 - y]
         .every(distance => outline.filter(point => distance(point) <= side * 0.06 + 0.3).length > 0);
     // How far it stays from the corners: a circle by 0.29 of the way to the middle
-    const corner = Math.min(...outline.map(([x, y]) => Math.hypot(x - box.x0, y - box.y0))) / (Math.hypot(boxWidth(box), boxHeight(box)) / 2 || 1);
+    const corner = least(outline.map(([x, y]) => Math.hypot(x - box.x0, y - box.y0))) / (Math.hypot(boxWidth(box), boxHeight(box)) / 2 || 1);
     return { isAlong: isAlong && reaches && outline.length > 3, isRound: corner > 0.24 };
 }
 
@@ -320,13 +320,18 @@ function ruledSquares(rules) {
     const across = short.filter(rule => rule.horizontal).sort((a, b) => a.at - b.at);
     const down = short.filter(rule => !rule.horizontal).sort((a, b) => a.at - b.at);
     const isNear = (a, b) => Math.abs(a - b) <= 1.6;
+    // In units of how far the lines of one square can stand from each other
+    const placeOf = (rule, i) => ({ x0: rule.from / 1.6, y0: rule.at / MAX_CHECK_BOX, rule, i });
+    const beginningNear = nearbyBoxes(across.map(placeOf), 1);
+    const downFrom = nearbyBoxes(down.map(rule => ({ x0: rule.at, y0: rule.from, rule })), 1.6);
     const squares = [];
     across.forEach((top, i) => {
-        for (let k = i + 1; k < across.length && across[k].at - top.at <= MAX_CHECK_BOX; k++) {
-            const bottom = across[k];
+        for (const { rule: bottom, i: k } of beginningNear(placeOf(top, i))) {
+            if (k <= i || bottom.at - top.at > MAX_CHECK_BOX) continue;
             const [width, height] = [top.to - top.from, bottom.at - top.at];
             if (!isNear(top.from, bottom.from) || !isNear(top.to, bottom.to) || height < 4.5 || height < width * 0.5 || height > width * 1.33) continue;
-            const sides = [top.from, top.to].map(x => down.find(rule => isNear(rule.at, x) && isNear(rule.from, top.at) && isNear(rule.to, bottom.at)));
+            const sides = [top.from, top.to].map(x => downFrom({ x0: x, y0: top.at }).map(({ rule }) => rule)
+                .find(rule => isNear(rule.at, x) && isNear(rule.from, top.at) && isNear(rule.to, bottom.at)));
             if (sides.every(Boolean)) squares.push({ x0: sides[0].at, y0: top.at, x1: sides[1].at, y1: bottom.at, isRound: false });
         }
     });
@@ -461,44 +466,6 @@ function takeCheckBoxes(page) {
     }
 }
 
-/**
- * Put bullets among a page's letters for the dots, rings and squares drawn left of a line's first
- * word, as browsers draw those of lists: •, ○ or ▪. They have clear space around them.
- */
-function takeBullets(page) {
-    const isSmall = box => Math.min(boxWidth(box), boxHeight(box)) >= 1.5 && Math.max(boxWidth(box), boxHeight(box)) <= 9 &&
-        boxWidth(box) < boxHeight(box) * 1.35 && boxHeight(box) < boxWidth(box) * 1.35;
-    const small = page.shapes.filter(isSmall);
-    if (small.length === 0) return;
-    const letters = page.chars.filter(char => char.text !== ' ');
-    for (const shape of small) {
-        const [x, y] = boxCenter(shape);
-        const isLevel = char => y > char.y - char.size * 0.75 && y < char.y - char.size * 0.05;
-        const level = letters.filter(char => isLevel(char) && char.x1 > x - char.size * 2);
-        const first = level.reduce((a, b) => (a && a.x0 <= b.x0 ? a : b), null);
-        if (!first || first.isMark || first.x0 <= shape.x1 || first.x0 - shape.x1 > first.size * 3 || boxHeight(shape) > first.size * 0.65) continue;
-        // One of several marks: a dotted line, a drawing's or a chart's parts
-        const isOther = box => !isWithin(box, growBox(shape, 1)) && (boxesTouch(box, shape, Math.max(boxWidth(shape), 3)) ||
-            (box.y0 < y && box.y1 > y && boxHeight(box) < boxHeight(shape) * 3 && boxesTouch(box, shape, 12)));
-        const isInMark = char => char.isMark && isWithin(shape, { x0: char.x0 - 2, x1: char.x1 + 2, y0: char.y - char.size, y1: char.y + 2 });
-        if ([page.shapes, page.drawings, page.images].some(boxes => boxes.some(isOther)) || page.chars.some(isInMark)) continue;
-        const isSeen = color => Boolean(color) && brightness(color) < 245;
-        const isFilled = isSeen(shape.fill);
-        if (!isFilled && !isSeen(shape.stroke)) continue;
-        const { isRound } = edgeOutline(shape.subpaths[0]);
-        const ink = isFilled ? shape.fill : shape.stroke;
-        page.chars.push(markLetter(page, {
-            text: isRound ? (isFilled ? '•' : '○') : (isFilled ? '▪' : '▫'), x0: shape.x0, x1: shape.x1, y: first.y, size: first.size, color: ink, solid: ink,
-            font: { id: 'mark', family: first.font.family, known: true }
-        }));
-        const isOwn = box => isWithin(box, growBox(shape, 0.5));
-        page.shapes = page.shapes.filter(other => !isOwn(other));
-        page.fills = page.fills.filter(fill => !isOwn(fill));
-        page.drawings = page.drawings.filter(drawing => !isOwn(drawing));
-        page.rules = page.rules.filter(rule => !isOwn(ruleBox(rule)));
-    }
-}
-
 /** Take pictures as thin as a line for what they are: a dark one is a line, whose parts are its pixels */
 function takeThinPictures(page) {
     page.images = page.images.filter(image => {
@@ -514,6 +481,41 @@ function takeThinPictures(page) {
         });
         return false;
     });
+}
+
+/**
+ * Take the bullets of lists drawn as small shapes, as browsers do, off a page, and put characters
+ * for them among its letters: a dot, a ring, a square or a dash alone before the first word of a
+ * line, at the height of its small letters
+ */
+function takeBullets(page) {
+    const isSize = box => boxWidth(box) >= 1.8 && boxWidth(box) <= 8 && boxHeight(box) <= 8;
+    const drawn = page.shapes.filter(shape => isSize(shape) && shape.subpaths.length <= 2 && brightness(shape.fill || shape.stroke) < DARK_FILL);
+    if (drawn.length === 0 || drawn.length > 2000) return;
+    const rows = new LetterRows(page.chars);
+    const used = new Set();
+    for (const shape of drawn) {
+        const [x, y] = boxCenter(shape);
+        const [width, height] = [boxWidth(shape), boxHeight(shape)];
+        const isDash = height < 1.5 && width > height * 3;
+        if (!isDash && (height < 1.8 || Math.abs(width - height) > Math.max(0.8, width * 0.2))) continue;
+        const line = rows.between(y, y + 16).filter(char => char.y - y > char.size * 0.12 && char.y - y < char.size * 0.5);
+        const next = line.filter(char => char.x0 > shape.x1).reduce((a, b) => (a && a.x0 <= b.x0 ? a : b), null);
+        if (!next || next.x0 - shape.x1 > next.size * 2.5 || next.x0 - shape.x1 < next.size * 0.12 || Math.max(width, height) > next.size * 0.62) continue;
+        // Text before it on the line, but for that of another cell, makes it a mark in a sentence
+        const before = line.filter(char => char.x0 < shape.x1);
+        const start = Math.max(-Infinity, ...page.rules.filter(rule => !rule.horizontal && rule.at < shape.x0 && rule.from < y && rule.to > y).map(rule => rule.at));
+        if (before.some(char => char.x1 > start && shape.x0 - char.x1 < next.size * 3)) continue;
+        // Pieces of a line, and letters drawn as shapes, stand next to each other
+        if (page.shapes.some(other => other !== shape && other.order !== shape.order && boxesTouch(other, shape, next.size * 0.6) && Math.abs(boxCenter(other)[1] - y) < next.size)) continue;
+        const { isRound } = edgeOutline(shape.subpaths[0]);
+        const text = isDash ? '–' : { true: { true: '•', false: '○' }, false: { true: '▪', false: '□' } }[Boolean(isRound)][Boolean(shape.fill)];
+        page.chars.push(markLetter(page, { text, x0: shape.x0, x1: shape.x1, y: next.y, size: next.size, font: { ...next.font, id: 'mark', known: true, symbol: false }, color: next.color, solid: next.solid }));
+        used.add(shape.order);
+    }
+    if (used.size === 0) return;
+    const isLeft = box => !used.has(box.order);
+    for (const name of ['rules', 'fills', 'drawings']) page[name] = page[name].filter(isLeft);
 }
 
 // ---- Drawings, charts and codes ----------------------------------------------------------------
@@ -541,7 +543,7 @@ function findCodes(page) {
     if (areas.length < 12) return [];
     return mergeTouchingBoxes(areas, 5).filter(box => box.parts.length >= 12 && Math.min(boxWidth(box), boxHeight(box)) >= 10 &&
         Math.max(boxWidth(box), boxHeight(box)) <= 300 && lettersInBox(page, box).length === 0 &&
-        sum(box.parts.map(boxArea)) > boxArea(box) * 0.22 && Math.max(...box.parts.map(boxArea)) < boxArea(box) * 0.25);
+        sum(box.parts.map(boxArea)) > boxArea(box) * 0.22 && most(box.parts.map(boxArea)) < boxArea(box) * 0.25);
 }
 
 /** The area a line drawn as a thin area covers */
@@ -602,7 +604,7 @@ function kindOfDrawing(page, box, letters) {
     const lines = strokes.filter(part => isDark(part) && !edgeOutline(part).isAlong);
     if (lines.length > 0 && lines.length >= fills.length && (crossesLettersAny(lines, letters) || lines.length === box.parts.length)) return 'ink';
     // Painted over the text, and yet it shows
-    const last = Math.max(...letters.map(char => (char.isMark ? 0 : char.painted)));
+    const last = most(letters.map(char => (char.isMark ? 0 : char.painted)));
     if (fills.some(part => part.order > last && isDark(part) && !edgeOutline(part).isAlong)) return 'ink';
     return 'behind';
 }
@@ -657,7 +659,7 @@ function outlinesOf(box) {
     const parts = box.parts || [];
     const points = parts.flatMap(({ outline = [] }) => outline);
     if (points.length === 0 || points.length > 5000) return null;
-    const [x, y] = [Math.min(...points.map(point => point[0])), Math.min(...points.map(point => point[1]))];
+    const [x, y] = [least(points.map(point => point[0])), least(points.map(point => point[1]))];
     return points.flatMap(([px, py]) => [px - x, py - y]);
 }
 

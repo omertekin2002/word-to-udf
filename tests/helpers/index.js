@@ -11,21 +11,21 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
+const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-file.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-tables.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
 const { DOMParser, XMLSerializer } = new JSDOM('').window;
 
 /**
  * Load the site's scripts, unmodified, the way the page's <script> tags do.
- * @returns {{DocxParser: Function, PdfParser: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number, equationFieldText: Function}}
+ * @returns {{DocxParser: Function, PdfParser: Function, PdfFile: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number, equationFieldText: Function}}
  */
 function loadConverter() {
-    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL });
+    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL, DecompressionStream });
     for (const file of SCRIPTS) {
         const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
         vm.runInContext(code, context, { filename: file });
     }
     // Top-level class declarations live in the shared script scope, not on the global object
-    return vm.runInContext('({ DocxParser, PdfParser, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText })', context);
+    return vm.runInContext('({ DocxParser, PdfParser, PdfFile, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText, recolorPixels })', context);
 }
 
 const NAMESPACES = [
@@ -59,6 +59,7 @@ const CHUNK_CONTENT_TYPES = { mht: 'message/rfc822', html: 'text/html', htm: 'te
  *   a document relationship with id `rId_<name without extension>`, e.g. image1.png -> rId_image1
  * @param {string} [options.styles] - Contents of <w:styles> in word/styles.xml
  * @param {string} [options.numbering] - Contents of <w:numbering> in word/numbering.xml
+ * @param {string} [options.background] - A <w:background>, before the body
  * @param {string} [options.sectPr] - Contents of the body's final <w:sectPr>, e.g. a <w:endnotePr>
  * @param {string} [options.settings] - Contents of <w:settings> in word/settings.xml, e.g. a <w:endnotePr>
  * @param {Object<string,string>} [options.chunks] - File name under word/ -> contents of an embedded chunk
@@ -109,7 +110,7 @@ async function buildDocx(bodyXml, options = {}) {
 
     const sectPr = options.sectPr === undefined ? '' : `<w:sectPr>${options.sectPr}</w:sectPr>`;
     parts.push(['word/document.xml',
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NAMESPACES}><w:body>${bodyXml}${sectPr}</w:body></w:document>`]);
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NAMESPACES}>${options.background || ''}<w:body>${bodyXml}${sectPr}</w:body></w:document>`]);
 
     if (options.styles !== undefined) wordPart('styles.xml', 'styles', options.styles);
     if (options.numbering !== undefined) wordPart('numbering.xml', 'numbering', options.numbering);

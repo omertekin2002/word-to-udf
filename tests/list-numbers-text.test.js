@@ -252,7 +252,7 @@ test('a level\'s indents apply over a paragraph style, under the paragraph\'s ow
             styles: style('ListParagraph', '<w:ind w:left="720"/>') + style('Madde', numPr(1)) +
                 style('Girintili', numPr(1) + '<w:ind w:left="1440"/>')
         });
-    assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(text => layoutOf(result, text)[0]), ['57.0', '113.0', '0.0', '57.0', '72.0']);
+    assert.deepEqual(['a', 'b', 'c', 'd', 'e'].map(text => layoutOf(result, text)[0]), ['56.7', '113.4', '0.0', '56.7', '72.0']);
 });
 
 test('lists in footnotes and endnotes are written with their markers, counted apart from the body', async () => {

@@ -157,8 +157,8 @@ test('a nested table is measured against its cell', async () => {
 
 test('a sliver of a column with text of its own is widened, an empty one stays', async () => {
     const grid = [6, 4530, 4536];
-    near((await layout({ grid, rows: [[['1'], ['b'], ['c']]] })).widths, [14, 226, 213]);
-    near((await layout({ grid, rows: [[['a', span(2)], ['c']], [[''], ['b'], ['c']]] })).widths, [1, 227, 227]);
+    near((await layout({ grid, rows: [[['1'], ['b'], ['c']]] })).widths, [14, 225, 212]);
+    near((await layout({ grid, rows: [[['a', span(2)], ['c']], [[''], ['b'], ['c']]] })).widths, [1, 225, 226]);
 });
 
 test('a row with more cells than a call takes arguments is written', async () => {
