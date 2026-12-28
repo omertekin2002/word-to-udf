@@ -603,7 +603,8 @@ function textRows(lines, xs, isParted) {
         // A total can begin further in
         const isTotal = !isParted && !isInFirst && lines[i].spans.length > 1 && !carried[i] && !isRest(lines[i], start);
         // A label with its value begins one at any step wider than the least, if it carries nothing on
-        const isLabelled = !isParted && isInFirst && !goesOn && !carried[i] && lines[i].spans.length > 1 && steps[i - 1] > smallest * 1.12;
+        // ("(Belirtiniz)" explains the one above)
+        const isLabelled = !isParted && isInFirst && !/^\(/.test(first.words[0].text) && !goesOn && !carried[i] && lines[i].spans.length > 1 && steps[i - 1] > smallest * 1.12;
         if (isEven ? (isInFirst && !goesOn && !isWrapped) || isTotal : (steps[i - 1] > smallest * 1.25 && canBegin) || isLabelled) begins.push(i);
     }
     return begins;

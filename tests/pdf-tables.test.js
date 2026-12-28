@@ -844,6 +844,13 @@ test('two rows of values between two lines, and labels that had room beside them
     assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), form.map(row => row.join(' · ')));
 });
 
+test('a remark in brackets under a label stays in its row', async () => {
+    const target = page().line(72, 107, 402, 107).line(72, 172, 402, 172).line(72, 107, 72, 172).line(402, 107, 402, 172);
+    for (const [y, texts] of [[118, ['Tebligat', 'Elden verildi,']], [130.7, ['', 'imza alındı']], [150, ['Başka yol', 'Posta']], [164.5, ['(Belirtiniz)', 'Kargo']]]) texts.forEach((text, j) => text && target.text([77, 222][j], y, text, { size: 11 }));
+    const [table] = tablesOf(await convert(target));
+    assert.ok(!viewOf(table).some(row => row.startsWith('(Belirtiniz)')), viewOf(table).join('\n'));
+});
+
 test('a heading and a name over two lines stay in their cells in a frame without lines between its rows', async () => {
     const xs = [77, 240, 330];
     const target = page().line(72, 107, 402, 107).line(72, 136, 402, 136).line(72, 165, 402, 165).line(72, 107, 72, 165).line(402, 107, 402, 165);
