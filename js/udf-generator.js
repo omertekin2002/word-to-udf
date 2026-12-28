@@ -306,8 +306,7 @@ function editorWidth(item) {
     const { least, most } = estimatedWidth(item);
     if (item.type !== 'text') return { least, most };
     const whole = wholePointWidth(item);
-    // Its hinting may still round a letter the other way
-    return { least: Math.min(least, whole * 0.97), most: Math.max(most, whole * 1.03) };
+    return { least: Math.min(least, whole), most: Math.max(most, whole) };
 }
 
 /**
