@@ -1214,7 +1214,7 @@ function splitByFills(table, fills) {
  * @param {number} x - Where a strip between two of its columns is
  * @param {Array<Object>} rules - Those that may be its own
  */
-function proseTable(rows, x, rules) {
+function proseTable(rows, x, rules, like = null) {
     const lines = rows.flat();
     const [first, last] = [lines[0], lines[lines.length - 1]];
     const spans = lines.flatMap(line => line.spans);
@@ -1237,7 +1237,7 @@ function proseTable(rows, x, rules) {
     ];
     // In the middle between the columns' texts, which shows centered ones
     const xs = (textColumns(rows) || { xs: [x] }).xs.map(at => (most(spans.filter(({ to }) => to <= at + 1).map(({ to }) => to)) + least(spans.filter(({ from }) => from >= at - 1).map(({ from }) => from))) / 2);
-    const down = [box.x0, ...xs, box.x1].map(at => ({ at, rules: [virtualRule(false, at, across[0].at, across[across.length - 1].at)] }));
+    const down = (like ? like.xs : [box.x0, ...xs, box.x1]).map(at => ({ at, rules: [virtualRule(false, at, across[0].at, across[across.length - 1].at)] }));
     return makeTable(across, down);
 }
 

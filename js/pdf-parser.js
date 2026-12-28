@@ -474,6 +474,7 @@ class PdfParser {
         this.frame = null; // The last frame around a page: see tablesOf
         this.openBox = null; // The last box a page's end cut: see tablesOf
         this.columns = null; // Those of the last page set in columns: see splitColumns
+        this.rowsOver = null; // The table of rows the last page ended with: see restOfRows
         this.messages.length = 0;
         const signed = this.hasSignature(bytes);
         const task = library.getDocument(pdfOpenOptions(bytes));
@@ -1299,6 +1300,7 @@ class PdfParser {
         this.lastPage = null; // See appendPage: what the next page's text can run on from
         this.blankSheets = [];
         this.columns = null; // See columnsBefore
+        this.rowsOver = null;
         this.sheet = null; // See sheetHalves
         this.notesPage = undefined; // See takeFootnotes
         this.noteNumber = 0;
@@ -2359,7 +2361,10 @@ class PdfParser {
                 const edge = isLeft ? Math.min(...others.map(piece => piece.x0)) : Math.max(...others.map(piece => piece.x1));
                 const margin = isLeft ? edge : page.width - edge;
                 const middle = (outer.x0 + outer.x1) / 2;
-                const isOutside = (isLeft ? edge - outer.x1 : outer.x0 - edge) >= 18 && (isLeft ? middle : page.width - middle) <= margin * 0.62;
+                // Word sets a short line of its own at one, in the margin
+                const near = growBox(outer, outer.y1 - outer.y0);
+                const isLined = page.rules.some(rule => rule.horizontal && rule.to - rule.from < 60 && (isLeft ? rule.to < edge - 4 : rule.from > edge + 4) && boxesTouch(ruleBox(rule), near));
+                const isOutside = (isLeft ? edge - outer.x1 : outer.x0 - edge) >= (isLined ? 4 : 18) && (isLined || (isLeft ? middle : page.width - middle) <= margin * 0.62);
                 if (!isOutside || this.isRuledIn(page, outer, isLeft, edge)) continue;
                 // (Those above or below all text are in the header or footer: see edgeUnits)
                 const isBeside = pieces.some(piece => piece.y1 < outer.y0) && pieces.some(piece => piece.y0 > outer.y1);
@@ -3733,8 +3738,10 @@ class PdfParser {
     /** Whether a paragraph goes on in one beside or under a table, or in its cell on the next page */
     runsOnInto(last, first) {
         if (!last || !first || last.type !== 'paragraph' || first.type !== 'paragraph' || !last.lines || !first.lines || !last.area || !first.area) return false;
-        const shift = last.area.left - first.area.left;
         const end = last.lines[last.lines.length - 1];
+        // (Where both stand at the same place, only the cells' margins were measured differently)
+        const isLevel = Math.abs(last.area.left - first.area.left) <= 6 && Math.abs(first.lines[0].x0 - end.x0) <= 0.6;
+        const shift = isLevel ? 0 : last.area.left - first.area.left;
         if (/[.!?:]["”’)]?$/.test(end.text)) {
             // A justified text's lines all end at the edge, but for a paragraph's last
             const isJustified = last.alignment === 'justify' && last.lines.length > 2;
@@ -4212,10 +4219,54 @@ class PdfParser {
     // ---- Columns -------------------------------------------------------------------------------
 
     /**
+     * The rest of a table without lines between its columns (see rowsBeside) at the top of the next page:
+     * lines whose words keep to its columns, no further from each other than on the page before
+     * @returns {{table: Object, to: number}|null} to: the number of lines it takes
+     */
+    restOfRows(lines, { table, x, lines: before }, page) {
+        const { xs } = table;
+        const columnOf = word => xs.findIndex((at, i) => i > 0 && word.x0 >= xs[i - 1] - 1 && word.x1 <= at + 1);
+        const step = most(before.slice(1).map((line, i) => line.y - before[i].y));
+        let to = 0;
+        while (to < lines.length && !lines[to].table && !lines[to].picture && lines[to].words.every(word => columnOf(word) > 0) &&
+            (to === 0 || lines[to].y - lines[to - 1].y <= step + 1.5)) to++;
+        const own = lines.slice(0, to);
+        const isBeside = line => new Set(line.words.map(columnOf)).size > 1;
+        const isRepeated = to > 1 && own[0].text === before[0].text;
+        const rest = own.slice(isRepeated ? 1 : 0);
+        if (!rest.some(isBeside)) return null;
+        const box = { x0: -Infinity, x1: Infinity, y0: -Infinity, y1: Infinity };
+        const spans = textSpans(own, box, page.lines);
+        const under = spans.slice(isRepeated ? 1 : 0);
+        // A row starts at each label of a narrow first column, or where both sides start anew
+        const isLabelled = xs.length > 3 && xs[1] - xs[0] < (xs[2] - xs[1]) * 0.5;
+        const labels = isLabelled ? rest.map((line, i) => i).filter(i => i > 0 && columnOf(rest[i].words[0]) === 1) : [];
+        const levels = isLabelled ? null : levelRows(under, x, true);
+        const rows = levels && levels.end === under.length ? levels.rows : [0, ...labels].map((from, i, all) => under.slice(from, all[i + 1]));
+        const [left, right] = [xs[0], xs[xs.length - 1]];
+        const across = this.strokesOf(page).filter(stroke => !stroke.isCurve && stroke.from < left + 12 && stroke.to > right - 12);
+        const found = proseTable([...(isRepeated ? [spans.slice(0, 1)] : []), ...rows], x, across.map(stroke => ({ ...stroke, horizontal: true, parts: stroke.rules })), table);
+        const letters = own.flatMap(line => line.words.flatMap(word => word.chars));
+        if (fillTables([found], writtenPieces(letters)).size < letters.length) return null;
+        for (const stroke of across) if (stroke.rules.some(rule => found.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
+        return { table: found, to };
+    }
+
+    /**
      * The regions of a page's text, in reading order: see splitColumns. Where the columns of a page
      * before go on, but too little text is left in them to tell, they are where they were there.
      */
     regionsOf(lines, area, page) {
+        const before = this.rowsOver;
+        this.rowsOver = null;
+        const rest = before && before.page === page.number - 1 && before.of === area ? this.restOfRows(lines, before, page) : null;
+        if (rest) {
+            const after = lines.slice(rest.to);
+            const table = { lines: [objectOf(rest.table, area.size, { table: rest.table })], area, columns: null };
+            // All of the page can be the table's, and go on over the next
+            if (after.length === 0) this.rowsOver = { ...before, page: page.number };
+            return [table, ...(after.length > 0 ? this.regionsOf(after, area, page) : [])];
+        }
         let regions = this.splitColumns(lines, area, page);
         if (!regions[0].columns && this.columns && page.number - this.columns.page <= 3 && this.columns.of === area) {
             const { found, rest } = this.columnsBefore(lines, this.columns.areas, page.number === this.columns.page + 1);
@@ -4356,6 +4407,7 @@ class PdfParser {
             if (!this.areColumns(found.sides.map(half => half.filter(isText)), found.areas, area, page, depth)) continue;
             const rows = this.rowsBeside(lines, run, x, page);
             if (rows) {
+                if (depth === 0 && rows.to === lines.length) this.rowsOver = { page: page.number, of: area, table: rows.table, x, lines: lines.slice(rows.from) };
                 const [before, after] = [lines.slice(0, rows.from), lines.slice(rows.to)];
                 return [
                     ...(before.length > 0 ? this.splitColumns(before, area, page, depth) : []),

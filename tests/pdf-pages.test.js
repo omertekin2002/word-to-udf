@@ -202,6 +202,17 @@ test('a page number in the margin beside the text doesn\'t cut the line level wi
     }
 });
 
+test('a page number close to the text goes with the short line Word sets at it', async () => {
+    const pages = isLined => runningPages(4, (page, i) => {
+        page.text(539, 420, String(i + 1), { size: 10 });
+        if (isLined) page.line(537, 429, 559, 429);
+    }, { length: 1700 });
+    const { parsed } = await convertPdf(buildPdf(pages(true)));
+    assert.equal(texts(parsed.elements).length, 1);
+    assert.ok(parsed.pageNumber && !/\d|_/.test(texts(parsed.elements)[0]));
+    assert.match((await convertPdf(buildPdf(pages(false)))).content, /\d/);
+});
+
 test('numbers in the margin that don\'t count the pages stay', async () => {
     const paragraphs = await convertPdf(buildPdf(runningPages(3, (page, i) => {
         for (const k of [0, 1, 2]) page.text(40, 154 + k * 160, String(i * 3 + k + 1), { size: 9 });

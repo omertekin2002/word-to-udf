@@ -722,6 +722,23 @@ test('a table of prose in three columns keeps its rows between rules, in a frame
     }
 });
 
+test('claims beside their answers go on over the page in the same table, with the row the page cuts', async () => {
+    const first = new PdfPage();
+    for (let y = 72; y < 560; y += 16) first.text(76, y, 'Boş satır.');
+    first.text(76, 590, 'İddia', { font: 'B', size: 11 }).text(304, 590, 'Cevap', { font: 'B', size: 11 });
+    const end = writeRows(first, SIDES, CLAIMS, 604).pop();
+    writeRows(first, SIDES, [['Zararın kapsamının ve tutarının tam da', 'Zarar bir raporla açıkça ortaya konmuş']], end);
+    const second = new PdfPage().text(76, 72, 'İddia', { font: 'B', size: 11 }).text(304, 72, 'Cevap', { font: 'B', size: 11 });
+    const next = writeRows(second, SIDES, [['belirlenmediği, hesabın yenilenmesi gerektiği belirtilmiştir.', 'dayanaklarıyla gösterilmiştir.'], CLAIMS[2]], 86).pop();
+    second.paragraph(next + 20, `Sonuç bölümü. ${BODY} ${BODY}`, { left: 76, right: 518 });
+    const tables = tablesOf(await convert([first, second]));
+    assert.equal(tables.length, 1);
+    assert.deepEqual(viewOf(tables[0]).slice(-2).map(row => row.replace(/\|/g, ' ')), [
+        'Zararın kapsamının ve tutarının tam da belirlenmediği, hesabın yenilenmesi gerektiği belirtilmiştir. · Zarar bir raporla açıkça ortaya konmuş dayanaklarıyla gösterilmiştir.',
+        CLAIMS[2].join(' · ')
+    ]);
+});
+
 test('two texts in columns under one headline and between two rules are read one after the other', async () => {
     const target = new PdfPage().line(72, 60, 523, 60).centered(80, 'Örnek Bülten', { font: 'B', size: 16 }).line(72, 90, 523, 90);
     const side = (rows, area) => rows.reduce((y, text) => target.paragraph(y, text, { ...area, size: 11, leading: 14, justify: true }), 110);
