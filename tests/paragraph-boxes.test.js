@@ -158,3 +158,40 @@ test('white shading is reported only where it shows: on a filled cell or text bo
     // A white one beside a table keeps its borders' note
     assert.deepEqual(summaries(await convertBody(p(r('Üst'), BOX + WHITE) + TABLE + p(r('Son')))).map(([code]) => code).filter(code => code.startsWith('paragraph')), ['paragraphBorders']);
 });
+
+test('white shading in a footnote or endnote is reported only where it shows', async () => {
+    const WHITE = shd('FFFFFF');
+    const white = text => p(r(text), WHITE);
+    const cell = (tcPr, inner, tblPr = '') => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>` +
+        `<w:tcPr>${tcPr}</w:tcPr>${inner}</w:tc></w:tr></w:tbl>${p('')}`;
+    const box = (fill, inner) => p('<w:r><w:drawing><wp:inline><wp:extent cx="2000000" cy="1000000"/><a:graphic>' +
+        '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp>' +
+        `<wps:spPr><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></wps:spPr>` +
+        `<wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`);
+    const tableStyle = inner => `<w:style w:type="table" w:styleId="Dolgu"><w:name w:val="Dolgu"/>${inner}</w:style>`;
+    const RED = `<w:tcPr>${shd('FF0000')}</w:tcPr>`;
+    const styled = '<w:tblStyle w:val="Dolgu"/>';
+    const cases = [
+        [white('dipnot'), []],
+        [cell('', white('hücre')), []],
+        [cell(WHITE, white('hücre')), []],
+        [box('FFFFFF', white('kutu')), []],
+        [p(r('dipnot'), GREY), ['dipnot']],
+        [cell(shd('FF0000'), white('hücre')), ['hücre']],
+        [cell(shd('FF0000'), cell('', white('içteki'))), ['içteki']],
+        [cell(shd('FF0000'), cell(WHITE, white('içteki'))), []],
+        [box('FFFF00', white('kutu')), ['kutu']],
+        [cell(shd('FF0000'), box('FFFFFF', white('kutu'))), []],
+        [cell('', white('hücre'), styled), ['hücre'], { styles: tableStyle(RED) }],
+        [cell(WHITE, white('hücre'), styled), [], { styles: tableStyle(RED) }],
+        [cell('', white('başlık'), styled), ['başlık'], { styles: tableStyle(`<w:tblStylePr w:type="firstRow">${RED}</w:tblStylePr>`) }],
+        [white('dipnot'), ['dipnot'], { background: '<w:background w:color="FFFF00"/>', settings: '<w:displayBackgroundShape/>' }]
+    ];
+    for (const [note, expected, options = {}] of cases) {
+        for (const type of ['footnote', 'endnote']) {
+            const result = await convertBody(p(r('Metin') + `<w:r><w:${type}Reference w:id="1"/></w:r>`), { ...options, [`${type}s`]: { 1: note } });
+            const shaded = summaries(result).find(([code]) => code === 'paragraphShading');
+            assert.deepEqual(shaded ? shaded[1] : [], expected, `${type}: ${note}`);
+        }
+    }
+});

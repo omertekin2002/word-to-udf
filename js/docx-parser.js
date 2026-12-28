@@ -88,6 +88,9 @@ const TOGGLE_PROPERTIES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hi
 const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
     ...TEXT_EFFECT_PROPERTIES, ...Object.values(WORD_2010_EFFECTS), 'w14Fill'];
 
+// From how transparent a text fill (w14:textFill) is, as a share, its letters can't be made out
+const UNSEEN_TRANSPARENCY = 0.9;
+
 // The indents a parsed paragraph has: points to a tenth, and the exact twips clampMarginIndents reads
 const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips'];
 
@@ -116,6 +119,9 @@ const DEFAULT_IMAGE_SIZE = 100;
 
 // Run children that show a character without a w:t
 const SHOWN_WITHOUT_TEXT = ['sym', 'noBreakHyphen', 'footnoteReference', 'endnoteReference'];
+
+// Text that shows nothing to read: white space and the characters without a width
+const BLANK_TEXT = /^[\s\u00AD\u200B-\u200F\u2060]*$/;
 
 // Graphics of a w:drawing that hold several shapes and pictures: a group (wpg:wgp, Insert › Shapes
 // then Group) and a drawing canvas (wpc:wpc, Insert › Shapes › New Drawing Canvas)
@@ -2792,7 +2798,7 @@ function effectNumber(element, name) {
 function readWord2010Effects(rPr) {
     const child = (element, name) => childElement(element, name, WORDML_2010_NS);
     const draws = {
-        textOutline: el => el.children.length > 0 && !child(el, 'noFill'),
+        textOutline: el => el.children.length > 0 && fillTransparency(el) < UNSEEN_TRANSPARENCY,
         // A fully transparent shadow or one scaled to nothing isn't seen
         shadow: el => effectNumber(el, 'sx') !== 0 && effectNumber(el, 'sy') !== 0 &&
             !Array.from(el.getElementsByTagNameNS(WORDML_2010_NS, 'alpha')).some(alpha => effectNumber(alpha, 'val') >= 100000),
@@ -2807,6 +2813,42 @@ function readWord2010Effects(rPr) {
         if (element) props[key] = draws[name](element);
     }
     return props;
+}
+
+/**
+ * How transparent a Word 2010 text fill or outline (w14:textFill, w14:textOutline) is at its least transparent
+ * @param {Element} element
+ * @returns {number} 0 (opaque) to 1: no fill at all, or colors with a w14:alpha of 100000
+ */
+function fillTransparency(element) {
+    if (childElement(element, 'noFill', WORDML_2010_NS)) return 1;
+    // Unlike DrawingML's, this alpha is the transparency, not the opacity
+    const shares = ['srgbClr', 'sysClr', 'schemeClr'].flatMap(name => Array.from(element.getElementsByTagNameNS(WORDML_2010_NS, name)))
+        .map(color => {
+            const alpha = childElement(color, 'alpha', WORDML_2010_NS);
+            return alpha ? Math.min(1, Math.max(0, effectNumber(alpha, 'val') / 100000)) : 0;
+        });
+    return shares.length > 0 ? Math.min(...shares) : 0;
+}
+
+/**
+ * Settle the text fill of merged run properties (see readRunProperties) into the text's color. Letters
+ * too transparent to make out, with no outline drawn around them, are unseen: they get the color of what
+ * is behind them once that is known (see hideUnseenText), and white until then.
+ * @param {Object} formatting - Changed in place
+ */
+function settleTextFill(formatting) {
+    const { textFill, fillTransparency: transparency } = formatting;
+    delete formatting.textFill;
+    delete formatting.fillTransparency;
+    if (textFill) formatting.color = textFill;
+    if (transparency === undefined) return;
+    delete formatting.unseen;
+    if (transparency < UNSEEN_TRANSPARENCY || formatting.w14Outline || formatting.outline) return;
+    formatting.color = '#FFFFFF';
+    formatting.unseen = true;
+    // Reported as unseen, not as an effect, whose note would quote it
+    formatting.w14Fill = false;
 }
 
 /**
@@ -3034,7 +3076,8 @@ function hasPageColor(root) {
  * instruction (see inFieldInstruction) adds nothing. The text of a text box anchored in the run is
  * part of it: Word hides what is anchored in hidden text too.
  * @param {Element} run - The w:r element
- * @returns {{shows: boolean, text: string}}
+ * @returns {{shows: boolean, readable: boolean, text: string}} readable: whether that is more than blanks,
+ *   tabs and breaks, which nobody misses when they are left out
  */
 function hiddenRunContent(run) {
     // Content in a field's instruction wouldn't show either (see inFieldInstruction)
@@ -3046,10 +3089,11 @@ function hiddenRunContent(run) {
     const text = named('t').map(wordText).join('') +
         fields.map(field => field.value || '').join('') +
         children.filter(child => child.localName !== 'rPr').map(drawnText).join('');
-    const shows = text !== '' || fields.length > 0 || children.some(child =>
-        HIDDEN_CONTENT_ELEMENTS.includes(child.localName) || isExtendedSymbol(child) ||
+    const readable = !BLANK_TEXT.test(text) || fields.length > 0 || children.some(child =>
+        SHOWN_WITHOUT_TEXT.includes(child.localName) || PICTURE_ELEMENTS.includes(child.localName) || isExtendedSymbol(child) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
-    return { shows, text };
+    const shows = readable || text !== '' || children.some(child => HIDDEN_CONTENT_ELEMENTS.includes(child.localName));
+    return { shows, readable, text };
 }
 
 /**
@@ -4330,6 +4374,7 @@ function blendsIn(color, background) {
 /**
  * Keep the text that can't be seen on what Word draws behind it as it is: its color stays, and a paragraph's shading or
  * text box's fill that isn't written goes behind the letters. Text in no color of its own is black or white, whichever shows.
+ * Transparent text (see settleTextFill) takes the color of what is behind it, white on white where that isn't known.
  * @param {Array<Object>} items - Parsed items
  * @param {string} written - The fill they are written on, '' for one that isn't known
  * @returns {boolean} Whether any words can't be seen
@@ -4339,8 +4384,9 @@ function hideUnseenText(items, written) {
     for (const item of items) {
         if (item.type !== 'text' || !item.color || item.text.trim() === '') continue;
         const drawn = item.background || (item.backdrop === undefined ? written : item.backdrop);
-        if (!drawn || !blendsIn(item.color, drawn)) continue;
-        if (!item.background && !(written && blendsIn(item.color, written))) item.background = drawn;
+        if (item.unseen) item.color = drawn || '#FFFFFF';
+        else if (!drawn || !blendsIn(item.color, drawn)) continue;
+        if (!item.background && !(drawn && written && blendsIn(item.color, written))) item.background = drawn || item.color;
         // Dots or dashes in white only make room
         if (HAS_WORDS.test(item.text)) found = true;
     }
@@ -7825,7 +7871,7 @@ class DocxParser {
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
      *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
      *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
-     *   (paragraphShading, see hasParagraphShading), for each content control showing its placeholder
+     *   (paragraphShading, see shadingShows), for each content control showing its placeholder
      *   text (placeholderText, see placeholderTexts),
      *   for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses), for
      *   each text box that shows something of its own (textBoxes: its text is written inline, as
@@ -7973,11 +8019,9 @@ class DocxParser {
                 // Its text boxes' paragraphs are read on their own, as the note's paragraphs
                 textBoxes.push(...this.findTextBoxes(run));
                 if (formatting.hidden) {
-                    const { shows, text: hiddenText } = hiddenRunContent(run);
-                    if (shows) {
-                        hidden.found = true;
-                        hidden.text += hiddenText;
-                    }
+                    const { readable, text: hiddenText } = hiddenRunContent(run);
+                    if (readable) hidden.found = true;
+                    hidden.text += hiddenText;
                     // A phonetic guide's base text runs show or hide by their own formatting
                     for (const child of children) {
                         if (child.localName === 'ruby' && !inFieldInstruction(child)) readRubyBase(child);
@@ -8061,7 +8105,7 @@ class DocxParser {
             if (this.hasParagraphBorder(style.paragraph, own)) {
                 findings.push(['paragraphBorders', shortExample(text.slice(start).trim())]);
             }
-            if (this.hasParagraphShading(style.paragraph, own)) {
+            if (this.shadingShows(this.paragraphShading(style.paragraph, own), this.noteFillAround(para, note))) {
                 findings.push(['paragraphShading', shortExample(text.slice(start).trim())]);
             }
             // A paragraph whose mark is hidden is joined to the next one, as parseNoteParagraphs
@@ -9003,13 +9047,15 @@ class DocxParser {
         if (colorVal !== undefined) props.color = colorVal;
 
         // Word 2010's text fill (w14:textFill), drawn over w:color: a plain color becomes the text's;
-        // a gradient, or no fill at all, is reported as an effect. A theme color that can't be read leaves w:color.
+        // a gradient, no fill at all or a partly transparent one is reported as an effect, and one too
+        // transparent to see is kept unseen (see settleTextFill). A theme color that can't be read leaves w:color.
         const textFill = childElement(rPr, 'textFill', WORDML_2010_NS);
         if (textFill) {
             const solid = childElement(textFill, 'solidFill', WORDML_2010_NS);
             const fillColor = solid && this.drawingColor(solid, WORDML_2010_NS);
             props.textFill = fillColor ? `#${fillColor}` : null;
-            props.w14Fill = !solid;
+            props.fillTransparency = fillTransparency(textFill);
+            props.w14Fill = !solid || props.fillTransparency > 0;
         }
         Object.assign(props, readWord2010Effects(rPr));
 
@@ -9189,7 +9235,7 @@ class DocxParser {
         }
 
         // Paragraph shading (w:shd, see shadingColor), which the UDF can't draw: the documented
-        // <paragraph> has no background color. It is only reported (see hasParagraphShading).
+        // <paragraph> has no background color. It is only reported (see shadingShows).
         const shading = shadingColor(childElement(pPr, 'shd'));
         if (shading !== undefined) props.shading = shading;
 
@@ -10616,11 +10662,11 @@ class DocxParser {
     markerRun(markElement, styleRun, definition) {
         const levelRun = definition ? definition.run : {};
         const mark = this.parseRunFormatting(markElement, styleRun);
-        const { hidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, shading, highlight, textFill, ...item } =
+        const { hidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, shading, highlight, ...item } =
             { ...mark, ...levelRun };
-        for (const key of [...REPORTED_RUN_PROPERTIES, ...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete item[key];
         // Word 2010's text fill is drawn over the color (see readRunProperties)
-        if (textFill) item.color = textFill;
+        settleTextFill(item);
+        for (const key of [...REPORTED_RUN_PROPERTIES, ...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete item[key];
         if (highlight || shading) item.background = highlight || shading;
         if (!item.color) delete item.color;
         if (doubleStrike) item.strike = true;
@@ -11737,15 +11783,16 @@ class DocxParser {
     }
 
     /**
-     * Whether a paragraph's shading can be seen where the paragraph being parsed stands: white, as text
+     * Whether a paragraph's shading can be seen where it stands: white, as text
      * pasted from web pages has it, shows only over a text box's or cell's own fill or a page color
      * @param {string|null|undefined} shading - '#RRGGBB', or nothing without one
+     * @param {string|null} [behind] - The fill it stands on, null for the page: that of the paragraph being parsed
      * @returns {boolean}
      */
-    shadingShows(shading) {
+    shadingShows(shading, behind = this.backgroundFill) {
         if (!shading) return false;
         const isWhite = color => color.toUpperCase() === '#FFFFFF';
-        return !isWhite(shading) || (this.backgroundFill ? !isWhite(this.backgroundFill) : this.pageColorShown);
+        return !isWhite(shading) || (behind ? !isWhite(behind) : this.pageColorShown);
     }
 
     /**
@@ -11896,21 +11943,13 @@ class DocxParser {
     }
 
     /**
-     * Whether a paragraph is shaded (w:shd in w:pPr), which the UDF gives only cells: the nearest of the
-     * paragraph's own w:pPr, the paragraph style chain, the table style (in a cell) and the document
-     * defaults that sets a shading draws a color (see shadingColor), so a later w:val="nil" or "auto"
+     * The color a paragraph's shading (w:shd in w:pPr) draws, which the UDF gives only cells: the nearest of
+     * the paragraph's own w:pPr, the paragraph style chain, the table style (in a cell) and the document
+     * defaults that sets a shading decides (see shadingColor), so a later w:val="nil" or "auto"
      * fill clears an inherited one
      * @param {Object} styleParagraph - The paragraph style's paragraph properties (see resolveStyle)
      * @param {Object} own - The paragraph's own properties (see readParagraphProperties)
      * @param {Object} [table] - The table style's paragraph properties (see tableParagraphLayer)
-     * @returns {boolean}
-     */
-    hasParagraphShading(styleParagraph, own, table = {}) {
-        return Boolean(this.paragraphShading(styleParagraph, own, table));
-    }
-
-    /**
-     * The color a paragraph's shading draws, resolved as hasParagraphShading's parameters say
      * @returns {string|null|undefined} '#RRGGBB', or nothing for a paragraph without shading
      */
     paragraphShading(styleParagraph, own, table = {}) {
@@ -11928,6 +11967,35 @@ class DocxParser {
             if (el.namespaceURI === WORD_NS && el.localName === 'txbxContent') return this.textBoxFill(el);
         }
         return undefined;
+    }
+
+    /**
+     * The fill a paragraph of a footnote or endnote stands on in Word: that of the nearest cell or text box
+     * around it in the note that has one. A note's table isn't laid out, so which conditional formats of its
+     * style apply isn't known: any that fills a cell with a color other than white counts.
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {string|null} '#RRGGBB', or null for the page
+     */
+    noteFillAround(para, note) {
+        for (let el = para.parentElement; el && el !== note; el = el.parentElement) {
+            if (el.namespaceURI !== WORD_NS) continue;
+            let fill = null;
+            if (el.localName === 'txbxContent') {
+                fill = this.textBoxFill(el);
+            } else if (el.localName === 'tc') {
+                const tcPr = childElement(el, 'tcPr');
+                fill = cellFill(tcPr && childElement(tcPr, 'shd'));
+                if (fill === undefined) {
+                    const table = this.noteTable(el, note);
+                    const style = table && this.resolvedTableStyle(childElement(table, 'tblPr'));
+                    const fills = style ? [style.cellFill, ...Object.values(style.conditional).map(format => format.cellFill)].filter(Boolean) : [];
+                    fill = fills.find(color => color.toUpperCase() !== '#FFFFFF') || fills[0];
+                }
+            }
+            if (fill) return fill;
+        }
+        return null;
     }
 
     /**
@@ -11967,7 +12035,8 @@ class DocxParser {
      * @param {Element} run - The run element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when the run is hidden (w:vanish) and
-     *   holds content: found becomes true and the run's text is appended to text
+     *   holds content: its text is appended to text, and found becomes true when it is more than blanks
+     *   (see hiddenRunContent)
      * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean,
      *   characterBorder: boolean, textEffects: boolean}} [lost] - Formatting the UDF can't keep, set
      *   when the run shows text other than whitespace (see recordLostFormatting): doubleStrike becomes
@@ -12021,9 +12090,9 @@ class DocxParser {
         }
 
         if (isHidden) {
-            const { shows, text } = hiddenRunContent(run);
-            if (hidden && shows) {
-                hidden.found = true;
+            const { readable, text } = hiddenRunContent(run);
+            if (hidden) {
+                if (readable) hidden.found = true;
                 hidden.text += text;
             }
             // A phonetic guide's base text runs show or hide by their own formatting
@@ -12290,7 +12359,7 @@ class DocxParser {
         // Word ends an equation with the line break before the next one, which starts a line anyway
         const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings }).replace(/\uFDD1+$/, '');
         if (hiddenRuns.found && hidden) {
-            hidden.found = true;
+            if (!BLANK_TEXT.test(hiddenRuns.text)) hidden.found = true;
             hidden.text += hiddenRuns.text;
         }
         edges.starts = /^[\uFFFE\uFFFF]*\uFFFE/.test(text);
@@ -12608,8 +12677,7 @@ class DocxParser {
             }
         }
         for (const key of [...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete formatting[key];
-        if (formatting.textFill) formatting.color = formatting.textFill;
-        delete formatting.textFill;
+        settleTextFill(formatting);
         if (!formatting.color) delete formatting.color;
         // Word draws highlighting over shading, so the highlight wins; each resolves on its own first
         const background = formatting.highlight || formatting.shading;
@@ -13861,15 +13929,15 @@ class DocxParser {
                 return false;
             }
             let text = '';
-            let shows = false;
+            let readable = false;
             for (const run of this.paragraphRuns(para)) {
                 const content = hiddenRunContent(run);
                 if (!content.shows) continue;
                 if (!this.parseRunFormatting(run, style.run).hidden) return false;
-                shows = true;
+                if (content.readable) readable = true;
                 text += content.text;
             }
-            if (shows) found.push({ cell, text });
+            if (readable) found.push({ cell, text });
             return true;
         };
         const blocksHidden = (container, cell) => this.contentChildren(container).every(child => {
