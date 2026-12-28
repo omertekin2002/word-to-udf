@@ -7693,7 +7693,7 @@ class PdfParser {
         const { insetLeft = 5.4, insetRight = 5.4 } = cell;
         const area = { ...pageArea, left: cell.x0 + insetLeft, right: cell.x1 - insetRight, middle: null, block: null, justified: false, tight: 0, pitchOf };
         const end = justifiedEnd(cell.lines);
-        if (end === null || end > area.right - 3) return area;
+        if (end === null || end > area.right - 1.5) return area;
         return { ...area, right: end, rightIndent: Math.round(area.right - end) };
     }
 
@@ -7897,7 +7897,8 @@ class PdfParser {
             }
         }
         for (const { cell, paragraph, alignment, x0 } of texts) {
-            if (!alignment || alignment === paragraph.alignment || (alignment === 'left' && paragraph.alignment === 'justify')) continue;
+            // (A justified text's lines end alike, whatever its first one starts at)
+            if (!alignment || alignment === paragraph.alignment || (paragraph.alignment === 'justify' && (alignment === 'left' || paragraph.lines.length > 1))) continue;
             const indent = alignment === 'left' ? Math.floor(x0 - cell.area.left) : 0;
             Object.assign(paragraph, { alignment, leftIndent: indent > 6 ? indent : 0 });
             delete paragraph.firstLineIndent;

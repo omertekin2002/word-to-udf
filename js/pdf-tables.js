@@ -2552,6 +2552,15 @@ function measureCells(cells) {
     const margin = left === null && right === null ? Math.min(5.4, smallest) : least([left, right].filter(value => value !== null));
     const limit = value => Math.max(value !== null && value - margin <= 1.5 ? value : margin, 1.5);
     for (const cell of filled) Object.assign(cell, { insetLeft: limit(left), insetRight: limit(right), hasMargin: left !== null || right !== null });
+    // A column of texts that go on over lines shows its own, as beside the gap between two languages
+    for (const cell of filled) {
+        const own = (key, slackOf) => filled.filter(other => other[key] === cell[key]).flatMap(other => other.lines.map((line, i) => ({ slack: slackOf(other, line), goesOn: i < other.lines.length - 1 })));
+        for (const [side, key, slackOf] of [['insetLeft', 'column', (other, line) => line.x0 - other.x0], ['insetRight', 'right', (other, line) => other.x1 - line.x1]]) {
+            const slacks = own(key, slackOf);
+            const shown = least(slacks.map(({ slack }) => slack));
+            if (shown > cell[side] && shown <= 14 && slacks.filter(({ slack, goesOn }) => goesOn && slack - shown <= 0.7).length > 1) cell[side] = shown;
+        }
+    }
 }
 
 /**

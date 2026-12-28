@@ -1314,3 +1314,12 @@ test('a row the page\'s end cuts stays whole in a table with one line down and n
     assert.deepEqual(viewOf(table).slice(2), ['Ödeme Planı · Site sakinleri onaylı projeye aykırı bölümü görmezden gelmiştir ve bunun üzerine başka bir açıklama da bugüne ' +
         'kadar getirilmemiştir, aksine arsa payının düzeltilmesi için ayrıca dava açılmıştır.', 'Devir Yasağı · Borçlu şirket levhayı düzeltmiştir.']);
 });
+
+test('a justified text stays so in a cell with more room at one side than the table\'s others', async () => {
+    const xs = [72, 297, 522];
+    const target = page({ after: 500 }).table(xs, [120, 138, 246, 354], [['Türkçe metin', 'Yabancı metin']]);
+    const text = 'Avukat, adli yardım isteminin kabul edilmesinden sonra işe ilişkin bilgi ve belgeleri en geç on gün içinde büroya bildirir ve bunun için ayrıca ücret istemez.';
+    [151, 259].forEach(y => [[77, 280], [314, 517]].forEach(([left, right]) => target.paragraph(y, text, { left, right, size: 11, leading: 14, justify: true, indent: y > 200 ? 18 : 0 })));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(table.rows.slice(1), row => Array.from(row.cells, cell => blocksOf(cell).map(({ alignment }) => alignment).join(' ')).join(' · ')), ['justify · justify', 'justify · justify']);
+});
