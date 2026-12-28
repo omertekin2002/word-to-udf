@@ -3433,7 +3433,7 @@ class PdfParser {
             const run = runOf(own);
             // (Notes at the foot of a page stand closer than the text's own lines: there, so much clearer than they)
             // (A number that counts the pages all by itself is less in doubt than a text)
-            const isClear = ({ gap, size, isSmall, next, group, number, page: { area } }) => (isSmall && next && next.size > size + 0.6) || (!group && number.isAlone && !number.isRoman && gap > size) ||
+            const isClear = ({ gap, size, isSmall, next, group, number, page: { area } }) => (isSmall && next && next.size > size + 0.6) || (!group && number.isAlone && !number.isRoman && gap > size * 0.8) ||
                 gap > (isSmall && next && next.size < area.size - 0.7 ? Math.max(size * 0.5, next.size * 0.56) : Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4));
             let last = run.length - 1;
             while (last >= 0 && !isClear(run[last]) && !running.has(run[last].group)) last--;
@@ -3615,6 +3615,8 @@ class PdfParser {
         // (Of so many pages, a few can have their text right up to it)
         if (pages.length > 4 && units.length >= pages.length * 0.6 && clear.length >= units.length * 0.8) return true;
         if (!isApart) return false;
+        // One that is a table from its edge on hides whether it has it
+        if (lacking.every(page => byPage.get(page).length === 0) && units.length > lacking.length) return true;
         const parities = sideOf(having);
         return parities.size === 1 && units.length >= pages.filter(page => parities.has(page.number % 2)).length * 0.6;
     }
@@ -3636,7 +3638,8 @@ class PdfParser {
         if (size > area.size * 1.25 || (!isTop && NOTE_MARK.test(lines[0].text) && /\p{L}{2}/u.test(lines[0].text))) return false;
         if (pages.length === 1) {
             // As large as the text, or near to it, it has to be nearer to the paper's edge
-            const [share, room] = !isSmall ? [0.6, 1.5] : gap > size * 2.5 ? [1, 0] : [0.9, 1.2];
+            const isRuled = Boolean(next.words[0].chars[0].separator) && this.isWideRule(next.words[0].chars[0].separator, area);
+            const [share, room] = !isSmall ? [isRuled ? 0.8 : 0.6, 1.5] : gap > size * 2.5 ? [1, 0] : [0.9, 1.2];
             return reach < Math.min(margin * share, height * 0.09) && gap > size * room && !(isTop && this.weightOf(lines[0]) === 'bold');
         }
         const [{ lines: before }] = pages;

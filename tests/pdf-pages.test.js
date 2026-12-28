@@ -213,6 +213,39 @@ test('the lines of a list item that hang under its text stay one, though they en
     assert.deepEqual(texts(parsed.elements).slice(1).map(text => text.replace(/[→ ]+/g, ' ')), items.map(item => item.join(' ')));
 });
 
+test('a page that is one table from its edge on doesn\'t keep the header of the others in the text', async () => {
+    const header = page => page.text(72, 26, 'Av. Örnek Ad', { size: 9 }).text(440, 26, 'Hukuk Bürosu', { size: 9 });
+    const pages = runningPages(3, header, { top: 72, length: 1500 });
+    const last = header(new PdfPage());
+    for (let y = 12; y <= 780; y += 24) last.line(60, y, 535, y);
+    for (const x of [60, 300, 535]) last.line(x, 12, x, 780);
+    for (let y = 52; y < 780; y += 24) last.text(66, y, `Kayıt ${y}`).text(306, y, `Tutar ${y * 3}`);
+    const { parsed } = await convertPdf(buildPdf([...pages, last]));
+    assert.deepEqual(texts(parsed.header), ['Av. Örnek Ad→Hukuk Bürosu']);
+    assert.ok(texts(parsed.elements)[0].startsWith('Başlangıç'));
+    assert.equal(texts(parsed.elements).filter(text => text.includes('Hukuk Bürosu')).length, 1);
+});
+
+test('a number between dashes at the top of both pages is the page\'s, though the text stands no further from it than its lines', async () => {
+    const pages = [1, 2].map(number => {
+        const page = new PdfPage().centered(33, `- ${number} -`);
+        run(page, prose(`Metin${number}`, 500).split(' '), 53.5, 760, { leading: 25 });
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(parsed.pageNumber);
+    assert.ok(!texts(parsed.elements).some(text => text.includes('- 1 -') || text.includes('- 2 -')));
+});
+
+test('a line over the whole width makes the text beyond it the footer of a file\'s only page', async () => {
+    const page = new PdfPage();
+    run(page, prose('Başlangıç', 120).split(' '), 90, 700);
+    page.line(72, 790, 523, 790).text(72, 804, 'Örnek Hukuk Bürosu', { size: 12 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Hukuk Bürosu']);
+    assert.equal(texts(parsed.elements).length, 1);
+});
+
 test('lines to sign on, alike on the pages of a form, stay over the names', async () => {
     const pages = [1, 2].map(i => {
         const page = new PdfPage();
