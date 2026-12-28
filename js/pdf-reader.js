@@ -2597,6 +2597,8 @@ async function readPdfAnnotations(page) {
         // picture would show what they hide
         if (!(flags & ANNOTATION_HIDDEN_FLAGS) && !(flags & ANNOTATION_PRINT_FLAG) && !['Link', 'FileAttachment', ...ICON_ANNOTATIONS].includes(subtype)) result.unprinted = true;
         const text = ((annotation.contentsObj && annotation.contentsObj.str) || '').replace(/\s+/g, ' ').trim();
+        // No viewer shows a hidden remark or a hidden file's icon: that there is one is told, but not what it says
+        const quoted = said => (flags & ANNOTATION_HIDDEN_FLAGS ? '' : said);
         // A line as wide as its rectangle is high passes for a mistake there. Other programs draw it as
         // it says, and it can be the bar over a name.
         const { width, rawWidth } = annotation.borderStyle || {};
@@ -2613,14 +2615,14 @@ async function readPdfAnnotations(page) {
             result.icons.add(String(annotation.id));
             // What it says when the PDF gives no name
             const name = annotation.file && annotation.file.filename !== 'unnamed' ? annotation.file.filename : '';
-            result.files.push(name || text);
+            result.files.push(quoted(name || text));
             continue;
         }
         if (REMARK_ANNOTATIONS.includes(subtype)) {
             if (ICON_ANNOTATIONS.includes(subtype)) result.icons.add(String(annotation.id));
             // Each remark's popup repeats it. Highlighting and lines are written; only what someone
             // wrote about them is left out.
-            if (subtype !== 'Popup' && (text || !MARKUP_ANNOTATIONS.includes(subtype))) result.remarks.push(text);
+            if (subtype !== 'Popup' && (text || !MARKUP_ANNOTATIONS.includes(subtype))) result.remarks.push(quoted(text));
             continue;
         }
         // A text box or stamp whose look the file doesn't hold: pdf.js draws nothing for it

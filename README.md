@@ -549,7 +549,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | `pdfRotatedText` | Turned text outside table cells, text repeated all over the background, or a watermark across the text, was left out |
 | `pdfOverlaps` | Text printed over other text, such as a stamp, was written after the paragraph it covers |
 | `pdfDrawings` | A drawing or picture around or behind text, a drawn line there was no place for, or a small mark was left out |
-| `pdfComments` | Remarks added to the PDF, and text boxes or stamps the file holds no look for, were left out |
+| `pdfComments` | Remarks added to the PDF, and text boxes or stamps the file holds no look for, were left out; of a remark the file hides, the note doesn't quote the text |
 | `pdfAttachments` | Files attached to the PDF, or to a place on one of its pages, were left out |
 | `pdfLinks` | A link's address was left out: the text under the link isn't that address, compared as for a Word link and without an e-mail's `?subject=`. A longer or shorter address isn't the same one. A link on several lines, or at the same place on several pages, counts once |
 | `pdfHyphenation` | A word ended a line with a hyphen: the hyphen was taken out, or kept where it may belong to the word |

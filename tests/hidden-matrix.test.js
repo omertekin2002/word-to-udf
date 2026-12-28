@@ -158,3 +158,16 @@ test('a page size and a word cut short are quoted by what they are', async () =>
     words.read([{ text: 'Temel', isSeen: true }]);
     assert.equal(words.quote('Temel Peri\u2026 → Temel'), 'Temel \u2026 → Temel');
 });
+
+test('a remark or attached file a PDF hides is noted without its words', async () => {
+    const noted = async flags => {
+        const page = new PdfPage();
+        page.text(72, 100, 'Davacı vekili dilekçesini süresinde mahkemeye sunmuştur.');
+        page.annotate(`/Subtype /Text /F ${flags} /Rect [300 700 320 720] /Contents (Perihan)`);
+        page.annotate(`/Subtype /FileAttachment /F ${flags} /Rect [300 600 320 620] /Contents (Perihan)`);
+        return Array.from((await convertPdf(buildPdf([page]))).parsed.findings).filter(({ code }) => ['pdfComments', 'pdfAttachments'].includes(code));
+    };
+    assert.ok((await noted(2)).length > 0);
+    for (const flags of [2, 32]) assert.ok(!tells(await noted(flags), 'Perihan'), `${flags}`);
+    assert.ok(tells(await noted(4), 'Perihan'));
+});
