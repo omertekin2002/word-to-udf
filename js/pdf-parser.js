@@ -5457,6 +5457,7 @@ class PdfParser {
         const [leftOf, rightOf] = [textIn(word => word.x1 <= x), textIn(word => word.x0 >= x)];
         // Whether one text can follow another: 2 plainly, 1 a name can go on in the sentence, 0 it can't
         const follows = (before, after) => (/^["“”'‘(]?\p{Ll}/u.test(after) ? (SENTENCE_END.test(before) ? 0 : 2) : (SENTENCE_END.test(before) ? 2 : 1));
+        const numberOf = text => Number((/^(\d{1,3})[.)]\s/.exec(text) || [])[1] || 0);
         for (let i = 1; i < right.length; i++) {
             const [above, next] = [right[i - 1], right[i]];
             const { size } = next;
@@ -5473,6 +5474,9 @@ class PdfParser {
             for (let k = Math.max(1, at - 3); k <= at; k++) {
                 if (!isApart(k) || !left.slice(k, at).every(isWhole) || Math.abs(left[k - 1].y - above.y) > size * 4) continue;
                 if (k === at && Math.min(gap, left[k].y - left[k - 1].y) < Math.max(size * 3, pitch * 2.2)) continue;
+                // A numbered heading or item doesn't stand under the second column if the next number is in it
+                const number = Math.max(...left.slice(k, at + 1).map(line => numberOf(leftOf(line))));
+                if (number > 0 && right.slice(0, i).some(line => numberOf(rightOf(line)) === number + 1)) continue;
                 const [foot, top, end] = [leftOf(left[k - 1]), rightOf(right[0]), leftOf(left[left.length - 1])];
                 if (follows(foot, top) + follows(end, rightOf(next)) < follows(foot, leftOf(left[k])) + follows(end, top)) continue;
                 return Math.min(run.indexOf(left[k]), run.indexOf(next));

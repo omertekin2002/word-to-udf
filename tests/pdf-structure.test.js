@@ -718,6 +718,21 @@ test('a column goes on where its text starts further out than the list beside th
     assert.deepEqual(starts, ['1)', '2)', '3)', '4)', '5)', '6)', '7)', '8)', '9)', 'Kalan', 'Sonra', 'Sağdaki']);
 });
 
+test('a heading in the first column ends no columns where the next number already stands in the second', async () => {
+    const page = new PdfPage();
+    const [first, second] = [{ left: 72, right: 280, leading: 14 }, { left: 315, right: 523, leading: 14 }];
+    const wrapped = `${BODY} Taraflar bunu kabul etmiştir.`;
+    let left = page.paragraph(80, `Önce ${wrapped}`, first);
+    let right = page.text(315, 80, '3. Tebligat', { font: 'B' }).paragraph(98, `Sağda ${wrapped}`, second);
+    // Both columns have a gap at one height by chance
+    const y = Math.max(left, right) + 30;
+    page.text(72, y - 4, '2. Hesaplama', { font: 'B' });
+    page.paragraph(y + 22, `Kalan ${wrapped}`, first);
+    page.paragraph(y + 22, `Sonra ${wrapped}`, second);
+    const starts = texts(await convert(page)).map(text => text.split(/\s/).slice(0, 2).join(' '));
+    assert.deepEqual(starts.map(text => text.replace(/^(\D\S+) .*/, '$1')), ['Önce', '2. Hesaplama', 'Kalan', '3. Tebligat', 'Sağda', 'Sonra']);
+});
+
 // ---- Labels and tables of few lines -------------------------------------------------------------
 
 /** Each table's rows with the text of their cells */
