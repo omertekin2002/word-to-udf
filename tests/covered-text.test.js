@@ -298,6 +298,9 @@ test('text whose fill is transparent stays unseen on whatever is behind it, and 
     const hidden = r('Gizli ad', fill(100000));
     assert.deepEqual(await drawnAs(table([[p(hidden), shd('1F3864')]])), [NAVY, null], 'cell');
     assert.deepEqual(await drawnAs(p(hidden, shd('1F3864'))), [NAVY, null], 'paragraph written as a box');
+    // The line under its blanks is as transparent as its letters
+    const { doc, content } = await convertBody(table([[p(r('Ad:') + r('     ', `<w:u w:val="single"/>${fill(100000)}`)), shd('1F3864')]]));
+    assert.equal(contents(doc, content).find(([text]) => text === '     ')[1], NAVY, 'underlined blanks');
     assert.deepEqual(await drawnAs(table([[p(hidden, shd('1F3864'))]])), [NAVY, NAVY], 'paragraph in a cell');
     assert.deepEqual(await drawnAs(p(r('Gizli ad', `${fill(100000)}<w:highlight w:val="black"/>`))), [BLACK, BLACK], 'highlight');
     assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:noFill/>', { text: hidden }))), [WHITE, WHITE], 'unknown fill');

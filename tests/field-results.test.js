@@ -300,4 +300,13 @@ test('a SET field that never ends hides nothing of the document after it', async
     const inside = await convertBody(p(fldChar('begin') + instr(' IF 1 = 1 ') + open + fldChar('separate') + r('ödendi') + fldChar('end') + r(' Metin')) + p(r('Son')));
     assert.match(inside.content, /ödendi Metin/);
     assert.match(inside.content, /Son/);
+    // Begun in the result of a field around it, whose end it takes: neither that result nor what it holds is hidden
+    const inResult = await convertBody(p(fldChar('begin') + instr(' TOC ') + fldChar('separate') + r('Bir ') + open) + tbl([p(r('Hücre'))]) +
+        p(r('İki')) + p(fldChar('end') + r('Metin')));
+    assert.deepEqual(bodyParagraphs(inResult.doc, inResult.content), ['Bir 1 ', 'İki', 'Metin']);
+    assert.match(inResult.content, /Hücre/);
+    // In the instruction of a field that ends, the value stays out even when a field around both never ends
+    const inInstruction = await convertBody(p(fldChar('begin') + instr(' TOC ') + fldChar('separate') + r('Bir ') + fldChar('begin') + instr(' IF ') +
+        field(' SET Tutar "1" ', r('gizli')) + instr(' = 1 ') + fldChar('separate') + r('ödendi') + fldChar('end')) + p(r('Son')));
+    assert.deepEqual(bodyParagraphs(inInstruction.doc, inInstruction.content), ['Bir ödendi', 'Son']);
 });

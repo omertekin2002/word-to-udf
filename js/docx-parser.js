@@ -3364,10 +3364,21 @@ function fieldInstructionContent(doc) {
         return !field ? null : field.inResult ? field.outer : field;
     };
     // Each element met in an instruction, with the innermost field of its story whose instruction
-    // it is in, and those its text box is anchored in
+    // it is in, whether it is in that field's result, and those its text box is anchored in
     const met = [];
+    const isSeparated = field => Boolean(field && field.separated);
     // The simple fields whose result isn't shown
     const unshown = [];
+    // The complex fields that ended, with their story's paragraphs
+    const endedFields = [];
+    // A SET or ASK field in a field that never ends may have taken that field's end for its own missing
+    // one (a damaged file), and what is between them is that field's result: it hides only its instruction, and
+    // its result is hidden only by an instruction it stands in itself. Fields end innermost first, so one of
+    // those around it never ends when the outermost doesn't.
+    const hides = (field, inResult) => {
+        while (field && inResult && field.outermost && !field.outermost.ended) [field, inResult] = [field.outer, field.inOuterResult];
+        return Boolean(field && field.ended);
+    };
     for (const el of doc.getElementsByTagName('*')) {
         while (stories.length > 1 && !stories[stories.length - 1].element.contains(el)) stories.pop();
         const story = stories[stories.length - 1];
@@ -3387,13 +3398,14 @@ function fieldInstructionContent(doc) {
             continue;
         }
         const instruction = instructionField(story);
-        if (instruction || story.anchors.length > 0) met.push([el, instruction, story.anchors]);
+        if (instruction || story.anchors.length > 0) met.push([el, instruction, isSeparated(instruction), story.anchors]);
         if (name === 'fldSimple' && UNSHOWN_RESULT_FIELDS.includes(fieldCode(el.getAttribute('w:instr') || ''))) unshown.push(el);
         if (name !== 'fldChar' || !fieldCharCounts(el)) continue;
         const type = el.getAttribute('w:fldCharType');
         if (type === 'begin') {
             // A field begun in another's instruction is part of it (see met above)
-            story.open.push({ code: '', separated: false, inResult: false, ended: false, outer: instruction, from: story.paragraphs.length - 1, to: -1 });
+            story.open.push({ code: '', separated: false, inResult: false, ended: false, outer: instruction, inOuterResult: isSeparated(instruction),
+                outermost: story.open[0], from: story.paragraphs.length - 1, to: -1 });
         } else if (type === 'separate' && field) {
             // A second separate belongs to a field around this one, whose own end is missing (a
             // damaged file): what follows is that field's result
@@ -3402,13 +3414,17 @@ function fieldInstructionContent(doc) {
             field.to = story.paragraphs.length - 1;
         } else if (type === 'end' && field) {
             story.open.pop().ended = true;
+            field.last = story.paragraphs.length - 1;
             // The marks of a field nested in an instruction are the outer field's
-            if (field.outer) continue;
-            const to = field.inResult ? field.to : story.paragraphs.length - 1;
-            marks.push(...story.paragraphs.slice(Math.max(field.from, 0), to));
+            if (!field.outer) endedFields.push([field, story.paragraphs]);
         }
     }
-    const content = new Set([...marks, ...met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
+    for (const [field, paragraphs] of endedFields) {
+        const to = field.inResult || (field.separated && !hides(field, true)) ? field.to : field.last;
+        marks.push(...paragraphs.slice(Math.max(field.from, 0), to));
+    }
+    const content = new Set([...marks, ...met.filter(([, field, inResult, anchors]) =>
+        hides(field, inResult) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
     for (const field of unshown) for (const el of field.getElementsByTagName('*')) content.add(el);
     return content;
 }
@@ -4382,7 +4398,8 @@ function blendsIn(color, background) {
 function hideUnseenText(items, written) {
     let found = false;
     for (const item of items) {
-        if (item.type !== 'text' || !item.color || item.text.trim() === '') continue;
+        // Blanks matter only where a line under them, as transparent as the text, would show
+        if (item.type !== 'text' || !item.color || (item.text.trim() === '' && !item.unseen)) continue;
         const drawn = item.background || (item.backdrop === undefined ? written : item.backdrop);
         if (item.unseen) item.color = drawn || '#FFFFFF';
         else if (!drawn || !blendsIn(item.color, drawn)) continue;
