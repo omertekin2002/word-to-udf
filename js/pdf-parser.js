@@ -3349,7 +3349,7 @@ class PdfParser {
             // Word moves a heading to the next page with the start of what comes after it. Where both would have
             // fitted, and before an annex even if only its heading would have, the page was ended on purpose.
             const wasHeading = this.isHeading(first, blocks[1], area) &&
-                room > (ANNEX.test(first.lines[0].text) ? needed : this.heightWithNext(blocks, area) + area.size);
+                room > (ANNEX.test(first.lines[0].text) ? needed : this.heightWithNext(blocks, area) + area.size * 0.5);
             if (!previous || previous.picture || wasShort || wasHeading || page.startsWithTitle || previous.page.area.paper !== area.paper) {
                 elements.push({ type: 'pageBreak' });
             }
