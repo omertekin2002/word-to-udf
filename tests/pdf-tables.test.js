@@ -1392,3 +1392,14 @@ test('two tables of colored rows with other columns, and text across the page be
     assert.deepEqual(outline(parsed).filter(text => !text.startsWith('<')).join(' '), BODY);
     assert.equal(tablesOf(parsed).length, 2);
 });
+
+test('a heading whose last letter alone wraps in a narrow cell is one word, also where the cell has wider margins than others', async () => {
+    const xs = [72, 72 + widthOf('Madd', 13) + 21, 300, 522];
+    const target = down(across(page(), [120, 158, 178, 198], [72, 522]), xs, [120, 198]);
+    target.text(80, 133, 'Madd', { size: 13 }).text(80, 148, 'e', { size: 13 });
+    target.text(xs[1] + 5, 140, 'Mevcut Metin', { size: 13 }).text(305, 140, 'Önerilen Metin', { size: 13 });
+    [['1', 'Örnek belge sunulmuştur.', 'Belge kabul edilmiştir.'], ['2', 'Deneme bedeli ödenmiştir.', 'Bedel iade edilmiştir.']].forEach((cells, i) =>
+        cells.forEach((text, j) => target.text(xs[j] + 5, 172 + i * 20, text, { size: 13 })));
+    const [table] = tablesOf(await convert(target));
+    assert.equal(cellText(table.rows[0].cells[0]), 'Madde');
+});

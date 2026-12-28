@@ -6980,8 +6980,9 @@ class PdfParser {
         // (A line stretched to the edge, or that ends right at it, isn't a paragraph's last)
         if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && (this.isStretched(last) || Math.abs(last.x1 - area.right) <= 0.1))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one, but in a
-        // quotation, all of which stands there
-        if (line.startsIn && !isInside && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
+        // quotation, all of which stands there (nor does it under one just as far in, stretched to the edge)
+        const isUnderFull = this.isStretched(last) && last.right - last.x1 <= 1 && Math.abs(line.x0 - last.x0) <= 0.6;
+        if (line.startsIn && !isUnderFull && !isInside && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
         if (line.x0 <= first.x0 + SAME_POSITION) {
             // Under an item that ends a sentence, where the others like it hang, this isn't its second line
             const items = LIST_MARKER.test(first.words[0].text) && !goesOn && !isSplit && this.isFinished(last, line) ? (first.items || []).filter(({ start }) => Math.abs(start - first.x0) <= SAME_POSITION) : [];
@@ -7922,9 +7923,10 @@ class PdfParser {
         for (const cell of cells) {
             const inset = Math.max(cell.insetLeft, cell.insetRight);
             const room = line => cell.x1 - cell.x0 - inset * 2 - (line.x1 - line.x0);
-            // No room for one more letter
+            // No room for one more letter (a single one under a word tells the margins by where both start: "Madd" and "e")
+            const extra = (line, next) => (/^\p{Ll}$/u.test(next.text) && Math.abs(line.x0 - next.x0) <= 0.6 ? Math.max(0, line.x0 - cell.x0 - inset) * 2 : 0);
             const isFull = (line, next) => !endsWithSpace(line) && !LINE_HYPHEN.test(line.text) && next.y - line.y < line.size * 2 &&
-                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) < letterWidth(next.words[0].chars[0]) + 0.3;
+                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) - extra(line, next) < letterWidth(next.words[0].chars[0]) + 0.3;
             const { lines } = cell;
             for (let i = 0; i + 1 < lines.length; i++) {
                 let to = i;

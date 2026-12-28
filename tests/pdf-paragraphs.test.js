@@ -1352,3 +1352,27 @@ test('a label a little lower than its value\'s first line keeps that value, and 
     assert.ok(all[0].startsWith('KONUSU→Örnek belge'), all.join(' / '));
     assert.ok(all.includes('ALACAKLI→Örnek Kişi'), all.join(' / '));
 });
+
+test('an item\'s second paragraph keeps its lines where the first of them ends a sentence at the edge', async () => {
+    const target = new PdfPage();
+    const [size, right] = [11, 523];
+    const wrapped = (y, lines, x = 98) => lines.forEach((text, i) => {
+        // Stretched to the edge, but for the last
+        const words = text.split(' ').length - 1;
+        const isLast = i === lines.length - 1;
+        target.text(x, y + i * 14.5, text, { size, wordSpacing: isLast ? 0 : (right - x - widthOf(text, size)) / words });
+    });
+    const item = (y, lines) => { target.text(74, y, '-', { size }); wrapped(y, lines); };
+    item(90, ['Örnek başvuru sahibi belgelerin asıllarını bütün giderleri üstlenerek dosyaya sunmuş ve', 'ayrıca taraflara birer örneğini göndermiştir.']);
+    wrapped(121, ['Ne var ki deneme kişisi belgenin imzasını tek taraflı olarak gündeme getirmiştir.', 'Bunun üzerine örnek heyet anahtarları iş saatleri dışında teslim etmiştir.']);
+    item(152, ['Örnek yönetim ile deneme firması arasında bir bedel üzerinden anlaşma sağlanmış,', 'ancak sorumluluk paylaşılmamıştır.']);
+    item(183, ['Deneme kişisi onaylı projeye aykırı bölümü sonraki toplantıda düzeltmiş ve buna dair', 'belgeyi dosyaya sunmuştur.']);
+    wrapped(214, ['Ne var ki belediye kapıdaki uyarı levhasını usulüne uygun biçimde yenilemiştir.', 'Bunun üzerine örnek taraf kamera kayıtlarını mesai saatleri dışında teslim almıştır.']);
+    item(245, ['Örnek sorumlu teklif mektubunu kargo ile göndermiştir.']);
+    wrapped(261.5, ['Deneme komisyonu ile taraflar arasında bir bedel üzerinden anlaşma sağlanmış, ancak', 'durum fotoğraflarla ortaya konmuştur.']);
+    // Elsewhere on the page, first lines start as far in
+    wrapped(310, ['Taraflar belgenin bir örneğini almış ve sonra yapılacak işlemler için birbirine süre']);
+    wrapped(324.5, ['tanımıştır. Bu süre içinde yapılan ödemeler dosyaya bildirilmiş, bildirilmeyenler için ayrıca', 'yazı yazılmış ve sonuçları taraflara iletilmiştir. Belgelerin asılları kasada saklanmakta olup', 'istenildiğinde sunulacaktır.'], 56);
+    const { parsed } = await convertPdf(buildPdf([target]));
+    assert.ok(texts(parsed).some(text => text.includes('getirmiştir. Bunun üzerine')), texts(parsed).join(' / '));
+});
