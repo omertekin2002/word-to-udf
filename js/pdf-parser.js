@@ -1404,14 +1404,16 @@ class PdfParser {
      */
     markColumns(rows) {
         const found = [];
-        for (const { pieces, size } of rows) {
+        for (const { pieces, size, spaces } of rows) {
             const letters = pieces.flatMap(piece => piece.chars).filter(char => char.size > size * 0.85).sort((a, b) => a.x0 - b.x0);
             const gaps = letters.slice(1).map((char, i) => char.x0 - letters[i].x1);
             const isTight = median(gaps) < size * 0.05;
             const isDigit = (char, i) => /^\d$/.test(char.text) && (i === 0 || gaps[i - 1] > size * 0.3) && (i === gaps.length || gaps[i] > size * 0.3);
             const alone = letters.filter(isDigit);
             for (const [i, char] of letters.entries()) {
-                if (i > 0 && isTight && gaps[i - 1] > size * 0.09 && char.show !== letters[i - 1].show) found.push({ char, x: char.x0, kind: 'text', y: char.y });
+                if (i === 0 || !isTight || gaps[i - 1] <= size * 0.09 || char.show === letters[i - 1].show) continue;
+                // (Words with a space before them start under each other by chance)
+                if (!spaces.some(space => space.x0 > letters[i - 1].x0 && space.x0 < char.x0)) found.push({ char, x: char.x0, kind: 'text', y: char.y });
             }
             // (Ten or more are one long number, such as an identity number's, letter by letter)
             if (alone.length > 2 && alone.length < 10) for (const char of alone) found.push({ char, x: char.x0, kind: letters.some(({ text }) => text === ':') ? 'labelled' : 'digit', y: char.y });
@@ -4484,14 +4486,16 @@ class PdfParser {
             const isBeside = (side, i) => side.length > 0 || (last[i] && Math.abs(last[i].y - line.y) < line.size * 0.9);
             if (sides.every(isBeside)) touching++;
             sides.forEach((side, i) => { if (side.length > 0) last[i] = line; });
-            found.push({ ...line, words });
+            found.push({ ...line, words, sides });
             // Text of one column after them can be the rest of it, but only on a side already begun
             if (touching > 0) count = found.length;
         }
         // Where the strip stays clear, a heading or signatures ended the columns, not a wide paragraph
         const taken = found.slice(0, count);
         const isWide = taken.some(({ words }) => words.some(word => word.x0 < edge - 1 && word.x1 > edge - 10));
-        return touching > 1 && isWide ? taken : [];
+        // (Nor are boxes to tick beside questions a column of text)
+        const isText = [0, 1].every(i => median(taken.map(({ sides }) => sides[i].length).filter(count => count > 0)) >= 3);
+        return touching > 1 && isWide && isText ? taken.map(({ sides, ...line }) => line) : [];
     }
 
     /**
