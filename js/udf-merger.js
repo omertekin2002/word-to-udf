@@ -9,7 +9,8 @@
  * element at where its text went.
  *
  * A UDF has one page setup, one header and one footer. The first file's are kept for the whole
- * document, and what the other files had is reported.
+ * document, and what the other files had is reported. What a file laid out on a wider page would lose past
+ * the edge of the first file's is brought to its width. Pictures lose their metadata, as Word's do.
  */
 
 // What a merge failure is called in the console; app strings have the message for each code
@@ -20,7 +21,7 @@ const MERGE_FAILURES = {
 };
 
 // The notes a merge can have, in the order they are listed
-const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeUnshownText', 'mergeParts', 'mergePageSetup', 'mergeBackground', 'mergeDefaultFont'];
+const MERGE_FINDING_CODES = ['mergeSignatures', 'mergeHeaders', 'mergeOffsets', 'mergeUnshownText', 'mergeParts', 'mergePageSetup', 'mergeFitted', 'mergeBackground', 'mergeDefaultFont'];
 
 // The <pageFormat> attributes that lay out the page, with what the format documents for one left out
 const PAGE_FORMAT_DEFAULTS = {
@@ -54,6 +55,15 @@ function mergeFailure(code, file) {
     error.code = code;
     error.file = file;
     return error;
+}
+
+/**
+ * What to call each file of a merge: its name, after its place in the list when another has the same one
+ * @param {Array<{name: string}>} files
+ * @returns {string[]}
+ */
+function mergeFileNames(files) {
+    return files.map(({ name }, i) => (files.some((other, j) => j !== i && other.name === name) ? `${i + 1}. ${name}` : name));
 }
 
 /** Decode content.xml, or refuse a file with bytes that stand for no character: its letters would be lost unseen */
@@ -124,33 +134,34 @@ class UdfMerger {
     async merge(files, { pageBreaks = true } = {}) {
         this.findings = new Map();
         this.totalBytes = 0;
+        this.cleanedPictures = new Map();
         const documents = [];
-        for (const [index, file] of files.entries()) documents.push(await this.read(file, index));
+        const names = mergeFileNames(files);
+        for (const [index, file] of files.entries()) documents.push(await this.read(file, index, names[index]));
 
         const xml = this.mergeDocuments(documents, pageBreaks);
         const zip = new JSZip();
         zip.file('content.xml', xml);
         const blob = await zip.generateAsync({ type: 'blob', compression: 'DEFLATE' });
         const findings = MERGE_FINDING_CODES.filter(code => this.findings.has(code))
-            .map(code => ({ code, files: this.findings.get(code) }));
+            .map(code => ({ code, files: Array.from(this.findings.get(code), document => document.name) }));
         return { blob, xml, findings };
     }
 
     /** Record that a file had something the merged document doesn't keep, once per file */
     addFinding(code, document) {
-        if (!this.findings.has(code)) this.findings.set(code, []);
-        const files = this.findings.get(code);
-        if (!files.includes(document.name)) files.push(document.name);
+        if (!this.findings.has(code)) this.findings.set(code, new Set());
+        this.findings.get(code).add(document);
     }
 
     /**
      * Read a file's content.xml: from the ZIP a UDF is, or the bare XML some programs save as .udf
      * @param {Blob} file
      * @param {number} index - Its place in the merge
+     * @param {string} name - What to call it (see mergeFileNames)
      * @returns {Promise<Object>} { name, index, xml, template, pool, elements, properties, styles }
      */
-    async read(file, index) {
-        const { name } = file;
+    async read(file, index, name) {
         const buffer = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : file;
         const bytes = new Uint8Array(buffer.buffer || buffer, buffer.byteOffset || 0, buffer.byteLength);
         const document = { name, index, otherParts: [] };
@@ -184,7 +195,33 @@ class UdfMerger {
         // Kept as an element, since the merge may give the style another name
         document.plainStyle = (document.styles && childrenNamed(document.styles, 'style').find(style => style.getAttribute('name') === 'default')) || null;
         this.normalizeOffsets(document);
+        this.cleanPictures(document);
         return document;
+    }
+
+    /**
+     * Take the metadata out of a file's pictures, as a conversion does: where and by whom a photo was taken,
+     * comments, thumbnails. A picture that has none, isn't a PNG or JPEG or can't be read stays letter for letter.
+     */
+    cleanPictures({ elements, properties }) {
+        const holders = [...Array.from(elements.getElementsByTagName('image'), image => [image, 'imageData']),
+            ...(properties ? childrenNamed(properties, 'bgImage') : []).map(image => [image, 'bgImageData'])];
+        for (const [holder, attribute] of holders) {
+            const data = holder.getAttribute(attribute);
+            if (!data) continue;
+            // A letterhead's logo is in every file
+            if (!this.cleanedPictures.has(data)) this.cleanedPictures.set(data, this.cleanedPicture(data));
+            const cleaned = this.cleanedPictures.get(data);
+            if (cleaned !== null) holder.setAttribute(attribute, cleaned);
+        }
+    }
+
+    /** A picture's data without its metadata, or null when there is none to take out */
+    cleanedPicture(data) {
+        const bytes = base64ToBytes(data);
+        if (!bytes) return null;
+        const cleaned = withoutPrivateMetadata(bytes, imageFormat(bytes));
+        return cleaned === bytes ? null : arrayBufferToBase64(cleaned);
     }
 
     async readZip(data, document) {
@@ -250,6 +287,7 @@ class UdfMerger {
                 write(headers);
                 footerText = { stretches: text.footer, homes: [own, header] };
             } else {
+                this.fitToPage(document, first);
                 this.moveOffsets(body, [this.append(document, text.body)]);
                 const previous = this.partsOf(documents[document.index - 1]).body;
                 const isBroken = [previous[previous.length - 1], body[0]].some(element => element && element.tagName === 'page-break');
@@ -568,13 +606,169 @@ ${elements.join('\n')}
         return (document.plainStyle && document.plainStyle.getAttribute(attribute)) || DEFAULT_FONT[attribute];
     }
 
+    /** A file's <pageFormat>, with the format's defaults for what it leaves out */
+    pageFormatOf({ properties }) {
+        const [element] = properties ? childrenNamed(properties, 'pageFormat') : [];
+        return Object.fromEntries(Object.entries(PAGE_FORMAT_DEFAULTS)
+            .map(([name, value]) => [name, (element && element.getAttribute(name)) || value]));
+    }
+
+    /**
+     * The room a file's page has for its text, in points
+     * @returns {{width: number, height: number, paperEdge: number}|null} paperEdge: where the paper ends, from
+     *   the left edge of the text. null when the paper isn't A4, the only one the format documents.
+     */
+    textArea(document) {
+        const format = this.pageFormatOf(document);
+        if (format.mediaSizeName !== '1') return null;
+        const [left, right, top, bottom] = ['leftMargin', 'rightMargin', 'topMargin', 'bottomMargin'].map(name => Number(format[name]));
+        const [short, long] = A4_POINTS;
+        const [paperWidth, paperHeight] = Number(format.paperOrientation) === 0 ? [long, short] : [short, long];
+        const area = { width: paperWidth - left - right, height: paperHeight - top - bottom, paperEdge: paperWidth - left };
+        return area.width > 0 && area.height > 0 ? area : null;
+    }
+
+    /**
+     * Bring what a file laid out on a wider or higher page than the first file's to that page, as a
+     * conversion does with a landscape section after a portrait one, so that nothing stands past the
+     * edge of the paper. What fits there stays as it is.
+     */
+    fitToPage(document, first) {
+        const [own, page] = [document, first].map(file => this.textArea(file));
+        if (!own || !page) return;
+        const isNarrower = own.width > page.width + 1;
+        const isLower = own.height > page.height + 1;
+        if (!isNarrower && !isLower) return;
+        const isFitted = this.fitWidth(document, this.partsOf(document).body, isNarrower ? own : null,
+            { width: isNarrower ? page.width : Infinity, height: isLower ? page.height : Infinity });
+        if (isFitted) this.addFinding('mergeFitted', document);
+    }
+
+    /**
+     * Fit elements into narrower lines
+     * @param {Object} document - See read
+     * @param {Array<Element>} elements - The body's, or a cell's
+     * @param {{width: number, paperEdge?: number}|null} own - The lines they were laid out in; null when
+     *   those aren't wider, or when it isn't known
+     * @param {{width: number, height: number}} room - What they have now
+     * @returns {boolean} Whether anything had to change
+     */
+    fitWidth(document, elements, own, room) {
+        // A page break holds a paragraph of its own
+        const blocks = elements.flatMap(element => (element.tagName === 'page-break' ? childrenNamed(element) : [element]));
+        const paragraphs = blocks.filter(({ tagName }) => tagName === 'paragraph');
+        let isFitted = own !== null && this.fitLayouts(document, paragraphs, own, room.width);
+        for (const paragraph of paragraphs) {
+            const indent = name => Number(paragraph.getAttribute(name)) || 0;
+            const width = Math.max(room.width - indent('LeftIndent') - indent('RightIndent') - Math.max(indent('FirstLineIndent'), 0),
+                Math.min(room.width, LEAST_LINE));
+            for (const image of Array.from(paragraph.getElementsByTagName('image'))) {
+                const [imageWidth, imageHeight] = ['width', 'height'].map(name => Number(image.getAttribute(name)));
+                if (!(imageWidth > 0 && imageHeight > 0) || (imageWidth <= width + 1 && imageHeight <= room.height + 1)) continue;
+                const scale = Math.min(width / imageWidth, room.height / imageHeight);
+                image.setAttribute('width', String(Math.floor(imageWidth * scale * 10) / 10));
+                image.setAttribute('height', String(Math.floor(imageHeight * scale * 10) / 10));
+                isFitted = true;
+            }
+        }
+        for (const table of blocks.filter(({ tagName }) => tagName === 'table')) {
+            const spans = (table.getAttribute('columnSpans') || '').split(',').map(Number);
+            const isWider = spans.every(span => span > 0) && spans.reduce((sum, span) => sum + span, 0) > room.width;
+            const widths = isWider ? writtenColumnWidths({ rows: [], columnWidths: spans }, room.width) : spans;
+            if (isWider) {
+                table.setAttribute('columnSpans', widths.join(','));
+                isFitted = true;
+            }
+            for (const row of childrenNamed(table, 'row')) {
+                let next = 0;
+                for (const cell of childrenNamed(row, 'cell')) {
+                    const column = next;
+                    const end = column + Math.max(1, Number.parseInt(cell.getAttribute('colspan'), 10) || 1);
+                    next = end;
+                    const inCell = columns => Math.max(1, columns.slice(column, end).reduce((sum, span) => sum + span, 0) - CELL_SIDE_MARGINS);
+                    // Widths that weren't changed may be shares, as older conversions wrote them: the page's room is what is sure
+                    const isKnown = isWider && end <= spans.length;
+                    if (this.fitWidth(document, childrenNamed(cell), isKnown ? { width: inCell(spans) } : null,
+                        isKnown ? { ...room, width: inCell(widths) } : room)) isFitted = true;
+                }
+            }
+        }
+        return isFitted;
+    }
+
+    /**
+     * Scale the indents and tab stops of paragraphs that were laid out in wider lines, by the same rule as
+     * a conversion (see layoutsToScale)
+     * @returns {boolean} Whether any had to be
+     */
+    fitLayouts(document, paragraphs, own, width) {
+        const layouts = paragraphs.map(paragraph => {
+            const value = name => Number(paragraph.getAttribute(name)) || 0;
+            const layout = { leftIndent: value('LeftIndent'), rightIndent: value('RightIndent'), firstLineIndent: value('FirstLineIndent') };
+            const stops = (paragraph.getAttribute('TabSet') || '').split(',').filter(Boolean).map(stop => {
+                const [position, alignment = '0', leader = '0'] = stop.split(':');
+                return { position: Number(position), alignment, leader };
+            }).filter(({ position }) => Number.isFinite(position)).sort((a, b) => a.position - b.position);
+            return { paragraph, stops, ...layout, tabStops: this.stopsInUse(document, paragraph, layout, stops, own.width), runs: [{ type: 'tab' }] };
+        });
+        const scaled = layoutsToScale(layouts, own.width, own.paperEdge ?? Infinity, width);
+        const written = value => (Number.isInteger(value) ? value.toFixed(1) : String(value));
+        for (const { paragraph, stops, leftIndent, rightIndent, firstLineIndent } of scaled) {
+            const layout = { leftIndent, rightIndent, firstLineIndent, tabStops: stops };
+            scaleLayout(layout, width / own.width);
+            for (const [name, value] of [['LeftIndent', layout.leftIndent], ['RightIndent', layout.rightIndent], ['FirstLineIndent', layout.firstLineIndent]]) {
+                if (paragraph.hasAttribute(name)) paragraph.setAttribute(name, written(value));
+            }
+            if (stops.length > 0) {
+                paragraph.setAttribute('TabSet', stopsBeforeEdge(layout.tabStops, width, layout.rightIndent)
+                    .map(({ position, alignment, leader }) => `${position.toFixed(1)}:${alignment}:${leader}`).join(','));
+            }
+        }
+        return scaled.length > 0;
+    }
+
+    /**
+     * The tab stops a paragraph's tabs lead to, going by its letters' estimated widths. A conversion writes
+     * Word's default stops up to the edge of the page, and most of them hold nothing.
+     * @returns {Array<Object>} Some of the stops
+     */
+    stopsInUse(document, paragraph, { leftIndent, rightIndent, firstLineIndent }, stops, width) {
+        const used = [];
+        if (stops.length === 0) return used;
+        let at = leftIndent + firstLineIndent;
+        const goOn = distance => {
+            at += distance;
+            const line = Math.max(width - rightIndent - leftIndent, LEAST_LINE);
+            if (at > width - rightIndent) at = leftIndent + (at - leftIndent) % line;
+        };
+        for (const item of Array.from(paragraph.children)) {
+            if (item.tagName === 'image') { goOn(Number(item.getAttribute('width')) || 0); continue; }
+            const start = Number(item.getAttribute('startOffset')) || 0;
+            const text = document.pool.slice(start, start + (Number(item.getAttribute('length')) || 0));
+            for (const part of text.split(/([\t\n])/)) {
+                if (part === '\n') at = leftIndent;
+                else if (part === '\t') {
+                    const stop = stops.find(({ position }) => position > at);
+                    if (!stop) continue;
+                    used.push(stop);
+                    at = stop.position;
+                } else if (part !== '') {
+                    goOn(estimatedWidth({
+                        type: 'text', text: part, fontFamily: item.getAttribute('family') || undefined,
+                        fontSize: Number(item.getAttribute('size')) || undefined, bold: item.getAttribute('bold') === 'true'
+                    }).most);
+                }
+            }
+        }
+        return used;
+    }
+
     /** Report what the merged document doesn't keep of each file */
     reportLosses(documents) {
         const [first] = documents;
         const propertyOf = (document, name) => (document.properties && childrenNamed(document.properties, name)[0]) || null;
         const valueOf = (element, name) => (element && element.getAttribute(name)) || '';
-        const formatOf = document => Object.entries(PAGE_FORMAT_DEFAULTS)
-            .map(([name, value]) => valueOf(propertyOf(document, 'pageFormat'), name) || value);
+        const formatOf = document => Object.values(this.pageFormatOf(document));
         const isSame = (a, b) => a === b || Math.abs(Number(a) - Number(b)) <= PAGE_FORMAT_TOLERANCE;
         const areSame = (a, b) => a.every((value, i) => isSame(value, b[i]));
         // The picture and its place; one without a picture shows nothing, wherever it would go

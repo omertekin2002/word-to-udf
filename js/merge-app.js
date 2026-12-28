@@ -19,6 +19,7 @@ const MERGE_FINDING_KEYS = {
     mergeUnshownText: 'merge.notes.mergeUnshownText',
     mergeParts: 'merge.notes.mergeParts',
     mergePageSetup: 'merge.notes.mergePageSetup',
+    mergeFitted: 'merge.notes.mergeFitted',
     mergeBackground: 'merge.notes.mergeBackground',
     mergeDefaultFont: 'merge.notes.mergeDefaultFont'
 };
@@ -167,7 +168,7 @@ class UdfMergeApp {
         name.textContent = file.name;
         const size = document.createElement('p');
         size.className = 'file-size';
-        size.textContent = formatFileSize(file.size);
+        setTranslatedText(size, 'fileSize.shown', { size: { fileSize: file.size } });
         details.append(name, size);
 
         const buttons = document.createElement('div');
@@ -230,7 +231,8 @@ class UdfMergeApp {
             const isNamed = Boolean(error) && Object.prototype.hasOwnProperty.call(MERGE_FAILURE_KEYS, error.code);
             // Saved again, moved or deleted since they were added: all of them, so none is left for the next try
             const unreadable = [];
-            if (!isNamed) for (const file of files) if (await isUnreadableFile(file)) unreadable.push(file.name);
+            const names = mergeFileNames(files);
+            if (!isNamed) for (const [i, file] of files.entries()) if (await isUnreadableFile(file)) unreadable.push(names[i]);
             this.isMerging = false;
             this.updateButton();
             if (run !== this.run) return;
