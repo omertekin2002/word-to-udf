@@ -4480,10 +4480,17 @@ class PdfParser {
             const parts = this.textAndTables(region, parsed, page);
             for (const group of this.levelPictures(own[i])) this.placePicture(parts, group, region, page);
 
+            for (const block of parts) if (block.type === 'table' && region.columns) block.isInColumn = true;
+
             const last = blocks[blocks.length - 1];
             const before = regions[i - 1];
-            if (before && region.columns && before.columns === region.columns && last && parts.length > 0 &&
-                last.bottom > region.columns.bottom - area.pitchOf(area.size) * 1.6 && parts[0].top < region.columns.top + area.size) {
+            const goesOver = before && region.columns && before.columns === region.columns && last && parts.length > 0 && parts[0].top < region.columns.top + area.size;
+            const room = goesOver ? region.columns.bottom - last.bottom : Infinity;
+            if (last && last.type === 'table' && parts.length > 0 && parts[0].type === 'table') {
+                // (A table stops where its next row didn't fit)
+                const [first] = parts;
+                if (room < Math.max(area.pitchOf(area.size) * 1.6, (first.bottom - first.top) / first.rows.length * 1.5) && this.joinTables(last, first, page)) parts.shift();
+            } else if (room < area.pitchOf(area.size) * 1.6) {
                 const joined = this.joinedOver(last, parts[0], page, parts[1]);
                 if (joined) {
                     blocks[blocks.length - 1] = { ...joined, top: last.top };
@@ -7652,7 +7659,7 @@ class PdfParser {
             rows.push({ type: 'row', cells: parsed, xs, height: Math.min(MOST_ROW_HEIGHT, Math.round(level.get(heights[row]) * 10) / 10) });
         }
         return {
-            type: 'table', rows, xs, openEdges: xs.filter((x, i) => table.down[i].rules.every(rule => rule.virtual)), top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
+            type: 'table', rows, xs, areaLeft: page.area.left, openEdges: xs.filter((x, i) => table.down[i].rules.every(rule => rule.virtual)), top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
             isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
             // Rows with no line between them: then a page's end without one says nothing
             hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
@@ -7929,8 +7936,20 @@ class PdfParser {
      * @returns {boolean} Whether `next`, at the top of a page, does go on with it
      */
     joinTables(table, next, page) {
+        if (this.isSameForm(table, next)) return false;
+        // In the next column of text, or on a page whose margins are the other way round, it is the
+        // same table where its columns are as wide
+        const shift = table.xs[0] - next.xs[0];
+        const isMoved = ((table.isInColumn && next.isInColumn) || Math.abs(shift - table.areaLeft + next.areaLeft) <= SAME_POSITION * 1.5) &&
+            Math.abs(shift) > SAME_POSITION * 1.5 && table.xs.length === next.xs.length &&
+            table.xs.every((x, i) => Math.abs(x - next.xs[i] - shift) <= SAME_POSITION);
+        if (isMoved) {
+            next.xs = next.xs.map(x => x + shift);
+            next.openEdges = next.openEdges.map(x => x + shift);
+            for (const box of new Set(next.rows.flatMap(row => row.cells.map(cell => cell.box)))) Object.assign(box, { x0: box.x0 + shift, x1: box.x1 + shift });
+        }
         const xs = this.sharedColumns(table, next);
-        if (!xs || this.isSameForm(table, next)) return false;
+        if (!xs) return false;
         if (xs !== table.xs) for (const row of table.rows) this.fitColumns(row, xs);
         for (const row of next.rows) this.fitColumns(row, xs);
         Object.assign(table, { xs, columnWidths: this.widthsOf(xs) });

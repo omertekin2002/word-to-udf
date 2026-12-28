@@ -1247,3 +1247,31 @@ test('an edge nobody drew stands where more texts put it', async () => {
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(Array.from(table.columnWidths, Math.round), [100, 200, 150]);
 });
+
+test('a table goes on in the next column of text, and on a page with its margins the other way round', async () => {
+    const rows = Array.from({ length: 12 }, (_, i) => [`${i + 1}.`, `${10 + i}.03.2024`, `${i + 1}.250,00`]);
+    const heading = ['Taksit', 'Vade', 'Tutar'];
+    const edges = [0, 50, 130, 210];
+    const viewed = [heading, ...rows].map(row => row.join(' · '));
+    const text = name => Array.from({ length: 60 }, (_, i) => `${name}${i}`).join(' ');
+    // In the columns of a page
+    const target = new PdfPage();
+    target.paragraph(90, `${text('davacının')} ${text('beyanı')} sona erer.`, { left: 72, right: 282, size: 11, leading: 15 });
+    const foot = 770;
+    const first = 2;
+    const draw = (own, left, top, some) => own.table(edges.map(x => left + x), Array.from({ length: some.length + 1 }, (_, i) => top + i * 18), some, { size: 10 });
+    draw(target, 72, foot - (first + 1) * 18, [heading, ...rows.slice(0, first)]);
+    draw(target, 313, 78, [heading, ...rows.slice(first)]);
+    target.paragraph(78 + (rows.length - first + 2) * 18, `${text('davalının')} son bulur.`, { left: 313, right: 523, size: 11, leading: 15 });
+    const columns = tablesOf(await convert(target));
+    assert.deepEqual(columns.map(viewOf), [viewed]);
+    // On two sheets bound at one side
+    const sheet = (left, some, top) => {
+        const own = new PdfPage();
+        own.paragraph(top ? 400 : 90, `${BODY} ${BODY} ${BODY} ${BODY}`, { left, right: left + 420 });
+        draw(own, left, top ? 72 : 770 - some.length * 18, some);
+        return own;
+    };
+    const bound = tablesOf(await convert([sheet(100, [heading, ...rows.slice(0, 6)], false), sheet(72, [heading, ...rows.slice(6)], true)]));
+    assert.deepEqual(bound.map(viewOf), [viewed]);
+});
