@@ -1189,3 +1189,16 @@ test('a new sentence of a row the page\'s end cuts goes back to it where every o
     assert.equal(table.rows.length, 4);
     assert.match(viewOf(table)[2], /^Üç · .*cevap şudur\..*Bu konuda ayrıca keşif/);
 });
+
+test('a label and the text over it that end near each other by chance are aligned by the edges their column has', async () => {
+    const xs = [72, 172, 372, 522];
+    // As wide as to end where the centered heading ends
+    const rows = [['Taraf', 'Delil', 'Durumu'], ['Davalıları', 'Trafik kazası raporu', 'Celp edilecek'], ['', 'Bilirkişi raporu', 'Sunuldu'], ['Vekil', 'Tapu senedi', 'Bekleniyor'], ['', 'Fatura', 'Sunuldu']];
+    const target = page();
+    [120, 138, 174, 210].forEach(y => target.line(72, y, 522, y));
+    [156, 192].forEach(y => target.line(172, y, 522, y));
+    set(target, xs, 120, rows, ['ccc', 'lll', 'lll', 'cll', 'lll'], 5.4);
+    const [table] = tablesOf(await convert(target));
+    const firsts = Array.from(table.rows, row => row.cells[0]).filter(cell => !cell.vMergeContinue);
+    assert.deepEqual(firsts.map(cell => `${cellText(cell)} ${letterOf(blocksOf(cell)[0])}`), ['Taraf c', 'Davalıları l', 'Vekil c']);
+});
