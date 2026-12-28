@@ -467,6 +467,27 @@ test('blanks to fill in, drawn as lines beside a label, are written with undersc
     assert.ok(!codesOf(parsed).includes('pdfDrawings'));
 });
 
+test('a blank takes no more room than it has in an editor that draws letters whole points wide', async () => {
+    const page = new PdfPage();
+    const size = 11;
+    // A Times New Roman space is 2.75 pt wide at 11 pt and an underscore 5.5, which round to 3 and 6
+    page.text(72, 100, `Teslim:${' '.repeat(44)}Saat`, { size }).line(72 + widthOf('Teslim:', size), 102, 72 + widthOf(`Teslim:${' '.repeat(44)}`, size), 102);
+    page.text(72, 130, 'Tarih:', { size }).line(111, 132, 300, 132);
+    page.text(72, 160, 'İmza:', { size }).line(105, 162, 523, 162);
+    page.paragraph(200, prose('Birinci', 60), { justify: true, right: 523, size });
+    // At 12 pt both are whole, but a line up to the margin still ends just before it
+    page.text(72, 400, 'Onay:').line(105, 402, 523, 402).text(72, 430, 'Adres:').line(111, 432, 303, 432);
+    const parsed = await convert(page);
+    const blank = start => textOf(find(parsed, start)).match(/_{5,}| {6,}/)[0].length;
+    assert.equal(blank('Teslim'), Math.floor(121 / 3));
+    assert.equal(blank('Tarih'), Math.floor(189 / 6 + 0.1));
+    assert.equal(blank('Adres'), 32);
+    for (const [start, label] of [['İmza', 33], ['Onay', 33]]) {
+        const width = label + blank(start) * 6;
+        assert.ok(width <= 450.5 && width > 435, `${start}: ${width}`);
+    }
+});
+
 test('a line drawn away from the text is a line of its own; one with no room of its own is reported', async () => {
     const page = new PdfPage();
     let y = page.paragraph(80, prose('Birinci', 30), { justify: true, right: 523 });

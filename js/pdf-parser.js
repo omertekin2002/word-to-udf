@@ -3871,13 +3871,22 @@ class PdfParser {
         if (blanks.length > 0) page.chars.push(...blanks);
     }
 
-    /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are as wide */
+    /**
+     * How wide an underscore, or a dot, of a blank is at most: the editor may draw each letter a whole
+     * number of points wide (see editorWidth)
+     */
+    blankWidth(text, family, size) {
+        const width = text === '.' ? 0.25 : /^(?:Times|Calibri|Cambria|Garamond)/.test(family) ? 0.5 : 0.556;
+        return Math.max(width * size, Math.round(width * halfPoint(size)));
+    }
+
+    /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are surely no wider */
     blankLetter(page, stroke, { from, to }, { y, size, font }, isBetween = false) {
-        const isDotted = isBetween && stroke.isDotted;
-        const width = (isDotted ? 0.25 : /^(?:Times|Calibri|Cambria|Garamond)/.test(font.family) ? 0.5 : 0.556) * size;
+        const letter = isBetween && stroke.isDotted ? '.' : '_';
+        const width = this.blankWidth(letter, font.family, size);
         const color = isPrintedBlack(stroke.color) ? null : stroke.color;
         return markLetter(page, {
-            text: (isDotted ? '.' : '_').repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
+            text: letter.repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
             color, solid: color, font: { id: 'mark', family: font.family, known: true }
         });
     }
@@ -3922,13 +3931,26 @@ class PdfParser {
         return isNote;
     }
 
-    /** Cut the blanks that go on past the text's right edge, where they would wrap */
+    /**
+     * Cut the blanks that go on past the text's right edge, or as far as there once the editor has drawn
+     * the text before them, where they would wrap
+     */
     fitBlanks(lines, area) {
         for (const line of lines) {
             const word = line.words[line.words.length - 1];
             const blank = word.chars[word.chars.length - 1];
             const right = area.right + SAME_POSITION;
-            if (!blank.isBlank || blank.x1 <= right || blank.x0 >= right - line.size) continue;
+            if (!blank.isBlank || blank.x0 >= right - line.size) continue;
+            if (blank.x1 <= right) {
+                const room = area.left + Math.floor(area.right - area.left) - 0.5 - Math.max(blank.x0, this.writtenEnd(line));
+                const count = Math.max(2, Math.floor(room / this.blankWidth(blank.text[0], blank.font.family, blank.size)));
+                if (count >= blank.text.length) continue;
+                // It stays as wide as it is drawn for all that goes by its place
+                word.chars = [...word.chars.slice(0, -1), { ...blank, text: blank.text.slice(0, count) }];
+                word.text = word.chars.map(char => char.text).join('');
+                line.text = line.words.map(({ text }) => text).join(' ');
+                continue;
+            }
             const start = Math.max(blank.x0, line.words.length === 1 ? area.left : blank.x0);
             const count = Math.max(2, Math.floor(blank.text.length * (area.right - start) / (blank.x1 - blank.x0)));
             const cut = { ...blank, text: blank.text.slice(0, count), x0: start, x1: area.right };
@@ -3938,6 +3960,19 @@ class PdfParser {
             word.text = word.chars.map(char => char.text).join('');
             Object.assign(line, { x0: line.words[0].x0, x1: area.right, text: line.words.map(({ text }) => text).join(' ') });
         }
+    }
+
+    /** Where a line's text before the blank at its end reaches in an editor that draws letters whole points wide */
+    writtenEnd(line) {
+        const last = line.words[line.words.length - 1];
+        const widthOf = (text, { font, size, bold }) => wholePointWidth({ text, fontFamily: font.family, fontSize: halfPoint(size), bold });
+        let x = line.x0;
+        line.words.forEach((word, i) => {
+            if (word.tab) x = word.x0;
+            else if (i > 0) x += widthOf(' '.repeat(word.ruled ? this.blankSpaces(word, line) : this.spacesBefore(word, line)), word.chars[0]);
+            for (const char of word === last ? word.chars.slice(0, -1) : word.chars) x += widthOf(char.text, char);
+        });
+        return x;
     }
 
     /**
@@ -5113,7 +5148,7 @@ class PdfParser {
                         // A space is underlined or struck only when the words on both sides are
                         const next = this.formatOf(word.chars[0], line, raised);
                         const between = format.key === next.key ? format : this.plain(next);
-                        if (i > 0 && word.ruled) push(' '.repeat(this.spacesBefore(word, line)), this.underlined(between));
+                        if (i > 0 && word.ruled) push(' '.repeat(this.blankSpaces(word, line)), this.underlined(between));
                         else push(' '.repeat(i > 0 ? this.spacesBefore(word, line) : 1), between);
                     } else if (!hyphen) {
                         const run = runs[runs.length - 1];
@@ -5148,6 +5183,18 @@ class PdfParser {
         // Without space characters the gap tells
         const usual = Math.max(line.usualGap || 0, line.size * 0.25);
         return word.gap >= usual * 1.8 ? Math.min(Math.round(word.gap / usual), MAX_SPACES) : 1;
+    }
+
+    /**
+     * How many underlined spaces draw the blank before a word: no more than surely fit in it, as the
+     * editor may draw each a whole number of points wide (see editorWidth), and the text after it
+     * would move or wrap
+     */
+    blankSpaces(word, line) {
+        const spaces = this.spacesBefore(word, line);
+        if (spaces <= 5) return spaces;
+        const width = word.gap / spaces;
+        return Math.max(5, Math.floor(word.gap / Math.max(width, Math.round(width)) + 0.1));
     }
 
     /**

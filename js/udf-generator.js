@@ -176,6 +176,12 @@ const MAX_FILL_SPACES = 500;
 // How much of the way to a stop spaces fill, as the editor may draw them a little wider than worked out,
 // and how much of their width they surely take
 const SURE_FILL = 0.96;
+// The room, in points, left free where whole-point spaces are wider than worked out: a font's hinting can make
+// the short text before them that much wider still
+const HINTING_ROOM = 2;
+// A stop from this much before the edge of the text to this much past it, in points, counts as one at the
+// edge, and is written this much before it (see stopsBeforeEdge)
+const EDGE_STOP = { before: 1.5, past: 1, room: 0.5 };
 // The formatting that shows on a drawn tab's line: tabs that share it draw one line
 const LINE_FORMATTING = ['fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'background', 'superscript', 'subscript'];
 
@@ -229,6 +235,9 @@ const LETTER_WIDTHS = [
     .flatMap(([width, letters]) => Array.from(letters, letter => [letter, Number(width) / 1000]))))]);
 const CAPITAL_WIDTH = 0.74;
 
+// The width all letters of a typewriter font have
+const EQUAL_WIDTHS = [[/^(?:courier|liberation mono)/i, 0.6], [/^consolas/i, 0.55]];
+
 // How much wider or narrower than Times New Roman's the text of other fonts is, and the width of their
 // space at most and at least. A font not listed may be replaced by any other, so its space is taken as wide.
 const FONT_WIDTHS = [
@@ -236,19 +245,21 @@ const FONT_WIDTHS = [
     [/tahoma/i, { text: 1.15, space: 0.32, leastSpace: 0.29 }],
     [/arial|helvetica|segoe/i, { text: 1.15, space: 0.32, leastSpace: 0.22 }],
     [/verdana/i, { text: 1.35, space: 0.36, leastSpace: 0.34 }],
-    [/courier|consolas|mono/i, { text: 1.35, space: 0.61, leastSpace: 0.54 }]
+    [/courier|mono/i, { text: 1.35, space: 0.61, leastSpace: 0.54 }]
 ];
 const OTHER_FONT_WIDTHS = { text: 1.15, space: 0.32, leastSpace: 0.22 };
 
 /**
  * The letter widths of a parsed item's font
  * @param {Object} item - A parsed item
- * @returns {{letters: Map<string, number>, text: number, space: number, leastSpace: number, known: boolean}} known is false for a font
+ * @returns {{letters: {get: function(string): (number|undefined)}, text: number, space: number, leastSpace: number, known: boolean}} known is false for a font
  *   LETTER_WIDTHS doesn't have, measured as Times New Roman times text
  */
 function fontWidths(item) {
     const family = (item.fontFamily || 'Times New Roman').trim();
     const style = item.bold ? 1 : 0;
+    const equal = EQUAL_WIDTHS.find(([name]) => name.test(family));
+    if (equal) return { letters: { get: () => equal[1] }, text: 1, space: equal[1], leastSpace: equal[1], known: true };
     const listed = LETTER_WIDTHS.find(([name]) => name.test(family));
     if (listed) {
         const space = listed[1][style].get(' ');
@@ -285,6 +296,53 @@ function estimatedWidth(item) {
 }
 
 /**
+ * How wide an item may be on its line in the editor, in points, at least and at most: Java Swing, whose
+ * styled document the UDF is, draws each letter a whole number of points wide unless it is told
+ * otherwise, and which of the two the editor does isn't known
+ * @param {Object} item - A parsed item other than a tab or break
+ * @returns {{least: number, most: number}}
+ */
+function editorWidth(item) {
+    const { least, most } = estimatedWidth(item);
+    if (item.type !== 'text') return { least, most };
+    const whole = wholePointWidth(item);
+    // Its hinting may still round a letter the other way
+    return { least: Math.min(least, whole * 0.97), most: Math.max(most, whole * 1.03) };
+}
+
+/**
+ * How wide a text is with each letter's width rounded to whole points
+ * @param {Object} item - A parsed text item
+ * @returns {number}
+ */
+function wholePointWidth(item) {
+    const { letters, text } = fontWidths(item);
+    const size = (item.fontSize || 12) * text;
+    return Array.from(item.text).reduce((sum, letter) => sum + Math.round((letters.get(letter) ?? CAPITAL_WIDTH) * size), 0);
+}
+
+/**
+ * A paragraph's stops with the one at the right edge of its lines just before that edge. The width is a
+ * fraction of a point, and positions are written to a tenth, so a stop at the margin can be written
+ * a hair past the last place the line has, or past it once the editor drops that fraction, and the text
+ * that ends there would wrap. Stops farther past the margin stay, as Word lets text end there, and so does a
+ * left stop with others after it: no text ends at it.
+ * @param {Array<{position: number, alignment: number, leader: number}>} stops - In position order
+ * @param {number} width - The width of the lines, in points, their right indent included
+ * @param {number} rightIndent
+ * @returns {Array<{position: number, alignment: number, leader: number}>}
+ */
+function stopsBeforeEdge(stops, width, rightIndent) {
+    const edge = width - rightIndent;
+    const last = stops.findLastIndex(({ position, alignment }, i) => position >= edge - EDGE_STOP.before && position <= edge + EDGE_STOP.past &&
+        (alignment !== 0 || i === stops.length - 1));
+    if (last < 0) return stops;
+    const position = Math.floor((Math.floor(width) - rightIndent - EDGE_STOP.room) * 10) / 10;
+    if (stops[last].position <= position || position <= (last > 0 ? stops[last - 1].position : 0)) return stops;
+    return stops.map((stop, i) => (i === last ? { ...stop, position } : stop));
+}
+
+/**
  * How wide the text after each tab is at most, up to the next tab or line break
  * @param {Array<Object>} items - Parsed items
  * @returns {Array<number>} By item, in points
@@ -294,7 +352,7 @@ function widthsToNextTab(items) {
     let width = 0;
     for (let i = items.length - 1; i >= 0; i--) {
         widths[i] = width;
-        width = ['tab', 'break', 'pageBreak'].includes(items[i].type) ? 0 : width + estimatedWidth(items[i]).most;
+        width = ['tab', 'break', 'pageBreak'].includes(items[i].type) ? 0 : width + editorWidth(items[i]).most;
     }
     return widths;
 }
@@ -389,7 +447,7 @@ function placesAfterTab(places, stops, right, following) {
 /**
  * The spaces that draw the line of tabs in a row, which one tab after them then leads to the last one's stop.
  * With text after the line, that has to be so from every place it may start at, and for spaces a
- * little narrower or wider than worked out.
+ * little narrower or wider than worked out, or a whole number of points wide.
  * @param {Object} tab - The first of the tabs
  * @param {Object} line
  * @param {Array<{least: number, most: number}>} line.places - Where it may start, parted at the stops (see splitAtStops)
@@ -404,6 +462,8 @@ function placesAfterTab(places, stops, right, following) {
 function lineSpaces(tab, { places, stops, count, right, following, followed }) {
     const { space, leastSpace } = fontWidths(tab);
     const size = tab.fontSize || 12;
+    // The editor may draw each space a whole number of points wide (see editorWidth)
+    const [whole, leastWhole] = [Math.round(space * size), Math.round(leastSpace * size)];
     let fewest = 1;
     let most = MAX_FILL_SPACES;
     const ends = [];
@@ -415,9 +475,12 @@ function lineSpaces(tab, { places, stops, count, right, following, followed }) {
         const passed = stops.slice(first, first + count - 1);
         if (passed.some(({ position, alignment, leader }) => alignment !== 0 || leader !== 0 || position >= right)) return null;
         const end = startAtStop(last, place.most, right, following);
-        most = Math.min(most, Math.floor((end - place.most) * SURE_FILL / (space * size)));
+        const room = end - place.most;
+        most = Math.min(most, Math.floor(room * SURE_FILL / (space * size)));
+        if (whole > space * size) most = Math.min(most, Math.floor((room - HINTING_ROOM) / whole));
         if (passed.length > 0 && followed) {
-            fewest = Math.max(fewest, Math.ceil((passed[passed.length - 1].position - place.least) / (leastSpace * SURE_FILL * size)));
+            const distance = passed[passed.length - 1].position - place.least;
+            fewest = Math.max(fewest, Math.ceil(distance / (leastSpace * SURE_FILL * size)), Math.floor(distance / leastWhole) + 1);
         }
         ends.push({ least: end, most: end, aligned: last.alignment !== 0 });
     }
@@ -855,9 +918,10 @@ class UdfGenerator {
      * Build paragraph element XML
      * @param {Object} paragraph - Paragraph data
      * @param {Array} childElements - Child element strings
+     * @param {{width?: number}} [line] - The width of its lines, in points
      * @returns {string} Paragraph XML
      */
-    buildParagraphElement(paragraph, childElements) {
+    buildParagraphElement(paragraph, childElements, { width = this.textWidth() } = {}) {
         const alignmentMap = {
             'left': '0',
             'center': '1',
@@ -892,9 +956,9 @@ class UdfGenerator {
         // its stops are those of its positional tabs (see DocxParser.placePositionalTabs), which
         // Word aligns ignoring every other stop.
         const ownStops = paragraph.tabStops || [];
-        const tabStops = !paragraph.positionalTabStops && childElements.some(element => element.startsWith('<tab '))
+        const tabStops = stopsBeforeEdge(!paragraph.positionalTabStops && childElements.some(element => element.startsWith('<tab '))
             ? this.withDefaultTabStops(ownStops)
-            : ownStops;
+            : ownStops, width, paragraph.rightIndent || 0);
         if (tabStops.length > 0) {
             const stops = tabStops.map(stop => `${stop.position.toFixed(1)}:${stop.alignment}:${stop.leader}`);
             attrs += ` TabSet="${stops.join(',')}"`;
@@ -991,7 +1055,7 @@ class UdfGenerator {
      * the tab's formatting go before it, as many as surely fit in front of its stop, and the
      * tab stays, so what follows it keeps its column. Tabs in a row with the same formatting are one
      * line: one run of spaces past the stops of all but the last, then one tab to the last one's.
-     * The text before a tab is only estimated (see estimatedWidth), so the line may start at one of several
+     * The text before a tab is only estimated (see editorWidth), so the line may start at one of several
      * places. With text after it on its line, the spaces have to lead to the right stop from all of
      * them (see lineSpaces): where none do, the tab stays without spaces. With nothing after it the
      * line matters more than where it ends, and it is drawn to the farthest of the stops it may reach.
@@ -1005,7 +1069,8 @@ class UdfGenerator {
      */
     drawnRuns(items, layout, { width = this.textWidth() } = {}) {
         if (!items.some(isDrawnTab)) return items;
-        const stops = layout.positionalTabStops ? layout.tabStops || [] : this.withDefaultTabStops(layout.tabStops || []);
+        const stops = stopsBeforeEdge(layout.positionalTabStops ? layout.tabStops || [] : this.withDefaultTabStops(layout.tabStops || []),
+            width, layout.rightIndent || 0);
         const left = layout.leftIndent || 0;
         const right = width - (layout.rightIndent || 0);
         const start = layout.numbering && !layout.numbering.asText ? left : firstLineStart(layout);
@@ -1023,7 +1088,7 @@ class UdfGenerator {
                 places = [{ least: left, most: left }];
                 aligned = held = false;
             } else if (item.type !== 'tab') {
-                const width = estimatedWidth(item);
+                const width = editorWidth(item);
                 places = places && places.map(place => ({ ...place, least: place.least + width.least, most: place.most + width.most }));
                 if (places && places.some(({ most }) => most > right)) places = null;
             } else {
@@ -1051,7 +1116,8 @@ class UdfGenerator {
                         const size = item.fontSize || 12;
                         const spaces = Math.ceil(SHORT_FILL_LINE / (space * size));
                         drawn.push({ ...item, type: 'text', text: ' '.repeat(spaces) });
-                        places = places && places.map(({ least, most }) => ({ least: least + spaces * space * size, most: most + spaces * space * size }));
+                        const widths = [space * size, Math.round(space * size)];
+                        places = places && places.map(({ least, most }) => ({ least: least + spaces * Math.min(...widths), most: most + spaces * Math.max(...widths) }));
                     }
                 }
                 if (line) {
@@ -1377,7 +1443,7 @@ class UdfGenerator {
                 this.currentOffset += 1;
             }
 
-            cellElements.push(this.buildParagraphElement(paragraph, paraElements));
+            cellElements.push(this.buildParagraphElement(paragraph, paraElements, { width: width - CELL_SIDE_MARGINS }));
 
             // Add newline between paragraphs, and before a nested table (except last)
             if (i < blocks.length - 1) {
