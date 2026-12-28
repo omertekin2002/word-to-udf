@@ -810,8 +810,14 @@ const MATH_END = '\uFFFF';
 const MATH_LINE = '\uFDD0';
 // A manual line break in an equation (w:br)
 const MATH_BREAK = '\uFDD1';
+// The text of an equation's run that looks unlike the paragraph (see runLook): the first mark, the number of its
+// look in digits of base 16 from the third on, its text, and the second mark
+const MATH_LOOK = '\uFDD2';
+const MATH_LOOK_END = '\uFDD3';
+const MATH_LOOK_DIGIT = 0xFDE0;
+const MATH_LOOK_MARKS = /[\uFDD2\uFDD3\uFDE0-\uFDEF]/g;
 // A number or word beside a structure, which would run into it: 3 and 1/2, 10^2 and 3, x_1 and y
-const MATH_JOINT = /([\p{L}\p{N}\p{M})]?)([\uFFFE\uFFFF]+)(?=([\p{L}\p{N}(√]?))/gu;
+const MATH_JOINT = /([\p{L}\p{N}\p{M})]?)([\uFFFE\uFFFF\uFDD2\uFDD3\uFDE0-\uFDEF]+)(?=([\p{L}\p{N}(√]?))/gu;
 
 // The result runs given to EQ fields (see addDisplayFieldResults) that draw a fraction, script or root
 const EQUATION_FIELD_RUNS = new WeakSet();
@@ -5408,7 +5414,7 @@ function mathJoint(before, after, ends, starts) {
 
 /**
  * Take the marks of structures out of a piece of an equation's linear text, leaving a space where one is
- * needed (see mathJoint)
+ * needed (see mathJoint). The marks of its runs' looks stay (see mathPieces).
  * @param {string} text - See DocxParser.mathText
  * @param {string} line - What ends a line of an equation array in it; a manual line break is a space
  *   where that isn't a line feed
@@ -5416,8 +5422,65 @@ function mathJoint(before, after, ends, starts) {
  */
 function settleMathText(text, line = '; ') {
     return text.replace(MATH_JOINT, (match, before, marks, after) =>
-        before + mathJoint(before, after || '', marks.includes(MATH_END), marks.includes(MATH_START)))
+        before + mathJoint(before, after || '', marks.includes(MATH_END), marks.includes(MATH_START)) +
+            marks.replace(/[\uFFFE\uFFFF]/g, ''))
         .replaceAll(MATH_LINE, line).replaceAll(MATH_BREAK, line === '\n' ? line : ' ');
+}
+
+/**
+ * What decides whether a run's text can be seen, and in what
+ * @param {Object} formatting - Resolved run formatting (see parseRunFormatting)
+ * @returns {{color?: string, background?: string, unseen?: boolean, fontSize: number}}
+ */
+function runLook({ color, background, unseen, fontSize }) {
+    return { ...(color && { color }), ...(background && { background }), ...(unseen && { unseen }), fontSize };
+}
+
+/**
+ * Put marks around the words of an equation's run, so that its look is found again in the linear text
+ * @param {string} text
+ * @param {number} index - The number of its look
+ * @returns {string}
+ */
+function markLook(text, index) {
+    const start = text.length - text.trimStart().length;
+    const end = text.trimEnd().length;
+    const digits = Array.from(index.toString(16), digit => String.fromCharCode(MATH_LOOK_DIGIT + parseInt(digit, 16))).join('');
+    return text.slice(0, start) + MATH_LOOK + digits + text.slice(start, end) + MATH_LOOK_END + text.slice(end);
+}
+
+/**
+ * Cut an equation's settled linear text (see settleMathText) at the marks of its runs' looks
+ * @param {string} text
+ * @param {{list: Array<Object>, plain: boolean}} looks - See DocxParser.mathText
+ * @returns {Array<{text: string, look: Object|null}>} look: of a run that looks unlike the paragraph; the
+ *   operators have it too where all the words do
+ */
+function mathPieces(text, { list, plain }) {
+    const alike = !plain && list.length > 0 && list.every(look => JSON.stringify(look) === JSON.stringify(list[0]));
+    if (list.length === 0 || alike) return [{ text: text.replace(MATH_LOOK_MARKS, ''), look: alike ? list[0] : null }];
+    const pieces = [];
+    let look = null;
+    for (const [, start, digits, end, words] of text.matchAll(/(\uFDD2)([\uFDE0-\uFDEF]*)|(\uFDD3)|([^\uFDD2\uFDD3]+)/g)) {
+        if (start) look = list[parseInt(Array.from(digits, digit => (digit.charCodeAt(0) - MATH_LOOK_DIGIT).toString(16)).join(''), 16)] || null;
+        else if (end) look = null;
+        else pieces.push({ text: words, look });
+    }
+    return pieces;
+}
+
+/**
+ * The words of an equation a note may quote: those that can be seen, as hidden ones shouldn't be told either
+ * @param {Array<{text: string, look: Object|null}>} pieces - See mathPieces
+ * @param {Object} formatting - What the pieces with no look of their own are written in
+ * @param {string|null|undefined} behind - The fill the paragraph stands on, nothing for the page
+ * @returns {string}
+ */
+function shownMath(pieces, formatting, behind) {
+    return shortExample(pieces.filter(({ look }) => {
+        const { color, background, unseen, fontSize } = look || formatting;
+        return !unseen && fontSize > UNSEEN_TEXT_SIZE && !(color && blendsIn(color, background || behind || '#FFFFFF'));
+    }).map(({ text }) => text).join(''));
 }
 
 /**
@@ -6519,6 +6582,8 @@ class DocxParser {
         this.tableSpace = { width: writtenTextWidth({}), known: false };
         // The fill of the nearest filled cell or text box around the content being parsed; null without one
         this.backgroundFill = null;
+        // What the paragraph being read stands on: its own shading, else that fill
+        this.paragraphFill = null;
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out note references
@@ -8390,11 +8455,13 @@ class DocxParser {
                     if (inFieldInstruction(run)) return;
                     // Its hidden runs add their text to hidden
                     const edges = {};
-                    const math = this.equationText(run, style.run, hidden, [], edges).replaceAll('\n', ' ');
+                    const pieces = this.equationPieces(run, style.run, hidden, [], edges);
+                    const math = pieces.map(piece => piece.text).join('').replaceAll('\n', ' ');
                     if (math.trim() !== '') {
                         text += mathJoint(text.slice(-1), math[0], false, edges.starts) + math;
-                        findings.push(['equations', shortExample(math)]);
                         const formatting = this.parseRunFormatting(run, style.run);
+                        findings.push(['equations', shownMath(pieces, formatting,
+                            this.paragraphShading(style.paragraph, this.readParagraphProperties(pPr)) || this.noteFillAround(para, note))]);
                         if (formatting.doubleStrike) doubleStruck = true;
                         if (hasStyledUnderline(formatting)) styledUnderline = true;
                         if (formatting.characterBorder === true) bordered = true;
@@ -10999,6 +11066,7 @@ class DocxParser {
         const hidden = { found: false, text: '' };
         const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false, characterBorder: false, textEffects: false };
         for (const run of runs) {
+            this.paragraphFill = shading || this.backgroundFill;
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
         this.paragraphPlaces.set(paragraph, this.inDiscardedCell ? null : copyLocation(this.location));
@@ -12892,7 +12960,8 @@ class DocxParser {
     /**
      * Parse an equation (m:oMath) into a text item of its linear text (see mathText), reported as
      * an equations finding. The text takes the paragraph's run formatting, as a run without its
-     * own w:rPr would; All Caps doesn't change it, as x and X are different variables. Its hidden
+     * own w:rPr would, but the color, background, transparency and size of its own runs, so that what
+     * can't be seen in Word stays unseen; All Caps doesn't change it, as x and X are different variables. Its hidden
      * runs are left out (see mathText). Each equation after the first in an m:oMathPara starts a
      * new line, as Word shows it.
      * @param {Element} oMath - The m:oMath element
@@ -12906,11 +12975,11 @@ class DocxParser {
     parseEquation(oMath, paragraphRun = {}, hidden = null, lost = null) {
         const drawings = [];
         const edges = {};
-        const text = this.equationText(oMath, paragraphRun, hidden, drawings, edges);
+        const pieces = this.equationPieces(oMath, paragraphRun, hidden, drawings, edges);
         const { starts, ends } = edges;
         // Linear text can't hold a picture: it follows the equation's
         const pictures = drawings.flatMap(drawing => this.parsePictures(drawing, hidden));
-        if (text.trim() === '') return pictures;
+        if (pieces.every(({ text }) => text.trim() === '')) return pictures;
         const resolved = this.parseRunFormatting(oMath, paragraphRun);
         // hidden, caps, smallCaps, lang and vertAlign don't apply to the equation's text as a whole;
         // double strikethrough is written as a strikethrough and a styled underline as an underline, as for a
@@ -12923,7 +12992,7 @@ class DocxParser {
             if (isRaised(resolved)) lost.characterSpacing = true;
         }
 
-        this.addFinding('equations', shortExample(text));
+        this.addFinding('equations', shownMath(pieces, formatting, this.paragraphFill));
         const items = [];
         const parent = oMath.parentElement;
         if (parent && parent.namespaceURI === MATH_NS && parent.localName === 'oMathPara' &&
@@ -12932,11 +13001,15 @@ class DocxParser {
         }
         // A tab character typed in the equation is a tab, as in a run, and an equation array's lines are lines
         const written = [];
-        text.split(/([\t\n])/).forEach(part => {
-            if (part === '\t') written.push({ ...formatting, type: 'tab' });
-            else if (part === '\n') written.push({ type: 'break', fontFamily: formatting.fontFamily, fontSize: formatting.fontSize });
-            else if (part !== '') written.push({ ...formatting, text: part, mathEdges: {} });
-        });
+        const { color, background, unseen, ...rest } = formatting;
+        for (const { text, look } of pieces) {
+            const own = look ? { ...rest, ...look } : formatting;
+            text.split(/([\t\n])/).forEach(part => {
+                if (part === '\t') written.push({ ...own, type: 'tab' });
+                else if (part === '\n') written.push({ type: 'break', fontFamily: own.fontFamily, fontSize: own.fontSize });
+                else if (part !== '') written.push({ ...own, text: part, mathEdges: {} });
+            });
+        }
         // Where it meets the text beside it (see separateEquations)
         if (written[0].mathEdges) written[0].mathEdges.starts = starts;
         const last = written[written.length - 1];
@@ -12966,7 +13039,7 @@ class DocxParser {
     }
 
     /**
-     * Linear text of an equation (see mathText). An equation whose runs with text are all hidden
+     * Linear text of an equation (see mathText), in pieces by the look of its runs. An equation whose runs with text are all hidden
      * has none: the operators and brackets of its structures (a fraction's /, a script's ^) would
      * be all that is left.
      * @param {Element} oMath - The m:oMath element
@@ -12974,20 +13047,33 @@ class DocxParser {
      * @param {{found: boolean, text: string}} [hidden] - Set when a hidden run has text, which is appended
      * @param {Array<Element>} [drawings] - Receives the drawings its shown runs hold (see mathText)
      * @param {Object} [edges] - Gets starts and ends: whether a structure is at the text's start and end
-     * @returns {string} The lines of an equation array are ended by line feeds
+     * @returns {Array<{text: string, look: Object|null}>} See mathPieces. The lines of an equation array are ended by line feeds
      */
-    equationText(oMath, paragraphRun = {}, hidden = null, drawings = [], edges = {}) {
+    equationPieces(oMath, paragraphRun = {}, hidden = null, drawings = [], edges = {}) {
         const hiddenRuns = { found: false, text: '' };
         const visible = { found: false };
         // Word ends an equation with the line break before the next one, which starts a line anyway
-        const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings }).replace(/\uFDD1+$/, '');
+        const looks = { own: JSON.stringify(runLook(this.parseRunFormatting(oMath, paragraphRun))), list: [], plain: false };
+        const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings, looks })
+            .replace(/[\uFDD1\uFDD3]+$/, marks => marks.replaceAll(MATH_BREAK, ''));
         if (hiddenRuns.found && hidden) {
             if (!BLANK_TEXT.test(hiddenRuns.text)) hidden.found = true;
             hidden.text += hiddenRuns.text;
         }
-        edges.starts = /^[\uFFFE\uFFFF]*\uFFFE/.test(text);
-        edges.ends = /\uFFFF[\uFFFE\uFFFF]*$/.test(text);
-        return hiddenRuns.found && !visible.found ? '' : settleMathText(text, '\n');
+        const bare = text.replace(MATH_LOOK_MARKS, '');
+        edges.starts = /^[\uFFFE\uFFFF]*\uFFFE/.test(bare);
+        edges.ends = /\uFFFF[\uFFFE\uFFFF]*$/.test(bare);
+        return hiddenRuns.found && !visible.found ? [] : mathPieces(settleMathText(text, '\n'), looks);
+    }
+
+    /**
+     * Linear text of an equation as a whole (see equationPieces)
+     * @param {Element} oMath - The m:oMath element
+     * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
+     * @returns {string}
+     */
+    equationText(oMath, paragraphRun = {}) {
+        return this.equationPieces(oMath, paragraphRun).map(({ text }) => text).join('');
     }
 
     /**
@@ -13011,11 +13097,13 @@ class DocxParser {
      * on, see parseRunFormatting) adds nothing.
      * @param {Element} element - An m:oMath, or an element inside one
      * @param {{paragraphRun?: Object, hidden?: {found: boolean, text: string}|null,
-     *   visible?: {found: boolean}|null, drawings?: Array<Element>|null}} [context] - paragraphRun: run properties from the paragraph's
+     *   visible?: {found: boolean}|null, drawings?: Array<Element>|null,
+     *   looks?: {own: string, list: Array<Object>, plain: boolean}|null}} [context] - paragraphRun: run properties from the paragraph's
      *   style; hidden: set when a hidden run has text, which is appended to hidden.text; visible:
      *   set when a run that isn't hidden has text other than whitespace; drawings: receives each
      *   w:drawing, w:pict and w:object of a run that isn't hidden, which adds no text; aligned: whether
-     *   it is in an equation array, where & is no text
+     *   it is in an equation array, where & is no text; looks: receives the look (see runLook) of each run whose words look
+     *   unlike the paragraph's own text, which are marked with its number (see markLook), and whether others have words
      * @returns {string}
      */
     mathText(element, context = {}) {
@@ -13027,8 +13115,9 @@ class DocxParser {
             return branch ? children(branch) : '';
         }
         if ((ns === MATH_NS || ns === WORD_NS) && name === 'r') {
-            const isHidden = this.parseRunFormatting(element, context.paragraphRun || {}).hidden;
-            const text = this.mathChildrenText(element, { ...context, hidden: null, visible: null, drawings: isHidden ? null : context.drawings });
+            const formatting = this.parseRunFormatting(element, context.paragraphRun || {});
+            const isHidden = formatting.hidden;
+            const text = this.mathChildrenText(element, { ...context, hidden: null, visible: null, looks: null, drawings: isHidden ? null : context.drawings });
             if (isHidden) {
                 if (context.hidden && text !== '') {
                     context.hidden.found = true;
@@ -13036,7 +13125,12 @@ class DocxParser {
                 }
                 return '';
             }
-            if (context.visible && text.trim() !== '') context.visible.found = true;
+            if (text.trim() === '') return text;
+            if (context.visible) context.visible.found = true;
+            if (!context.looks) return text;
+            const look = runLook(formatting);
+            if (JSON.stringify(look) !== context.looks.own) return markLook(text, context.looks.list.push(look) - 1);
+            context.looks.plain = true;
             return text;
         }
         if (ns === WORD_NS) {
@@ -13101,16 +13195,18 @@ class DocxParser {
             case 'bar': {
                 const base = part('e');
                 if (base.trim() === '') return base;
+                const letters = Array.from(base.replace(MATH_LOOK_MARKS, '')).length;
                 const mark = name === 'acc' ? mathCharacter(element, 'accPr', 'chr', '\u0302')
                     : mathCharacter(element, 'barPr', 'pos', 'bot') === 'top' ? '\u0305' : '\u0332';
-                return structure(`${Array.from(base).length > 1 ? `(${base})` : base}${mark}`);
+                // The mark over a single letter is drawn with it, so it goes inside the marks of the letter's look
+                return structure(letters > 1 ? `(${base})${mark}` : base.replace(/\uFDD3*$/, ends => mark + ends));
             }
             case 'phant': {
                 const properties = childElement(element, 'phantPr', MATH_NS);
                 const show = properties && childElement(properties, 'show', MATH_NS);
                 if (!show || mathIsOn(show)) return children(element);
                 // It takes its room in Word, so what is on either side of it stays apart
-                const text = settleMathText(this.mathChildrenText(element, { ...context, hidden: null, visible: null, drawings: null }));
+                const text = settleMathText(this.mathChildrenText(element, { ...context, hidden: null, visible: null, looks: null, drawings: null }));
                 if (context.hidden && text !== '') {
                     context.hidden.found = true;
                     context.hidden.text += text;
@@ -13179,7 +13275,8 @@ class DocxParser {
     mathOperand(part, context = {}, sign = false) {
         if (!part) return '';
         const text = settleMathText(this.mathChildrenText(part, context));
-        if (text === '' || SIMPLE_MATH_OPERAND.test(text) || (sign && Array.from(text).length === 1)) return text;
+        const bare = text.replace(MATH_LOOK_MARKS, '');
+        if (text === '' || SIMPLE_MATH_OPERAND.test(bare) || (sign && Array.from(bare).length === 1)) return text;
         const shown = Array.from(part.children).filter(child => !(child.namespaceURI === MATH_NS && child.localName.endsWith('Pr')));
         const bracketed = d => d.namespaceURI === MATH_NS && d.localName === 'd' &&
             mathCharacter(d, 'dPr', 'begChr', '(') !== '' && mathCharacter(d, 'dPr', 'endChr', ')') !== '';
@@ -13291,7 +13388,7 @@ class DocxParser {
         // complex-script properties. Text with Latin letters keeps the ordinary ones, which is what
         // Turkish text is formatted by, whatever its w:szCs and w:bCs say.
         if (formatting.rightToLeft || formatting.complexScript) {
-            const text = childElements(run, 't').map(t => t.textContent || '').join('');
+            const text = [WORD_NS, MATH_NS].flatMap(ns => childElements(run, 't', ns)).map(t => t.textContent || '').join('');
             if (COMPLEX_SCRIPT_LETTER.test(text) || !/\p{L}/u.test(text)) {
                 for (const [key, plain] of Object.entries(COMPLEX_SCRIPT_PROPERTIES)) {
                     if (formatting[key] !== undefined) formatting[plain] = formatting[key];
