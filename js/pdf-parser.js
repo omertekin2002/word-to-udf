@@ -4685,7 +4685,8 @@ class PdfParser {
         const { left, right, size } = page.area;
         const isRunOn = this.notesPage !== undefined && this.notesPage.number === page.number - 1;
         const body = lines.filter(line => !line.margin);
-        const separators = page.rules.filter(rule => rule.horizontal && !rule.used && Math.abs(rule.from - left) <= 4 &&
+        // (A table's line can be drawn cell by cell: its first piece alone is as short as the one over notes)
+        const separators = joinRules(page.rules.filter(rule => rule.horizontal && !rule.used)).filter(rule => Math.abs(rule.from - left) <= 4 &&
             rule.to - rule.from > 30 && rule.at > page.height * 0.4).sort((a, b) => b.at - a.at);
         for (const separator of separators) {
             const below = body.filter(line => line.y > separator.at);
@@ -4697,6 +4698,7 @@ class PdfParser {
             const goesOn = isRunOn && Math.abs(below[0].size - this.notesPage.size) <= 0.5 && below[0].y - separator.at < size * 3 &&
                 (!isShort || !this.notesPage.hasEnded);
             if (!goesOn && !(isShort && this.isNoteMarked(below, body))) continue;
+            if (this.isTableUnder(separator, body)) continue;
             page.textBottom = separator.at;
             // Drawn twice by some programs
             for (const rule of page.rules) if (rule.horizontal && Math.abs(rule.at - separator.at) < 2 && Math.abs(rule.from - separator.from) < 3) rule.used = true;
@@ -4724,6 +4726,20 @@ class PdfParser {
             return below && !below.startsNote && below.y > line.y && !isAtEdge(line) && line.x1 < area.right && line.x1 + this.neededRoom(line, below) >= area.right - 1.5;
         })) this.notesJustified = false;
         return this.notesJustified === undefined ? area.justified : this.notesJustified;
+    }
+
+    /**
+     * Whether a drawn line stands under the heads of a table without other lines, whose rows can be numbered
+     * as notes are: most rows under it have two wide gaps or more, or its line above has one where they do
+     */
+    isTableUnder({ at }, lines) {
+        const gapsOf = line => line.words.slice(1).map((word, i) => ({ from: line.words[i].x1, to: word.x0 })).filter(({ from, to }) => to - from > line.size * 1.5);
+        const isMost = rows => rows.length > 1 && rows.length > below.length / 2;
+        const below = lines.filter(line => line.y > at);
+        if (isMost(below.filter(line => gapsOf(line).length > 1))) return true;
+        const head = lines.filter(line => line.y <= at).pop();
+        const heads = head && at - head.y < head.size * 1.5 ? gapsOf(head) : [];
+        return heads.length > 0 && isMost(below.filter(line => gapsOf(line).some(gap => heads.some(({ from, to }) => Math.min(to, gap.to) - Math.max(from, gap.from) > line.size))));
     }
 
     /** Whether the text under a line starts with a note's mark: raised there, or raised or in brackets in the text above */
