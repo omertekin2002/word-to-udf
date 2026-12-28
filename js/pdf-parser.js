@@ -4262,17 +4262,20 @@ class PdfParser {
                     return gaps.length === 0 || gaps[0] <= line.size * 1.2 || (gaps.length > 1 && gaps[0] < gaps[1] * 1.5);
                 });
                 // One that levelRows has put at the first line stood in the middle, too
-                const isLevelled = isBeside && beside.label.every(word => word.chars.every(char => char.isLevelled));
+                const wasMoved = word => word.chars.every(char => char.isLevelled);
+                const isLevelled = isBeside && beside.label.every(wasMoved);
                 const isAtTop = !isLevelled && Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
                 // The number of an item always stands at its first line
                 const isItem = LIST_MARKER.test(line.words[0].text) || /^\p{L}[-–]$/u.test(line.words[0].text);
-                values.push({ pitch, isLevelled: isLevelled && from === i && isLast, isAtTop, isRaised: from < i && !isItem && (from > 0 || !isCarriedOn) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
+                // (its value's lines go on under it, unless a further cell or an item stands between them)
+                const isValueBeside = isLevelled && from === i && isLast && !line.words.slice(beside.label.length).some(wasMoved) &&
+                    !value.slice(1).some(other => LIST_MARKER.test(other.words[0].text));
+                values.push({ pitch, isValueBeside, isAtTop, isRaised: from < i && !isItem && (from > 0 || !isCarriedOn) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
             // Lines further apart than the closest are values of one line in rows under each other
             const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);
             if (!own.some(value => value.isAtTop)) found.push(...own.filter(value => value.isRaised));
-            // (Beside one an amount can be broken; the lines of a text are joined by where they end)
-            found.push(...own.filter(({ isLevelled, rest }) => isLevelled && rest.length === 1).map(({ value, line }) => ({ value, full: line })));
+            found.push(...own.filter(({ isValueBeside }) => isValueBeside).map(({ value, line, rest }) => ({ value, full: rest.length === 1 ? line : null })));
         }
         if (found.length === 0) return lines;
         return lines.map(line => {

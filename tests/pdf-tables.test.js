@@ -974,6 +974,14 @@ test('numbers and labels under the end of another text stay with their own', asy
             return y + lines.length * 14 + 8;
         }, 120);
     assert.deepEqual(outline(await convert(form)).slice(1).map(text => text.split('→')[0]), ['Adres', 'Konu']);
+    // Values right under each other, each with its label at its middle
+    const close = page({ after: 0 });
+    const values = ['Örnek Mahallesi, Uzun Cadde, Kısa Sokak, No: 14 Daire 9', 'Örnekkent'];
+    ['Tebligat adresi', 'Öteki adresi', 'Eski adresi'].forEach((label, i) => {
+        close.text(72, 127 + i * 34, label);
+        values.forEach((text, k) => close.text(180, 120 + i * 34 + k * 14, text));
+    });
+    assert.deepEqual(outline(await convert(close)).slice(1), ['Tebligat adresi', 'Öteki adresi', 'Eski adresi'].map(label => `${label}→${values.join(' ')}`));
 });
 
 test('labels and quantities at the middle of amounts broken over two lines are written before them', async () => {
@@ -1005,7 +1013,7 @@ test('labels and quantities at the middle of amounts broken over two lines are w
     ['1.', '2.', '3.'].forEach((number, i) => {
         const y = 118 + i * 34;
         form.text(77, y + 7, number).text(110, y, 'Site yönetimi, ortak alanların bakımını aksatmaktadır, kira').text(110, y + 14, 'bedeli de ödenmektedir.');
-        form.text(459, y + 7, 'Evet o');
+        form.text(456, y + 7, 'o Evet').text(502, y + 7, 'o Hayır');
     });
-    assert.ok(!outline(await convert(form)).some(text => /o bedeli/.test(text)));
+    assert.ok(!outline(await convert(form)).some(text => /Hayır bedeli/.test(text)));
 });
