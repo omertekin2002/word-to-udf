@@ -1896,3 +1896,22 @@ test('a heading too wide for its narrow column doesn\'t move the edge the texts 
     // (Widths are written in whole numbers)
     [40.5, 80, 80].forEach((width, i) => assert.ok(Math.abs(table.columnWidths[i] / total - width / 200.5) < 0.01, String(table.columnWidths)));
 });
+
+test('a ruled table whose heading has names over two columns each is one table, however its amounts stand', async () => {
+    const target = page();
+    const xs = [56, 172, 263, 356, 447, 539];
+    const ys = Array.from({ length: 12 }, (_, i) => 118.5 + i * 19.2);
+    ys.forEach((y, i) => xs.slice(1).forEach((x, k) => { if (i !== 1 || k > 0) target.line(xs[k], y, x, y); }));
+    const right = (x, y, text) => target.text(x - 4 - widthOf(text, 9.5), y, text, { size: 9.5 });
+    const center = (from, to, y, text) => target.text((from + to - widthOf(text, 9.5)) / 2, y, text, { size: 9.5, font: 'B' });
+    center(172, 356, 131.5, 'Ödenen');
+    center(356, 539, 131.5, 'Ödenmesi Gereken');
+    center(56, 172, 141, 'Dönem');
+    ['Asıl', 'Ek', 'Asıl', 'Ek'].forEach((text, i) => center(xs[i + 1], xs[i + 2], 151, text));
+    const rows = [['14.120,30', '627,82', '5.226.161,61', '2.086.253,29'], ['94,71', '970,85', '6.305.628,98', '49,23'], ['390.151,59', '80.085,84', '3.522.622,71', '59.959,14'], ['231,92', '1.392.777,73', '550,37', '5.504.842,82'], ['7.708.906,72', '95.744,46', '2.777.790,26', '88.594,52'], ['41.653,36', '168,55', '1.076.255,31', '43.692,74'], ['194,37', '510,11', '330,69', '1.430.121,08'], ['826,14', '2.641.560,91', '5.254.477,70', '712,66'], ['3.169.632,92', '811,67', '323,23', '861,07']];
+    rows.forEach((cells, i) => {
+        target.text(60, 170 + i * 19.2, `Mayıs ${2010 + i}`, { size: 9.5 });
+        cells.forEach((text, k) => right(xs[k + 2], 170 + i * 19.2, text));
+    });
+    assert.deepEqual(tablesOf(await convert(target)).map(table => table.rows.length), [11]);
+});
