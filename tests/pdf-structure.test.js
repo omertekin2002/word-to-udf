@@ -295,6 +295,31 @@ test('a quotation of two justified lines, set in on both sides, is one paragraph
     assert.deepEqual(layoutOf(find(parsed, 'Taşınmazın')), ['justify', 42, 0, 42]);
 });
 
+test('one space narrowed by the kerning of its letters doesn\'t hide that a line is justified', async () => {
+    const page = new PdfPage();
+    const end = page.paragraph(80, BODY, { right: RIGHT, justify: true });
+    const words = 'Ek süre istenmiştir ve Yayınevi adını ilk baskıdan silip bedelini'.split(' ');
+    let x = 114;
+    for (const [i, word] of words.entries()) {
+        page.text(x, end + 6, word);
+        x += widthOf(word, 12) + (i === 3 ? 2.8 : 3.6);
+    }
+    assert.ok(RIGHT - x > 24, 'the next word would have had room');
+    page.text(114, end + 20, '%7 oranında kesmiştir.');
+    page.paragraph(end + 44, BODY, { right: RIGHT, justify: true });
+    const parsed = await convert(page);
+    assert.equal(texts(parsed)[1], `${words.join(' ')} %7 oranında kesmiştir.`);
+});
+
+test('a heading over rows without lines is a paragraph of its own, however many columns they fill', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, BODY, { right: RIGHT });
+    for (const [x, text] of [[80, 'No'], [140, 'Tarih'], [250, 'Açıklama'], [390, 'Belge No'], [455, 'Gider']]) page.text(x, 180, text, { font: 'B' });
+    const rows = [['1.1.2021', 'Kargo gideri', '', '137,45'], ['2.2.2021', 'Keşif ücreti', 'M-701', '274,90'], ['3.3.2021', 'Noter masrafı', 'M-702', '549,80']];
+    rows.forEach((cells, i) => [94, 160, 395, 455].forEach((x, k) => cells[k] && page.text(x, 194 + i * 14, cells[k])));
+    assert.deepEqual(texts(await convert(page)).slice(1), ['No→Tarih→Açıklama→Belge No→Gider', ...rows.map(cells => cells.filter(Boolean).join('→'))]);
+});
+
 test('a heading in the middle between two paragraphs set in alike stays centered', async () => {
     const page = new PdfPage();
     let y = page.paragraph(80, BODY, { right: RIGHT, justify: true });

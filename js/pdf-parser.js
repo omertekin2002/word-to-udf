@@ -3112,7 +3112,10 @@ class PdfParser {
         const words = line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1);
         if (words.length < 2) return false;
         const gaps = words.map(word => word.gap);
-        const [least, most] = [Math.min(...gaps), Math.max(...gaps)];
+        const [smallest, next] = [...gaps].sort((a, b) => a - b);
+        // (Among many, a single one can be narrowed by the kerning of its letters)
+        const least = gaps.length >= 8 && smallest >= line.size * 0.2 ? next : smallest;
+        const most = Math.max(...gaps);
         if (least < line.size * 0.24 || most > least * 1.7 || most > line.size * (words.length > 2 ? 4 : 1.8) || words.some(word => word.spaces > 1)) return false;
         return median(gaps) > this.naturalSpace(line) * 1.06;
     }
@@ -5153,8 +5156,8 @@ class PdfParser {
         const column = own[own.length - 1];
         if (Math.abs(line.x0 - column.x0) <= SAME_POSITION) return false; // The column's text goes on
         const next = tabs(line);
-        // As many columns, in a line that had room for more: a heading over its values needn't stand where they do
-        if (own.length > 1 && next.length === own.length && last.x1 < last.right - last.size * 2) return true;
+        // Several columns in both, in a line that had room for more: a heading needn't stand where its values do
+        if (own.length > 1 && next.length > 1 && last.x1 < last.right - last.size * 2) return true;
         const isAtStart = Math.abs(line.x0 - first.x0) <= SAME_POSITION;
         // Another label under a row that ends with one and its value, however little room that left
         const at = last.words.indexOf(column);
