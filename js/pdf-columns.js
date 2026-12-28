@@ -461,13 +461,14 @@ function tableOfGrid({ xs, ys, chars }, rules) {
 function withGrids(tables, { grids = [], rules }) {
     return grids.filter(({ isLabelled }) => !isLabelled).reduce((all, grid) => {
         const [top, bottom] = [grid.ys[0], grid.ys[grid.ys.length - 1]];
-        const near = all.filter(table => table.y0 < bottom && table.y1 > top);
+        const near = all.filter(table => table.column === grid.column && table.y0 < bottom && table.y1 > top);
         const isOpen = table => table.inner.length === 0 && table.xs.length <= grid.xs.length && table.y0 > top - 24 && table.y1 < bottom + 24 &&
             table.down.every(({ rules: own }) => own.every(rule => rule.virtual));
         if (near.length === 0 || !near.every(isOpen) || near.some(table => hasRowsOf(table, grid))) return all;
         // (Where they part the same columns, their lines tell better than the texts where)
         const { xs } = near.find(table => table.xs.length === grid.xs.length) || grid;
-        return [...all.filter(table => !near.includes(table)), tableOfGrid({ ...grid, xs }, rules.filter(rule => rule.horizontal))];
+        const table = tableOfGrid({ ...grid, xs }, rules.filter(rule => rule.horizontal));
+        return [...all.filter(other => !near.includes(other)), Object.assign(table, grid.column && { column: grid.column })];
     }, tables);
 }
 
@@ -488,6 +489,10 @@ function findColumns(page, tables, grids) {
             const [left, right] = [least(stretches.map(({ x0 }) => x0)), most(stretches.map(({ x1 }) => x1))];
             const column = { key: `${page.number} ${i} ${k}`, set, left, right, top: least(stretches.map(({ y0 }) => y0)), bottom: most(stretches.map(({ y }) => y)) };
             for (const { chars } of stretches) for (const char of chars) char.column = column.key;
+            // (Tables of its own can stand in it)
+            const [inner, beside] = [[], []];
+            withoutTableRows(parseColumns(stretches, 0, stretches.length, beside), beside, stretches, page, tables, inner);
+            grids.push(...inner.map(grid => ({ ...grid, column: column.key })));
             return column;
         });
         const { columns } = set;

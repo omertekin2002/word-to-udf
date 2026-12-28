@@ -244,7 +244,7 @@ test('an amount or a date beside the middle of a text is no column, and every ro
     const rows = [
         ['1.', 'Birinci dönemde ödenmesi gereken kira bedeli ile buna ilişkin ortak giderlerin taraflarca kabul edilen toplam tutarı', '559.711 TL'],
         ['2.', 'İkinci dönemin gecikme faizi', '281.420 TL'],
-        ['3.', 'Üçüncü dönemde taşınmazın boşaltılması sırasında yapılan masraflar, bunların faturaları, taşıma giderleri ve anahtar teslimine ilişkin tutanak için ödenen bedelin tamamı', '301.254 TL'],
+        ['3.', 'Üçüncü dönemde taşınmazın boşaltılması sırasında yapılan masraflar, bunların faturaları, taşıma giderleri ve anahtar teslimine ilişkin tutanak için ödenen bedelin tamamı ile ortak giderlerin yıl sonunda kesinleşen farkları ve bunlara işleyen faiz, ayrıca onarım giderleri', '301.254 TL'],
         ['4.', 'Dördüncü dönemde eksik yatırılan ve ihtara karşın tamamlanmayan güvence bedelinin kalan bölümü', '893.858 TL']
     ];
     let y = 100;
@@ -260,6 +260,41 @@ test('an amount or a date beside the middle of a text is no column, and every ro
     assert.ok(!codes(parsed).includes('pdfColumns'));
     assert.deepEqual(misplaced(rows.map(([, text]) => text), texts(parsed.elements)), []);
     assert.equal(tablesOf(parsed.elements).length, 1);
+});
+
+test('a table without lines inside a column is read row by row, too', async () => {
+    const page = new PdfPage();
+    const [size, leading] = [9, 12];
+    const layout = new Layout(3);
+    const texts4 = Array.from({ length: 4 }, () => layout.sentence(9));
+    const [first, last, right] = [60, 40, 130].map(count => layout.sentence(count));
+    let y = page.paragraph(90, first, { size, leading, right: 280 }) + 6;
+    for (const cells of [texts4.slice(0, 2), texts4.slice(2)]) {
+        const lines = cells.map(text => layout.linesOf(text, 95, size));
+        lines.forEach((own, k) => own.forEach((line, i) => page.text(k === 0 ? 72 : 180, y + i * leading, line, { size })));
+        y += Math.max(...lines.map(own => own.length)) * leading + 8;
+    }
+    page.paragraph(y + 6, last, { size, leading, right: 280 });
+    page.paragraph(90, right, { size, leading, left: 315 });
+    assert.deepEqual(misplaced([first, ...texts4, last, right], texts((await convert(page)).elements)), []);
+});
+
+test('dates and names at the middle of the texts beside them never stand inside a sentence', async () => {
+    for (let seed = 1; seed <= 25; seed++) {
+        const page = new PdfPage();
+        const layout = new Layout(seed);
+        const size = layout.pick(9, 11);
+        const leading = size * (1.2 + layout.random() * 0.6);
+        const rows = Array.from({ length: 5 }, (_, i) => [layout.random() < 0.5 ? `1${i}.03.2024` : `Etiket${i}`, layout.sentence(layout.pick(6, 45))]);
+        let y = 100;
+        for (const [label, text] of rows) {
+            const lines = layout.linesOf(text, 320, size);
+            page.text(72, y + (lines.length - 1) * leading / 2, label, { size });
+            lines.forEach((line, i) => page.text(193, y + i * leading, line, { size }));
+            y += lines.length * leading + size * 0.7;
+        }
+        assert.deepEqual(misplaced(rows.map(([, text]) => text), texts((await convert(page)).elements)), [], `seed ${seed}`);
+    }
 });
 
 test('two parties side by side, each with an address that runs on, are not read across', async () => {

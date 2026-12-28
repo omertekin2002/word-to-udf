@@ -6032,27 +6032,28 @@ class PdfParser {
      * Some lines with a table in the place of those the drawing order shows to be its rows (see gridOfRows),
      * where the lines alone don't show it: read across, or column by column, its cells' texts would mix
      */
-    withDrawnRows(lines, grid, area, page) {
-        const { ys, chars } = grid;
+    withDrawnRows(all, grid, area, page) {
+        const { ys, chars, column } = grid;
+        const lines = all.filter(line => line.column === column);
         const own = lines.filter(line => line.words.some(word => word.chars.some(char => chars.has(char))));
         const letters = own.flatMap(line => line.words.flatMap(word => word.chars));
         const isLevel = line => line.y > ys[0] && line.y - line.size * 0.7 < ys[ys.length - 1];
-        if (own.length < 2 || letters.some(char => char.show !== undefined && !chars.has(char)) || lines.some(line => isLevel(line) && !own.includes(line))) return lines;
+        if (own.length < 2 || letters.some(char => char.show !== undefined && !chars.has(char)) || lines.some(line => isLevel(line) && !own.includes(line))) return all;
         // (The rows of the page before can go on here. A table that has only some of the rows leaves the others mixed)
         const isWhole = ({ table }) => table && hasRowsOf(table, grid);
         const isShown = (this.rowsOver && this.rowsOver.page === page.number - 1) || this.quietly(() => this.splitColumns(lines, area, page)
             .flatMap(region => (region.columns ? [region] : this.withOpenTables(region, page))).some(region => region.lines.some(isWhole)));
-        if (isShown) return lines;
+        if (isShown) return all;
         if (grid.isLabelled) {
             const text = lines.filter(line => !line.table && !line.picture);
             const found = this.raiseLabels(this.joinLabels(text), this.isCutAtEnd(this.lastPage)).map(line => line.text).join('').replace(/[^\p{L}\p{N}]/gu, '');
-            if (textsOfGrid(grid).every(own => found.includes(own))) return lines;
+            if (textsOfGrid(grid).every(own => found.includes(own))) return all;
         }
         const strokes = this.linesAcross(own, page).map(stroke => ({ ...stroke, horizontal: true, parts: stroke.rules }));
         const table = tableOfGrid(grid, strokes);
-        if (fillTables([table], writtenPieces(letters)).size < letters.length) return lines;
+        if (fillTables([table], writtenPieces(letters)).size < letters.length) return all;
         for (const stroke of strokes) if (stroke.rules.some(rule => table.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
-        return [...lines.filter(line => !own.includes(line)), objectOf(table, area.size, { table })].sort((a, b) => a.y - b.y);
+        return [...all.filter(line => !own.includes(line)), objectOf(table, area.size, { table, ...(column && { column }) })].sort((a, b) => a.y - b.y);
     }
 
     /** A region parted at the tables openTable finds in it, which take the place of their lines */
