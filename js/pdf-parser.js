@@ -1507,7 +1507,8 @@ class PdfParser {
         for (const [i, page] of written.entries()) {
             if (await isStopped()) return null;
             this.keepLightText(page);
-            page.sets = findColumns(page, this.tablesOf(page));
+            page.grids = [];
+            page.sets = findColumns(page, this.tablesOf(page), page.grids);
             this.writeFractions(page);
             for (const part of columnParts(page)) this.levelRows(part);
             this.markTableStart(page, written[i + 1]);
@@ -3679,7 +3680,8 @@ class PdfParser {
             for (const table of own.tables) if (part.column) table.column = part.column;
             return own;
         });
-        const [tables, frames] = ['tables', 'frames'].map(name => found.flatMap(own => own[name]));
+        const [shown, frames] = ['tables', 'frames'].map(name => found.flatMap(own => own[name]));
+        const tables = page.lines ? withGrids(shown, page) : shown;
         const left = sum(found.map(own => own.left));
         tables.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
         page.tables = tables;
@@ -5636,6 +5638,7 @@ class PdfParser {
     regionsOf(lines, area, page) {
         const regions = [];
         let rest = lines;
+        for (const grid of page.grids) rest = this.withDrawnRows(rest, grid, area, page);
         for (const { columns, first } of page.sets) {
             const own = columns.map(({ key }) => rest.filter(line => line.column === key));
             if (own.filter(list => list.length > 0).length < 2) continue;
@@ -6023,6 +6026,33 @@ class PdfParser {
         if (fillTables([table], writtenPieces(letters)).size < letters.length) return null;
         for (const stroke of across) if (stroke.rules.some(rule => table.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
         return table;
+    }
+
+    /**
+     * Some lines with a table in the place of those the drawing order shows to be its rows (see gridOfRows),
+     * where the lines alone don't show it: read across, or column by column, its cells' texts would mix
+     */
+    withDrawnRows(lines, grid, area, page) {
+        const { ys, chars } = grid;
+        const own = lines.filter(line => line.words.some(word => word.chars.some(char => chars.has(char))));
+        const letters = own.flatMap(line => line.words.flatMap(word => word.chars));
+        const isLevel = line => line.y > ys[0] && line.y - line.size * 0.7 < ys[ys.length - 1];
+        if (own.length < 2 || letters.some(char => char.show !== undefined && !chars.has(char)) || lines.some(line => isLevel(line) && !own.includes(line))) return lines;
+        // (The rows of the page before can go on here. A table that has only some of the rows leaves the others mixed)
+        const isWhole = ({ table }) => table && hasRowsOf(table, grid);
+        const isShown = (this.rowsOver && this.rowsOver.page === page.number - 1) || this.quietly(() => this.splitColumns(lines, area, page)
+            .flatMap(region => (region.columns ? [region] : this.withOpenTables(region, page))).some(region => region.lines.some(isWhole)));
+        if (isShown) return lines;
+        if (grid.isLabelled) {
+            const text = lines.filter(line => !line.table && !line.picture);
+            const found = this.raiseLabels(this.joinLabels(text), this.isCutAtEnd(this.lastPage)).map(line => line.text).join('').replace(/[^\p{L}\p{N}]/gu, '');
+            if (textsOfGrid(grid).every(own => found.includes(own))) return lines;
+        }
+        const strokes = this.linesAcross(own, page).map(stroke => ({ ...stroke, horizontal: true, parts: stroke.rules }));
+        const table = tableOfGrid(grid, strokes);
+        if (fillTables([table], writtenPieces(letters)).size < letters.length) return lines;
+        for (const stroke of strokes) if (stroke.rules.some(rule => table.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
+        return [...lines.filter(line => !own.includes(line)), objectOf(table, area.size, { table })].sort((a, b) => a.y - b.y);
     }
 
     /** A region parted at the tables openTable finds in it, which take the place of their lines */

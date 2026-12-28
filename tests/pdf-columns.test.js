@@ -199,6 +199,82 @@ test('a justified sentence keeps its words where some of them stand right under 
     }
 });
 
+/** A table without upright lines, its texts drawn cell by cell: at the top or in the middle of their row */
+function drawRows(layout) {
+    const { page } = layout;
+    const size = layout.pick(8, 11);
+    const style = { size, leading: size * (1.2 + layout.random() * 0.3), justify: layout.random() < 0.5 };
+    let y = layout.whole(90, 25, style);
+    const [count, gap] = [layout.pick(2, 3), layout.pick(5, 24)];
+    const width = (page.width - 144 - gap * (count - 1)) / count;
+    const [isMiddle, isRuled, isHeaded] = [0.5, 0.3, 0.4].map(share => layout.random() < share);
+    const rule = at => isRuled && page.line(70, at, page.width - 70, at);
+    const lefts = Array.from({ length: count }, (_, i) => 72 + i * (width + gap));
+    if (isHeaded) {
+        const names = lefts.map(() => `Sütun${++layout.count}`);
+        layout.items.push(...names);
+        names.forEach((name, i) => page.text(lefts[i], y, name, { size, font: 'B' }));
+        y += style.leading * 1.6;
+    }
+    rule(y - size * 1.4);
+    for (let i = 0, rows = layout.pick(2, 5); i < rows && y < 560; i++) {
+        const cells = lefts.map(() => layout.sentence(layout.pick(8, 34)));
+        layout.items.push(...cells);
+        const lines = cells.map(text => layout.linesOf(text, width, size));
+        const height = Math.max(...lines.map(own => own.length)) * style.leading;
+        lines.forEach((own, k) => own.forEach((text, j) => layout.drawLine({ x: lefts[k], width, text, isLast: j === own.length - 1 },
+            y + j * style.leading + (isMiddle ? (height - own.length * style.leading) / 2 : 0), style)));
+        y += height + size * 0.8;
+        rule(y - size * 1.4);
+    }
+    layout.whole(y + style.leading, 25, style);
+    return layout;
+}
+
+test('the cells of a table without upright lines are read row by row, each to its end', async () => {
+    for (let seed = 1; seed <= 60; seed++) {
+        const layout = drawRows(new Layout(seed));
+        const parsed = await convert(layout.pages);
+        assert.deepEqual(misplaced(layout.items, texts(parsed.elements)), [], `table ${seed}`);
+    }
+});
+
+test('an amount or a date beside the middle of a text is no column, and every row stays in its table', async () => {
+    const page = new PdfPage();
+    const rows = [
+        ['1.', 'Birinci dönemde ödenmesi gereken kira bedeli ile buna ilişkin ortak giderlerin taraflarca kabul edilen toplam tutarı', '559.711 TL'],
+        ['2.', 'İkinci dönemin gecikme faizi', '281.420 TL'],
+        ['3.', 'Üçüncü dönemde taşınmazın boşaltılması sırasında yapılan masraflar, bunların faturaları, taşıma giderleri ve anahtar teslimine ilişkin tutanak için ödenen bedelin tamamı', '301.254 TL'],
+        ['4.', 'Dördüncü dönemde eksik yatırılan ve ihtara karşın tamamlanmayan güvence bedelinin kalan bölümü', '893.858 TL']
+    ];
+    let y = 100;
+    for (const [number, text, amount] of rows) {
+        const lines = new Layout(1).linesOf(text, 250, 11);
+        const middle = y + (lines.length - 1) * 8;
+        page.text(72, middle, number, { size: 11 });
+        lines.forEach((line, i) => page.text(105, y + i * 16, line, { size: 11 }));
+        page.right(523, middle, amount, { size: 11 });
+        y += lines.length * 16 + 14;
+    }
+    const parsed = await convert(page);
+    assert.ok(!codes(parsed).includes('pdfColumns'));
+    assert.deepEqual(misplaced(rows.map(([, text]) => text), texts(parsed.elements)), []);
+    assert.equal(tablesOf(parsed.elements).length, 1);
+});
+
+test('two parties side by side, each with an address that runs on, are not read across', async () => {
+    const page = new PdfPage();
+    const parties = [['Kiraya Veren', 'Örnek Kişi Bir', 'Yeni mahalle örnek sokak üzerindeki binanın ikinci katında bulunan işyeri'],
+        ['Kiracı', 'Örnek Kişi İki', 'Eski mahalle deneme caddesi üzerindeki çarşının girişinde bulunan dükkân']];
+    parties.forEach((party, k) => {
+        const lines = [...party.slice(0, 2), ...new Layout(1).linesOf(party[2], 200, 11)];
+        lines.forEach((line, i) => page.text(k === 0 ? 72 : 310, 100 + i * 15, line, { size: 11 }));
+    });
+    const last = 'Yukarıda adları yazılı taraflar aşağıdaki hükümler üzerinde anlaşmış ve bu sözleşmeyi iki örnek olarak imzalamıştır.';
+    page.paragraph(190, last, { size: 11 });
+    assert.deepEqual(misplaced([...parties.flat(), last], texts((await convert(page)).elements)), []);
+});
+
 test('a header drawn after the text is no part of the columns, nor what stands over them', async () => {
     const page = new PdfPage();
     const [size, leading] = [12, 22];

@@ -67,6 +67,30 @@ function rowsOfStretches(stretches) {
     return rows;
 }
 
+/** The parts of a stretch with wide gaps between them, { from, to }: the first lines of cells side by side are drawn as one */
+function partsOfStretch({ table, chars, x0, x1 }) {
+    if (table) return [{ from: x0, to: x1 }];
+    const parts = [];
+    for (const char of chars) {
+        const last = parts[parts.length - 1];
+        if (last && char.x0 - last.to <= char.size * 1.2) last.to = Math.max(last.to, char.x1);
+        else parts.push({ from: char.x0, to: char.x1 });
+    }
+    return parts;
+}
+
+/** The strips from left to right that some stretches leave empty: { from, to } */
+function gapsOf(stretches) {
+    const spans = stretches.flatMap(own => (own.parts ||= partsOfStretch(own))).sort((a, b) => a.from - b.from);
+    const gaps = [];
+    let end = spans[0].to;
+    for (const { from, to } of spans) {
+        if (from - end > 1.5) gaps.push({ from: end, to: from });
+        end = Math.max(end, to);
+    }
+    return gaps;
+}
+
 /**
  * How a column's lines break: at how many the next one's first word had no room, and how many of those go
  * on in small letters, as a sentence does and a label doesn't: { wraps, goesOn, close }
@@ -121,6 +145,8 @@ function areReadApart(left, right, next) {
     const isProse = ({ wraps, goesOn, close }) => wraps > 1 && wraps >= close * 0.3 && goesOn >= wraps * 0.3;
     // (unless it is prose itself, or has a table)
     if (isShort && !isProse(runs[0]) && !first.some(({ table }) => table)) return false;
+    // ... and one line further down than the other text starts is an amount or a date beside it
+    if (all.length === 1 && !all[0].table && all[0].y > first[0].y + first[0].size * 0.5 && !goesOver(left, next)) return false;
     // Nothing but a table beside a text that ends there is one the text flows around
     if (right.every(({ table }) => table) && !goesOver(left, next)) return false;
     return runs.some(isProse) || goesOver(left, next) || (level < all.length * 0.6 && first.length > 2 && all.length > 2);
@@ -159,7 +185,7 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [],
         const last = found.length > 0 ? found[found.length - 1].to : start;
         // (but never as wide as two of the next)
         const widthOf = own => most(own.map(({ x1 }) => x1)) - least(own.map(({ x0 }) => x0));
-        const isLeft = own => own.from < i && next.x0 >= own.edge + reach && (own.from >= last || widthOf(stretches.slice(i, i + 12)) > widthOf(stretches.slice(own.from, i)) * 0.6);
+        const isLeft = own => own.from < i && next.x0 >= own.edge + next.size * 0.25 && (own.from >= last || widthOf(stretches.slice(i, i + 12)) > widthOf(stretches.slice(own.from, i)) * 0.6);
         const whole = [leftOver(start), leftOver(last)].find(isLeft);
         if (!whole) continue;
         const { edge, floor } = whole;
@@ -173,14 +199,22 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [],
         // (and a header drawn after the text: well over both of them)
         const top = Math.min(next.y0, least(left.map(({ y0 }) => y0)));
         const isOver = k => top - stretches[k].y > next.size * 3;
-        while (to < stop && stretches[to].x0 > edge + reach * 0.5 && (to === i || !(isNew(to) || isNumber(to) || isOver(to)))) to++;
+        while (to < stop && stretches[to].x0 > edge + next.size * 0.15 && (to === i || !(isNew(to) || isNumber(to) || isOver(to)))) to++;
         const beside = stretches.findIndex((_, k) => k > i && k < to && isStepUp(k));
         const right = stretches.slice(i, to);
         // (A header drawn after the text is above it, and beside nothing)
-        if (most(right.map(({ y }) => y)) <= least(left.map(({ y0 }) => y0))) continue;
+        // (but a short cell can stand beside the middle of a long one, whose upper lines are drawn before)
+        const isMore = k => k > floor && stretches[k].y > stretches[k - 1].y && stretches[k].y - stretches[k - 1].y < next.size * 1.8 && stretches[k - 1].x1 <= next.x0 - next.size * 0.25 && !stretches[k - 1].table;
+        let begin = from;
+        while (isMore(begin)) begin--;
+        if (most(right.map(({ y }) => y)) <= stretches[begin].y0) continue;
+        if (most(right.map(({ y }) => y)) <= least(left.map(({ y0 }) => y0))) {
+            loose.push({ sides: [stretches.slice(begin, i), right], from: begin, to, isLoose: true });
+            continue;
+        }
         const isNext = width > 0 && from <= start + 2 && Math.abs(widthOf(left) - width) <= width * 0.2 && next.x0 - edge < width * 0.5;
         if (!isNext && (isLabelling(left, right) || !areReadApart(left, right, stretches.slice(i, beside < 0 ? to : beside)))) {
-            loose.push({ sides: [left, right], from, to, isLoose: true });
+            loose.push({ sides: [stretches.slice(begin, i), right], from: begin, to, isLoose: true });
             continue;
         }
         from = topOfColumn(stretches, from, floor, next, edge);
@@ -223,28 +257,31 @@ function topOfColumn(stretches, from, floor, next, edge) {
  * stand under each other, parted at one place, some with much more in one cell than in the other, or
  * with a line for each; lines or shades run over all of a row, or a row of headings stands over them.
  * A program evens out the columns of a text, or fills the first one to the foot of the page.
+ * @param {Array<Object>} [grids] - Gets the rows and columns of each such table, see gridOfRows
  */
-function withoutTableRows(found, loose, stretches, page, tables) {
+function withoutTableRows(found, loose, stretches, page, tables, grids = []) {
     // (Several rows show better than each alone what they are)
     const sets = [...found, ...loose.filter(own => !found.some(({ from, to }) => own.from < to && own.to > from))].sort((a, b) => a.from - b.from);
     const countOf = ({ sides }) => most(sides.map(side => rowsOfStretches(side).length));
     const edgesOf = ({ sides }) => [most(sides[0].map(({ x1 }) => x1)), least(sides[1].map(({ x0 }) => x0))];
     const isClear = (own, from, to) => own.table === null && (own.x1 <= from + 1 || own.x0 >= to - 1 || !own.chars.some(char => char.x1 > from + 1 && char.x0 < to - 1));
-    const isLikeNext = (a, b) => {
-        const [[from, to], [start, end]] = [a, b].map(edgesOf);
-        const [left, right] = [Math.max(from, start), Math.min(to, end)];
-        return a.sides.length === b.sides.length && right - left > 3 && Math.abs(to - end) <= 1 &&
-            stretches.slice(a.to, b.from).every(own => isClear(own, left, right));
+    // The strips parting some rows that the next one has too, with nothing between them that crosses it. (A row can
+    // look like fewer columns than the others, or more, where a cell in it is short or has a line in the middle)
+    const sharedGaps = (gaps, first, next) => {
+        const own = gapsOf(stretches.slice(next.from, next.to));
+        const isIn = (list, { to }) => list.some(gap => Math.abs(gap.to - to) <= 1);
+        return gapsOf(stretches.slice(first.from, next.to)).filter(gap => isIn(gaps, gap) && isIn(own, gap));
     };
     // (A table right under columns has its own)
     const isOwn = box => !tables.some(table => box.x0 > table.x0 - 3 && box.x1 < table.x1 + 3 && box.y0 > table.y0 - 3 && box.y1 < table.y1 + 3);
     const drawn = [...page.rules.filter(rule => rule.horizontal).map(ruleBox), ...page.fills].filter(isOwn);
-    const isTable = all => {
+    const isTable = (all, gaps) => {
         const run = all.filter(({ isLoose }) => !isLoose);
         const others = all.filter(({ isLoose }) => isLoose);
         if (run.length === 0) return false;
         if (others.length > 0 && most(run.map(countOf)) <= most(others.map(countOf)) * 3) return true;
-        const [from, to] = [most(run.map(own => edgesOf(own)[0])), least(run.map(own => edgesOf(own)[1]))];
+        const [start, end] = edgesOf(run[0]);
+        const { from, to } = gaps.find(gap => gap.to > start + 1 && gap.from < end - 1) || gaps[0] || { from: start, to: end };
         const text = run.flatMap(({ sides }) => sides.flat());
         const [top, bottom] = [least(text.map(({ y0 }) => y0)), most(text.map(({ y }) => y))];
         const { size } = text[0];
@@ -293,24 +330,159 @@ function withoutTableRows(found, loose, stretches, page, tables) {
     const kept = [];
     for (let from = 0, to; from < sets.length; from = to) {
         to = from + 1;
-        while (to < sets.length && isLikeNext(sets[to - 1], sets[to])) to++;
+        let gaps = gapsOf(stretches.slice(sets[from].from, sets[from].to));
+        for (let shared; to < sets.length && (shared = sharedGaps(gaps, sets[from], sets[to])).length > 0; to++) gaps = shared;
         const run = sets.slice(from, to);
-        if (!isTable(run)) kept.push(...run.filter(({ isLoose }) => !isLoose));
+        // (Several texts side by side under each other are rows, too, though each alone may be labels)
+        if (!isTable(run, gaps) && run.some(({ isLoose }) => !isLoose)) {
+            kept.push(...run.filter(({ isLoose }) => !isLoose));
+            continue;
+        }
+        const grid = gridOfRows(run, stretches);
+        if (grid) grids.push(grid);
     }
     return kept;
+}
+
+/**
+ * The grid some rows drawn cell by cell stand in, with the lines over, between and under them that keep to
+ * its columns. Only where lines read across would mix their texts: a cell with something right of it, or
+ * one of three, has several lines. Labels beside texts of several lines can be written as such, if that
+ * keeps the texts whole (`isLabelled`, see withDrawnRows).
+ * @param {Array<Object>} run - What stands side by side in each row, see parseColumns
+ * @returns {?{xs: Array<number>, ys: Array<number>, isLabelled: boolean, gaps: Array<Object>, rows: Array<Object>,
+ *   chars: Set<Object>}} xs and ys: the edges of the columns and rows; gaps: { from, to } of the strips between the columns' texts;
+ *   rows: { y0, y1 } of theirs; or null
+ */
+function gridOfRows(run, stretches) {
+    let [from, to] = [run[0].from, run[run.length - 1].to];
+    const gaps = gapsOf(stretches.slice(from, to));
+    if (gaps.length === 0 || gaps.length >= MAX_TABLE_COLUMNS || stretches.slice(from, to).some(({ table }) => table)) return null;
+    const [left, right] = [least(stretches.slice(from, to).map(({ x0 }) => x0)), most(stretches.slice(from, to).map(({ x1 }) => x1))];
+    const indexOf = char => gaps.filter(gap => (char.x0 + char.x1) / 2 > gap.from).length;
+    const columnsOf = own => new Set(own.chars.map(indexOf));
+    const isOne = own => !own.table && own.x0 > left - 3 && own.x1 < right + 3 && gaps.every(gap => own.chars.every(char => char.x1 <= gap.from + 1 || char.x0 >= gap.to - 1));
+    let [top, bottom] = [least(stretches.slice(from, to).map(({ y0 }) => y0)), most(stretches.slice(from, to).map(({ y }) => y))];
+    for (let next; (next = stretches[from - 1]) && isOne(next) && next.y <= top && top - next.y < next.size * 2; from--) top = next.y0;
+    for (let next; (next = stretches[to]) && isOne(next) && next.y0 >= bottom && next.y0 - bottom < next.size * 2; to++) bottom = next.y;
+
+    const rows = [];
+    for (let i = from; i < to; i++) {
+        const set = run.find(own => i >= own.from && i < own.to);
+        const own = { set, cells: new Map(), y0: stretches[i].y0, y: stretches[i].y };
+        const row = rows[rows.length - 1];
+        const columns = columnsOf(stretches[i]);
+        // Outside the sets a row starts where its first cell does, whose text can go on alone
+        const goesOn = row && !set && !row.set && (!columns.has(0) || (columns.size === 1 && row.cells.size === 1 && stretches[i].y - row.y < stretches[i].size * 1.8));
+        // (The first lines of a long cell stand over the others of its row, where those are in its middle: as far
+        // from its next line as that from the one after it, or over the line that the other cells reach above)
+        const isUnder = row && set && !row.set && row.cells.size === 1 && row.cells.has(0) && columns.has(0);
+        const [line, below] = set ? set.sides[0] : [];
+        const isTop = isUnder && (below && below.y > line.y ? stretches[i].y - row.y <= (below.y - line.y) * 1.05 + 0.3
+            : stretches[i].y - row.y < stretches[i].size * 2 && least(set.sides.slice(1).flat().map(({ y0 }) => y0)) < stretches[i].y0 - stretches[i].size * 0.3);
+        const isSame = row && (set ? row.set === set || isTop : goesOn);
+        if (isTop) row.set = set;
+        if (!isSame) rows.push(own);
+        const { cells } = isSame ? Object.assign(row, { y0: Math.min(row.y0, own.y0), y: Math.max(row.y, own.y) }) : own;
+        for (const column of columns) {
+            const cell = cells.get(column) || { lines: 0, words: 0 };
+            const chars = stretches[i].chars.filter(char => indexOf(char) === column);
+            cell.words += chars.filter((char, k) => k === 0 || char.x0 - chars[k - 1].x1 > char.size * 0.14).length;
+            cell.lines++;
+            cells.set(column, cell);
+        }
+    }
+    // (A short paragraph over or under the table keeps to its first column by chance)
+    const isAlone = row => row && !row.set && row.cells.size < 2;
+    while (isAlone(rows[0])) rows.shift();
+    while (isAlone(rows[rows.length - 1])) rows.pop();
+    // (An amount broken over two lines is no text that could mix)
+    const isText = ({ lines, words }) => lines > 1 && words >= lines * 2;
+    const mixes = ({ cells }) => [...cells].some(([column, cell]) => isText(cell) && (gaps.length > 1 || cells.has(column + 1)));
+    // (Texts side by side only once can be labels, or signatures: only sentences on both sides would surely mix)
+    const wraps = run.length > 1 ? [] : run[0].sides.map(side => wrapsOfRows(rowsOfStretches(side), most(side.map(({ x1 }) => x1))));
+    const isSure = rows.some(mixes) && wraps.every(({ goesOn }) => goesOn > 0);
+    const isSentence = ({ goesOn, wraps: count }, i) => goesOn > 0 && count > 1 && count === rowsOfStretches(run[0].sides[i]).length - 1;
+    const isLabelled = !isSure && (run.length > 1 ? rows.some(({ cells }) => cells.size > 1 && [...cells.values()].some(isText)) : wraps.some(isSentence));
+    if (!isSure && !isLabelled) return null;
+    if (rows.length === 0 || rows.some((row, i) => i > 0 && row.y0 < rows[i - 1].y)) return null;
+    [top, bottom] = [rows[0].y0, rows[rows.length - 1].y];
+    const own = stretches.filter(({ y0, y }) => y > top && y0 < bottom);
+    if (!own.every(isOne)) return null;
+    return {
+        xs: [left - 5.4, ...gaps.map(gap => (gap.from + gap.to) / 2), right + 5.4],
+        ys: [top - 2, ...rows.slice(1).map((row, i) => (rows[i].y + row.y0) / 2 + 1), bottom + own[0].size * 0.4],
+        isLabelled, gaps, rows: rows.map(({ y0, y }) => ({ y0, y1: y })),
+        chars: new Set(own.flatMap(({ chars }) => chars))
+    };
+}
+
+/** The texts of a grid's cells, letters and digits only */
+function textsOfGrid({ xs, rows, chars }) {
+    const texts = new Map();
+    for (const char of chars) {
+        const key = `${rows.findIndex(({ y1 }) => char.y <= y1 + 1)} ${xs.findLastIndex(x => x < (char.x0 + char.x1) / 2)}`;
+        texts.set(key, (texts.get(key) || '') + char.text);
+    }
+    return [...texts.values()].map(text => text.replace(/[^\p{L}\p{N}]/gu, ''));
+}
+
+/** Whether a table has the rows and columns of a grid: all of them, parted where they are, and none cut */
+function hasRowsOf(table, { rows, gaps }) {
+    const middleOf = ({ y0, y1 }) => (y0 + y1) / 2;
+    return table.y0 < middleOf(rows[0]) && table.y1 > middleOf(rows[rows.length - 1]) &&
+        gaps.every(({ from, to }) => table.xs.slice(1, -1).some(x => x > from - 3 && x < to + 3)) && rows.every((row, i) => i === 0 || table.ys.some(y => y > rows[i - 1].y1 - 3 && y < row.y0 + 3)) &&
+        !table.ys.some(y => rows.some(({ y0, y1 }) => y > y0 + 3 && y < y1 - 3));
+}
+
+/**
+ * The table of a grid's rows (see gridOfRows). Its columns are parted by nothing drawn, its rows by the lines
+ * drawn between them
+ * @param {Array<Object>} rules - Those across that may be its own
+ */
+function tableOfGrid({ xs, ys, chars }, rules) {
+    const letters = [...chars];
+    const own = rules.filter(({ from, to }) => from > xs[0] - 12 && to < xs[xs.length - 1] + 12);
+    const [x0, x1] = [Math.min(xs[0], ...own.map(({ from }) => from)), Math.max(xs[xs.length - 1], ...own.map(({ to }) => to))];
+    const across = ys.map(at => {
+        const [over, under] = [most(letters.filter(({ y }) => y < at).map(({ y }) => y), at - 18), least(letters.filter(({ y }) => y > at).map(({ y, size }) => y - size * 0.6), at + 18)];
+        // (Each cell can have its own; one that is as wide as a few words is their underline)
+        const drawn = own.filter(rule => rule.at > over && rule.at < under);
+        const isLine = coveredLength(drawn, x0, x1) > (x1 - x0) * 0.8;
+        return { at: isLine ? drawn[0].at : at, rules: [...(isLine ? drawn : []), virtualRule(true, isLine ? drawn[0].at : at, x0, x1)] };
+    });
+    return makeTable(across, [x0, ...xs.slice(1, -1), x1].map(at => ({ at, rules: [virtualRule(false, at, across[0].at, across[across.length - 1].at)] })));
+}
+
+/**
+ * A page's tables, with a grid's in the place of those that lines across show, but not all of its rows: the
+ * other rows' cells would be read across
+ */
+function withGrids(tables, { grids = [], rules }) {
+    return grids.filter(({ isLabelled }) => !isLabelled).reduce((all, grid) => {
+        const [top, bottom] = [grid.ys[0], grid.ys[grid.ys.length - 1]];
+        const near = all.filter(table => table.y0 < bottom && table.y1 > top);
+        const isOpen = table => table.inner.length === 0 && table.xs.length <= grid.xs.length && table.y0 > top - 24 && table.y1 < bottom + 24 &&
+            table.down.every(({ rules: own }) => own.every(rule => rule.virtual));
+        if (near.length === 0 || !near.every(isOpen) || near.some(table => hasRowsOf(table, grid))) return all;
+        // (Where they part the same columns, their lines tell better than the texts where)
+        const { xs } = near.find(table => table.xs.length === grid.xs.length) || grid;
+        return [...all.filter(table => !near.includes(table)), tableOfGrid({ ...grid, xs }, rules.filter(rule => rule.horizontal))];
+    }, tables);
 }
 
 /**
  * The sets of columns the order of a page's text shows. Marks the letters in them with `column`.
  * @param {Object} page - Its letters, before they are put into lines
  * @param {Array<Object>} tables - Those its drawn lines show
+ * @param {Array<Object>} grids - Gets the tables it shows, see gridOfRows
  * @returns {Array<Object>} In drawing order
  */
-function findColumns(page, tables) {
+function findColumns(page, tables, grids) {
     const letters = page.chars.filter(char => char.text !== ' ' && !char.isMark).sort((a, b) => a.order - b.order);
     const stretches = drawnStretches(letters, tables);
     const loose = [];
-    const sets = withoutTableRows(parseColumns(stretches, 0, stretches.length, loose), loose, stretches, page, tables).map(({ sides }, i) => {
+    const sets = withoutTableRows(parseColumns(stretches, 0, stretches.length, loose), loose, stretches, page, tables, grids).map(({ sides }, i) => {
         const set = {};
         set.columns = sides.map((stretches, k) => {
             const [left, right] = [least(stretches.map(({ x0 }) => x0)), most(stretches.map(({ x1 }) => x1))];
