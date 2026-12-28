@@ -290,3 +290,17 @@ test('an item that goes on in the next column stays one where the page has only 
     const found = texts((await convert([first, second])).elements).map(lettersOf);
     assert.ok(found.some(text => lettersOf(item).endsWith(text) && text.length > item.length * 0.7), found.join(' | '));
 });
+
+test('the text of a cell beside one at its foot is not cut where the other one starts', async () => {
+    const page = new PdfPage();
+    const [size, leading] = [10, 12];
+    const cell = 'Davacı taraf dilekçesinde taşınmazın anahtarlarının süresinde teslim edildiğini, buna karşın ödenmesi gereken bedelin eksik yatırıldığını ve bu nedenle yazılı olarak ' +
+        'ihtar gönderdiğini, ancak ihtara hiçbir cevap alamadığını, bunun üzerine davayı açmak zorunda kaldığını ayrıntılı biçimde anlatmıştır.';
+    const beside = 'Davalı taraf bu bedelin tamamını yatırdığını, belgelerini de sunduğunu bildirmiştir.';
+    const end = page.paragraph(120, cell, { size, leading, left: 76, right: 236 });
+    const lines = new Layout(1).linesOf(beside, 160, size);
+    page.paragraph(end - lines.length * leading, beside, { size, leading, left: 258, right: 418 });
+    page.paragraph(end + 30, 'Yukarıda yazılı olanlar tarafların kendi beyanlarıdır ve dosyadaki belgelerle birlikte değerlendirilmek üzere buraya aynen alınmıştır.');
+    const found = texts((await convert(page)).elements);
+    assert.deepEqual([cell, beside].filter(text => !found.includes(text)), []);
+});

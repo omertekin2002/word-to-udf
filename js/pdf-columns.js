@@ -199,9 +199,18 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [],
 
 /**
  * Where the first column starts, which can stand a little higher than the second one's first line: with the
- * lines close above, unless they are the end of a wider paragraph
+ * lines close above, unless they are the end of a wider paragraph. A sentence is never cut: its lines
+ * stand higher still over the text at the foot of a cell beside them, or under a picture
  */
 function topOfColumn(stretches, from, floor, next, edge) {
+    const stepAt = k => stretches[k].y - stretches[k - 1].y;
+    const isUnder = (k, step) => k > floor && stepAt(k) > 0 && stepAt(k) <= step && !stretches[k - 1].table && !stretches[k].table;
+    if (isUnder(from, next.size * 1.8) && /^\p{Ll}/u.test(stretches[from].chars[0].text)) {
+        const step = stepAt(from) * 1.05;
+        let start = from;
+        while (isUnder(start, step) && stretches[start - 1].x1 < next.x0 - next.size * 0.5) start--;
+        if (!isUnder(start, step)) from = start;
+    }
     if (Math.abs(stretches[from].y - next.y) <= next.size * 0.4) return from;
     const isClose = k => stretches[k].y > stretches[k - 1].y && stretches[k].y - stretches[k - 1].y < next.size * 1.8;
     let up = from;
