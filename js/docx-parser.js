@@ -225,7 +225,8 @@ const SYMBOL_FONTS = {
     // describes as another size or weight of such a glyph (w-2163 BOX 1 is a smaller w-1168 BOX 2)
     // maps to the same character, and one it only names maps to the character Unicode has since encoded
     // under that name or, for the plain arrows, to the ordinary arrow that way, which text fonts have.
-    // Leaf and quilt ornaments, crosses and asterisks drawn in several weights, and the Windows logo are unmapped.
+    // The full moon of w-2129 is a plain ring, and what LibreOffice saves a list's ○ as: it maps to that, as a font
+    // may draw the moon in color. Leaf and quilt ornaments, crosses and asterisks drawn in several weights, and the Windows logo are unmapped.
     'wingdings': {
         0x21: '✎', // w-1033 U+270E LOWER RIGHT PENCIL
         0x22: '✂', // w-1034 U+2702 BLACK SCISSORS
@@ -518,9 +519,7 @@ const SYMBOL_FONTS = {
         0x7D: '❾', // w-2125 U+277E DINGBAT NEGATIVE CIRCLED DIGIT NINE
         0x7E: '❿', // w-2126 U+277F DINGBAT NEGATIVE CIRCLED NUMBER TEN
         0x80: '☉', // w-2128 U+2609 SUN
-        // L2/11-052R has U+1F315 FULL MOON SYMBOL here, often shown as a colored moon; the glyph is a plain
-        // ring, and what LibreOffice saves a list's ○ as
-        0x81: '○', // w-2129 U+25CB WHITE CIRCLE
+        0x81: '○', // w-2129 U+25CB WHITE CIRCLE, for U+1F315 FULL MOON SYMBOL
         0x82: '☽', // w-2130 U+263D FIRST QUARTER MOON
         0x83: '☾', // w-2131 U+263E LAST QUARTER MOON
         0x84: '¶', // w-2132 U+00B6 PILCROW SIGN
