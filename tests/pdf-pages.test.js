@@ -528,8 +528,9 @@ test('the last lines of a quotation set in within a column stay with it', async 
     const page = new PdfPage();
     let y = page.paragraph(90, prose('Sol1', 120), FIRST);
     y = page.paragraph(y + 5, prose('Alıntı', 45), { ...FIRST, left: 108, right: 252 });
-    page.paragraph(90, prose('Sağ1', 110), SECOND);
+    // (Drawn as programs do, the first column to its foot)
     page.paragraph(y + 5, prose('Sol2', 44), FIRST);
+    page.paragraph(90, prose('Sağ1', 110), SECOND);
     const { parsed } = await convertPdf(buildPdf([page]));
     assert.deepEqual(texts(parsed.elements).map(text => text.split(' ')[0]), ['Sol1', 'Alıntı', 'Sol2', 'Sağ1']);
     assert.ok(texts(parsed.elements).every(text => /sonu\.$/.test(text)));

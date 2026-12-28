@@ -2088,6 +2088,35 @@ function barredTexts(rules, page) {
 }
 
 /**
+ * Take out the rows only the text shows, with no line between them, where the order it is drawn in tells
+ * that they are the lines of one row's cells: all of the first cell, then all of the next, whose
+ * texts run on or stand at heights of their own
+ */
+function withoutFalseRows(table, chars) {
+    const isVirtual = i => i > 0 && i < table.ys.length - 1 && table.across[i].rules.length > 0 && table.across[i].rules.every(rule => rule.virtual);
+    const wrong = new Set();
+    for (let from = 0, to; from < table.ys.length - 1; from = to) {
+        to = from + 1;
+        while (isVirtual(to)) to++;
+        if (to === from + 1) continue;
+        const letters = chars.filter(char => char.text !== ' ' && !char.isMark && isInBox({ x0: table.x0, x1: table.x1, y0: table.ys[from], y1: table.ys[to] }, (char.x0 + char.x1) / 2, char.y - char.size / 3))
+            .sort((a, b) => a.order - b.order);
+        const sides = [];
+        for (const own of drawnStretches(letters, [])) {
+            const k = table.xs.findLastIndex(x => x <= own.x0 + 1);
+            (sides[k] ||= []).push(own);
+        }
+        const cells = sides.filter(Boolean);
+        const isAfter = cells.every((own, k) => k === 0 || own[0].chars[0].order > cells[k - 1][cells[k - 1].length - 1].chars[0].order);
+        if (cells.length < 2 || !isAfter) continue;
+        const [first, ...rest] = [...cells].sort((a, b) => rowsOfStretches(b).length - rowsOfStretches(a).length);
+        if (areReadApart(first, rest.flat(), rest[0])) for (let i = from + 1; i < to; i++) wrong.add(i);
+    }
+    if (wrong.size === 0) return table;
+    return Object.assign(makeTable(table.across.filter((_, i) => !wrong.has(i)), table.down), { rules: table.rules, inner: table.inner });
+}
+
+/**
  * Find the tables of a page
  * @param {Object} page - See readPdfPage. Before its letters are put into lines, only the tables
  *   that lines close are found.
@@ -2134,6 +2163,7 @@ function findPageTables(page) {
         tables = joinSideBySide(tables, page);
         tables = tables.map(table => addOpenRows(table, page, tables));
         tables = tables.map(table => addLabels(table, page, tables));
+        tables = tables.map(table => withoutFalseRows(table, page.chars));
     }
     return { tables: tables.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0), frames, left: nested.left };
 }
