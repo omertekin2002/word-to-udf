@@ -1422,3 +1422,31 @@ test('a title in the middle over the line of a footer is centered, though the ma
         assert.ok(Math.abs(parsed.pageSetup.rightMargin - right) < 2, String(parsed.pageSetup.rightMargin));
     }
 });
+
+test('a title in the middle over a footer with a text at each end is centered, though the margins differ', async () => {
+    const page = new PdfPage();
+    // Margins of 50 and 40 points; the text ends further from the edge
+    const middle = (50 + 555.28) / 2;
+    page.text(middle - widthOf('ÖRNEK BEYAN BAŞLIĞI', 12) / 2, 70, 'ÖRNEK BEYAN BAŞLIĞI', { font: 'B' });
+    ['Birinci kısa paragraf burada biter.', 'İkinci paragraf biraz daha uzundur ama o da kısa kalır.', 'Üçüncü paragraf.'].forEach((text, i) => page.text(50, 110 + i * 34, text));
+    page.text(50, 815, 'İmza', { size: 9 }).text(555.28 - widthOf('İmza', 9), 815, 'İmza', { size: 9 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [title] = parsed.elements;
+    assert.equal(parsed.footer.length, 1);
+    assert.deepEqual([textOf(title), title.alignment, title.leftIndent || 0], ['ÖRNEK BEYAN BAŞLIĞI', 'center', 0]);
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - 40) < 2, String(parsed.pageSetup.rightMargin));
+});
+
+test('a sentence alone on its page that ends as far from the edge as it is indented is indented like those of the other pages', async () => {
+    const pages = [new PdfPage(), new PdfPage()];
+    // The text goes from 50 to 545, by its longest lines
+    const wide = 'Aynı gün taraflar yerinde bir araya gelerek ölçüm sonuçlarını';
+    for (let i = 0; i < 4; i++) pages[0].text(71, 80 + i * 60, wide, { size: 474 / widthOf(wide, 1) }).text(50, 96 + i * 60, 'birlikte imzalamıştır.', { size: 474 / widthOf(wide, 1) });
+    const text = 'Aynı gün taraflar yerinde yeniden bir araya gelmiştir.';
+    pages[1].text(71, 80, text, { size: 453 / widthOf(text, 1) });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    const last = parsed.elements.findLast(({ type }) => type === 'paragraph');
+    assert.equal(textOf(last), text);
+    assert.notEqual(last.alignment, 'center');
+    assert.ok(Math.abs((last.leftIndent || 0) + (last.firstLineIndent || 0) - 21) < 2);
+});

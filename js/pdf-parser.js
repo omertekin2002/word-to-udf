@@ -3537,6 +3537,7 @@ class PdfParser {
             const { page, number, table } = unit;
             if (number) counted.push({ page, number });
             page.lines = page.lines.filter(line => !unit.lines.includes(line));
+            page.runningLines = [...(page.runningLines || []), ...unit.lines.map(({ x0, x1 }) => ({ from: x0, to: x1 }))];
             if (!table) continue;
             // The table goes with its text, and so does a box beside it, such as the page number's
             const isIn = (line, { x0, x1, y0, y1 }) => line.y > y0 && line.y - line.size / 2 < y1 && line.words.some(word => word.x0 < x1 && word.x1 > x0);
@@ -3950,7 +3951,8 @@ class PdfParser {
      * @param {Array<Array<Object>>} pages - Each page's lines outside its tables
      * @param {Array<Object>} tables - The pages' tables
      * @param {number} width - The paper's
-     * @param {function(): Array<Object>} [strokes] - Gives the lines drawn on them, also over a footer that left the text
+     * @param {function(): Array<Object>} [strokes] - Gives the lines drawn on them, also over a footer that left the text,
+     *   and where the lines of such a footer or header go from and to
      * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean, isApart: boolean}}
      *   isSure: whether the lines show both edges; isApart: whether there are only short ones, in the
      *   right part of the page, which end where they were ended
@@ -4004,7 +4006,8 @@ class PdfParser {
             const trimmed = [...long.map(line => line.x1)].sort((a, b) => b - a)[Math.floor(long.length * 0.05)] || 0;
             right = Math.max(left + 1, trimmed, mirrored);
         }
-        // A line in the middle between two places shows that the text goes from the one to the other
+        // A line in the middle between two places shows that the text goes from the one to the other, as a line
+        // drawn there does, or a footer with a text at each end
         const isSetIn = line => line.x0 > left + 20;
         const isBetween = to => lines.some(line => isSetIn(line) && Math.abs(line.x0 + line.x1 - left - to) <= 1);
         if (!justified && lines.some(isSetIn)) {
@@ -4069,8 +4072,8 @@ class PdfParser {
             const top = least(body.map(line => line.y - line.size), group[0].height);
             const bottom = most(body.map(line => line.y + line.size * 0.25), 0);
             const areaOf = (own, paper) => {
-                const edges = this.measureEdges(own.map(linesOf), own.flatMap(page => this.tablesOf(page)), width, () => own.flatMap(page => this.strokesOf(page)));
-                const area = { ...edges, size, pitchOf, top, bottom, paper, ...this.reachOfPictures(own, { ...edges, top, bottom }) };
+                const edges = this.measureEdges(own.map(linesOf), own.flatMap(page => this.tablesOf(page)), width, () => own.flatMap(page => [...this.strokesOf(page), ...(page.runningLines || [])]));
+                const area = { ...edges, indents: own.flatMap(page => this.indentsOf(linesOf(page))), size, pitchOf, top, bottom, paper, ...this.reachOfPictures(own, { ...edges, top, bottom }) };
                 // Text that starts further down than the margin written is moved there with space
                 return { ...area, writtenTop: Math.min(area.pageTop, MAX_PDF_VERTICAL_MARGIN) };
             };
@@ -6707,11 +6710,16 @@ class PdfParser {
         for (let i = lines.length - 2; i >= 0; i--) mark(lines[i], null, [lines[i + 1]]);
     }
 
+    /** Where the first lines start that are indented: the next line goes on further out */
+    indentsOf(lines) {
+        return lines.slice(0, -1).filter((line, i) => line.x0 - lines[i + 1].x0 > 8 && this.goesOn(line, lines[i + 1])).map(line => line.x0);
+    }
+
     /**
      * Tell the lines that start a list item, `isItem`, from those that wrapped before a number: "12.
      * Hukuk Dairesi", "5. maddesi". An item has a bullet, a tab after its number, or a number that
      * goes on from another item's. Also tells the lines that start where a paragraph's indented first
-     * line does: `startsIn`, and `isIndentedAlike` where several do. `isListed`: another item of the list
+     * line does: `startsIn`, and `isIndentedAlike` where several do, here or on other pages. `isListed`: another item of the list
      * starts at the same place and isn't in the middle. `isEntry`: another item's text goes on further in, or
      * stops without a full stop before the next item, so a line further out isn't this one's unless
      * the list goes on right after it: `isFollowed`.
@@ -6723,10 +6731,11 @@ class PdfParser {
             line.hasTab = line.isItem && Boolean(second.tab);
             return line.isItem;
         });
-        const indents = lines.slice(0, -1).filter((line, i) => line.x0 - lines[i + 1].x0 > 8 && this.goesOn(line, lines[i + 1])).map(line => line.x0);
+        const indents = this.indentsOf(lines);
         for (const line of lines) {
-            const count = indents.filter(x => Math.abs(x - line.x0) <= 1).length;
-            Object.assign(line, { startsIn: count > 0, isIndentedAlike: count > 2 });
+            const countIn = places => places.filter(x => Math.abs(x - line.x0) <= 1).length;
+            const count = countIn(indents);
+            Object.assign(line, { startsIn: count > 0, isIndentedAlike: count > 2 || countIn(area.indents || []) > 2 });
         }
         const orders = marked.map(line => markerOrder(line.words[0].text));
         marked.forEach((line, i) => {
