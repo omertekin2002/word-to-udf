@@ -1245,7 +1245,7 @@ function clearStrips(lines) {
     const size = median(lines.map(line => line.size));
     const places = [...new Set(lines.flatMap(({ spans }) => spans.flatMap(({ from, to }) => [from, to])))].sort((a, b) => a - b);
     // (With cells centered from top to bottom, the texts of a row stand at half a line from each other)
-    const near = lines.map(line => lines.filter(({ y }) => Math.abs(y - line.y) < size * 0.8).flatMap(({ spans }) => spans));
+    const near = lines.map(line => lines.filter(({ y }) => Math.abs(y - line.y) < size * 0.95).flatMap(({ spans }) => spans));
     const isAt = i => i < Math.min(3, lines.length / 3) || i >= lines.length - Math.min(2, lines.length / 3);
     const left = least(lines.map(({ spans }) => spans[0].from));
     const isTitle = ({ spans: [span, ...more] }) => more.length === 0 && (isBoldText(span) || (span.from - left < 1 && /^\p{Lu}/u.test(span.words[0].text)));
@@ -1748,8 +1748,10 @@ function splitByText(table, page) {
     cutFullCells(parts.flat());
     const grid = gridByText(parts, inside.map(({ at }) => at), table.x1);
     if (grid.xs.length === 0 || grid.xs.length >= MAX_TABLE_COLUMNS) return null;
-    // (Columns of prose in a frame are cells beside each other, however little else their rows show)
-    if (across.length === 2 && !isPlainGrid(grid, parts.flat()) && !areProse(parts.flat(), grid.xs, 0.6)) return null;
+    // (Columns of prose are read one after the other, unless their paragraphs start level each time)
+    const [{ rows, cost, whole }] = grid.rows;
+    const areBeside = () => rows.length > 1 && cost <= whole * 0.45 && cost + 4 <= whole && rows.slice(1).every(row => filledIn(row, grid.xs) > 1) && areProse(parts.flat(), grid.xs, 0.6);
+    if (across.length === 2 && !isPlainGrid(grid, parts.flat()) && !areBeside()) return null;
     const result = tableOfText(across, grid, [down[0], down[down.length - 1]], page);
     for (const rule of table.rules) result.rules.add(rule);
     return result;
@@ -1845,7 +1847,10 @@ function tableRuns(stack, from, to, page) {
             (Math.abs(first.size - second.size) > 0.3 || isBold([first]) !== isBold([second]));
         if (isCaption) return true;
         if (lines.length < 3) return false;
-        const xs = [...nearby(i - 6, i), ...nearby(i + 1, i + 7)];
+        // (Between rows of one table only the columns of both sides count: a few rows leave more strips free)
+        const [above, below] = [nearby(i - 6, i), nearby(i + 1, i + 7)];
+        const shared = above.filter(x => below.some(other => Math.abs(other - x) <= 6));
+        const xs = shared.length > 0 && shared.length === Math.min(above.length, below.length) ? shared : [...above, ...below];
         const heading = i === 0 ? clearStrips(parts.flat()) : [];
         return whole[i].some(({ spans: [span, ...more] }) => more.length === 0 && xs.some(x => span.from < x - 1 && span.to > x + 1)) && !(heading.length > 0 && groupedHeading(lines, heading));
     };

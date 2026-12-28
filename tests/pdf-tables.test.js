@@ -1363,15 +1363,27 @@ test('a caption in other letters over a heading, and a stretched line after the 
     assert.deepEqual(flat(table), rowsOf([NAMES, ...DUES]));
 });
 
-test('two columns of text in a frame without a line between them are cells beside each other', async () => {
-    const target = new PdfPage();
-    const words = Array.from({ length: 30 }, (_, i) => `${BODY.split(' ')[i % 12].toLowerCase()} örnek${i}`).join(' ');
-    const ends = [[77, 280, 'Sol'], [302, 510, 'Sağ']].map(([left, right, side]) => {
-        const y = target.paragraph(90, `${side}bir ${words} ${side}iki.`, { left, right, size: 11, leading: 14 });
-        return target.paragraph(y + 3, `${side}üç ${words} ${side}dört.`, { left, right, size: 11, leading: 14 });
-    });
-    down(across(target, [76, Math.max(...ends)]), [72, 522], [76, Math.max(...ends)]);
+test('paragraphs that start level in a frame are cells beside each other, also without a line between them', async () => {
+    const target = across(down(page({ after: 420 }), [72, 522], [106, 240]), [106, 240]);
+    const text = (x, y, lines) => lines.forEach((line, i) => target.text(x, y + i * 14, line, { size: 11 }));
+    text(77, 119, ['Solbir belgeler ekte sunulmuş ve', 'incelenmesi talep olunmuş bu', 'nedenle dava açılmıştır.']);
+    text(302, 119, ['Sağbir davalı süresinde cevap ve', 'delillerini sunmuş olup bütün', 'iddiaları reddetmiştir ve ayrıca', 'takas talebinde bulunmuştur.']);
+    text(77, 180, ['Soliki tanık anlatımları açıkça', 'davacı tarafın beyanlarını tam', 'olarak doğrulamıştır.']);
+    text(302, 180, ['Sağiki tanıkların beyanı yeterli', 'görülmemiştir çünkü taraflarla', 'yakınlıkları bulunmaktadır.']);
+    const rows = flat(tablesOf(await convert(target))[0]).map(row => row.split(' · '));
+    assert.deepEqual(rows.map(row => row.map(cell => cell.split(' ')[0])), [['Solbir', 'Sağbir'], ['Soliki', 'Sağiki']]);
+});
+
+test('a label half a line off its text still tells its column, and a wide cell parts no table', async () => {
+    const target = across(page(), [106, 125, 185, 228]);
+    writeCells(target, [78, 132, 330], [['Madde', 'Mevcut Metin', 'Önerilen Metin']], 118, { size: 8, font: 'B' });
+    const left = ['Kira bedeli her yıl yenilenir ve taraflara ayrıca', 'bildirilir', 'Kiracı depozitoyu sözleşme tarihinde öder ve'];
+    const right = ['Kira bedeli iki yılda bir yenilenir ve taraflara', 'ayrıca yazılı olarak bildirilir ve kayda geçer', 'Kiracı depozitoyu iki taksitte ödeyebilir ve ek'];
+    left.concat('makbuz alır').forEach((text, i) => target.text(132, 137 + i * 14.5, text, { size: 8 }));
+    right.concat('makbuz alır').forEach((text, i) => target.text(330, 137 + i * 14.5, text, { size: 8 }));
+    target.text(97, 158.7, '3', { size: 8 });
+    target.text(94, 210, '28', { size: 8 }).text(132, 202.7, 'Tebligat elden yapılır ve', { size: 8 }).text(132, 217.2, 'kayda geçer', { size: 8 }).text(330, 202.7, 'Tebligat posta ile yapılır', { size: 8 }).text(330, 217.2, 've kayda geçer', { size: 8 });
     const [table] = tablesOf(await convert(target));
-    const cells = flat(table).map(row => row.split(' · '));
-    assert.ok(cells.every(row => row.length === 2 && !row[0].includes('Sağ') && !row[1].includes('Sol')), JSON.stringify(cells));
+    assert.equal(table.columnWidths.length, 3);
+    assert.equal(table.rows.length, 3);
 });
