@@ -61,6 +61,8 @@ const FINDING_KEYS = {
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
+    coveredText: 'notes.coveredText',
+    sameColorText: 'notes.sameColorText',
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
@@ -179,6 +181,9 @@ const FINDING_TIERS = {
     pageNumbers: 'content',
     comments: 'content',
     hiddenText: 'content',
+    // Text a shape hid in Word, which the UDF shows
+    coveredText: 'content',
+    sameColorText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',
     damagedImage: 'content',
