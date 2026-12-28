@@ -1213,3 +1213,22 @@ test('a sentence goes on in its cell where a column nobody drew ended its lines 
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(viewOf(table).slice(1), ['1 · Noter kâtibi bozuk kombiyi gerekli özeni göstererek onarmış ve teslim etmiş midir?', '2 · Taşeron firma arsa payını belge yetkilisi olmadan devretmiş ve bildirmiş midir?']);
 });
+
+test('a table with lines only across goes on over the page though its pages\' texts put its undrawn edge a little apart', async () => {
+    const texts = [['Kiracı teslim tutanağını imzalamıştır', 'Kiraya veren bunu inkâr etmektedir', 'Depozito iade edilmemiştir'], ['Aidat borcu ödenmemiştir', 'Site yönetimi ihtar göndermiştir', 'Sayaç okunmamıştır']];
+    const pages = [0, 1].map(i => {
+        const target = new PdfPage();
+        const top = i === 0 ? 700 : 72;
+        for (let row = 0; row < 4; row++) target.line(72 - i * 2, top + row * 22, 522, top + row * 22);
+        // (The first page's right column starts further in than the second one's)
+        const at = 300 + (1 - i) * 7;
+        target.text(145, top + 15, 'DAVACI', { font: 'B' }).text(at + 80, top + 15, 'DAVALI', { font: 'B' });
+        for (const row of [1, 2]) target.text(77, top + row * 22 + 15, texts[i][row - 1], { size: 11 }).text(at, top + row * 22 + 15, texts[1 - i][row], { size: 11 });
+        return target;
+    });
+    pages[1].paragraph(300, BODY);
+    const tables = tablesOf(await convert(pages));
+    assert.equal(tables.length, 1);
+    assert.deepEqual(viewOf(tables[0]).map(row => row.split(' ')[0]), ['DAVACI', 'Kiracı', 'Kiraya', 'Aidat', 'Site']);
+    assert.ok(tables[0].rows.every(({ cells }) => cells.length === 2));
+});

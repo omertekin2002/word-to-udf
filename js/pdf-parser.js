@@ -7652,7 +7652,7 @@ class PdfParser {
             rows.push({ type: 'row', cells: parsed, xs, height: Math.min(MOST_ROW_HEIGHT, Math.round(level.get(heights[row]) * 10) / 10) });
         }
         return {
-            type: 'table', rows, xs, top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
+            type: 'table', rows, xs, openEdges: xs.filter((x, i) => table.down[i].rules.every(rule => rule.virtual)), top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
             isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
             // Rows with no line between them: then a page's end without one says nothing
             hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
@@ -7960,7 +7960,9 @@ class PdfParser {
     sharedColumns(a, b) {
         const reach = SAME_POSITION * 1.5;
         const isIn = (x, xs) => xs.some(other => Math.abs(other - x) <= reach);
-        if (a.xs.length === b.xs.length && a.xs.every((x, i) => Math.abs(x - b.xs[i]) <= reach)) return a.xs;
+        // An edge nobody drew is solved from each page's own texts, up to a cell's margins apart
+        const reachOf = i => (a.openEdges.includes(a.xs[i]) || b.openEdges.includes(b.xs[i]) ? reach * 3 : reach);
+        if (a.xs.length === b.xs.length && a.xs.every((x, i) => Math.abs(x - b.xs[i]) <= reachOf(i))) return a.xs;
         const isAsWide = Math.abs(a.xs[0] - b.xs[0]) <= reach && Math.abs(a.xs[a.xs.length - 1] - b.xs[b.xs.length - 1]) <= reach;
         if (!isAsWide) return null;
         const [few, many] = a.xs.length <= b.xs.length ? [a.xs, b.xs] : [b.xs, a.xs];
