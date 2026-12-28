@@ -3917,12 +3917,12 @@ class PdfParser {
      * @param {Array<Array<Object>>} pages - Each page's lines outside its tables
      * @param {Array<Object>} tables - The pages' tables
      * @param {number} width - The paper's
-     * @param {Array<Object>} [strokes] - The lines drawn on them, also over a footer that left the text
+     * @param {function(): Array<Object>} [strokes] - Gives the lines drawn on them, also over a footer that left the text
      * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean, isApart: boolean}}
      *   isSure: whether the lines show both edges; isApart: whether there are only short ones, in the
      *   right part of the page, which end where they were ended
      */
-    measureEdges(pages, tables, width, strokes = []) {
+    measureEdges(pages, tables, width, strokes = () => []) {
         const lines = pages.flat();
         const long = lines.filter(line => line.x1 - line.x0 > width * 0.4);
         const starts = heaviestGroup(lines.map(line => [line.x0, 1]), SAME_POSITION);
@@ -3972,11 +3972,12 @@ class PdfParser {
             right = Math.max(left + 1, trimmed, mirrored);
         }
         // A line in the middle between two places shows that the text goes from the one to the other
-        const isBetween = to => lines.some(line => line.x0 > left + 20 && Math.abs(line.x0 + line.x1 - left - to) <= 1);
-        if (!justified) {
+        const isSetIn = line => line.x0 > left + 20;
+        const isBetween = to => lines.some(line => isSetIn(line) && Math.abs(line.x0 + line.x1 - left - to) <= 1);
+        if (!justified && lines.some(isSetIn)) {
             // (Lines that wrapped show between which two places it ends)
             const isOpen = to => to >= furthest - 1 && (!isSure || to < edge.to);
-            const drawn = strokes.filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
+            const drawn = strokes().filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
             if (drawn.length > 0) right = drawn[0].to;
         }
 
@@ -4035,7 +4036,7 @@ class PdfParser {
             const top = least(body.map(line => line.y - line.size), group[0].height);
             const bottom = most(body.map(line => line.y + line.size * 0.25), 0);
             const areaOf = (own, paper) => {
-                const edges = this.measureEdges(own.map(linesOf), own.flatMap(page => this.tablesOf(page)), width, own.flatMap(page => this.strokesOf(page)));
+                const edges = this.measureEdges(own.map(linesOf), own.flatMap(page => this.tablesOf(page)), width, () => own.flatMap(page => this.strokesOf(page)));
                 const area = { ...edges, size, pitchOf, top, bottom, paper, ...this.reachOfPictures(own, { ...edges, top, bottom }) };
                 // Text that starts further down than the margin written is moved there with space
                 return { ...area, writtenTop: Math.min(area.pageTop, MAX_PDF_VERTICAL_MARGIN) };
