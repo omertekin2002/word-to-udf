@@ -179,6 +179,21 @@ test('a justified sentence with tabs in its first line goes on in the next', asy
 
 // ---- Distances between lines ------------------------------------------------------------------
 
+test('an item whose first line ends in an open parenthesis goes on, though it stops short of the margin', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(90, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true });
+    // As lines of an amended clause, which end a little before the margin of the others
+    const lines = ['(Değişiklik: 05.03.2019 tarihli toplantıda oybirliğiyle alınan 294', 'No.lu karar) Üç aylık aidatını ödemeyen üyeler yazıyla uyarılır ve kendilerine',
+        'borçlarını kapatmaları için bir hafta süre verilir; bu süre ayrıca uzatılmaz ve'];
+    const start = RIGHT - 4.5 - widthOf(lines[0], 12);
+    page.text(start - 21, y, '(6)').text(start, y, lines[0]);
+    for (const [i, line] of lines.slice(1).entries()) page.text(72, y + 14 * (i + 1), line, { wordSpacing: (RIGHT - 8.5 - 72 - widthOf(line, 12)) / (line.split(' ').length - 1) });
+    page.text(72, y + 42, 'yenilenmez.');
+    page.paragraph(y + 56, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true });
+    const found = texts(await convert(page)).map(text => text.replace('→', ' '));
+    assert.ok(found.includes(`(6) ${lines.join(' ')} yenilenmez.`), found.join('\n'));
+});
+
 test('questions and answers of one full line each, with space between them, stay apart', async () => {
     const page = new PdfPage();
     const lines = ['Soru: Kooperatif defterinde üyelik aidatına ilişkin kayıt yer almamaktadır.', 'Cevap: Noter huzurunda yapılan sayımda böyle bir kayda rastlanmamıştır.',

@@ -6601,6 +6601,9 @@ class PdfParser {
         if (last.words.some((word, i) => word.tab && !(i === 1 && group.length === 1 && startsWithMarker(last)))) return false;
         // A blank of dots goes on over the line's end
         if (goesOnAsBlank) return false;
+        // What a parenthesis holds goes on until it closes
+        const text = last.text;
+        if (text.lastIndexOf('(') > text.lastIndexOf(')') && !SENTENCE_END.test(text) && /^[^()]*\)/.test(line.text)) return false;
         const flush = group.slice(0, -1).filter(other => Math.abs(other.x1 - other.right) <= SAME_POSITION);
         if (last.right - last.x1 <= 3) {
             // A last line that ends a hair before the edge has ordinary spaces where the others' are stretched
