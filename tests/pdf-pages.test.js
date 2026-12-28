@@ -138,6 +138,16 @@ test('the first line of a page whose top margin is narrower than its side margin
     const pages = [new PdfPage(), new PdfPage().text(72, 62, 'Örnek alıntı küçük harfle.', { size: 9.5 })];
     for (const page of pages) run(page, words, 86, 760);
     await isKept(pages, 'Örnek alıntı küçük harfle.', 'small');
+    // An item or a clause, however near to the edge, and a note under the text
+    for (const line of ['MADDE 5 - Süre', '2. Tanık dinlenmesini,', 'b) Bilirkişi incelemesini']) {
+        const own = prose('Başlangıç', 600).split(' ');
+        const both = [new PdfPage(), new PdfPage().text(72, 45, line, { size: 11 })];
+        for (const page of both) run(page, own, 86, 760);
+        assert.equal((await convertPdf(buildPdf(both))).parsed.header, null, line);
+    }
+    const noted = new PdfPage().text(72, 803, '(*) Karar kesinleşmemiştir.', { size: 9 });
+    run(noted, prose('Başlangıç', 150).split(' '), 86, 760);
+    assert.equal((await convertPdf(buildPdf([noted]))).parsed.footer, null);
     // A date or a mark in small type at the top of a petition
     for (const [y, left] of [[52, 71], [65, 71], [65, 85]]) {
         const page = new PdfPage().right(595 - left, y, 'Tarih: 01.02.2024', { size: 9 }).centered(y + 45, 'SULH HUKUK MAHKEMESİNE', { font: 'B' });

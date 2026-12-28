@@ -214,6 +214,8 @@ const LINE_LABEL = /^\p{Lu}[\p{L}.]*(?: [\p{L}.]+){0,2} ?:\s/u;
 const NUMBER_BETWEEN = /^\s*(?:[-–—]\s*[^\s\p{P}]+\s*[-–—]|\([^)]+\)|\[[^\]]+\])\s*$/u;
 // What a footnote starts with
 const NOTE_MARK = /^(?:\d{1,3}(?!\d)[.)]?|\[\d{1,3}\]|\(\d{1,3}\)|[*†‡]+)/;
+// A clause: "MADDE 5 –"
+const CLAUSE = /^(?:(?:Ek|EK|Geçici|GEÇİCİ) )?(?:Madde|MADDE) \d{1,3}\s*[-–—.:]/;
 // What a number after it is the number of, rather than the page's: "Fatura No", "TANIK", in small letters.
 // Right before a sign that parts the two ("Örnek belge | 1") only the word for number is
 const NUMBERED_THING = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası|ek|madde|tanık|taksit|senet|fatura|dosya|esas|karar|bölüm|kısım|rev|revizyon|sayı|sıra|cilt|celse|oturum|duruşma|delil|belge|form)\.?)$/u;
@@ -3627,7 +3629,8 @@ class PdfParser {
      * margins make, clear of the text, and on two pages beyond where the first one's text begins or ends.
      * A title or a signature starts at the text's own margin; in doubt it stays in the text.
      */
-    isOutside({ page, y, size, gap, next, isSmall, table, lines }, pages, edge) {
+    isOutside(unit, pages, edge) {
+        const { page, y, size, gap, next, isSmall, table, lines } = unit;
         const isTop = edge === 'header';
         if (pages.length > 2 || page !== pages[pages.length - 1] || !next || table || lines.length === 0) return false;
         const { area, width, height } = page;
@@ -3636,6 +3639,8 @@ class PdfParser {
         const reach = isTop ? y : y + size * 0.8;
         // The first words of a footnote are its mark's
         if (size > area.size * 1.25 || (!isTop && NOTE_MARK.test(lines[0].text) && /\p{L}{2}/u.test(lines[0].text))) return false;
+        // An item, a clause and what a star marks are the text's, "- 1 -" isn't
+        if (!this.hasOwnNumber(unit) && (startsWithMarker(lines[0]) || CLAUSE.test(lines[0].text) || /^\(?[*†‡]/.test(lines[0].text))) return false;
         if (pages.length === 1) {
             // As large as the text, or near to it, it has to be nearer to the paper's edge
             const isRuled = Boolean(next.words[0].chars[0].separator) && this.isWideRule(next.words[0].chars[0].separator, area);
@@ -7177,7 +7182,7 @@ class PdfParser {
         const above = group[group.length - 1];
         const isWrapped = (above.isFlush && this.isStretched(above)) || (Boolean(this.vocabulary && this.vocabulary.marksWraps) && Boolean(above.words.at(-1).chars.at(-1).spaceAfter));
         const isDone = this.isFinished(above, line) && !isWrapped;
-        if (/^(?:(?:Ek|EK|Geçici|GEÇİCİ) )?(?:Madde|MADDE) \d{1,3}\s*[-–—.:]/.test(line.text) && (isDone || /[._…]{8,}$/.test(above.text))) return true;
+        if (CLAUSE.test(line.text) && (isDone || /[._…]{8,}$/.test(above.text))) return true;
         // So does a label in bold: "Cevap:"
         const label = line.words.findIndex(({ text: own }) => own.endsWith(':'));
         if (isDone && label >= 0 && LABEL.test(line.text) && line.words.slice(0, label + 1).every(({ chars }) => chars.every(char => char.bold)) && !above.words.at(-1).chars.at(-1).bold) return true;
