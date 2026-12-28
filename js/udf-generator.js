@@ -173,6 +173,11 @@ function outputTooLarge() {
 // The length in points of a fill-in line drawn where its tab's stop isn't known, and the most spaces one gets
 const SHORT_FILL_LINE = 24;
 const MAX_FILL_SPACES = 500;
+// How much of the way to a stop spaces fill, as the editor may draw them a little wider than worked out,
+// and how much of their width they surely take
+const SURE_FILL = 0.96;
+// The formatting that shows on a drawn tab's line: tabs that share it draw one line
+const LINE_FORMATTING = ['fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'background', 'superscript', 'subscript'];
 
 // Letter widths of the fonts most petitions are written in, in thousandths of the font size: the regular and
 // the bold font's, each width with the characters that have it. They are those of Liberation Serif, Liberation
@@ -225,37 +230,32 @@ const LETTER_WIDTHS = [
 const CAPITAL_WIDTH = 0.74;
 
 // How much wider or narrower than Times New Roman's the text of other fonts is, and the width of their
-// space. A font not listed may be replaced by any other, so its space is taken as wide.
+// space at most and at least. A font not listed may be replaced by any other, so its space is taken as wide.
 const FONT_WIDTHS = [
-    [/georgia|garamond|cambria/i, { text: 1.1, space: 0.25 }],
-    [/arial|helvetica|segoe|tahoma/i, { text: 1.15, space: 0.32 }],
-    [/verdana/i, { text: 1.35, space: 0.36 }],
-    [/courier|consolas|mono/i, { text: 1.35, space: 0.61 }]
+    [/georgia|garamond|cambria/i, { text: 1.1, space: 0.25, leastSpace: 0.22 }],
+    [/tahoma/i, { text: 1.15, space: 0.32, leastSpace: 0.29 }],
+    [/arial|helvetica|segoe/i, { text: 1.15, space: 0.32, leastSpace: 0.22 }],
+    [/verdana/i, { text: 1.35, space: 0.36, leastSpace: 0.34 }],
+    [/courier|consolas|mono/i, { text: 1.35, space: 0.61, leastSpace: 0.54 }]
 ];
-const OTHER_FONT_WIDTHS = { text: 1.15, space: 0.32 };
+const OTHER_FONT_WIDTHS = { text: 1.15, space: 0.32, leastSpace: 0.22 };
 
 /**
  * The letter widths of a parsed item's font
  * @param {Object} item - A parsed item
- * @returns {{letters: Map<string, number>, text: number, space: number, known: boolean}} known is false for a font
+ * @returns {{letters: Map<string, number>, text: number, space: number, leastSpace: number, known: boolean}} known is false for a font
  *   LETTER_WIDTHS doesn't have, measured as Times New Roman times text
  */
 function fontWidths(item) {
     const family = (item.fontFamily || 'Times New Roman').trim();
     const style = item.bold ? 1 : 0;
     const listed = LETTER_WIDTHS.find(([name]) => name.test(family));
-    if (listed) return { letters: listed[1][style], text: 1, space: listed[1][style].get(' '), known: true };
+    if (listed) {
+        const space = listed[1][style].get(' ');
+        return { letters: listed[1][style], text: 1, space, leastSpace: space, known: true };
+    }
     const other = FONT_WIDTHS.find(([name]) => name.test(family));
     return { letters: LETTER_WIDTHS[0][1][style], ...(other ? other[1] : OTHER_FONT_WIDTHS), known: false };
-}
-
-/**
- * The width of a space in an item's font, in points
- * @param {Object} item - A parsed item
- * @returns {number}
- */
-function spaceWidth(item) {
-    return fontWidths(item).space * (item.fontSize || 12);
 }
 
 /**
@@ -300,28 +300,127 @@ function widthsToNextTab(items) {
 }
 
 /**
- * Whether each item is, or stands on its line after, an underlined, struck or highlighted text that has
- * more text after it on that line: a label such as an underlined DAVACI, whose tabs lead to its
- * colon or value rather than draw a line to write on
+ * What stands around each item on its line, up to the line breaks
  * @param {Array<Object>} items - Parsed items
- * @returns {Array<boolean>} By item
+ * @returns {{labelled: Array<boolean>, followed: Array<boolean>}} By item: whether it is, or stands after, an
+ *   underlined, struck or highlighted text, a label such as an underlined DAVACI, whose tabs lead
+ *   to its colon or value rather than draw a line to write on; and whether text or a picture comes after it
  */
-function afterLabels(items) {
-    const shows = item => item.type === 'image' || (item.type === 'text' && item.text.trim() !== '');
-    const result = new Array(items.length).fill(false);
-    let labelled = false;
-    items.forEach((item, i) => {
-        if (item.type === 'break' || item.type === 'pageBreak') labelled = false;
-        else if (shows(item) && (item.underline || item.strike || item.background)) labelled = true;
-        result[i] = labelled;
+function lineNeighbors(items) {
+    const shows = item => item.type === 'text' ? item.text.trim() !== '' : !['tab', 'break', 'pageBreak'].includes(item.type);
+    const ends = item => item.type === 'break' || item.type === 'pageBreak';
+    const labelled = new Array(items.length).fill(false);
+    const followed = new Array(items.length).fill(false);
+    for (let i = 0, seen = false; i < items.length; i++) {
+        if (ends(items[i])) seen = false;
+        else if (shows(items[i]) && (items[i].underline || items[i].strike || items[i].background)) seen = true;
+        labelled[i] = seen;
+    }
+    for (let i = items.length - 1, seen = false; i >= 0; i--) {
+        if (ends(items[i])) seen = false;
+        followed[i] = seen;
+        if (shows(items[i])) seen = true;
+    }
+    return { labelled, followed };
+}
+
+/**
+ * Whether a tab goes on with the line another one draws
+ * @param {Object} tab - A drawn tab
+ * @param {Object} next - The item after it
+ * @returns {boolean}
+ */
+function isSameLine(tab, next) {
+    return isDrawnTab(next) && LINE_FORMATTING.every(name => (tab[name] || null) === (next[name] || null));
+}
+
+/**
+ * The places a line may reach, parted at the tab stops in them: from each, a tab leads to one stop
+ * @param {Array<{least: number, most: number}>} places - In points
+ * @param {Array<{position: number}>} stops - In position order
+ * @returns {Array<{least: number, most: number}>}
+ */
+function splitAtStops(places, stops) {
+    return places.flatMap(({ least, most }) => {
+        const edges = [least, ...stops.map(({ position }) => position).filter(position => position > least && position <= most)];
+        return edges.map((edge, i) => ({ least: edge, most: i + 1 < edges.length ? edges[i + 1] : most }));
     });
-    let followed = false;
-    for (let i = items.length - 1; i >= 0; i--) {
-        if (items[i].type === 'break' || items[i].type === 'pageBreak') followed = false;
-        result[i] = result[i] && followed;
-        if (shows(items[i])) followed = true;
+}
+
+/**
+ * Where the text after a tab starts, which reaches back from a centered, right or decimal stop
+ * @param {{position: number, alignment: number}} stop - The tab's stop
+ * @param {number} most - How far the line reaches before the tab at most
+ * @param {number} right - Where the paragraph's lines end
+ * @param {number} following - How wide the text after the tab is at most
+ * @returns {number}
+ */
+function startAtStop(stop, most, right, following) {
+    const reach = following * (stop.alignment === 0 ? 0 : stop.alignment === 1 ? 0.5 : 1);
+    return Math.min(stop.position, Math.max(right, most)) - reach;
+}
+
+/**
+ * The places a tab without spaces leads to
+ * @param {Array<{least: number, most: number}>} places - Parted at the stops, as splitAtStops gives them, or
+ *   past them by the spaces of a short line
+ * @param {Array<Object>} stops
+ * @param {number} right - Where the paragraph's lines end
+ * @param {number} following - How wide the text after the tab is at most
+ * @returns {?Array<{least: number, most: number}>} null where a stop isn't known
+ */
+function placesAfterTab(places, stops, right, following) {
+    const result = [];
+    for (const { least, most } of splitAtStops(places, stops)) {
+        // The far edge of a part is the stop itself, which the line hasn't reached in it
+        const stop = stops.find(({ position }) => position > least);
+        if (!stop) return null;
+        const end = startAtStop(stop, most, right, following);
+        // Text too wide for the room before its stop starts somewhere from here to the stop
+        const place = end > most || stop.alignment === 0
+            ? { least: end, most: end }
+            : { least, most: Math.max(stop.position, most) };
+        if (!result.some(other => other.least === place.least && other.most === place.most)) result.push(place);
     }
     return result;
+}
+
+/**
+ * The spaces that draw the line of tabs in a row, which one tab after them then leads to the last one's stop.
+ * With text after the line, that has to be so from every place it may start at, and for spaces a
+ * little narrower or wider than worked out.
+ * @param {Object} tab - The first of the tabs
+ * @param {Object} line
+ * @param {Array<{least: number, most: number}>} line.places - Where it may start, parted at the stops (see splitAtStops)
+ * @param {Array<Object>} line.stops - The paragraph's stops
+ * @param {number} line.count - How many tabs
+ * @param {number} line.right - Where the paragraph's lines end
+ * @param {number} line.following - How wide the text after the last tab is at most
+ * @param {boolean} line.followed - Whether text or a picture comes after it on its line
+ * @returns {?{spaces: number, count: number, places: Array<{least: number, most: number}>}} null if no number of
+ *   spaces does it
+ */
+function lineSpaces(tab, { places, stops, count, right, following, followed }) {
+    const { space, leastSpace } = fontWidths(tab);
+    const size = tab.fontSize || 12;
+    let fewest = 1;
+    let most = MAX_FILL_SPACES;
+    const ends = [];
+    for (const place of places) {
+        const first = stops.findIndex(({ position }) => position > place.least);
+        const last = first < 0 ? null : stops[first + count - 1];
+        if (!last) return null;
+        // The stops passed: a leader or an alignment there would show, and past the right edge the line wraps
+        const passed = stops.slice(first, first + count - 1);
+        if (passed.some(({ position, alignment, leader }) => alignment !== 0 || leader !== 0 || position >= right)) return null;
+        const end = startAtStop(last, place.most, right, following);
+        most = Math.min(most, Math.floor((end - place.most) * SURE_FILL / (space * size)));
+        if (passed.length > 0 && followed) {
+            fewest = Math.max(fewest, Math.ceil((passed[passed.length - 1].position - place.least) / (leastSpace * SURE_FILL * size)));
+        }
+        ends.push({ least: end, most: end });
+    }
+    return most >= fewest ? { spaces: most, count, places: ends } : null;
 }
 
 /** A page number's font size, as a whole number (see UdfGenerator.pageNumberAttrs) */
@@ -889,10 +988,12 @@ class UdfGenerator {
      * A paragraph's items with the line of its underlined, struck or highlighted tabs drawn: fill-in
      * and signature lines are made of such tabs, and a <tab> has only a font and size (Docs.md). Spaces in
      * the tab's formatting go before it, as many as surely fit in front of its stop, and the
-     * tab stays, so what follows it keeps its column. The text before a tab is only estimated
-     * (see estimatedWidth): where it isn't clear which of two stops the tab reaches, the spaces go past the
-     * nearer one, so the line shows and what follows stands at the farther one. After an underlined label
-     * (see afterLabels) the column matters more than the line: there the tab gets no spaces instead.
+     * tab stays, so what follows it keeps its column. Tabs in a row with the same formatting are one
+     * line: one run of spaces past the stops of all but the last, then one tab to the last one's.
+     * The text before a tab is only estimated (see estimatedWidth), so the line may start at one of several
+     * places. With text after it on its line, the spaces have to lead to the right stop from all of
+     * them (see lineSpaces): where none do, the tab stays without spaces. With nothing after it the
+     * line matters more than where it ends, and it is drawn to the farthest of the stops it may reach.
      * @param {Array<Object>} items - Parsed items (see DocxParser.parseRun)
      * @param {Object} layout - The paragraph's indents and tab stops, as buildParagraphElement reads them
      * @param {{width?: number}} [line] - The width of its lines, in points
@@ -903,51 +1004,51 @@ class UdfGenerator {
         const stops = layout.positionalTabStops ? layout.tabStops || [] : this.withDefaultTabStops(layout.tabStops || []);
         const left = layout.leftIndent || 0;
         const right = width - (layout.rightIndent || 0);
-        // How far the line reaches at least and at most. Once the text may wrap, that isn't known.
-        let least = layout.numbering && !layout.numbering.asText ? left : firstLineStart(layout);
-        let most = least;
-        let known = true;
+        const start = layout.numbering && !layout.numbering.asText ? left : firstLineStart(layout);
+        // How far the line reaches: the ranges it may end in, in order, or null once the text may wrap
+        let places = [{ least: start, most: start }];
         const drawn = [];
         const following = widthsToNextTab(items);
-        const labels = afterLabels(items);
-        items.forEach((item, i) => {
+        const { labelled, followed } = lineNeighbors(items);
+        for (let i = 0; i < items.length; i++) {
+            const item = items[i];
             if (item.type === 'break' || item.type === 'pageBreak') {
-                [least, most, known] = [left, left, true];
+                places = [{ least: left, most: left }];
             } else if (item.type !== 'tab') {
-                const estimate = estimatedWidth(item);
-                least += estimate.least;
-                most += estimate.most;
-                if (most > right) known = false;
+                const width = estimatedWidth(item);
+                places = places && places.map(({ least, most }) => ({ least: least + width.least, most: most + width.most }));
+                if (places && places.some(({ most }) => most > right)) places = null;
             } else {
-                const stop = known ? stops.find(({ position }) => position > most) : null;
-                // Text after a centered, right or decimal stop reaches back from it
-                const reach = stop ? following[i] * (stop.alignment === 0 ? 0 : stop.alignment === 1 ? 0.5 : 1) : 0;
-                const end = stop ? Math.min(stop.position, Math.max(right, most)) - reach : 0;
-                let spaces = 0;
+                places = places && splitAtStops(places, stops);
+                // Without a stop left for it, where the tab leads isn't known
+                if (places && !stops.some(({ position }) => position > places[places.length - 1].most)) places = null;
+                let line = null;
                 if (isDrawnTab(item)) {
-                    const space = spaceWidth(item);
-                    // The nearest stop the tab may reach, where that isn't clear, is one the spaces mustn't pass after a label
-                    const clear = stop && stops.find(({ position }) => position > least) === stop;
-                    const gap = stop && (clear || !labels[i]) ? (end - most) * 0.96 : 0;
-                    // Nowhere to measure to, or hardly any room: a short line rather than none
-                    const short = labels[i] ? 0 : Math.ceil(SHORT_FILL_LINE / space);
-                    const count = Math.min(gap >= space ? Math.floor(gap / space) : short, MAX_FILL_SPACES);
-                    if (count > 0) drawn.push({ ...item, type: 'text', text: ' '.repeat(count) });
-                    spaces = count * space;
+                    if (places && !followed[i]) places = places.slice(-1);
+                    let count = 1;
+                    while (count < stops.length && i + count < items.length && isSameLine(item, items[i + count])) count++;
+                    for (; places && !line && count > 0; count--) {
+                        line = lineSpaces(item, { places, stops, count, right, following: following[i + count - 1], followed: followed[i] });
+                    }
+                    // Nowhere to measure to, or hardly any room at the end of a line: a short line rather than none
+                    if (!line && !followed[i] || !places && !labelled[i]) {
+                        const { space } = fontWidths(item);
+                        const size = item.fontSize || 12;
+                        const spaces = Math.ceil(SHORT_FILL_LINE / (space * size));
+                        drawn.push({ ...item, type: 'text', text: ' '.repeat(spaces) });
+                        places = places && places.map(({ least, most }) => ({ least: least + spaces * space * size, most: most + spaces * space * size }));
+                    }
                 }
-                if (stop && end > most && stops.find(({ position }) => position > least + spaces) === stop) {
-                    least = most = end;
-                } else if (stop) {
-                    // One of the stops from here to the one after it
-                    const nearest = stops.find(({ position }) => position > least + spaces);
-                    most = Math.max(stop.position, most + spaces);
-                    least = Math.min(nearest && nearest.alignment === 0 ? nearest.position : least + spaces, most);
-                } else {
-                    known = false;
+                if (line) {
+                    drawn.push({ ...item, type: 'text', text: ' '.repeat(line.spaces) });
+                    places = line.places;
+                    i += line.count - 1;
+                } else if (places) {
+                    places = placesAfterTab(places, stops, right, following[i]);
                 }
             }
-            drawn.push(item);
-        });
+            drawn.push(items[i]);
+        }
         return drawn;
     }
 

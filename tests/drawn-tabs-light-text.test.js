@@ -43,13 +43,69 @@ test('an underlined, struck or highlighted tab is drawn with spaces in its forma
     assert.deepEqual([plain.content.trim(), codes(plain.parsed)], ['Ad\tTarih', []]);
 });
 
-test('the line of an underlined tab fills most of the way to its stop, and never passes it', async () => {
+test('the line of underlined tabs fills most of the way to the stop of the last one, and never passes it', async () => {
     const { doc, content } = await convertBody(p(r('İmza:') + tab(U) + tab(U) + r('Tarih'), stops(['left', 200], ['left', 300])));
-    const lines = spacesBeforeTab(partsOf(paragraphs(doc)[0], content)).map(([text]) => text.length * 3);
-    assert.equal(lines.length, 2);
-    // From about 30 pt to 200 pt, then from 200 pt to 300 pt, a space being 3 pt wide
-    assert.ok(lines[0] > 140 && lines[0] < 175, `${lines[0]}`);
-    assert.ok(lines[1] > 90 && lines[1] < 100, `${lines[1]}`);
+    const parts = partsOf(paragraphs(doc)[0], content);
+    // One line and one tab, not a line for each tab with a gap after it
+    assert.deepEqual(parts.map(([text]) => text.trim() || text[0]), ['İmza:', ' ', '\t', 'Tarih']);
+    // From about 30 pt past the stop at 200 pt to the one at 300 pt, a space being 3 pt wide
+    const line = parts[1][0].length * 3;
+    assert.ok(line > 180 && line < 270, `${line}`);
+});
+
+/** How wide some letters are at 12 pt in Times New Roman, by which the tests follow a line */
+const TNR = { 'Adres:': 32, 'Adresi:': 35.3, 'Vekili:': 33.3 };
+
+/** Where the text after the last tab of a paragraph starts, with default stops 36 pt apart and 3 pt spaces */
+function lastColumn(parts, labelWidth) {
+    let x = labelWidth;
+    for (const [text] of parts.slice(1, parts.map(([part]) => part).lastIndexOf('\t') + 1)) {
+        x = text === '\t' ? (Math.floor(x / 36) + 1) * 36 : x + text.length * 3;
+    }
+    return x;
+}
+
+test('a fill-in line of many underlined tabs is one line, in one run or several, at the end of its line or before text', async () => {
+    const eight = `<w:r><w:rPr>${U}</w:rPr>${'<w:tab/>'.repeat(8)}</w:r>`;
+    for (const tabs of [tab(U).repeat(8), eight]) {
+        for (const after of ['', r('(imza)')]) {
+            const { doc, content } = await convertBody(p(r('Adres:') + tabs + after));
+            const parts = partsOf(paragraphs(doc)[0], content);
+            assert.deepEqual(parts.map(([text]) => text.trim() || text[0]), ['Adres:', ' ', '\t', ...(after ? ['(imza)'] : [])]);
+            assert.equal(lastColumn(parts, TNR['Adres:']), 8 * 36);
+        }
+    }
+    // Lines with other text, a plain tab or another formatting between them stay apart
+    for (const between of [tab(), r('ve'), tab('<w:strike/>')]) {
+        const { doc, content } = await convertBody(p(tab(U).repeat(3) + between + tab(U).repeat(3) + r('son')));
+        const parts = partsOf(paragraphs(doc)[0], content);
+        const lines = spacesBeforeTab(parts).filter(([, el]) => el.getAttribute('underline'));
+        assert.equal(lines.length, 2);
+    }
+});
+
+test('a line of underlined tabs ends at a stop that is centered, right or has a leader', async () => {
+    const { doc, content } = await convertBody(p(tab(U).repeat(3) + r('son'), stops(['left', 100], ['right', 200], ['left', 300])));
+    const parts = partsOf(paragraphs(doc)[0], content);
+    assert.deepEqual(parts.map(([text]) => text.trim() || text[0]), [' ', '\t', ' ', '\t', 'son']);
+});
+
+test('the spaces of an underlined tab never push the text after it to the next stop', async () => {
+    const interval = { settings: '<w:defaultTabStop w:val="720"/>' };
+    // The label ends 4 pt or less before the stop at 36 pt, or about on it
+    for (const [label, count, column] of [['Adres:', 1, 36], ['Adres:', 3, 108], ['Adresi:', 1, 36], ['Adresi:', 5, 180], ['Vekili:', 1, 36]]) {
+        const { doc, content, parsed } = await convertBody(p(r(label) + tab(U).repeat(count) + r('Kiraz')), interval);
+        const parts = partsOf(paragraphs(doc)[0], content);
+        assert.equal(lastColumn(parts, TNR[label]), column, `${label} ${count}`);
+        // The rest of the line is still in one piece
+        if (count > 1) assert.equal(spacesBeforeTab(parts).length, 1);
+        assert.deepEqual(codes(parsed), ['underlinedTabs']);
+    }
+    // With nothing after it on its line, the line matters more: it is drawn, also when text follows a line break
+    for (const after of ['', '<w:r><w:br/></w:r>' + r('Kiraz')]) {
+        const { doc, content } = await convertBody(p(r('Adres:') + tab(U) + after), interval);
+        assert.ok(spacesBeforeTab(partsOf(paragraphs(doc)[0], content))[0][0].length * 3 >= 24);
+    }
 });
 
 test('text after a right stop has its room left free, and a line with an unclear stop is still drawn', async () => {
