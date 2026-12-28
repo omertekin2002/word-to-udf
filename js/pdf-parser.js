@@ -8176,11 +8176,38 @@ class PdfParser {
             table.inDoubt = null;
         }
         if (table.rows.length > (table.headingRows || 0)) this.joinCutRow(table, next, page);
+        this.alignAlike(table, next);
         for (const row of next.rows) table.rows.push(row);
         table.bottom = next.bottom;
         table.isOpenAtFoot = next.isOpenAtFoot;
         table.hasOpenRows = next.hasOpenRows;
         return true;
+    }
+
+    /**
+     * Texts all as wide as each other don't show how they are aligned: under a page's end, where the heading
+     * is missing, those that stand at the very place of the last row's are aligned as it is
+     */
+    alignAlike(table, next) {
+        const last = table.rows[table.rows.length - 1];
+        const lineOf = cell => (cell && cell.blocks.length === 1 && cell.blocks[0].lines && cell.blocks[0].lines.length === 1 ? cell.blocks[0].lines[0] : null);
+        if (!last || next.rows.some(({ cells }) => cells.length !== last.cells.length)) return;
+        last.cells.forEach((cell, i) => {
+            const line = lineOf(cell);
+            const isThere = row => {
+                const own = lineOf(row.cells[i]);
+                return own && Math.abs(own.x0 - line.x0) <= 0.6 && Math.abs(own.x1 - line.x1) <= 0.6;
+            };
+            if (!line || !next.rows.every(isThere)) return;
+            for (const row of next.rows) {
+                const [paragraph] = row.cells[i].blocks;
+                paragraph.alignment = cell.blocks[0].alignment;
+                for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent']) {
+                    if (cell.blocks[0][key]) paragraph[key] = cell.blocks[0][key];
+                    else delete paragraph[key];
+                }
+            }
+        });
     }
 
     /**

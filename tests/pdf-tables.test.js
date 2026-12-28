@@ -1320,3 +1320,19 @@ test('in a frame without other lines, each date in the first column starts a row
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(viewOf(table).map(text => text.slice(0, 18)), ['18-09-2022 · Örnek', '08-02-2023 · Denem', '19-12-2016 · Örnek']);
 });
+
+test('dates of a table going on over the page are aligned as those on the page before, where a heading showed how', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    second.paragraph(200, BODY);
+    const center = (target, x, y, text) => target.text(x - widthOf(text, 12) / 2, y, text);
+    first.text(72, 60, 'Taksitlerin ödeme tarihleri ile tutarları aşağıdaki çizelgede gösterilmiştir.');
+    const draw = (target, top, rows) => {
+        const ys = Array.from({ length: rows.length + 1 }, (_, i) => top + i * 20);
+        across(target, ys, [72, 272]);
+        rows.forEach(([date, amount], i) => center(center(target, 77 + widthOf('Ödeme Tarihi', 12) / 2, ys[i] + 14, date), 222, ys[i] + 14, amount));
+    };
+    draw(first, 640, [['Ödeme Tarihi', 'Tutar'], ['06.07.2021', '1.250 TL'], ['14.08.2021', '90 TL'], ['28.09.2021', '12.400 TL'], ['04.10.2021', '700 TL'], ['11.11.2021', '6.100 TL']]);
+    draw(second, 72, [['12.12.2021', '35 TL'], ['14.01.2022', '1.750 TL']]);
+    const tables = tablesOf(await convert([first, second]));
+    assert.deepEqual([tables.length, ...Array.from(tables[0].rows, row => blocksOf(row.cells[0])[0].alignment)], [1, ...Array(8).fill('center')]);
+});
