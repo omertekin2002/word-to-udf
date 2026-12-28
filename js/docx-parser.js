@@ -98,9 +98,9 @@ const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'left
 // that layout scaled (see scaleWideLayout): a list's hanging indent or a short label's column fits either
 // one, and as the letters aren't scaled, would no longer hold its text
 const KEPT_LAYOUT = 1 / 3;
-// How far scaling has to move something for it, in points, unless it is past the edge: less, on a page a
-// few millimetres wider, changes nothing to see
-const LEAST_LAYOUT_SHIFT = 10;
+// How far scaling has to move something for it, in points: less, on a page a few millimetres wider such as
+// Letter paper, changes little to see, and only what is past the edge is scaled
+const LEAST_LAYOUT_SHIFT = 20;
 
 // The least room the indents leave for a line, in points: less would break words letter by letter
 const LEAST_LINE = 60;
@@ -9939,8 +9939,9 @@ class DocxParser {
 
     /**
      * Scale the indents and tab stops of paragraphs that are written in a narrower column than their own, by
-     * the ratio of the two, so that everything keeps its share of the line. They are scaled together or
-     * not at all, to stay in line with each other: where none stands far to the right, all fit as they are.
+     * the ratio of the two, so that everything keeps its share of the line. They are scaled
+     * together, to stay in line with each other. Where none stands far from where it would be scaled to, all but those
+     * past the edge fit as they are.
      * One that starts past the edge of its own paper stays there: scaled, text nobody saw would come into view.
      * @param {Array<Object>} all - The paragraphs
      * @param {{textWidth: number|null, paperEdge?: number}|undefined} lines - How wide the text is they were laid
@@ -9950,9 +9951,10 @@ class DocxParser {
     scaleWideLayout(all, { textWidth: own, paperEdge = Infinity } = {}, written) {
         if (!(own > written + 1 && written > 0)) return;
         const paragraphs = all.filter(({ leftIndent = 0, firstLineIndent = 0 }) => leftIndent + Math.max(0, firstLineIndent) < paperEdge);
-        const needsScaling = reach => reach > written || (reach > written * KEPT_LAYOUT && reach * (1 - written / own) > LEAST_LAYOUT_SHIFT);
-        if (!paragraphs.some(paragraph => needsScaling(layoutReach(paragraph)))) return;
+        const standsFar = reach => reach > written * KEPT_LAYOUT && reach * (1 - written / own) > LEAST_LAYOUT_SHIFT;
+        const together = paragraphs.some(paragraph => standsFar(layoutReach(paragraph)));
         for (const paragraph of paragraphs) {
+            if (!together && !(layoutReach(paragraph) > written)) continue;
             scaleLayout(paragraph, written / own);
             this.layoutFactors.set(paragraph, written / own);
             // A list marker written as text brings its own layout later (see placeTextMarker)

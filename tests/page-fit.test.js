@@ -216,3 +216,13 @@ test('a column too narrow for its picture is widened as Word does, unless the ta
     // A picture that fits its column, its margins included, moves nothing
     assert.deepEqual((await written(table([3000, 6000], [[cell(3000, p(inline(150, 60))), cell(6000, p(r('Baro')))]]))).columns, [150, 300]);
 });
+
+test('on paper a little wider, only what stands past the edge is scaled, and a label column stays', async () => {
+    const LETTER = page(12240, 15840);
+    const result = await convertBody(p(r('DAVACI') + TAB + r(': Ad Soyad'), tabs(stop('left', 2300))) + p(r('İmza sahibi'), '<w:ind w:left="5800"/>') +
+        p(r('Tarih') + TAB + r('01.02.2031'), tabs(stop('right', 9360))), { sectPr: LETTER });
+    assert.equal(layoutOf(result, 'DAVACI').stops[0], 115);
+    assert.equal(layoutOf(result, 'İmza').left, 290);
+    const [right] = layoutOf(result, 'Tarih').stops;
+    assert.ok(right > WRITTEN - 1.5 && right <= WRITTEN, `right stop ${right}`);
+});
