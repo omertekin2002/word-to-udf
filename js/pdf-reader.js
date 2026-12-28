@@ -2330,10 +2330,14 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
         const context = canvas.getContext('2d');
         context.setTransform(scale, 0, 0, scale, -box.x0 * scale, -box.y0 * scale);
         for (const { points, color } of whole ? [] : blocks.filter(({ isAlone }) => !isAlone)) {
-            context.fillStyle = color;
+            context.fillStyle = context.strokeStyle = color;
             context.beginPath();
             for (const point of points) context.lineTo(...point);
+            context.closePath();
             context.fill();
+            // Without its edge, what is under it would show faintly between two of them
+            context.lineWidth = 1 / scale;
+            context.stroke();
         }
 
         if (!isPage && isBlank(context.getImageData(0, 0, canvas.width, canvas.height).data)) return null;
