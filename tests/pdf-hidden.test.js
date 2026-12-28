@@ -331,3 +331,43 @@ test('a thick line drawn as a remark without a look of its own blacks out the na
     assert.ok(!result.content.includes('Gizli'), result.content);
     assert.ok(result.codes.includes('pdfCoveredText'));
 });
+
+test('text painted with a pattern or gradient in the color of what it stands on doesn\'t show', async () => {
+    const codes = Array.from('Gizli kelime', char => char.charCodeAt(0));
+    const write = page => page.codes(72, 200, codes, { font: 'T', bytes: 1, state: '/Pattern cs /P scn' });
+    const tile = (data, more) => ({ resources: '/Pattern << /P @tile >>', objects: { tile: cell(data, more) } });
+    const gradient = (from, to) => ({ resources: `/Pattern << /P << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [60 0 400 0] /Extend [true true] ` +
+        `/Function << /FunctionType 2 /Domain [0 1] /C0 [${from}] /C1 [${to}] /N 1 >> >> >> >>` });
+    const bar = page => write(page.fill(60, 180, 300, 210, '0 0 0'));
+    const [black, white] = ['0 0 0', '1 1 1'].map(color => tile(`${color} rg 0 0 10 10 re f`));
+    for (const options of [black, gradient('0 0 0', '0 0 0')]) assert.match((await without(bar, options)).content, /█/);
+    // A tile that draws nothing
+    await without(write, tile('0 0 10 10 re n'));
+    // White on the bare page is written in white, as white text is
+    for (const options of [white, gradient('1 1 1', '1 1 1')]) {
+        const { parsed, codes: found } = await convert(write, options);
+        const run = parsed.elements.flatMap(({ runs }) => runs || []).find(({ text }) => text.includes('Gizli'));
+        assert.equal(run.color, '#FFFFFF');
+        assert.ok(found.includes('pdfWhiteText') && !found.includes('pdfCoveredText'));
+    }
+    // What shows is written: another color, a pattern with gaps, one made of text
+    for (const options of [black, gradient('0 0 0.6', '0.6 0 0'), tile('0 0 0 rg 0 0 10 6 re f'),
+        tile('BT /H 14 Tf 10 14 Td (DESEN) Tj ET', '/BBox [0 0 400 40] /XStep 400 /YStep 40')]) {
+        const { content, codes: found } = await convert(write, options);
+        assert.ok(content.includes('Gizli kelime') && !found.includes('pdfCoveredText') && !found.includes('pdfWhiteText'), content);
+    }
+});
+
+test('outlined text is written by what shows of it: its outline, where the letters are transparent', async () => {
+    const options = { resources: '/ExtGState << /None << /ca 0 >> /Hint << /ca 0.05 >> /Fill << /CA 0 >> /Both << /ca 0 /CA 0 >> >>' };
+    const write = (state, color) => page => page.raw(`q /${state} gs 0 0 0.6 RG 0.5 w`).text(72, 200, SECRET, { mode: 2, color }).raw('Q');
+    const runOf = ({ parsed }) => parsed.elements.flatMap(({ runs }) => runs || []).find(({ text }) => text.includes('Gizli'));
+    for (const [state, color] of [['None', '0 0 0'], ['None', '1 1 1'], ['Hint', '0 0 0']]) {
+        const result = await convert(write(state, color), options);
+        assert.equal(runOf(result) && runOf(result).color, '#000099', `${state} ${color}`);
+    }
+    // The letters alone, and nothing at all
+    assert.ok(['#C00000', '#BF0000'].includes(runOf(await convert(write('Fill', '0.75 0 0'), options)).color));
+    assert.equal(runOf(await convert(write('Both', '0 0 0'), options)), undefined);
+    await without(write('Fill', '1 1 1'), options);
+});

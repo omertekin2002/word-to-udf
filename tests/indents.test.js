@@ -187,3 +187,33 @@ test('paragraphs without a hanging indent are written as before', async () => {
     assert.deepEqual(indentsOf(doc, content, 'Left only'), { left: '36.0', firstLine: null, tabSet: null });
     assert.deepEqual(indentsOf(doc, content, 'Zero hanging'), { left: '36.0', firstLine: null, tabSet: null });
 });
+
+test('where the hang is cut at the margin, the tab after a label that no longer fits before the text gets a stop at the width of the hang', async () => {
+    const BREAK = '<w:r><w:br/></w:r>';
+    const RIGHT = tabs(tab('right', 8505));
+    const ROW = run('1-)') + TAB + run('Alacak') + TAB + run('14.250,00 TL');
+    const layout = async (pPr, runs = ROW, wrap = body => body) => {
+        const { doc, content } = await convertBody(wrap(p(runs, pPr)) + p(run('Son')));
+        const { left, firstLine, tabSet } = indentsOf(doc, content, 'Alacak');
+        return [left, firstLine, ...(tabSet || '').split(',').slice(0, 3)];
+    };
+
+    // At the margin, in it, and a hang wider than the left indent
+    assert.deepEqual(await layout(RIGHT + ind({ left: 0, hanging: 426 })), ['0.0', null, '21.3:0:0', '425.3:2:0', '432.0:0:0']);
+    assert.deepEqual(await layout(RIGHT + ind({ left: -142, hanging: 426 })), ['0.0', null, '21.3:0:0', '425.3:2:0', '432.0:0:0']);
+    assert.deepEqual(await layout(RIGHT + ind({ left: 142, hanging: 426 })), ['7.1', '-7.1', '7.1:0:0', '21.3:0:0', '425.3:2:0']);
+    assert.deepEqual((await layout(tabs(tab('left', 2835)) + ind({ hanging: 426 }))).slice(2, 4), ['21.3:0:0', '141.8:0:0']);
+    // In a table cell too
+    assert.deepEqual((await layout(tabs(tab('right', 5000)) + ind({ hanging: 426 }), ROW, tbl)).slice(2, 4), ['21.3:0:0', '250.0:2:0']);
+
+    // A hang that isn't cut, and a label that ends before the left indent all the same
+    assert.deepEqual((await layout(RIGHT + ind({ left: 426, hanging: 426 }))).slice(2, 4), ['21.3:0:0', '425.3:2:0']);
+    assert.deepEqual((await layout(RIGHT + ind({ left: 426, hanging: 567 }))).slice(2, 4), ['21.3:0:0', '425.3:2:0']);
+    // Its own stop at that place stays the only one
+    assert.deepEqual((await layout(tabs(tab('left', 426), tab('right', 8505)) + ind({ hanging: 426 }))).slice(2, 4), ['21.3:0:0', '425.3:2:0']);
+    // No label before the tab, or a tab of another line that would stop there
+    for (const runs of [
+        TAB + run('Alacak'), run('1-)') + BREAK + run('Alacak') + TAB + run('14.250,00 TL'),
+        run('1-)') + TAB + run('Alacak') + BREAK + TAB + run('14.250,00 TL')
+    ]) assert.equal((await layout(RIGHT + ind({ hanging: 426 }), runs))[2], '425.3:2:0', runs);
+});

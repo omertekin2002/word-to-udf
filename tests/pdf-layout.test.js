@@ -323,6 +323,68 @@ test('a footnote that goes on under a line across the next page follows its begi
     assert.equal(written.filter(text => text.includes('kalan metni')).length, 1);
 });
 
+test('the numbered rows of a table in small type under a line at the page\'s end aren\'t footnotes', async () => {
+    const small = { size: 9 };
+    // The line under the heads is drawn cell by cell, or is one and as short as a footnotes' line
+    for (const [xs, isWhole] of [[[72, 126, 252, 388, 523], false], [[72, 126, 200, 300], true]]) {
+        const page = new PdfPage();
+        page.paragraph(80, prose('Metin', 60));
+        const cells = (y, texts) => xs.slice(0, -1).forEach((x, i) => page.text(x + 4, y, texts[i], small));
+        cells(600, ['No', 'Vade', 'Tutar', 'Bakiye']);
+        if (isWhole) page.line(xs[0], 604, xs[xs.length - 1], 604);
+        else xs.slice(1).forEach((x, i) => page.line(xs[i], 604, x, 604));
+        for (let i = 1; i <= 6; i++) cells(600 + i * 16, [`${i}`, `1${i}.05.2024`, `${i}00,50`, `${i}.000`]);
+        const next = new PdfPage();
+        next.paragraph(80, prose('Sonraki', 60));
+        const { parsed, content } = await convertPdf(buildPdf([page, next]));
+        assert.equal(finding(parsed, 'pdfFootnotes'), null);
+        assert.ok(content.indexOf('16.05.2024') < content.indexOf('Sonraki'), content);
+        if (!isWhole) assert.ok(texts(parsed.elements).includes('1→11.05.2024→100,50→1.000'), texts(parsed.elements).join('\n'));
+    }
+});
+
+test('a justified footnote stays one where long addresses left few words on its lines', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Metin', 60));
+    page.line(72, 700, 216, 700).text(72, 713, '1', { size: 6 });
+    const spread = (x, y, words) => {
+        const gap = (523 - x - words.reduce((width, word) => width + widthOf(word, 9), 0)) / (words.length - 1);
+        for (const word of words) {
+            page.text(x, y, word, { size: 9 });
+            x += widthOf(word, 9) + gap;
+        }
+    };
+    spread(78, 716, ['Karar', 'metni', 'için', 'bakınız:']);
+    spread(72, 728, ['Diğer', 'karar', 'ise', 'budur:']);
+    page.text(72, 740, `http://ornek.invalid/${'b'.repeat(70)}.`, { size: 9 });
+    const next = new PdfPage();
+    next.paragraph(80, prose('Sonraki', 60));
+    const { parsed, content } = await convertPdf(buildPdf([page, next]));
+    assert.ok(finding(parsed, 'pdfFootnotes'));
+    assert.ok(content.indexOf('Sonraki') < content.indexOf('bakınız'));
+});
+
+test('the notes under two columns aren\'t the rows of a table under the columns\' last line', async () => {
+    const page = new PdfPage();
+    for (const [i, left] of [72, 310].entries()) {
+        // Both end level, right above their notes
+        const words = prose(i ? 'Sağ' : 'Sol', 400).split(' ');
+        for (let y = 80; y <= 690; y += 14) {
+            let line = words.shift();
+            while (widthOf(`${line} ${words[0]}`, 12) <= 213) line += ` ${words.shift()}`;
+            page.text(left, y, line);
+        }
+        // The second column has one note, level with the last of the first one's
+        page.line(left, 696 + i * 14, left + 100, 696 + i * 14);
+        for (let k = i; k < 2; k++) page.text(left, 708.5 + k * 14, `${i + k + 1}`, { size: 6 }).text(left + 4, 710 + k * 14, `Bkz. örnek eser, s. ${i + k + 14}.`, { size: 9 });
+    }
+    const next = new PdfPage();
+    next.paragraph(80, prose('Sonraki', 60));
+    const { parsed, content } = await convertPdf(buildPdf([page, next]));
+    assert.ok(finding(parsed, 'pdfFootnotes'), content);
+    assert.ok(content.indexOf('Sonraki') < content.indexOf('Bkz.'), content);
+});
+
 test('tab stops of a landscape page are scaled to the width of the page written', async () => {
     const pages = runningPages(3, () => {});
     const wide = new PdfPage({ size: [841.89, 595.28] });

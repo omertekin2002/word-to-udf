@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PdfPage, buildPdf, convertPdf } = require('./helpers/pdf');
+const { PdfPage, buildPdf, convertPdf, widthOf } = require('./helpers/pdf');
 
 // Tables of a PDF: which lines and colors make one, what goes into which cell, and tables over pages
 
@@ -655,6 +655,55 @@ test('a date or an amount broken between two digits in a narrow cell is whole ag
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(viewOf(table), ['17.10.2015 · 80.066,62', '27.11.2024 · 60.085,24', '20.05.2024 5 · 40.066,62|3']);
     assert.deepEqual(Array.from(table.rows[0].cells, cell => blocksOf(cell)[0].alignment), ['center', 'right']);
+});
+
+test('words and amounts broken without a hyphen in narrow cells are whole again; words of their own keep their space', async () => {
+    // Cells as wide as the first line of each, with 5 pt beside it and hardly room for more
+    const cell = (rows, { size = 12, text = 'Açıklama' } = {}) => {
+        const width = Math.max(...rows.flat().map(line => widthOf(line, size))) + 12;
+        const xs = [72, 72 + width, 72 + width + 120];
+        const heights = rows.map(lines => lines.length * 14 + 8);
+        const ys = heights.reduce((all, height) => [...all, all[all.length - 1] + height], [120]);
+        const target = down(across(page(), ys, [72, xs[2]]), xs, [120, ys[ys.length - 1]]);
+        rows.forEach((lines, i) => {
+            lines.forEach((line, k) => target.text(77, ys[i] + 14 + k * 14, line, { size }));
+            target.text(xs[1] + 5, ys[i] + 14, text, { size });
+        });
+        return target;
+    };
+    const firstOf = async (...rows) => viewOf(tablesOf(await convert(cell(rows)))[0]).map(row => row.split(' · ')[0]);
+    assert.deepEqual(await firstOf(['Tale', 'p'], ['Dosy', 'a No'], ['Duru', 'şma'], ['Değe', 'rlen', 'dirm', 'e']), ['Talep', 'Dosya No', 'Duruşma', 'Değerlendirme']);
+    assert.deepEqual(await firstOf(['1.250.0', '00,00 T', 'L'], ['97.367,', '62 TL'], ['97.367,', '62']), ['1.250.000,00 TL', '97.367,62 TL', '97.367,62']);
+    assert.deepEqual(await firstOf(['Kusur', 'oranı'], ['Taraf', 'bilgisi']), ['Kusur oranı', 'Taraf bilgisi']);
+    assert.deepEqual((await firstOf(['1.250,00', '3.400,00'], ['5', '12'])).map(text => text.replace('|', ' ')), ['1.250,00 3.400,00', '5 12']);
+});
+
+test('lines of their own in a narrow cell aren\'t joined to one word, amount or date', async () => {
+    // The document shows the space a wrapped line ends with, but a line ended by hand has none
+    const firstOf = async (rows, { width = Math.max(...rows.flat().map(line => widthOf(line, 12))) + 12, isSpaced = true } = {}) => {
+        const target = page();
+        const xs = [72, 72 + width, 72 + width + 120];
+        const ys = rows.reduce((all, lines) => [...all, all[all.length - 1] + lines.length * 14 + 8], [120]);
+        down(across(target, ys, [72, xs[2]]), xs, [120, ys[ys.length - 1]]);
+        rows.forEach((lines, i) => {
+            lines.forEach((line, k) => target.text(77, ys[i] + 14 + k * 14, line));
+            target.text(xs[1] + 5, ys[i] + 14, 'Not');
+        });
+        for (let i = 0; isSpaced && i < 12; i++) target.text(72, 500 + i * 18, 'Bu satır uzun bir paragrafın parçasıdır ve sonunda boşluk vardır her zaman ama ');
+        return viewOf(tablesOf(await convert(target))[0]).map(row => row.split(' · ')[0].replace('|', ' '));
+    };
+    assert.deepEqual(await firstOf([['Başvuru', 'tarihi'], ['Sicil', 'kaydı']]), ['Başvuru tarihi', 'Sicil kaydı']);
+    assert.deepEqual(await firstOf([['Müvekkil', 'adı'], ['Vekil', 'no']]).then(rows => rows[0]), 'Müvekkil adı');
+    assert.deepEqual(await firstOf([['Dos', 'ya'], ['Tar', 'af']]), ['Dosya', 'Taraf']);
+    // Not either where another word of the column is broken
+    assert.deepEqual(await firstOf([['Tale', 'p'], ['Kira', 'yeri']]), ['Talep', 'Kira yeri']);
+    // Abbreviations and units have no vowel, as the rest of a word can have none
+    for (const lines of [['Toplam', 'kdv'], ['Talep', 'hk.'], ['Depo', 'm²'], ['Dosya', 'pdf']]) assert.deepEqual(await firstOf([lines], { isSpaced: false }), [lines.join(' ')]);
+    // An amount that runs over the cell's edge didn't start on the line above
+    assert.deepEqual(await firstOf([['12', '5,00']], { width: 22.4 }), ['12 5,00']);
+    // A date is one only with its year
+    assert.deepEqual(await firstOf([['12.05.', '2024']]), ['12.05.2024']);
+    assert.deepEqual(await firstOf([['12.05.20', '24']]), ['12.05.2024']);
 });
 
 test('a word a little wider than its cell leaves the next cell its text', async () => {

@@ -86,6 +86,15 @@ test('the merged file holds the files in the listed order and is named after the
     assert.ok(!visible(get(document, 'mergeNotes')), 'nothing was dropped');
 });
 
+test('the list\'s sizes follow the language', async () => {
+    const { window, document } = await loadPage({ app: true });
+    choose(window, document, [Object.assign(await udf('a.udf', 'A'), { size: 1536 })]);
+    const size = document.querySelector('#mergeList .file-size');
+    assert.equal(size.textContent, '1,5 KB');
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.equal(size.textContent, '1.5 KB');
+});
+
 test('moving keeps the focus on the button used, or on its pair at the end of the list', async () => {
     const page = await loadPage({ app: true });
     const { window, document } = page;

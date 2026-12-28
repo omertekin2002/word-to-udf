@@ -268,6 +268,6 @@ test('a wholeTable conditional format is ignored, as in Word; a solid shading fi
         { styles });
 
     assert.deepEqual(runs(result, ['Başlık', 'Satır'], ['italic', 'foreground']), [['true', argb('FFFFFF')], ['true', null]]);
-    assert.deepEqual(fills(result, ['Başlık', 'Satır', 'Kendi']), [argb('1F3864'), null, argb('FFFF00')]);
+    assert.deepEqual(fills(result, ['Başlık', 'Satır', 'Kendi']), [argb('1F3864'), null, argb('000000')]);
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });

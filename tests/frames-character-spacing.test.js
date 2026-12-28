@@ -280,3 +280,30 @@ test('hidden and whitespace-only runs with character spacing don\'t count', asyn
     assert.deepEqual(codes(parsed), ['hiddenText']);
     assert.match(paragraphs(doc, content)[0], /^görünür/);
 });
+
+test('text under the bottom of a frame with an exact height, which Word doesn\'t show, is reported as clippedText and not quoted', async () => {
+    const frame = (height, rule = 'exact', y = 1500) => `<w:framePr w:w="3000" w:h="${height}"${rule ? ` w:hRule="${rule}"` : ''} w:wrap="around" w:hAnchor="page" w:x="7000" w:y="${y}"/>`;
+    const convert = async (body, options) => {
+        const { parsed, content } = await convertBody(body + p(r('Metin')), options);
+        assert.ok(content.includes('Dosya notu'));
+        return [occurrences(parsed, 'clippedText').map(({ example, location }) => [example, location.paragraph || location.kind]), examples(parsed, 'textFrames').filter(Boolean), (finding(parsed, 'textFrames') || {}).count];
+    };
+    const two = pPr => p(r('Kaşe'), pPr) + p(r('Dosya notu'), pPr);
+
+    // A line high: the second paragraph of the frame is cut off
+    assert.deepEqual(await convert(two(frame(300))), [[['', 1]], [], 2]);
+    assert.deepEqual(await convert(two('<w:pStyle w:val="Box"/>'), { styles: style('paragraph', 'Box', { pPr: frame(300) }) }), [[['', 1]], [], 2]);
+    // A bookmark between them doesn't part the frame
+    assert.deepEqual(await convert(p(r('Kaşe'), frame(300)) + '<w:bookmarkStart w:id="1" w:name="a"/>' + p(r('Dosya notu'), frame(300))), [[['', 1]], [], 2]);
+    // One that has room or grows, and two frames of one line each
+    for (const body of [two(frame(900)), two(frame(300, 'atLeast')), two(frame(300, '')), p(r('Kaşe'), frame(300)) + p(r('Dosya notu'), frame(300, 'exact', 3000)),
+        p(r('Kaşe'), frame(300)) + p(r('Arada')) + p(r('Dosya notu'), frame(300))]) {
+        assert.deepEqual(await convert(body), [[], ['Kaşe', 'Dosya notu'], 2], body);
+    }
+    // In a table cell
+    const cell = await convertBody(tbl([two(frame(300))]));
+    assert.deepEqual(occurrences(cell.parsed, 'clippedText'), [{ example: '', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }]);
+    // A drop cap has an exact height too
+    const cap = '<w:framePr w:dropCap="drop" w:lines="3" w:h="300" w:hRule="exact" w:wrap="around"/>';
+    assert.deepEqual(codes((await convertBody(p(r('D', '<w:sz w:val="80"/>'), cap) + p(r('avacı')))).parsed), ['dropCaps']);
+});

@@ -189,6 +189,64 @@ test('what a cell can\'t hold as the body does is written as before, with its no
     }), ['paragraphShading']);
 });
 
+test('a line with a tab that ends at the right margin keeps its place on it, as a cell would break it', async () => {
+    // The text is 453.5 pt wide, a cell's 10.8 pt less
+    const sectPr = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1418" w:right="1418" w:bottom="1418" w:left="1418"/>';
+    const TAB = '<w:r><w:tab/></w:r>';
+    const LINE_UNDER = pBdr(edge('bottom'));
+    const row = (at, look = LINE_UNDER) => p(r('Dava özeti') + TAB + r('2026/000117-Ö'), `${look}<w:tabs><w:tab w:val="left" w:pos="${at * 20}"/></w:tabs>`);
+    const codes = async body => summaries(await convertBody(body + p(r('Son')), { sectPr })).map(([code, examples]) => [code, examples.length]);
+
+    // Well inside, in the last 10.8 pt, and where the page breaks it too
+    assert.deepEqual(await codes(row(355)), [['paragraphBoxes', 1]]);
+    assert.deepEqual(await codes(row(372)), [['paragraphBorders', 1]]);
+    assert.deepEqual(await codes(row(372, GREY)), [['paragraphShading', 1]]);
+    assert.deepEqual(await codes(row(395)), [['paragraphBoxes', 1]]);
+    // Default stops, every 36 pt: a date from 396 pt on
+    assert.deepEqual(await codes(p(r('Tarih') + TAB.repeat(11) + r('05.06.2026'), LINE_UNDER)), [['paragraphBorders', 1]]);
+    assert.deepEqual(await codes(p(r('Tarih') + TAB.repeat(10) + r('05.06.2026'), LINE_UNDER)), [['paragraphBoxes', 1]]);
+    // Any of its lines counts; prose that goes on over more lines may take one more
+    assert.deepEqual(await codes(p(r('Üst satır') + '<w:r><w:br/></w:r>' + r('Tarih') + TAB.repeat(11) + r('05.06.2026'), LINE_UNDER)), [['paragraphBorders', 1]]);
+    assert.deepEqual(await codes(p(r('Konu:') + TAB + r('uzun bir açıklama '.repeat(20)), BOX)), [['paragraphBoxes', 1]]);
+    // A line without a tab may break, as in a paragraph without any
+    const full = r('KONU: kısa') + '<w:r><w:br/></w:r>' + r('x'.repeat(74));
+    assert.deepEqual(await codes(p(full, BOX)), [['paragraphBoxes', 1]]);
+    assert.deepEqual(await codes(p(r('KONU') + TAB + full, BOX)), [['paragraphBoxes', 1]]);
+    // One frame around several paragraphs isn't drawn in part
+    assert.deepEqual(await codes(p(r('A'), BOX) + row(372, BOX) + p(r('B'), BOX) + p(r('C'), GREY)), [['paragraphBorders', 3], ['paragraphBoxes', 1]]);
+    // Nor around a stop at the margin; a line under all three would else stand under the first, too
+    const atMargin = look => p(r('Esas 1') + TAB + r('Karar 2'), `${look}<w:tabs><w:tab w:val="right" w:pos="9070"/></w:tabs>`);
+    for (const look of [BOX, LINE_UNDER]) {
+        assert.deepEqual(await codes(p(r('A'), look) + atMargin(look) + p(r('B'), look)), [['paragraphBorders', 3]]);
+    }
+});
+
+test('beside a table only the box that would touch it isn\'t drawn', async () => {
+    const thick = pBdr(...['top', 'left', 'bottom', 'right'].map(name => edge(name, 'single', 24)));
+    const shape = result => blocks(result).map(block => (typeof block === 'string' ? block : block.map(row => row.map(([, text]) => text).join('|')).join('/')));
+    const codes = result => summaries(result).filter(([code]) => /^paragraph/.test(code));
+
+    const after = await convertBody(TABLE + p(r('A'), BOX + spacing(0, 6)) + p(r('B'), BOX + spacing(0, 6)) + p(r('C'), thick + spacing(0, 6)) + p(r('D'), GREY) + p(r('Son')));
+    assert.deepEqual(shape(after), ['hücre', 'A', 'B', 'C', '\u200B', 'D', 'Son']);
+    assert.equal(after.doc.querySelectorAll('elements > table').length, 3);
+    assert.deepEqual(codes(after), [['paragraphBorders', ['A', 'B']], ['paragraphBoxes', ['C', 'D']]]);
+
+    // The spaces around the boxes that are drawn stay in the paragraphs beside them
+    const before = await convertBody(p(r('A'), GREY + spacing(0, 6)) + p(r('B'), BOX + spacing(8, 4)) + TABLE + p(r('Son')));
+    assert.deepEqual(spaces(before).slice(0, 2), [[['A', 0, 0, 12]], ['B', 8, 4, 12]]);
+    assert.deepEqual(codes(before), [['paragraphBorders', ['B']], ['paragraphBoxes', ['A']]]);
+
+    const between = await convertBody(TABLE + p(r('A'), BOX) + p(r('B'), GREY) + p(r('C'), BOX) + TABLE + p(r('Son')));
+    assert.deepEqual(shape(between), ['hücre', 'A', 'B', 'C', 'hücre', 'Son']);
+    assert.deepEqual(codes(between), [['paragraphBorders', ['A', 'C']], ['paragraphBoxes', ['B']]]);
+    const alone = await convertBody(TABLE + p(r('A'), BOX) + p(r('B'), BOX) + TABLE + p(r('Son')));
+    assert.deepEqual(codes(alone), [['paragraphBorders', ['A', 'B']]]);
+    // Two tables never touch
+    for (const { doc } of [after, before, between, alone]) {
+        assert.ok([...doc.querySelectorAll('elements > table')].every(table => !table.nextElementSibling || table.nextElementSibling.tagName !== 'table'));
+    }
+});
+
 test('white shading is reported only where it shows: on a filled cell or text box, or a page color', async () => {
     const WHITE = shd('ffffff');
     const cell = (fill, inner) => `<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>` +

@@ -142,6 +142,19 @@ test('a page tree that only counts wrong loses nothing and reports nothing', asy
     }
 });
 
+test('pages a page tree holds beyond its count are noted', async () => {
+    const pdf = buildPdf(pagesNamed(5));
+    const list = kidsOf(pdf).map(kid => `${kid} 0 R`);
+    const { parsed } = await convertPdf(revise(pdf, { 2: `<< /Type /Pages /Kids [${list.join(' ')}] /Count 2 >>` }));
+    const note = Array.from(parsed.findings).find(({ code }) => code === 'pdfUncountedPages');
+    assert.equal(outline(parsed).filter(text => text.startsWith('Sayfa')).length + (note ? note.count : 0), 5);
+    // One page listed twice, and a tree that goes around in a circle
+    for (const kids of [[...list, list[0]], [...list, '2 0 R']]) {
+        const { codes } = await convertPdf(revise(pdf, { 2: `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${kids.length} >>` }));
+        assert.ok(!codes.includes('pdfUncountedPages'));
+    }
+});
+
 test('objects packed in streams are read; what can\'t be unpacked is no proof that something is missing', async () => {
     const { PdfFile } = loadConverter();
     const objects = ['<< /Type /Page /Contents 20 0 R >>', '<< /Type /Page /Contents 30 0 R >>', '<< /Type /Page /Contents [21 0 R 31 0 R] >>'];
