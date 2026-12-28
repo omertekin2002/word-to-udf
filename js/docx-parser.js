@@ -876,6 +876,10 @@ const DRAWN_FIELDS = ['EQ', 'SYMBOL'];
 const SILENT_FIELDS = ['XE', 'TC', 'TA', 'RD', 'SET', 'ASK', 'ADVANCE', 'PRIVATE', 'PRINT', 'DATA', 'COMPARE', 'IF', 'HYPERLINK',
     'BIDIOUTLINE', 'FORMTEXT', 'FORMCHECKBOX', 'FORMDROPDOWN', 'MACROBUTTON', 'GOTOBUTTON', 'EMBED', 'SHAPE', 'ADDIN'];
 
+// Fields that only give a bookmark a value: Word stores it as their result but never shows it, only
+// the REF fields that name the bookmark do
+const UNSHOWN_RESULT_FIELDS = ['SET', 'ASK'];
+
 // Fields that show the number of a page or section, or how many there are, which differ from page to
 // page: in a header or footer, written once for every page, their results are left out (see dropPageFields)
 const PAGE_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION'];
@@ -3264,13 +3268,14 @@ const FIELD_INSTRUCTION_CONTENT = new WeakMap();
  * result, as in { IF { MERGEFIELD Cinsiyet } = "E" "{ REF Bay }" "{ REF Bayan }" } or
  * { = { PAGE } - 1 }, so it isn't written, and the fields begun there aren't reported. Content in a
  * field's result (after its separate), the results of fields nested there included, isn't in an
- * instruction. Only fields that end count: a field whose end never comes (a damaged file) leaves
+ * instruction, except in a SET or ASK field, complex or simple, which shows nothing (see
+ * UNSHOWN_RESULT_FIELDS): all of it is. Only fields that end count: a field whose end never comes (a damaged file) leaves
  * out nothing of its own instruction, so it can't swallow the rest of the part; a field nested in
  * it that ends still leaves out its own instruction. A text box is a story of its own, whose
  * fields can't end the fields around it; one anchored in an instruction is part of it. Field
  * characters that don't count (see
  * fieldCharCounts) are skipped. A run's content in other namespaces (mc:AlternateContent around a
- * picture) is in an instruction as the run's Word content is.
+ * picture) is in an instruction as the run's Word content is, and so is an equation (m:oMath).
  * @param {Element} element - An element of a parsed part
  * @returns {boolean}
  */
@@ -3317,6 +3322,8 @@ function fieldInstructionContent(doc) {
     // Each element met in an instruction, with the innermost field of its story whose instruction
     // it is in, and those its text box is anchored in
     const met = [];
+    // The simple fields whose result isn't shown
+    const unshown = [];
     for (const el of doc.getElementsByTagName('*')) {
         while (stories.length > 1 && !stories[stories.length - 1].element.contains(el)) stories.pop();
         const story = stories[stories.length - 1];
@@ -3328,17 +3335,26 @@ function fieldInstructionContent(doc) {
         }
         if (name === 'p') story.paragraphs.push(el);
         const inRun = Boolean(runHolding(el));
-        if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
+        const isMath = el.namespaceURI === MATH_NS && el.localName === 'oMath';
+        if (!(inRun || isMath || name === 'fldSimple') || name === 'rPr' || name === 'delInstrText') continue;
+        const field = story.open[story.open.length - 1];
+        if (name === 'instrText') {
+            if (field && !field.separated && fieldCharCounts(el)) field.code += el.textContent || '';
+            continue;
+        }
         const instruction = instructionField(story);
         if (instruction || story.anchors.length > 0) met.push([el, instruction, story.anchors]);
+        if (name === 'fldSimple' && UNSHOWN_RESULT_FIELDS.includes(fieldCode(el.getAttribute('w:instr') || ''))) unshown.push(el);
         if (name !== 'fldChar' || !fieldCharCounts(el)) continue;
         const type = el.getAttribute('w:fldCharType');
-        const field = story.open[story.open.length - 1];
         if (type === 'begin') {
             // A field begun in another's instruction is part of it (see met above)
-            story.open.push({ inResult: false, ended: false, outer: instruction, from: story.paragraphs.length - 1, to: -1 });
+            story.open.push({ code: '', separated: false, inResult: false, ended: false, outer: instruction, from: story.paragraphs.length - 1, to: -1 });
         } else if (type === 'separate' && field) {
-            field.inResult = true;
+            // A second separate belongs to a field around this one, whose own end is missing (a
+            // damaged file): what follows is that field's result
+            field.inResult = field.separated || !UNSHOWN_RESULT_FIELDS.includes(fieldCode(field.code));
+            field.separated = true;
             field.to = story.paragraphs.length - 1;
         } else if (type === 'end' && field) {
             story.open.pop().ended = true;
@@ -3348,7 +3364,9 @@ function fieldInstructionContent(doc) {
             marks.push(...story.paragraphs.slice(Math.max(field.from, 0), to));
         }
     }
-    return new Set([...marks, ...met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
+    const content = new Set([...marks, ...met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
+    for (const field of unshown) for (const el of field.getElementsByTagName('*')) content.add(el);
+    return content;
 }
 
 /**
@@ -7927,6 +7945,7 @@ class DocxParser {
             };
             const readRun = run => {
                 if (run.namespaceURI === MATH_NS) {
+                    if (inFieldInstruction(run)) return;
                     // Its hidden runs add their text to hidden
                     const edges = {};
                     const math = this.equationText(run, style.run, hidden, [], edges).replaceAll('\n', ' ');
@@ -11968,7 +11987,7 @@ class DocxParser {
      */
     parseRun(run, paragraphRun = {}, hidden = null, lost = null, inRuby = false) {
         if (!inRuby && isInWordElement(run, null, 'rubyBase')) return [];
-        if (run.namespaceURI === MATH_NS) return this.parseEquation(run, paragraphRun, hidden, lost);
+        if (run.namespaceURI === MATH_NS) return inFieldInstruction(run) ? [] : this.parseEquation(run, paragraphRun, hidden, lost);
         const items = [];
         // The items of a phonetic guide's base text runs, parsed where the guide stands
         const rubyItems = ruby => {
