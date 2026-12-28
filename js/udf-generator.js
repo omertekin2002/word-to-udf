@@ -367,7 +367,8 @@ function startAtStop(stop, most, right, following) {
  * @param {Array<Object>} stops
  * @param {number} right - Where the paragraph's lines end
  * @param {number} following - How wide the text after the tab is at most
- * @returns {?Array<{least: number, most: number}>} null where a stop isn't known
+ * @returns {?Array<{least: number, most: number, aligned: boolean, textEnd: ?number}>} aligned where the stop isn't
+ *   a left one; textEnd where text after the tab ends at a right stop, whatever its width; null where a stop isn't known
  */
 function placesAfterTab(places, stops, right, following) {
     const result = [];
@@ -378,9 +379,9 @@ function placesAfterTab(places, stops, right, following) {
         const end = startAtStop(stop, most, right, following);
         // Text too wide for the room before its stop starts somewhere from here to the stop
         const place = end > most || stop.alignment === 0
-            ? { least: end, most: end }
-            : { least, most: Math.max(stop.position, most) };
-        if (!result.some(other => other.least === place.least && other.most === place.most)) result.push(place);
+            ? { least: end, most: end, aligned: stop.alignment !== 0, textEnd: stop.alignment === 2 ? end + following : null }
+            : { least, most: Math.max(stop.position, most), aligned: true, textEnd: null };
+        if (!result.some(other => ['least', 'most', 'aligned', 'textEnd'].every(name => other[name] === place[name]))) result.push(place);
     }
     return result;
 }
@@ -397,7 +398,7 @@ function placesAfterTab(places, stops, right, following) {
  * @param {number} line.right - Where the paragraph's lines end
  * @param {number} line.following - How wide the text after the last tab is at most
  * @param {boolean} line.followed - Whether text or a picture comes after it on its line
- * @returns {?{spaces: number, count: number, places: Array<{least: number, most: number}>}} null if no number of
+ * @returns {?{spaces: number, count: number, places: Array<{least: number, most: number, aligned: boolean}>}} null if no number of
  *   spaces does it
  */
 function lineSpaces(tab, { places, stops, count, right, following, followed }) {
@@ -418,7 +419,7 @@ function lineSpaces(tab, { places, stops, count, right, following, followed }) {
         if (passed.length > 0 && followed) {
             fewest = Math.max(fewest, Math.ceil((passed[passed.length - 1].position - place.least) / (leastSpace * SURE_FILL * size)));
         }
-        ends.push({ least: end, most: end });
+        ends.push({ least: end, most: end, aligned: last.alignment !== 0 });
     }
     return most >= fewest ? { spaces: most, count, places: ends } : null;
 }
@@ -994,6 +995,9 @@ class UdfGenerator {
      * places. With text after it on its line, the spaces have to lead to the right stop from all of
      * them (see lineSpaces): where none do, the tab stays without spaces. With nothing after it the
      * line matters more than where it ends, and it is drawn to the farthest of the stops it may reach.
+     * Text at a centered, right or decimal stop would be aligned together with spaces after it, and so
+     * move: the tab after it gets none, or few if it is all of a line that ends there. Without such text,
+     * the spaces of a row of tabs would be aligned themselves: its first tab gets none.
      * @param {Array<Object>} items - Parsed items (see DocxParser.parseRun)
      * @param {Object} layout - The paragraph's indents and tab stops, as buildParagraphElement reads them
      * @param {{width?: number}} [line] - The width of its lines, in points
@@ -1007,6 +1011,9 @@ class UdfGenerator {
         const start = layout.numbering && !layout.numbering.asText ? left : firstLineStart(layout);
         // How far the line reaches: the ranges it may end in, in order, or null once the text may wrap
         let places = [{ least: start, most: start }];
+        // Whether the last tab may lead to a stop that isn't a left one, and whether there is text since it
+        let aligned = false;
+        let held = false;
         const drawn = [];
         const following = widthsToNextTab(items);
         const { labelled, followed } = lineNeighbors(items);
@@ -1014,24 +1021,32 @@ class UdfGenerator {
             const item = items[i];
             if (item.type === 'break' || item.type === 'pageBreak') {
                 places = [{ least: left, most: left }];
+                aligned = held = false;
             } else if (item.type !== 'tab') {
                 const width = estimatedWidth(item);
-                places = places && places.map(({ least, most }) => ({ least: least + width.least, most: most + width.most }));
+                places = places && places.map(place => ({ ...place, least: place.least + width.least, most: place.most + width.most }));
                 if (places && places.some(({ most }) => most > right)) places = null;
             } else {
+                if (places && held) places = places.map(place => place.textEnd ? { least: place.textEnd, most: place.textEnd } : place);
                 places = places && splitAtStops(places, stops);
                 // Without a stop left for it, where the tab leads isn't known
-                if (places && !stops.some(({ position }) => position > places[places.length - 1].most)) places = null;
+                const past = places ? places.filter(({ least }) => !stops.some(({ position }) => position > least)).length : 0;
+                // It may still lead to the last one, which spaces would pass
+                const unclear = past > 0 && past < places.length && followed[i];
+                if (past > 0) places = null;
                 let line = null;
                 if (isDrawnTab(item)) {
                     if (places && !followed[i]) places = places.slice(-1);
                     let count = 1;
                     while (count < stops.length && i + count < items.length && isSameLine(item, items[i + count])) count++;
-                    for (; places && !line && count > 0; count--) {
+                    // After such a stop only a single tab can be drawn, whose spaces don't pass the next one
+                    const alone = count === 1;
+                    for (; places && (!aligned || alone && !held) && !line && count > 0; count--) {
                         line = lineSpaces(item, { places, stops, count, right, following: following[i + count - 1], followed: followed[i] });
                     }
                     // Nowhere to measure to, or hardly any room at the end of a line: a short line rather than none
-                    if (!line && !followed[i] || !places && !labelled[i]) {
+                    const short = aligned ? alone && !followed[i] : !followed[i] || !places && !labelled[i] && !unclear;
+                    if (!line && short) {
                         const { space } = fontWidths(item);
                         const size = item.fontSize || 12;
                         const spaces = Math.ceil(SHORT_FILL_LINE / (space * size));
@@ -1046,6 +1061,8 @@ class UdfGenerator {
                 } else if (places) {
                     places = placesAfterTab(places, stops, right, following[i]);
                 }
+                aligned = !!places && places.some(place => place.aligned);
+                held = aligned && following[i] > 0;
             }
             drawn.push(items[i]);
         }

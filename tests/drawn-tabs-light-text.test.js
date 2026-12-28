@@ -108,6 +108,37 @@ test('the spaces of an underlined tab never push the text after it to the next s
     }
 });
 
+test('spaces after text at a centered or right stop, which would move it, are left out, or few at the end of a line', async () => {
+    for (const kind of ['center', 'right']) {
+        for (const after of ['', r('Tarih')]) {
+            const { doc, content, parsed } = await convertBody(p(tab() + r('İmza:') + tab(U) + after, stops([kind, 150], ['left', 300])));
+            const parts = partsOf(paragraphs(doc)[0], content).map(([text]) => text);
+            // With nothing after it, a line of 24 pt rather than none
+            assert.deepEqual(parts, ['\t', 'İmza:', ...(after ? ['\t', 'Tarih'] : [' '.repeat(8), '\t'])], kind);
+            assert.deepEqual(codes(parsed), ['underlinedTabs']);
+        }
+        // Only the first of a row stands with the text; the rest are drawn
+        const row = await convertBody(p(tab() + r('İmza:') + tab(U).repeat(3) + r('Tarih'), stops([kind, 150], ['left', 200], ['left', 300], ['left', 400])));
+        const parts = partsOf(paragraphs(row.doc)[0], row.content).map(([text]) => text.trim() || text[0]);
+        assert.deepEqual(parts, ['\t', 'İmza:', '\t', ' ', '\t', 'Tarih']);
+    }
+});
+
+test('the spaces of a row of tabs from a right stop are not aligned at it themselves', async () => {
+    const { doc, content } = await convertBody(p(tab() + tab(U).repeat(3) + r('son'), stops(['right', 100], ['left', 200], ['left', 300], ['left', 400])));
+    const parts = partsOf(paragraphs(doc)[0], content);
+    assert.deepEqual(parts.map(([text]) => text.trim() || text[0]), ['\t', '\t', ' ', '\t', 'son']);
+    // From the stop at 200 pt past the one at 300 pt, a space being 3 pt wide
+    const line = parts[2][0].length * 3;
+    assert.ok(line > 100 && line < 200, `${line}`);
+});
+
+test('a tab that may lead to the last stop of the line gets no spaces, which would lead past it', async () => {
+    // The label ends about at the last default stop, 432 pt from the margin
+    const { doc, content } = await convertBody(p(tab().repeat(11) + r('Adresi:') + tab(U) + r('x')), { settings: '<w:defaultTabStop w:val="720"/>' });
+    assert.equal(spacesBeforeTab(partsOf(paragraphs(doc)[0], content)).length, 0);
+});
+
 test('text after a right stop has its room left free, and a line with an unclear stop is still drawn', async () => {
     const right = await convertBody(p(tab(U) + r('ABCDEFGHIJ'), stops(['right', 300])));
     const [[line]] = spacesBeforeTab(partsOf(paragraphs(right.doc)[0], right.content));
