@@ -110,6 +110,62 @@ test('a label in the middle of its value\'s lines, or level with the last, comes
     }
 });
 
+// Rows with nothing between them but the lines' own distance, and a paragraph right over and under them
+const TIGHT_ROWS = [
+    ['Kargo', 'Bilirkişi raporunun ve eklerinin noter aracılığıyla karşı tarafa gönderilmesi için yapılan gider', '137,45'],
+    ['Keşif', 'Araç ücreti', '1.274,90'],
+    ['Harç', 'Dosyanın istinaf incelemesine gönderilmesi sırasında peşin yatırılan harcın ve posta giderinin toplamı olarak ödenen ve makbuzu eklenen tutar', '412,35'],
+    ['Vekâlet', 'Vekâletnamenin onaylı örneği için baroya ve notere ayrıca ödenen bedel', '549,80']
+];
+const wrap = (text, width) => text.split(' ').reduce((lines, word) => {
+    const longer = `${lines[lines.length - 1]} ${word}`.trim();
+    return widthOf(longer, 12) <= width ? [...lines.slice(0, -1), longer] : [...lines, word];
+}, ['']);
+function tightRows(place, labelSize = 12) {
+    const page = new PdfPage();
+    let y = page.paragraph(72, BODY, { right: RIGHT, leading: 14 });
+    for (const [label, text, amount] of TIGHT_ROWS) {
+        const value = wrap(text, 310);
+        page.text(72, y + place(value.length - 1) * 14, label, { size: labelSize });
+        page.text(RIGHT - widthOf(amount, 12), y + place(value.length - 1) * 14, amount);
+        value.forEach((line, i) => page.text(130, y + i * 14, line));
+        y += value.length * 14;
+    }
+    page.paragraph(y, BODY, { right: RIGHT, leading: 14 });
+    return page;
+}
+
+test('labels and amounts in the middle or at the foot of rows without space between them stand on their rows\' first lines', async () => {
+    for (const [place, size] of [[last => last / 2, 12], [last => last / 2, 10], [last => last, 12], [last => last, 10]]) {
+        const found = texts(await convert(tightRows(place, size)));
+        const pool = found.join(' ').replace(/→/g, ' ');
+        const rows = TIGHT_ROWS.map(([label, text, amount]) => wrap(text, 310).flatMap((line, i) => (i === 0 ? [label, line, amount] : [line])).join(' '));
+        assert.ok(pool.includes(`${rows.join(' ')} ${BODY}`), `${size}: ${pool}`);
+        for (const [label] of TIGHT_ROWS) assert.ok(found.some(text => text.startsWith(`${label}→`)), label);
+    }
+});
+
+test('names beside amounts, the marks of a list and a column of prose aren\'t taken for labels of rows', async () => {
+    // Amounts with one right edge, of which the first two have the longest name before them on their own lines
+    const amounts = new PdfPage();
+    const ROWS = [['Noter masrafı (1 Ekim 2014)', '708,02'], ['Eksik iş bedeli', '91.922,78'], ['Posta gideri (06/04/2018)', '36.645,13'], ['Eksik iş bedeli', '553,11'], ['Toplam', '129.829,04']];
+    ROWS.forEach(([name, amount], i) => {
+        const [from, to] = [72 + widthOf(name, 12), RIGHT - widthOf(amount, 12)];
+        const dots = i % 2 === 0 ? '.'.repeat(Math.floor((to - from) / 3)) : '';
+        amounts.text(72, 80 + i * 15.8, name + dots).text(to, 80 + i * 15.8, amount);
+    });
+    const pool = texts(await convert(amounts)).join(' ').replace(/[→.]{2,}| ?→/g, ' ');
+    let at = -1;
+    for (const word of ROWS.flat()) {
+        assert.ok(pool.indexOf(word, at + 1) > at, `${word}: ${pool}`);
+        at = pool.indexOf(word, at + 1);
+    }
+    const list = new PdfPage();
+    ['İhtarname ve tebliğ şerhi örneği', 'Servis formu', 'Mesaj dökümü', 'Teslim tutanağı'].forEach((text, i) => list.text(118, 80 + i * 14, text).text(90, 80 + i * 14, i === 0 ? '' : 'o'));
+    const items = texts(await convert(list)).join('|').replace(/→/g, ' ');
+    assert.match(items, /şerhi örneği\|o Servis formu\|o Mesaj dökümü\|o Teslim tutanağı$/);
+});
+
 test('columns of prose set half a line apart, and a value under two labels, keep their places', async () => {
     const page = new PdfPage();
     const column = (x, y, words) => Array.from({ length: 5 }, (_, i) => page.text(x, y + i * 14, `${words} ${i}`));
@@ -214,6 +270,15 @@ test('digits in columns of their own are not one number, those typed letter by l
     assert.deepEqual(texts(await convert(page)), ['Kimlik No:→10000000146', 'Vergi No:→1234567890']);
 });
 
+test('a date typed letter by letter stays one, and digits after labels are not torn apart by tabs', async () => {
+    const page = new PdfPage().text(72, 80, 'Başlangıç :').text(72, 98, 'Bitiş :').text(72, 116, 'Posta kodu :').text(72, 134, 'Dosya no :');
+    [['14032024', 80], ['01122025', 98], ['34710', 116], ['06420', 134]].forEach(([digits, y]) => Array.from(digits).forEach((digit, i) => page.text(160 + i * 14, y, digit)));
+    const [from, to, code, number] = texts(await convert(page));
+    assert.deepEqual([from, to].map(text => text.replace('→', ' ')), ['Başlangıç : 14032024', 'Bitiş : 01122025']);
+    assert.match(code, /^Posta kodu :.3 ?4 ?7 ?1 ?0$/);
+    assert.match(number, /^Dosya no :.0 ?6 ?4 ?2 ?0$/);
+});
+
 test('a list item whose spaces are stretched nearly as wide as the gap after its number has its tab', async () => {
     const items = ['Balkondaki sızıntı nedeniyle alt kattaki dairenin tavanı', 'Kiracı aidatları teslimden beri ödememiş, uyarılar da', 'Yönetim kurulu bu nedenle icra takibi başlatmış, borçlu'];
     const page = new PdfPage();
@@ -262,6 +327,30 @@ test('stretched lines that were ended by hand stay lines, with ordinary spaces',
     lines.forEach((line, i) => justified(page, 72, end + 10 + i * 14, line));
     page.text(72, end + 52, 'Kat maliki Kemal Örnek');
     assert.deepEqual(texts(await convert(page)).slice(1), [...lines, 'Kat maliki Kemal Örnek']);
+});
+
+test('names spread evenly over the width keep their tabs', async () => {
+    const page = new PdfPage();
+    for (const y of [80, 94]) justified(page, 72, y, 'Bayilik ilişkisi imzalanan çerçeve metinle kurulmuş ve yıllarca sürmüştür, itiraz');
+    page.text(72, 108, 'edilmemiştir.');
+    const spread = (y, names) => {
+        const gap = (RIGHT - 72 - names.reduce((all, name) => all + widthOf(name, 12), 0)) / (names.length - 1);
+        let x = 72;
+        for (const name of names) { page.text(x, y, name); x += widthOf(name, 12) + gap; }
+    };
+    spread(140, ['Başkan', 'Üye', 'Üye', 'Kâtip']);
+    spread(170, ['Davacı', 'Davalı', 'Vekil']);
+    assert.deepEqual(texts(await convert(page)).slice(-2), ['Başkan→Üye→Üye→Kâtip', 'Davacı→Davalı→Vekil']);
+});
+
+test('a heading in bold of two lines after a full line is a paragraph of its own', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'Bayilik ilişkisi imzalanan çerçeve metinle kurulmuş ve yıllarca sürmüş olmasına');
+    page.text(72, 94, 'rağmen teslim edilen ürünlerin bedeli makbuzlara karşın eksik hesaplanmış oldu.');
+    const HEADING = 'Hukuki Nedenler ile Dayanak Gösterilen Mevzuat Hükümleri ve Yargısal Kararların Dökümü';
+    wrap(HEADING, RIGHT - 72).forEach((line, i) => page.text(72, 108 + i * 14, line, { font: 'B' }));
+    page.paragraph(136, BODY, { right: RIGHT, leading: 14 });
+    assert.equal(texts(await convert(page))[1], HEADING);
 });
 
 test('a sentence in bold that fills a line stays in its paragraph, a heading in bold doesn\'t', async () => {
