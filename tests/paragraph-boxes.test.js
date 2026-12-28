@@ -128,11 +128,33 @@ test('what a cell can\'t hold as the body does is written as before, with its no
     // Few letters, but as high as a page: by its line breaks, or by their size
     assert.deepEqual(await plain(p(`${r('satır')}<w:r><w:br/></w:r>`.repeat(40), BOX) + p(r('Son'))), ['paragraphBorders']);
     assert.deepEqual(await plain(p(r('büyük yazı '.repeat(30), '<w:sz w:val="96"/>'), BOX) + p(r('Son'))), ['paragraphBorders']);
-    // White on a white page shows nothing
-    assert.deepEqual(await plain(p(r('A'), shd('FFFFFF')) + p(r('Son'))), ['paragraphShading']);
+    // White on a white page shows nothing, so nothing is lost
+    assert.deepEqual(await plain(p(r('A'), shd('FFFFFF')) + p(r('Son'))), []);
     // A list item keeps its list
     assert.deepEqual(await plain(p(r('Madde'), `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>${GREY}`) + p(r('Son')), {
         numbering: '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
             '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
     }), ['paragraphShading']);
+});
+
+test('white shading is reported only where it shows: on a filled cell or text box, or a page color', async () => {
+    const WHITE = shd('ffffff');
+    const cell = (fill, inner) => `<w:tbl><w:tblGrid><w:gridCol w:w="9000"/></w:tblGrid><w:tr><w:tc>` +
+        `<w:tcPr>${fill ? shd(fill) : ''}</w:tcPr>${inner}</w:tc></w:tr></w:tbl>`;
+    const box = (fill, inner) => '<w:r><w:drawing><wp:inline><wp:extent cx="2000000" cy="1000000"/><a:graphic>' +
+        '<a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp>' +
+        `<wps:spPr><a:solidFill><a:srgbClr val="${fill}"/></a:solidFill></wps:spPr>` +
+        `<wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    const shaded = async (body, options) => (summaries(await convertBody(body, options)).find(([code]) => code === 'paragraphShading') || [null, []])[1];
+    const white = text => p(r(text), WHITE);
+
+    assert.deepEqual(await shaded(white('gövde') + cell(null, white('hücre')) + p(r('kutu: ') + box('FFFFFF', white('kutuda')))), []);
+    assert.deepEqual(await shaded(cell('D9D9D9', white('gri hücre')) + p('') + cell('FFFFFF', white('beyaz hücre')) + p('') + white('sonra')), ['gri hücre']);
+    // The nearest fill is the one behind it
+    assert.deepEqual(await shaded(cell('D9D9D9', cell(null, white('içteki')) + p('')) + p('')), ['içteki']);
+    assert.deepEqual(await shaded(cell('D9D9D9', cell('FFFFFF', white('içteki')) + p('')) + p('')), []);
+    assert.deepEqual(await shaded(p(r('kutu: ') + box('FFFF00', white('sarı kutuda')))), ['sarı kutuda']);
+    assert.deepEqual(await shaded(cell('D9D9D9', p(r('kutu: ') + box('FFFFFF', white('kutuda')))) + p('')), []);
+    // A white one beside a table keeps its borders' note
+    assert.deepEqual(summaries(await convertBody(p(r('Üst'), BOX + WHITE) + TABLE + p(r('Son')))).map(([code]) => code).filter(code => code.startsWith('paragraph')), ['paragraphBorders']);
 });

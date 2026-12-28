@@ -416,6 +416,21 @@ test('body text no element points at is kept, and a run past the end takes in no
         await udfFile('c.udf', udfXml({ body: ['Taşan'] }).replace('length="5"', 'length="50"')), await udfFile('d.udf', udfXml({ body: ['Son'] }))]);
     assert.equal(result.content, 'Üst\nBir\nSAHİPSİZ\nİki\nBir\nSAHİPSİZ\nİki\nTaşan\nSon\nAlt\n');
     assert.deepEqual(runs(result), ['Üst', 'Bir', 'İki', 'Bir', 'İki', 'Taşan\n', 'Son', 'Alt']);
+    assert.deepEqual(result.findings.find(({ code }) => code === 'mergeUnshownText'), { code: 'mergeUnshownText', files: ['a.udf', 'b.udf'] });
+});
+
+test('text no element shows is reported; blanks, picture and tab characters, and headers left out are not', async () => {
+    const plain = await udfFile('a.udf', udfXml({ body: ['Bir'] }));
+    const reported = async xml => (await merge([plain, await udfFile('b.udf', xml)])).findings.filter(({ code }) => code === 'mergeUnshownText');
+    const atEnd = text => udfXml({ body: ['Gövde'] }).replace('Gövde\n', `Gövde\n${text}`);
+    assert.deepEqual(await reported(atEnd('sahipsiz')), [{ code: 'mergeUnshownText', files: ['b.udf'] }]);
+    for (const blank of ['', '\n\n \t', '\u200B\n', '\uFFFC\n']) assert.deepEqual(await reported(atEnd(blank)), [], JSON.stringify(blank));
+    assert.deepEqual(await reported(udfXml({ header: ['Üst'], body: ['Gövde'], footer: ['Alt'] })), []);
+    // Offsets that count an emoji as one character still show everything
+    const pool = '😀😀 metin\nson\n';
+    const counted = udfXml({}).replace('<![CDATA[]]>', `<![CDATA[${pool}]]>`).replace(/<elements([^>]*)>/,
+        '<elements$1><paragraph><content startOffset="0" length="8" /></paragraph><paragraph><content startOffset="9" length="3" /></paragraph>');
+    assert.deepEqual(await reported(counted), []);
 });
 
 test('a file with very many text elements merges', async () => {
