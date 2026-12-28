@@ -69,6 +69,57 @@ test('a bar with nothing under it is written too', async () => {
     assert.ok(!codes.includes('pdfCoveredText'));
 });
 
+test('a table and check boxes under an area painted later aren\'t written, nor which were ticked', async () => {
+    const [xs, ys] = [[72, 230, 523], [200, 220, 240, 260]];
+    const form = (page, labels = ['', '', '']) => {
+        page.table(xs, ys, labels.map(label => ['', label]));
+        ys.slice(0, 3).forEach((y, i) => box(page, 236, y + 5, 10));
+        return shape(shape(page, [[237, 206], [245, 214]], { operator: 'S' }), [[245, 206], [237, 214]], { operator: 'S' });
+    };
+    const tableCount = ({ parsed }) => parsed.elements.filter(({ type }) => type === 'table').length;
+    const shown = await convert(form(letterPage()));
+    assert.ok(tableCount(shown) === 1 && shown.content.includes('☒') && !shown.codes.includes('pdfCoveredText'));
+    for (const labels of [['', '', ''], ['      Evet', '      Hayir', '      Belirsiz']]) {
+        const white = await convert(form(letterPage(), labels).fill(70, 196, 526, 264, '1 1 1'));
+        assert.equal(tableCount(white), 0);
+        assert.doesNotMatch(white.content, /[☐☒☑█]|Evet|Hayir/);
+        assert.ok(white.codes.includes('pdfCoveredText'));
+    }
+    // Under a black bar it is known only that there was something
+    const page = letterPage().text(100, 200, 'Evet').text(100, 220, 'Hayir');
+    for (const y of [191, 211]) box(page, 80, y, 10);
+    shape(shape(page, [[81, 192], [89, 200]], { operator: 'S' }), [[89, 192], [81, 200]], { operator: 'S' });
+    const { parsed, content, codes, drawn } = await convert(page.fill(76, 187, 94, 225, '0 0 0'));
+    assert.doesNotMatch(content, /[☐☒☑]/);
+    assert.deepEqual(texts(parsed.elements).filter(text => /Evet|Hayir/.test(text)).map(text => text.replace(/[█ →]+/, '#')), ['#Evet', '#Hayir']);
+    assert.ok(codes.includes('pdfCoveredText') && drawn.length === 0);
+});
+
+test('lines and boxes stay where a color painted later only meets them, or something lies across them', async () => {
+    const [xs, ys] = [[72, 230, 523], [200, 220, 240, 260]];
+    const rows = [['Ad', 'Ayla'], ['Soyad', 'Deneme'], ['Kent', 'Ankara']];
+    const cases = {
+        'cells colored after their lines, up to them and just over them': page => {
+            page.table(xs, ys, []);
+            rows.forEach((_, i) => page.fill(71.6, ys[i] - 0.4, 230.4, ys[i + 1] + 0.4, '1 1 1').fill(230, ys[i], 523, ys[i + 1], '0.9 0.9 0.9'));
+            rows.forEach(([name, value], i) => page.text(77, ys[i] + 15, name).text(235, ys[i] + 15, value));
+        },
+        'a white ground under the table': page => page.fill(60, 190, 530, 270, '1 1 1').table(xs, ys, rows),
+        'a bar across a line': page => page.table(xs, ys, rows).fill(180, 224, 300, 236, '0 0 0'),
+        'a marker that is seen through': page => page.table(xs, ys, rows).raw('q /Pale gs').fill(60, 190, 530, 270, '1 1 0').raw('Q')
+    };
+    for (const [name, draw] of Object.entries(cases)) {
+        const page = letterPage();
+        draw(page);
+        const { parsed } = await convert(page);
+        const [table] = parsed.elements.filter(({ type }) => type === 'table');
+        assert.ok(table && table.rows.length === 3 && Array.from(table.rows).every(({ cells }) => cells.length === 2), name);
+    }
+    // A box made of a black square with a smaller white one on it
+    const page = letterPage().fill(80, 191, 90, 201, '0 0 0').fill(81, 192, 89, 200, '1 1 1').text(100, 200, 'Evet');
+    assert.match((await convert(page)).content, /☐.?Evet/);
+});
+
 test('names blacked out one under another are bars in their lines; bars from an axis are a chart', async () => {
     const parties = [['Kiraya veren', 95], ['Kiracı', 140], ['Kefil', 70], ['Tanık', 118]];
     const draw = (page, color = '0 0 0') => parties.forEach(([name, width], i) => page.text(72, 200 + i * 20, name).fill(160, 190 + i * 20, 160 + width, 203 + i * 20, color));

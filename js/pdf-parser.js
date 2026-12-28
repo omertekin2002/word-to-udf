@@ -1289,9 +1289,14 @@ class PdfParser {
         const covered = new Map();
         for (const { char, cover } of page.hidden) {
             if (cover.color === null || brightness(cover.color) > DARK_FILL || Math.abs(char.angle) > 2) continue;
-            covered.set(cover, (covered.get(cover) || 0) + (char.x1 - char.x0) * char.size);
+            if (!covered.has(cover)) covered.set(cover, { area: 0, rows: new Map() });
+            const own = covered.get(cover);
+            own.area += (char.x1 - char.x0) * char.size;
+            own.rows.set(Math.round(char.y / 3), char.size * 1.8);
         }
-        const bars = [...covered].filter(([cover, area]) => area > boxArea(cover) * 0.25).map(([cover]) => cover);
+        // Full of text, or of lines of it, however short: one over the rows of a table
+        const isFull = (cover, { area, rows }) => area > boxArea(cover) * 0.25 || sum([...rows.values()]) > boxHeight(cover) * 0.6;
+        const bars = [...covered].filter(own => isFull(...own)).map(([cover]) => cover);
         // Outlined in the same step, or in the one right after
         const isOutlineOf = (rule, bar) => rule.order >= bar.order && rule.order <= bar.order + 6 && isWithin(ruleBox(rule), growBox(bar, 2));
         // Nothing is left under a bar where the text was taken out of the file. Outlined in its own

@@ -2402,6 +2402,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     const hidden = takeHiddenLetters(interpreter);
     // Light letters keep their color, as white text has it; others are written in the editor's
     for (const char of hinted) if (brightness(char.solid) > 200) char.color = blendColor(char.solid, Math.max(char.alpha, MIN_TEXT_OPACITY)); else char.solid = null;
+    hidden.push(...takeHiddenShapes(interpreter, hidden));
     const isWritten = writtenPlaces(interpreter.chars);
     const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
     // (One or two letters are those a cell's background runs over)
