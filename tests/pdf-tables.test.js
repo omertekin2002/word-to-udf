@@ -1154,3 +1154,14 @@ test('a column of a table is set the way its texts of different widths are level
     // Those all as wide are level at both ends: a heading of another width in the middle tells nothing of them
     assert.deepEqual((await align(width => (width > 40 ? 227 : 257 - width / 2), 'Tel.', Array(4).fill('0(000) 210 34 28'), 292)).slice(1), Array(4).fill('left'));
 });
+
+test('columns part where the lines drawn cell by cell meet, however the texts stand', async () => {
+    const target = page();
+    const xs = [72, 252, 392, 522];
+    for (const y of [120, 140, 200]) xs.slice(1).forEach((x, i) => target.line(xs[i], y, x, y));
+    const rows = [['Dönem', 'Ödenen', 'Kalan'], ['Ocak 2021', '12.500,00', '1,10'], ['Şubat 2021', '1.250,00', '20,15'], ['Mart 2021', '99,00', '300,00']];
+    rows.forEach((cells, i) => cells.forEach((text, k) => target.text(k === 0 ? 77 : xs[k + 1] - 5 - widthOf(text, 10), 134 + i * 20, text, { size: 10 })));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rows.map(cells => cells.join(' · ')));
+    assert.deepEqual(Array.from(table.columnWidths, Math.round), [180, 140, 130]);
+});

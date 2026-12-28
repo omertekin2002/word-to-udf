@@ -938,3 +938,46 @@ test('a date broken over the page is whole past the header of the second page', 
     assert.ok(all.some(text => text.includes('04-01-2018 tarihinde')), all.join('|'));
     assert.ok(all.some(text => text === 'ÖRNEK BAROSU') || !all.join('|').includes('BAROSU'));
 });
+
+/** Words from x on that end within a letter's width of a place, after some and before the last */
+const filled = (x, end, from, { first = '', last = '' } = {}) => {
+    const own = [first].filter(Boolean);
+    const widthWith = more => widthOf([...own, ...more, last].filter(Boolean).join(' '), 12);
+    for (let i = from; x + widthWith([WORDS[i % WORDS.length]]) < end - 40; i++) own.push(WORDS[i % WORDS.length]);
+    const letters = Math.floor((end - x - widthWith(['a'])) / 6) + 1;
+    return [...own, 'gerçekleştirilememişti'.slice(0, letters), last].filter(Boolean).join(' ');
+};
+
+test('a paragraph with an uneven right edge goes on after a sentence that ends where others break', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    [[517, 506, 509], [512, 505, 515], [507, 516, 510]].forEach((ends, k) => {
+        ends.forEach((end, i) => page.text(72, y + i * 18, filled(72, end, k * 5 + i * 3)));
+        page.text(72, y + 54, 'talep olunur.');
+        y += 90;
+    });
+    // The next sentence starts with a word that would just have fitted before the furthest edge
+    page.text(72, y, filled(72, 508, 2)).text(72, y + 18, filled(72, 512, 5, { last: 'gönderilmiştir.' })).text(72, y + 36, filled(72, 511, 4, { first: 'O' })).text(72, y + 54, 'talep olunur.');
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.includes('gönderilmiştir. O ')), all.join('|'));
+});
+
+test('an indented first line that ends as far in as it starts and a next one at the margin are one paragraph', async () => {
+    const page = new PdfPage();
+    const y = page.paragraph(90, prose('Taraflar', 40), { justify: true, right: 523.8 }) + 10;
+    page.text(108, y, filled(108, 490, 2, { last: 'etmiştir.' })).text(72, y + 18, filled(72, 524, 4, { first: 'Belgeler ve' })).text(72, y + 36, 'talep olunur.');
+    page.paragraph(y + 70, prose('Kiracı', 40), { justify: true, right: 523.8 });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.includes('etmiştir. Belgeler')), all.join('|'));
+});
+
+test('a sentence that starts a line of a quotation starts no paragraph, though paragraphs start as far in', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    for (const start of ['Taraflar', 'Davacı', 'Kiracı']) y = page.paragraph(y, prose(start, 30), { indent: 36, justify: true }) + 8;
+    const quote = [filled(108, 486, 1, { first: 'Kefil', last: 'etmiştir.' }), filled(108, 484, 6, { first: 'Bunun' }), filled(108, 484, 4), 'talep olunur.'];
+    quote.forEach((text, i) => page.text(108, y + i * 18, text));
+    page.paragraph(y + 110, prose('Kefil', 30), { indent: 36, justify: true });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('Kefil') && text.endsWith('talep olunur.')), all.join('|'));
+});
