@@ -17,7 +17,8 @@ const DEFAULT_PAGE_FORMAT = {
 
 // Word's default tab interval in points (720 twips), when the parser gives none. The parser has its
 // own DEFAULT_TAB_INTERVAL; this one is kept here on purpose, so the generator doesn't depend on the
-// parser's script being loaded. A4 and the written text width are in js/utils.js (writtenTextWidth).
+// parser's script being loaded. A4, the written text width and
+// the written column widths are in js/utils.js (writtenTextWidth, writtenColumnWidths).
 const FALLBACK_TAB_INTERVAL = 36;
 
 // The smallest distance between the default tab stops written, in points (see withDefaultTabStops)
@@ -28,10 +29,6 @@ const VERTICAL_ALIGN = new Map([
     ['center', 'vcenter'],
     ['bottom', 'bottom']
 ]);
-
-// The left and right margins of a table cell together, in points (Word's default, 0.19 cm each),
-// which its text can't use
-const CELL_SIDE_MARGINS = 10.8;
 
 // How a row's text is measured without the fonts (see estimatedTextHeight): the width of a letter and
 // of a bold or capital one, the height of a single line, all as shares of the font size and all on
@@ -1191,7 +1188,7 @@ class UdfGenerator {
      * @returns {string} The element
      */
     tableElement(table, backdrop = null, space = this.textWidth()) {
-        const widths = this.writtenColumnWidths(table, space);
+        const widths = writtenColumnWidths(table, space);
 
         const merges = verticalMerges(table);
         // The edges each cell draws; the cells of a vertical merge are joined by dropping the edges between them
@@ -1277,27 +1274,6 @@ class UdfGenerator {
         }
 
         return `<table tableName="Table" columnCount="${widths.length}" columnSpans="${widths.join(',')}" border="${border}">${rowElements.join('')}</table>`;
-    }
-
-    /**
-     * The widths a table's columns are written with (columnSpans), in whole points, which is what
-     * Docs.md gives them in; an editor that takes them as shares reads the same proportions. A table
-     * wider than its room is scaled to it, and no column is written with less than a point. A column
-     * without a width takes an average one, and a table without any is as wide as its room.
-     * @param {Object} table - Parsed table
-     * @param {number} space - The width it can take, in points
-     * @returns {number[]} One per column: as many as columnWidths has, or as the widest row needs
-     */
-    writtenColumnWidths(table, space) {
-        const count = table.rows.reduce((most, row) => Math.max(most, (row.gridBefore || 0) + (row.gridAfter || 0) +
-            row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0)), Math.max(1, table.columnWidths.length));
-        const usable = width => width > 0 && Number.isFinite(width);
-        const given = table.columnWidths.filter(usable);
-        const average = given.length > 0 ? given.reduce((sum, width) => sum + width, 0) / given.length : space / count;
-        const widths = Array.from({ length: count }, (_, c) => (usable(table.columnWidths[c]) ? table.columnWidths[c] : average));
-        const total = widths.reduce((sum, width) => sum + width, 0);
-        const scale = total > space ? space / total : 1;
-        return widths.map(width => Math.max(1, Math.round(width * scale)));
     }
 
     /**

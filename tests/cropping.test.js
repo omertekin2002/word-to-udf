@@ -113,6 +113,42 @@ test('percentage-string a:srcRect edges ("50%", "12.5%", "-10%", "0%") are appli
     assert.deepEqual(parsed.findings, []);
 });
 
+/** A shape filled with a picture stretched with the given a:fillRect offsets, as Format Shape › Picture fill gives */
+const filledShape = (rId, offsets, crop = '') => '<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/>' +
+    '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr>' +
+    '<a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"/>' +
+    `<a:blipFill><a:blip r:embed="${rId}"/>${crop}<a:stretch><a:fillRect ${offsets}/></a:stretch></a:blipFill></wps:spPr><wps:bodyPr/></wps:wsp>` +
+    '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+
+test('the part of a picture that negative fill offsets put outside its shape is cut off, inside its own crop', async () => {
+    const media = { media: { 'photo.png': PNG } };
+    const cropOf = async run => {
+        const { calls, cropImage } = fakeCropper();
+        const { parsed, doc } = await convertWith(cropImage, p(r('Kroki') + run), media);
+        assert.deepEqual(parsed.findings, []);
+        assert.deepEqual(images(doc).map(({ width, height }) => [width, height]), [['75', '75']]);
+        return calls.map(({ crop }) => crop);
+    };
+    const none = { left: 0, top: 0, right: 0, bottom: 0 };
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'r="-100000"')), [{ ...none, right: 0.5 }]);
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'l="-50%" r="-50%"')), [{ ...none, left: 0.25, right: 0.25 }]);
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 't="-300000"')), [{ ...none, top: 0.75 }]);
+    // The offsets move what the crop leaves: half of the left half
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'r="-100000"', RIGHT_HALF)), [{ ...none, right: 0.75 }]);
+    // Moved to the left: one half is outside, and room is left on the right
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'l="-50000" r="50000"')), [{ ...none, left: 0.5 }]);
+    // A pic:pic has the same fill
+    const own = picture('rId_photo').replace('<a:fillRect/>', '<a:fillRect b="-100000"/>');
+    assert.deepEqual(await cropOf(own), [{ ...none, bottom: 0.5 }]);
+    // Room around the picture hides nothing, nor does an offset that leaves no picture
+    for (const offsets of ['', 'l="0" r="0%"', 'l="10000" r="10000"', 'l="150000" r="-50000"']) {
+        assert.deepEqual(await cropOf(filledShape('rId_photo', offsets)), [], offsets);
+    }
+    // Not cut without a cropper, and so noted
+    const { parsed } = await convertWith(undefined, p(r('Kroki') + filledShape('rId_photo', 'r="-100000"')), media);
+    assert.deepEqual(parsed.findings.map(({ code, count }) => [code, count]), [['croppedImages', 1]]);
+});
+
 test('each drawing of one media part gets its own crop; an uncropped one keeps the original; a repeated crop is cut once', async () => {
     const { calls, cropImage } = fakeCropper();
     const left = srcRect({ l: 50000 });
