@@ -40,6 +40,8 @@ const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdf
 // Turkish letters as they come out of a font that names them by their Windows-1254 codes but is
 // read as Windows-1252: the six letters the two code pages differ in
 const MISREAD_TURKISH = { 'Ð': 'Ğ', 'Ý': 'İ', 'Þ': 'Ş', 'ð': 'ğ', 'ý': 'ı', 'þ': 'ş' };
+// Characters some fonts draw with the glyph of a Turkish letter or sign, and name instead of it
+const SHARED_LETTERS = { '\u0219': 'ş', '\u0218': 'Ş', '\u02EE': '”' };
 // Words that show a document is in Turkish, once those letters are put right
 const TURKISH_WORDS = new Set(['ve', 'bir', 'bu', 'ile', 'için', 'olan', 'olarak', 'şirket', 'şirketi', 'tarihli', 'tarihinde', 'sayılı',
     'davacı', 'davalı', 'vekili', 'müvekkil', 'dava', 'davanın', 'karar', 'mahkemesi', 'hukuk', 'kanunu', 'kanun', 'madde', 'maddesi', 'dilekçe',
@@ -436,6 +438,7 @@ class PdfParser {
         const stopListening = listenToPdfLibrary(message => this.messages.push(message));
         try {
             this.inFile = null;
+            this.file = null;
             this.lateFonts = null;
             let [bytes, added] = [null, null];
             for (;;) {
@@ -448,6 +451,7 @@ class PdfParser {
                 [bytes, added] = repaired ? [repaired.bytes, repaired.added] : [null, new Set()];
             }
         } finally {
+            this.file = null;
             stopListening();
         }
     }
@@ -610,7 +614,12 @@ class PdfParser {
      *   page written as one
      */
     async convertPage(library, source, number, fonts, layers, read) {
-        const known = { inFile: (await this.lookInFile(read)).fonts, known: this.lateFonts };
+        // Few files need it, so only for those the file is kept beside pdf.js's own copy
+        const readMarks = async () => {
+            if (!this.file) this.file = await PdfFile.read(await read());
+            return source.ref ? this.file.markedContent(source.ref.num) : null;
+        };
+        const known = { inFile: (await this.lookInFile(read)).fonts, known: this.lateFonts, readMarks };
         const page = await readPdfPage(library, source, fonts, layers, known);
         page.number = number;
         page.pictures = [];
@@ -1238,6 +1247,7 @@ class PdfParser {
         if (signed) this.addFinding('pdfSignature');
         this.fixCodePages(pages.filter(page => !page.picture));
         this.fixTurkishLetters(pages);
+        this.fixSharedLetters(pages);
 
         const written = pages.filter(page => !page.picture && !page.lost);
         this.noteRulePage = undefined; // See isNoteRule
@@ -1330,6 +1340,23 @@ class PdfParser {
                 this.addFinding('pdfTurkishLetters', `${char.text} → ${fixed}`);
                 char.text = fixed;
             }
+        }
+    }
+
+    /**
+     * Put back the ş and the closing quotation mark of fonts that draw another character with the same
+     * glyph and name only that one: ș, which only Romanian writes, and ˮ. Where the file itself says
+     * which one it means (see givenTexts), what it leaves is right.
+     */
+    fixSharedLetters(pages) {
+        const chars = pages.filter(page => !page.picture).flatMap(page => page.chars);
+        const isShared = ({ text }) => Object.prototype.hasOwnProperty.call(SHARED_LETTERS, text);
+        if (!chars.some(isShared) || chars.some(({ isGiven }) => isGiven)) return;
+        if (!chars.some(({ text }) => /[ğĞıİ]/.test(text)) || chars.some(({ text }) => /[ăĂțȚ]/.test(text))) return;
+        for (const char of chars.filter(isShared)) {
+            const fixed = SHARED_LETTERS[char.text];
+            this.addFinding('pdfTurkishLetters', `${char.text} → ${fixed}`);
+            char.text = fixed;
         }
     }
 

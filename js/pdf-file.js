@@ -20,6 +20,15 @@ const MAX_UNPACKED_BYTES = 64 * 1024 * 1024;
 // The most codes read from a font's map to Unicode
 const MAX_MAPPED_CODES = 70000;
 
+// The most marked stretches read from a page's content, and the most of a content's text, in bytes
+const MAX_CONTENT_MARKS = 100000;
+const MAX_CONTENT_TEXT = 32 * 1024 * 1024;
+// How deep forms that hold other forms are followed
+const MAX_FORM_DEPTH = 12;
+// What PDFDocEncoding has at the codes where it isn't Latin-1, from 0x18 and from 0x80 on
+const PDF_DOC_LOW = '˘ˇˆ˙˝˛˚˜';
+const PDF_DOC_HIGH = '•†‡…—–ƒ⁄‹›−‰„“”‘’‚™\uFB01\uFB02ŁŒŠŸŽıłœšž\0€';
+
 const isPdfSpace = code => code === 32 || code === 10 || code === 13 || code === 9 || code === 12 || code === 0;
 const isPdfDigit = code => code >= 48 && code <= 57;
 const isPdfReference = value => Boolean(value) && value.number !== undefined;
@@ -76,10 +85,13 @@ function pdfStringEnd(text, at) {
     return text.length;
 }
 
+// One word of a PDF's syntax, a string only by its opening bracket. (A zero byte is a space there)
+const PDF_TOKEN = /[\s\0]*(?:%[^\r\n]*[\s\0]*)*(<<|>>|\[|\]|\(|<[^<>]*>|\/[^\s\0<>[\](){}/%]*|[^\s\0<>[\](){}/%]+|[^])/;
+
 /** The value a text starts with, see the top of this file; undefined if there is none */
 function parsePdfValue(source) {
-    const text = source.replace(/\0/g, ' '); // Space, in a PDF
-    const token = /\s*(?:%[^\r\n]*\s*)*(<<|>>|\[|\]|\(|<[^<>]*>|\/[^\s<>[\](){}/%]*|[^\s<>[\](){}/%]+|[^])/y;
+    const text = source;
+    const token = new RegExp(PDF_TOKEN, 'y');
     let at = 0;
     const next = () => {
         token.lastIndex = at;
@@ -122,6 +134,31 @@ function parsePdfValue(source) {
         if (open.length === 0) return value;
         open[open.length - 1].items.push(value);
     }
+}
+
+/** The text of a string as a PDF writes it, "(...)" or "<...>"; null for anything else */
+function pdfStringText(source) {
+    let bytes;
+    if (typeof source !== 'string') return null;
+    if (source.startsWith('<')) {
+        const digits = source.slice(1, -1).replace(/[^\da-f]/gi, '');
+        bytes = (digits.length % 2 ? `${digits}0` : digits).replace(/../g, pair => String.fromCharCode(parseInt(pair, 16)));
+    } else if (source.startsWith('(')) {
+        const named = { n: '\n', r: '\r', t: '\t', b: '\b', f: '\f' };
+        bytes = source.slice(1, -1).replace(/\\(?:([0-7]{1,3})|\r\n|([^]))/g, (_, octal, char) => {
+            if (octal) return String.fromCharCode(parseInt(octal, 8) & 0xFF);
+            return char === undefined || char === '\n' || char === '\r' ? '' : named[char] || char;
+        });
+    } else {
+        return null;
+    }
+    const encoding = { '\xFE\xFF': 'utf-16be', '\xFF\xFE': 'utf-16le' }[bytes.slice(0, 2)] || (bytes.startsWith('\xEF\xBB\xBF') ? 'utf-8' : '');
+    // (Between two escapes stands the text's language)
+    if (encoding) return new TextDecoder(encoding).decode(textAsBytes(bytes)).replace(/\x1B[^\x1B]*\x1B/g, '');
+    return bytes.replace(/[\x18-\x1F\x80-\xA0]/g, char => {
+        const code = char.charCodeAt(0);
+        return code < 0x20 ? PDF_DOC_LOW[code - 0x18] : PDF_DOC_HIGH[code - 0x80];
+    });
 }
 
 /** A value as it is written in a PDF */
@@ -308,6 +345,99 @@ class PdfFile {
     }
 
     /**
+     * The marked stretches of a page's content (BMC, BDC), those of the forms it draws included, in the
+     * order pdf.js gives them. pdf.js passes on their tags, but not the text they can give for what is
+     * drawn in them (ActualText).
+     * @param {number} number - The page's object number
+     * @returns {Promise<?Array<{tag: string, text: ?string}>>} Without those of layers (/OC); null when
+     *   the content can't be read
+     */
+    async markedContent(number) {
+        if (this.isLocked()) return null;
+        const entry = (dictionary, key) => (dictionary instanceof Map ? this.resolved(dictionary.get(key)) : undefined);
+        const page = this.valueOf({ number });
+        let [node, resources] = [page, entry(page, '/Resources')];
+        for (let i = 0; i < 50 && node && !resources; i++) {
+            node = entry(node, '/Parent');
+            resources = entry(node, '/Resources');
+        }
+        const contents = [entry(page, '/Contents')].flat();
+        const target = page instanceof Map ? page.get('/Contents') : null;
+        const streams = Array.isArray(contents) && !(contents[0] instanceof Map) ? contents : [target];
+        const marks = [];
+        let read = 0;
+        const unpack = async reference => {
+            const reader = this.streamReader(reference);
+            const text = reader ? await reader() : null;
+            read += text === null ? 0 : text.length;
+            return read > MAX_CONTENT_TEXT ? null : text;
+        };
+        const walkForm = async (reference, outer, depth) => {
+            const form = this.resolved(reference);
+            if (!(form instanceof Map) || form.get('/Subtype') === '/Image') return true;
+            const text = depth < MAX_FORM_DEPTH ? await unpack(reference) : null;
+            return text !== null && walk(text, entry(form, '/Resources') || outer, depth + 1);
+        };
+        const walk = async (text, own, depth) => {
+            const token = new RegExp(PDF_TOKEN, 'y');
+            const next = () => {
+                const match = token.exec(text);
+                if (match && match[1] === '(') token.lastIndex = pdfStringEnd(text, token.lastIndex - 1);
+                return match ? { word: match[1], start: token.lastIndex - match[1].length } : null;
+            };
+            // What stands before an operator: only a tag, a name and a dictionary matter here
+            let operands = [];
+            for (let found = next(); found; found = next()) {
+                const { word, start } = found;
+                if (word === '<<') {
+                    let depthNow = 1;
+                    while (depthNow > 0) {
+                        const inner = next();
+                        if (!inner) return true;
+                        depthNow += inner.word === '<<' ? 1 : inner.word === '>>' ? -1 : 0;
+                    }
+                    operands.push({ from: start, to: token.lastIndex });
+                } else if (/^[/<([\]\d.+-]/.test(word)) {
+                    operands = [operands[operands.length - 1], word];
+                } else {
+                    const [before, last] = operands.slice(-2);
+                    if (word === 'BMC' || word === 'BDC') {
+                        const tag = String(word === 'BMC' ? last : before).slice(1);
+                        const properties = typeof last === 'string' ? entry(entry(own, '/Properties'), last) : last && parsePdfValue(text.slice(last.from, last.to));
+                        const given = word === 'BDC' ? entry(properties, '/ActualText') : undefined;
+                        if (tag !== 'OC') marks.push({ tag, text: pdfStringText(given) });
+                        if (marks.length > MAX_CONTENT_MARKS) return false;
+                    } else if (word === 'Do') {
+                        const objects = entry(own, '/XObject');
+                        if (objects instanceof Map && !await walkForm(objects.get(last), own, depth)) return false;
+                    } else if (word === 'gs') {
+                        // The form a transparency mask is made of is drawn there too
+                        const mask = entry(entry(entry(own, '/ExtGState'), last), '/SMask');
+                        if (mask instanceof Map && !await walkForm(mask.get('/G'), own, depth)) return false;
+                    } else if (word === 'ID') {
+                        // A picture's own bytes, up to an EI with the page's operators after it
+                        const end = /[\s\0]EI(?=[\s\0]+[\x20-\x7E\s\0]{0,12}|$)/g;
+                        end.lastIndex = token.lastIndex;
+                        let match = end.exec(text);
+                        while (match && /[^\x09-\x0D\x20-\x7E\0]/.test(text.slice(end.lastIndex, end.lastIndex + 16))) match = end.exec(text);
+                        if (!match) return true;
+                        token.lastIndex = end.lastIndex;
+                    }
+                    operands = [];
+                }
+            }
+            return true;
+        };
+        const parts = [];
+        for (const reference of streams) {
+            const text = await unpack(reference);
+            if (text === null) return null;
+            parts.push(text);
+        }
+        return await walk(parts.join('\n'), resources, 0) ? marks : null;
+    }
+
+    /**
      * What the file says of the letters of its fonts
      * @returns {Map<string, Array<Object>>} By kind and name, as in 'composite ABCDEF+Arial' or
      *   'simple Arial', each font of that name: hasEncoding; isSymbolic; type, as in '/TrueType';
@@ -317,7 +447,7 @@ class PdfFile {
     fonts() {
         const fonts = new Map();
         const candidates = [...this.objects.values()].map(object => this.textOf(object)).filter(text => text.includes('/BaseFont') && /\/Type\s*\/Font(?![A-Za-z])/.test(text));
-        if (candidates.length === 0 || this.trailers().some(trailer => trailer.has('/Encrypt'))) return fonts;
+        if (candidates.length === 0 || this.isLocked()) return fonts;
         for (const text of candidates) {
             const font = parsePdfValue(text);
             const type = font instanceof Map ? font.get('/Subtype') : '';
@@ -405,6 +535,12 @@ class PdfFile {
         }
         if (added.size === 0) return null;
         return { bytes: this.append(written, root, tables.length > 0 ? Number(tables[tables.length - 1][1]) : null, Math.max(0, header)), added };
+    }
+
+    /** Whether the file is encrypted, so its strings and streams can't be read here */
+    isLocked() {
+        if (this.locked === undefined) this.locked = this.trailers().some(trailer => trailer.has('/Encrypt'));
+        return this.locked;
     }
 
     /** The file's trailers, from the first to the last: dictionaries after `trailer`, or of xref streams */

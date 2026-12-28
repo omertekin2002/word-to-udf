@@ -432,14 +432,63 @@ test('scripts whose letters are drawn in another order than written are reported
     assert.ok(!turkish.codes.includes('pdfLetterOrder'));
 });
 
-test('where a PDF gives other text for its letters, the ones the page shows are written, and unidentified marks reported', async () => {
+test('for more than a letter or two, the letters the page shows are written, whatever text the PDF gives for them', async () => {
     const page = new PdfPage().draw('BT /T 12 Tf 72 740 Td (Toplam ) Tj /Span << /ActualText <FEFF20BA00310035> >> BDC (TL15) Tj EMC ( odenir) Tj ET');
-    // An Arabic vowel mark its font doesn't identify, under a letter it does
+    // An Arabic vowel mark its font doesn't identify, under a letter it does: the file does
     const { font, objects } = compositeFont({ 2: 'م' }, { widths: { 1: 0, 2: 500 } });
     page.draw('/Span << /ActualText <FEFF06450650> >> BDC BT /C 12 Tf 75 700 Td <0001> Tj -3 0 Td <0002> Tj ET EMC');
     const result = await convert(page, { fonts: { C: font }, objects });
-    assert.deepEqual(texts(result), ['Toplam TL15 odenir', 'م']);
-    assert.ok(result.codes.includes('pdfSymbols'));
+    assert.deepEqual(texts(result), ['Toplam TL15 odenir', 'مِ']);
+    assert.ok(!result.codes.includes('pdfSymbols'));
+});
+
+/** Operators that draw words in font C, each letter by its number; [given, drawn] a stretch the file gives other text for */
+const drawWith = (x, y, parts, wrap = given => `/Span << /ActualText ${given} >> BDC`) => {
+    const hex = text => `<${numbersOf(text).map(code => code.toString(16).padStart(4, '0')).join('')}>`;
+    const utf16 = text => `<FEFF${Array.from(text, char => char.charCodeAt(0).toString(16).padStart(4, '0')).join('')}>`;
+    return `BT /C 12 Tf ${x} ${841.89 - y} Td ${parts.map(part => (typeof part === 'string' ? `${hex(part)} Tj`
+        : `${wrap(part[0].startsWith('(') ? part[0] : utf16(part[0]))} ${hex(part[1])} Tj EMC`)).join(' ')} ET`;
+};
+
+test('where the PDF says which of the characters a glyph is shared by it means, that one is written', async () => {
+    // One glyph for o and ö, one for ş and ș, an accent of its own, and an f the map calls "fl"
+    const map = { ...mapOf('Sk. N:12müvelitaşrgouf '), [numberOf('o')]: 'ö', [numberOf('ş')]: 'ș', [numberOf('f')]: 'fl' };
+    delete map[numberOf('(')];
+    const { font, objects } = compositeFont(map, { widths: { ...narrowSpace, [numberOf('^')]: 0 } });
+    const parts = ['S', ['o', 'o'], 'k. N', ['o', 'o'], ': 12 m', ['ü', 'u^'], 'vekil ', ['ş', 'ş'], 'irke', 'ti g', ['ö', 'o'], 'rev', ['(\\()', '('], 'l', ['fl', 'fl'], 'e'];
+    const expected = ['Sok. No: 12 müvekil şirketi görev(lfle'];
+    const wrote = async (page, more = {}) => {
+        const result = await convert(page, { fonts: { C: font }, ...more, objects: { ...objects, ...more.objects } });
+        assert.ok(!result.codes.includes('pdfSymbols') && !result.codes.includes('pdfUnreadableLines'), result.codes.join(' '));
+        return texts(result);
+    };
+    assert.deepEqual(await wrote(new PdfPage().draw(drawWith(72, 100, parts))), expected);
+    // In a form, after a stretch of the document's structure and a picture's own bytes, and by name
+    const form = { dictionary: '/Type /XObject /Subtype /Form /BBox [0 0 596 842]', data: drawWith(72, 100, parts) };
+    const page = new PdfPage().draw('/P << /MCID 0 >> BDC q 9 0 0 9 300 20 cm BI /W 1 /H 1 /BPC 8 /CS /G ID ( EI Q EMC /Fm Do');
+    assert.deepEqual(await wrote(page, { objects: { form }, resources: '/XObject << /Fm @form >>' }), [...expected, '[image]']);
+    const named = new PdfPage().draw(drawWith(72, 100, ['S', ['o', 'o'], 'k. N: 12'], () => '/Span /Shared BDC'));
+    assert.deepEqual(await wrote(named, { resources: '/Properties << /Shared << /ActualText (o) >> >>' }), ['Sok. N: 12']);
+});
+
+test('the text given for a letter that something covers is written nowhere', async () => {
+    const { font, objects } = compositeFont({ ...mapOf('Sk. N:12'), [numberOf('o')]: 'ö' }, { widths: narrowSpace });
+    const page = new PdfPage().draw(drawWith(72, 100, ['S', ['q', 'o'], 'k. N: 12'])).fill(77, 85, 85, 105, '0 0 0');
+    const result = await convert(page, { fonts: { C: font }, objects });
+    assert.ok(!/[qö]/.test(result.content), result.content);
+    assert.ok(result.codes.includes('pdfCoveredText'));
+});
+
+test('ș and ˮ are ş and ” in a Turkish text whose font shares their glyphs, not in Romanian', async () => {
+    const text = 'Davacı “șirket sözleșmeyi” feshetmiștir';
+    const write = async (own, map) => {
+        const { font, objects } = compositeFont({ ...mapOf(own), ...map }, { widths: narrowSpace });
+        return convert(new PdfPage().codes(72, 100, numbersOf(own)), { fonts: { C: font }, objects });
+    };
+    const result = await write(text, { [numberOf('”')]: '\u02EE' });
+    assert.deepEqual(texts(result), ['Davacı “şirket sözleşmeyi” feshetmiştir']);
+    assert.ok(examples(result, 'pdfTurkishLetters').includes('ș → ş'));
+    assert.deepEqual(texts(await write('Constanța și București, Kadıköy')), ['Constanța și București, Kadıköy']);
 });
 
 test('a letter or digit alone that its font doesn\'t identify isn\'t taken for a bullet', async () => {

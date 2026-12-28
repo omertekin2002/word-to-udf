@@ -550,6 +550,87 @@ function drawnWords(chars) {
 // apostrophe
 const CUT_LETTERS = { '9': '’', '0': 'İ', '1': 'İı', '2': 'ı', '^': 'Ş', '_': 'Şş', '`': 'ş', '\x1E': 'Ğ', '\x1F': 'Ğğ', ' ': 'ğ' };
 
+/**
+ * The other text a page gives for what is drawn in some stretches (ActualText), by the place of the
+ * operators that draw it
+ * @param {Object} OPS - pdf.js's operators by name
+ * @param {{fnArray: Array<number>, argsArray: Array}} operators - The page's
+ * @param {function(): Promise<?Array<{tag: string, text: ?string}>>} readMarks - See PdfFile.markedContent;
+ *   asked only when the page can have such text
+ * @returns {Promise<Map<number, {text: string}>>} Empty unless both have the same stretches
+ */
+async function givenTexts(OPS, { fnArray, argsArray }, readMarks) {
+    const found = new Map();
+    // Annotations come after the page's own content, which is what is read
+    const end = fnArray.indexOf(OPS.beginAnnotation);
+    const tags = [];
+    let isLikely = false;
+    const each = visit => {
+        for (let i = 0; i < (end < 0 ? fnArray.length : end); i++) visit(fnArray[i], argsArray[i] || [], i);
+    };
+    each((operator, [tag, id]) => {
+        if (operator === OPS.beginMarkedContent) tags.push(String((tag && tag.name) || tag));
+        if (operator !== OPS.beginMarkedContentProps || tag === 'OC') return;
+        tags.push(tag);
+        // A stretch with a number is a part of the document's structure, one without says more of it
+        isLikely = isLikely || ((id === null || id === undefined) && tag !== 'Artifact');
+    });
+    if (!isLikely) return found;
+    const marks = await readMarks();
+    if (!marks || marks.length !== tags.length || marks.some(({ tag }, i) => tag !== tags[i])) return found;
+    let next = 0;
+    const open = [];
+    each((operator, [tag], i) => {
+        if (operator === OPS.beginMarkedContent || operator === OPS.beginMarkedContentProps) {
+            const text = operator === OPS.beginMarkedContentProps && tag === 'OC' ? null : marks[next++].text;
+            open.push(text === null ? open[open.length - 1] || null : { text });
+        } else if (operator === OPS.endMarkedContent) {
+            open.pop();
+        } else if (operator === OPS.showText && open[open.length - 1]) {
+            found.set(i, open[open.length - 1]);
+        }
+    });
+    return found;
+}
+
+/**
+ * Take the text the file gives for a letter or two (see givenTexts) for those letters: a font that draws
+ * two characters alike has one of them in its map, and the file says so where it means the other. Its
+ * accent, drawn on its own, is part of it. For more than that the given text can be anything, so the
+ * letters the page shows are kept.
+ * @returns {Array<Object>} The letters without the accents that became part of another
+ */
+function writeGivenLetters(chars) {
+    const stretches = new Map();
+    for (const char of chars) if (char.given) stretches.set(char.given, [...(stretches.get(char.given) || []), char]);
+    const joined = new Set();
+    for (const [{ text: given, drawn }, own] of stretches) {
+        // One of which only a part shows gives nothing away
+        if (own.length !== drawn || own.length > 3) continue;
+        const text = /[\uE000-\uF8FF]/.test(given) ? null : glyphText({ unicode: given.normalize('NFC').replace(/\p{Cf}/gu, ''), width: 0 }, { symbol: null, usual: false, known: true });
+        const letter = own.reduce((a, b) => (b.x1 - b.x0 > a.x1 - a.x0 ? b : a));
+        const isSpace = Boolean(text) && text.trim() === '';
+        if (!text || (isSpace && !letter.unread) || (letter.font.symbol && !letter.unread)) continue;
+        // What the usual codes draw in a font that isn't in the file is known
+        if (!letter.unread && !letter.font.embedded && !letter.font.isType3 && !letter.font.composite) continue;
+        const signs = text.match(/\P{M}\p{M}*/gu);
+        // A bracket is drawn the way it looks, which in Arabic isn't the way it is written
+        if (signs && signs.length === 1 && MIRRORED[text] === letter.text) continue;
+        const write = (char, value) => Object.assign(char, { text: value, unread: false, soft: false, isGiven: true, isRecoded: true });
+        // As many as are drawn: "fl", whose first letter the font's map calls "fl"
+        if (signs && own.length > 1 && signs.length === own.length) {
+            const isLikely = own.every((char, i) => char.unread || char.text.includes(signs[i]));
+            if (isLikely && !isSpace && !RIGHT_TO_LEFT.test(text)) own.forEach((char, i) => write(char, signs[i]));
+            continue;
+        }
+        const isOver = char => char === letter || Math.min(char.x1, letter.x1) - Math.max(char.x0, letter.x0) >= (char.x1 - char.x0) * 0.5;
+        if (!signs || signs.length > (own.length > 1 ? 1 : 3) || !own.every(isOver)) continue;
+        write(letter, isSpace ? ' ' : text);
+        for (const char of own) if (char !== letter) joined.add(char);
+    }
+    return joined.size > 0 ? chars.filter(char => !joined.has(char)) : chars;
+}
+
 /** Whether a glyph is as wide as fonts make their space, in ems */
 const isSpaceWide = width => width > 0.15 && width < 0.4;
 
@@ -613,6 +694,7 @@ function markUnidentified(chars) {
         const { codes: unidentified, isAll } = unidentifiedCodes(font, words);
         font.trusted = font.trusted || new Set();
         for (const char of own) {
+            if (char.isGiven) continue;
             if (char.isRepaired || !unidentified.has(char.code)) {
                 if (!char.unread && char.text !== ' ') font.trusted.add(char.code);
                 continue;
@@ -664,7 +746,7 @@ function repairCutLetters(font, own, chars) {
     }
     if (signs.size === 0) return [];
     font.cut = font.cut || new Map();
-    const signOf = char => (char && char.font === font ? signs.get(char.code) : undefined);
+    const signOf = char => (char && char.font === font && !char.isGiven ? signs.get(char.code) : undefined);
     const candidates = own.filter(signOf);
     if (candidates.length === 0) return [];
     // Spaces among them would break the words
@@ -778,7 +860,7 @@ function unidentifiedCodes(font, words) {
     const seen = new Map(raw.map(entry => [entry.code, { good: 0, bad: 0 }]));
     for (const word of words) {
         word.forEach((char, i) => {
-            if (char.font !== font || !seen.has(char.code)) return;
+            if (char.font !== font || char.isGiven || !seen.has(char.code)) return;
             seen.get(char.code)[isMisplaced(char.text, word[i - 1], word[i + 1]) ? 'bad' : 'good']++;
         });
     }
@@ -1063,6 +1145,7 @@ class PdfPageInterpreter {
         this.shapes = [];   // Small painted shapes, which check boxes are made of
         this.absent = [];   // The places of pictures pdf.js left out, as the file doesn't have them
         this.shows = 0;     // How many pieces of text were drawn, for `show`
+        this.given = null;  // The text the file gives for what is drawn now, see givenTexts
         this.scope = '';    // The annotation being drawn, '' for the page itself
         this.paths = 0;     // How many paths were drawn in it: see pathKey
         this.drawn = 0;     // How many letters were drawn, for a letter's `order`
@@ -1100,11 +1183,16 @@ class PdfPageInterpreter {
         this.pendingClip = null;
     }
 
-    /** @param {{fnArray: Array<number>, argsArray: Array}} operators - See getOperatorList in pdf.js */
-    run({ fnArray, argsArray }) {
+    /**
+     * @param {{fnArray: Array<number>, argsArray: Array}} operators - See getOperatorList in pdf.js
+     * @param {?Map<number, Object>} [given] - See givenTexts
+     */
+    run({ fnArray, argsArray }, given = null) {
+        for (const text of given ? given.values() : []) text.drawn = 0;
         for (let i = 0; i < fnArray.length; i++) {
             const name = this.names.get(fnArray[i]);
             this.order = i;
+            this.given = given && given.get(i) || null;
             if (typeof this[name] === 'function' && PDF_OPERATORS.has(name)) this[name](...(argsArray[i] || []));
             if (name === 'transform' && this.names.get(fnArray[i - 1]) === 'save' && this.names.get(fnArray[i + 1]) === 'restore') this.addMissing();
         }
@@ -1477,6 +1565,7 @@ class PdfPageInterpreter {
             if (hidden) continue;
             const string = glyphText(glyph, font);
             if (string === '') continue;
+            if (this.given) this.given.drawn++;
             const place = isCut ? `${Math.round(y0)} ${clipSides}` : null;
             if (middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) {
                 if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
@@ -1503,7 +1592,7 @@ class PdfPageInterpreter {
                 text: string === null ? '\uFFFD' : string, unread: string === null, code, soft: string === '-' && /\u00AD$/.test(glyph.unicode),
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, font,
                 // Its place among the page's letters, and in the painting order everything on the page has
-                order: this.drawn++, painted: this.order, body, isTied: string === ' ' && /[\u00A0\u202F]/.test(glyph.unicode),
+                order: this.drawn++, painted: this.order, given: this.given, body, isTied: string === ' ' && /[\u00A0\u202F]/.test(glyph.unicode),
                 // Of a turned letter, where its baseline starts and ends
                 ...(Math.abs(angle) > 2 ? { path: [x0, y0, x1, y1] } : {}),
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
@@ -1923,7 +2012,7 @@ function cutLines({ cut, chars }, isWritten) {
  * @param {Object} page - pdf.js's page
  * @param {Map<string, Object>} fonts - The document's fonts, by pdf.js's name for them
  * @param {?Object} layers - The document's optional content, or null
- * @param {Object} letters - What is known of the fonts' letters, see learnLetters
+ * @param {Object} letters - What is known of the fonts' letters, see learnLetters; and readMarks: see givenTexts
  * @returns {Promise<Object>} chars, invisible, missing, rules, fills, images, drawings... (see PdfPageInterpreter);
  *   chars without the letters something later is painted over, which are in hidden (see
  *   takeHiddenLetters); lost: the places of the pictures that can't be read, and absent how many of
@@ -1936,11 +2025,12 @@ function cutLines({ cut, chars }, isWritten) {
 async function readPdfPage(library, page, fonts, layers, letters) {
     const operators = await page.getOperatorList({ annotationMode: library.AnnotationMode.ENABLE });
     const annotations = await readPdfAnnotations(page);
+    const given = await givenTexts(library.OPS, operators, letters.readMarks);
     const interpret = (rotation, skew = 0) => {
         const viewport = page.getViewport({ scale: 1, rotation });
         const base = multiplyMatrix(levelingMatrix(skew, viewport), viewport.transform);
         const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers, base, annotations.icons);
-        interpreter.run(operators);
+        interpreter.run(operators, given);
         return { interpreter, viewport, rotation, skew };
     };
 
@@ -1952,6 +2042,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     if (skew !== 0) result = interpret(result.rotation, skew);
 
     const { interpreter, viewport, rotation } = result;
+    interpreter.chars = writeGivenLetters(interpreter.chars);
     // One can also be drawn on the page itself, its field left empty over it
     const isOnPage = ({ value, rect }) => {
         const area = growBox(boxAround([viewport.convertToViewportPoint(rect[0], rect[1]), viewport.convertToViewportPoint(rect[2], rect[3])]), 3);
