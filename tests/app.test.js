@@ -1174,7 +1174,7 @@ test('save-notes downloads a .txt receipt whose hashes match the .docx and the .
         strings.tr['notes.locationHelp']
     ]);
     assert.ok(receipt.lines.includes(`* ${strings.tr['notes.hiddenText']}`));
-    assert.ok(receipt.lines.includes('  - Paragraf 1 · “Gizli”'));
+    assert.ok(receipt.lines.includes('  - Paragraf 1'));
 
     // The language toggle after converting changes the next receipt, and its name, and back
     document.querySelector('[data-set-lang="en"]').click();

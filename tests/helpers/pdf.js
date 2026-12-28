@@ -211,7 +211,8 @@ function compositeFont(map, { widths = {}, name = 'Ornek', encoding = '/Identity
  * @param {Object<string, string>} [options.fonts] - More fonts, by the name pages use
  * @param {string} [options.resources] - More entries of every page's resources
  * @param {Object<string, string|{dictionary: string, data: string}>} [options.objects] - More objects,
- *   or streams, by name: `@name` in them, in fonts or in resources refers to one
+ *   or streams, by name: `@name` in them, in fonts, resources, annotations or the catalog refers to one, and
+ *   pages draw the one named Own with `/Own Do`
  * @returns {Buffer}
  */
 function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts: ownFonts = {}, resources = '', objects: ownObjects = {} } = {}) {
@@ -240,7 +241,7 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts:
     const fonts = Object.entries(fontIds).map(([name, id]) => `/${name} ${id} 0 R`).join(' ');
     const kids = pages.map(page => {
         const content = add(stream('', latin1(page.operators.join('\n'))));
-        const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${dictionary} >>`)} 0 R`);
+        const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${resolve(dictionary)} >>`)} 0 R`);
         const gray = '/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8';
         const pictures = page.pictures.map(({ columns, rows, data, mask, isBroken, isMissing }, i) => {
             if (isMissing) return '';
@@ -250,9 +251,9 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts:
             return `/P${i + 1} ${add(body)} 0 R`;
         }).join(' ');
         return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Rotate ${page.rotate} ` +
-            `/Resources << /Font << ${fonts} >> /ExtGState << /Pale << /ca 0.1 /CA 0.1 >> >> /XObject << /Im ${image} 0 R ${pictures} >> /Shading << /Sh ${shading} 0 R >> ${resolve(resources)} >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
+            `/Resources << /Font << ${fonts} >> /ExtGState << /Pale << /ca 0.1 /CA 0.1 >> >> /XObject << /Im ${image} 0 R ${pictures} ${ownIds.Own ? `/Own ${ownIds.Own} 0 R` : ''} >> /Shading << /Sh ${shading} 0 R >> ${resolve(resources)} >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
     });
-    objects[0] = `<< /Type /Catalog /Pages 2 0 R ${catalog} >>`;
+    objects[0] = `<< /Type /Catalog /Pages 2 0 R ${resolve(catalog)} >>`;
     objects[1] = `<< /Type /Pages /Kids [${kids.map(id => `${id} 0 R`).join(' ')}] /Count ${kids.length} >>`;
     let trailer = '/Root 1 0 R';
     if (locked) {

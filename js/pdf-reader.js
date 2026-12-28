@@ -1907,7 +1907,7 @@ class PdfPageInterpreter {
             if (this.given) this.given.drawn++;
             const place = isCut ? `${Math.round(y0)} ${clipSides}` : null;
             if (middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) {
-                if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
+                if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, spaced: Math.max(0, spacing * scale), place });
                 continue;
             }
             // Of an upright letter, a third of its small letters' height has to show. The size of a font
@@ -1918,7 +1918,7 @@ class PdfPageInterpreter {
             if (state.clipShapes.length > 0 && !this.isInClip([-0.15, 0.05, 0.25, 0.45, 0.7].flatMap(up => [0.05, 0.3, 0.5, 0.7, 0.95].map(along => (font.vertical
                 ? mapPoint(text, state.x + (along - 0.5) * fontSize, state.y + state.rise - down + rise * (up - 0.8))
                 : mapPoint(text, state.x + across + seen * hScale * (along - 0.5), state.y + state.rise + rise * up)))))) {
-                cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
+                cutOff(string, middle, { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, spaced: Math.max(0, spacing * scale), place });
                 continue;
             }
             const code = glyph.originalCharCode;
@@ -1931,6 +1931,7 @@ class PdfPageInterpreter {
             const char = {
                 text: string === null ? '\uFFFD' : string, unread: string === null, code, soft: string === '-' && /\u00AD$/.test(glyph.unicode),
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, font,
+                breadth: size * scale / (Math.hypot(text[2], text[3]) || 1), // Its size sideways
                 // Its place among the page's letters, and in the painting order everything on the page has
                 order: this.drawn++, painted: this.order, given: this.given, body, isTied: string === ' ' && /[\u00A0\u202F]/.test(glyph.unicode),
                 // Of a turned letter, where its baseline starts and ends
@@ -2431,6 +2432,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     interpreter.unclear.push(...lost);
     interpreter.covers = interpreter.covers.filter(({ image }) => !image || !lost.includes(image));
     const hinted = interpreter.chars.filter(char => char.hint && takeHint(char));
+    markSqueezed(interpreter.chars);
     const hidden = takeHiddenLetters(interpreter);
     // Light letters keep their color, as white text has it; others are written in the editor's
     for (const char of hinted) if (brightness(char.solid) > 200) char.color = blendColor(char.solid, Math.max(char.alpha, MIN_TEXT_OPACITY)); else char.solid = null;
@@ -2462,6 +2464,8 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         repaired,
         invisible: interpreter.invisible,
         masked: interpreter.masked.filter(char => !isWritten(char)).length,
+        // What no note may tell: masked, cut off, or drawn invisibly
+        unseen: [...interpreter.masked, ...interpreter.cut],
         faded,
         cut: cutLines(interpreter, isWritten),
         missing: interpreter.missing,
@@ -2484,6 +2488,28 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         skew,
         annotations
     };
+}
+
+/**
+ * Mark the letters that are squeezed until none can be made out: scaled to a hair's breadth, or all of a piece of text, three
+ * and more, on top of each other. (Two can be one struck through or over another, a script's marks belong over their letter,
+ * and narrow ones of condensed text come close to it among others that don't.)
+ * @param {Array<Object>} chars - In the order they are drawn in; isSqueezed is set on them
+ */
+function markSqueezed(chars) {
+    let piece = [];
+    const close = () => {
+        const steps = piece.slice(1).map((char, i) => Math.hypot(char.x0 - piece[i].x0, char.y - piece[i].y) / char.size);
+        if (new Set(piece.map(char => char.text)).size > 2 && sum(steps) < steps.length * 0.08) for (const char of piece) char.isSqueezed = true;
+        piece = [];
+    };
+    for (const char of chars) {
+        if (!/^[\p{L}\p{N}]/u.test(char.text) || char.isGuessed) continue;
+        if (char.breadth <= 1 && char.size > 2) char.isSqueezed = true;
+        if (piece.length > 0 && char.show !== piece[0].show) close();
+        piece.push(char);
+    }
+    close();
 }
 
 /**

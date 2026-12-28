@@ -161,7 +161,7 @@ test('a hidden equation is left out and reported as hidden text, not as an equat
     // The emptied paragraph is written as the generator writes any empty one
     assert.equal(content.replace(/\u200B/g, ''), 'Son');
     assert.equal(finding(parsed, 'equations'), undefined);
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['Görünürx']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 // An equation run with its own w:rPr
@@ -171,7 +171,7 @@ test('a hidden run inside an equation is left out and reported as hidden text; t
     const { content, parsed } = await convertBody(p(r('Faiz: ') + oMath(mr('A') + mrWith('+gizli', '<w:vanish/>') + mr('/365'))));
     assert.equal(content, 'Faiz: A/365');
     assert.deepEqual(finding(parsed, 'equations').examples, ['A/365']);
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['+gizli']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 test('a structure whose runs are all hidden leaves no operator behind', async () => {
@@ -199,14 +199,14 @@ test('an equation run hidden through its character style is left out; w:vanish o
         p(oMath(frac(mrWith('x', '<w:rStyle w:val="Gizli"/>') + mr('a'), mrWith('2', '<w:rStyle w:val="Gizli"/><w:vanish w:val="0"/>')))),
         { styles });
     assert.equal(content, 'a/2');
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['x']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 test('an equation whose runs are all hidden is left out and reported only as hidden text', async () => {
     const { content, parsed } = await convertBody(p(r('Metin') + oMath(mrWith('x', '<w:vanish/>'))));
     assert.equal(content, 'Metin');
     assert.equal(finding(parsed, 'equations'), undefined);
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['x']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 test('a hidden run inside a footnote equation is left out of the note and reported at the reference', async () => {
@@ -216,7 +216,7 @@ test('a hidden run inside a footnote equation is left out of the note and report
     assert.ok(content.includes('Oran A/365') && !content.includes('gizli'), JSON.stringify(content));
     assert.equal(parsed.footnotes[1], 'Oran A/365');
     const inNote = { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } };
-    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: 'gizli', location: inNote }]);
+    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: '', location: inNote }]);
     assert.deepEqual(finding(parsed, 'equations').occurrences, [{ example: 'A/365', location: inNote }]);
 });
 
@@ -273,7 +273,7 @@ test('the lines of an equation array are lines of the paragraph, without their a
 test('a phantom that isn\'t shown is left out and reported as hidden text', async () => {
     const { content, parsed } = await convertBody(p(oMath(mr('a') + el('phant', `<m:phantPr>${chr('show', '0')}</m:phantPr>` + el('e', mr('gizli'))) + mr('b'))));
     assert.equal(content, 'a b');
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['gizli']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 test('a number or word beside an equation in the text doesn\'t run into it', async () => {
@@ -321,7 +321,7 @@ test('a base below or above limits is read once, however deep the limits go', as
     const hidden = '<m:r><w:rPr><w:vanish/></w:rPr><m:t>gizli</m:t></m:r>';
     const once = await convertBody(p(oMath(limit(hidden + mr('lim'), mr('n')))));
     assert.equal(once.content, 'lim_n');
-    assert.deepEqual(finding(once.parsed, 'hiddenText').examples, ['gizli']);
+    assert.deepEqual(finding(once.parsed, 'hiddenText').examples, []);
     let nested = mr('ab');
     for (let i = 0; i < 40; i++) nested = limit(nested, mr('k'));
     const { content } = await convertBody(p(oMath(nested)));
@@ -349,7 +349,7 @@ test('a hidden line break in an equation is no hidden text, and is a space in th
     assert.equal(alone.content, 'ab');
     assert.equal(finding(alone.parsed, 'hiddenText'), undefined);
     const within = await convertBody(p(oMath(mr('a') + mrWith('x', '<w:vanish/>') + hiddenBreak + mrWith('y', '<w:vanish/>'))));
-    assert.deepEqual(finding(within.parsed, 'hiddenText').examples, ['x y']);
+    assert.deepEqual(finding(within.parsed, 'hiddenText').examples, []);
 });
 
 test('an equation that can\'t be seen in Word stays unseen, and no note quotes it', async () => {

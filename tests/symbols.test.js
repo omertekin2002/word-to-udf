@@ -216,7 +216,7 @@ test('a hidden run in a referenced note writes nothing, its symbols included, an
     assert.equal(content.includes('stille gizli'), false);
     assert.ok(content.includes('Görünen'));
     assert.deepEqual(findingsOf(parsed).filter(finding => ['hiddenText', 'symbols'].includes(finding.code)), [
-        { code: 'hiddenText', count: 2, examples: ['taslak', 'stille gizli'] },
+        { code: 'hiddenText', count: 2, examples: [] },
         { code: 'symbols', count: 1, examples: ['Wingdings F0A8 → □'] }
     ]);
 });
