@@ -1261,7 +1261,7 @@ test('the end of a small quotation alone at the top of the next page is no heade
 test('a page of nothing but the rest of a quotation keeps the margins of the others', async () => {
     const [first, second, third] = [new PdfPage(), new PdfPage(), new PdfPage()];
     run(first, prose('Başlangıç', 500).split(' '), 90, 740);
-    second.paragraph(90, prose('Alıntı', 75), { left: 108, right: 487, size: 9, justify: true });
+    second.paragraph(90, prose('Alıntı', 75), { left: 112, right: 500, size: 9, justify: true });
     run(third, prose('Kiracı', 300).split(' '), 90, 740);
     const { parsed } = await convertPdf(buildPdf([first, second, third]));
     const quotation = Array.from(parsed.elements).find(({ runs }) => runs && Array.from(runs).some(({ text }) => text && text.startsWith('Alıntı')));

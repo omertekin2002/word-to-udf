@@ -3696,7 +3696,8 @@ class PdfParser {
         if (!other) return false;
         const [own, its] = [page, other].map(({ lines }) => lines.filter(line => !line.margin));
         const [above, below] = isHeader ? [its[its.length - 1], own[0]] : [own[own.length - 1], its[0]];
-        return Boolean(above && below) && Math.abs(above.size - below.size) <= 0.3 && Math.abs(above.x0 - below.x0) <= SAME_POSITION && this.goesOn(above, below) && /^\p{Ll}/u.test(below.text);
+        return Boolean(above && below) && Math.abs(above.size - below.size) <= 0.3 && Math.abs(above.x0 - below.x0) <= SAME_POSITION &&
+            ((this.goesOn(above, below) && /^\p{Ll}/u.test(below.text)) || (!SENTENCE_END.test(above.text) && above.x1 - above.x0 > page.width * 0.4 && !page.area.isApart));
     }
 
     /**
@@ -4045,9 +4046,8 @@ class PdfParser {
         const isSetIn = ({ page, area }) => area.left > main.left + 4 && linesOf(page).every(line => line.x1 <= main.right + 3) &&
             linesOf(page).some(({ x0 }) => x0 < area.left - 4 && x0 >= main.left - SAME_POSITION &&
                 (Math.abs(x0 - main.left) <= SAME_POSITION || starts.some((own, i) => group[i] !== page && isAt(own, x0) > 1)));
-        // (A few small lines alone on a page, set in alike on both sides, are the rest of a quotation)
-        const isQuotation = ({ page, area }) => linesOf(page).length <= 8 && linesOf(page).every(line => line.size < main.size - 0.5) &&
-            area.left > main.left + 4 && Math.abs(area.left - main.left - (main.right - area.right)) <= 3;
+        // (A few lines alone on a page, set in on both sides, are the rest of a quotation)
+        const isQuotation = ({ page, area }) => linesOf(page).length <= 8 && area.left > main.left + 4 && area.right < main.right - 4;
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;

@@ -1739,6 +1739,10 @@ function shadedTables(fills, rules, page, letters) {
             // A title between two tables is one text, and has space around it
             const lines = textSpans(page.lines, { x0: group.x0, x1: group.x1, y0: last.y1, y1: group.y0 });
             const isRow = lines.some(({ spans }) => spans.length > 1);
+            // (The band of a heading over a table leaves a little room, too little for a row, or has the table's caption under it)
+            const lowest = least([last, group].flatMap(({ parts }) => parts.map(boxHeight)));
+            const isHeading = own.length === 1 && last.parts.length === 1 && group.parts.length > 1;
+            if (isHeading && (lines.length > 0 ? !isRow : isBetween(group.y0 - last.y1, 2.5, lowest * 0.8))) return false;
             // A row of any height keeps to the columns and has no more space in it than text has
             const xs = last.parts.map(({ x1 }) => x1).filter(x => x < last.x1 - 2 && group.parts.some(part => Math.abs(part.x1 - x) <= 2));
             const isFull = isRow && xs.length > 0 && [...lines.map(({ y }) => y), group.y0].every((y, i) => y - (i > 0 ? lines[i - 1].y : last.y1) < lines[0].size * 2.2) &&
@@ -1758,7 +1762,9 @@ function shadedTables(fills, rules, page, letters) {
         const isRowOf = columns => box => {
             const lines = textSpans(page.lines, box);
             const spans = lines.flatMap(line => line.spans);
-            return spans.length > 1 && !columns.some(x => spans.some(span => span.from < x && span.to > x)) &&
+            // (A heading at the left over a caption in the middle are two lines, not two cells)
+            const isLevel = lines.some((line, i) => line.spans.length > 1 || (i > 0 && line.y - lines[i - 1].y < line.size));
+            return isLevel && !columns.some(x => spans.some(span => span.from < x && span.to > x)) &&
                 columns.filter(x => spans.some(span => span.to < x) && spans.some(span => span.from > x)).length > 0;
         };
         const split = table.xs.length > 2 ? table : splitByText(table, page);

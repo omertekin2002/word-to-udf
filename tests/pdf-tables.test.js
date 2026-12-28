@@ -1285,3 +1285,21 @@ test('two tables that share a line keep the columns and rows each of them has', 
     assert.equal(rows.length, 7);
     assert.ok(rows.every(({ cells }) => cells.length === 6), rows.map(({ cells }) => cells.length).join());
 });
+
+test('the band of color behind a heading is no row of the colored table under it', async () => {
+    for (const caption of ['', 'Çizelge 4: Denetim']) {
+        const page = new PdfPage();
+        const top = caption ? 134 : 118;
+        page.fill(72, 100, 523, 116, '0.9 0.9 0.9').text(74, 112, 'Madde 3 - Alacağın Kaynağı', { font: 'B' });
+        if (caption) page.text(230, 128, caption, { font: 'B', size: 10 });
+        [['Ölçüt', 'Aday A', 'Aday B'], ['Ceza Koşulu', '77', '14'], ['Devir Yasağı', '54', '16'], ['Teminat', '19', '38'], ['Tebligat', '23', '19']].forEach((row, i) => row.forEach((text, k) => {
+            const [x0, x1] = [[72, 224], [224.5, 374], [374.5, 523]][k];
+            if (i % 2 === 0) page.fill(x0, top + 4 + i * 16, x1, top + 20 + i * 16, i === 0 ? '0.8 0.8 0.8' : '0.95 0.95 0.95');
+            page.text(x0 + 5, top + 15 + i * 16, text, { size: 10 });
+        }));
+        const { parsed } = await convertPdf(buildPdf([page]));
+        const [table] = tablesOf(parsed);
+        assert.equal(table.rows.length, 5);
+        assert.ok(!JSON.stringify(table).includes('Kaynağı') && !JSON.stringify(table).includes('Denetim'));
+    }
+});
