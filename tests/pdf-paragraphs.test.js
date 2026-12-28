@@ -1115,3 +1115,29 @@ test('a sentence whose line ends in the abbreviation before a number goes on, ho
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.includes('m. 318/2-b')), all.join('|'));
 });
+
+test('a line that stops a little short in the middle of a sentence, as close to the next as the others, goes on', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    const write = rows => {
+        rows.forEach((row, i) => page.text(72, y + i * 18, row));
+        y += rows.length * 18 + 10;
+    };
+    write([filled(72, 520, 1), filled(72, 519, 5), 'karar verilmiştir.']);
+    // The next word would end 11 points before the edge
+    write([filled(72, 509 - widthOf(' hekimi', 12), 2, { last: 'İşyeri' }), 'hekimi bildirmiştir.']);
+    write([filled(72, 519, 3), filled(72, 520, 6), 'karar verilmiştir.']);
+    const all = texts(await convert(page));
+    assert.equal(all.length, 3, all.join('|'));
+});
+
+test('two lines of an item\'s text that end at one place are not centered where another ends elsewhere', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, filled(72, 548, 1)).text(72, 114, filled(72, 547, 4)).text(72, 138, 'karar verilmiştir.');
+    const level = `${filled(102, 516, 5, { first: 'Kiracı' })}.`;
+    const rows = [filled(84, 541, 2, { first: '1.2 Nitekim' }), `${filled(102, 531, 3)}.`, level, level, `Tarafların ${filled(102, 480, 2)}`, `ihtarnamenin ${filled(102, 470, 4)}`];
+    rows.forEach((row, i) => page.text(i === 0 ? 84 : 102, 170 + i * 24, row));
+    page.text(102, 314, 'karar verilmiştir.').text(72, 346, filled(72, 547, 2)).text(72, 370, 'karar verilmiştir.');
+    const all = texts(await convert(page));
+    assert.equal(all.length, 3, all.join('|'));
+});
