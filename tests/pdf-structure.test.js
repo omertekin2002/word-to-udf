@@ -206,11 +206,12 @@ test('rows set from the top, close under each other, keep their numbers and thei
     const table = [...parsed.elements].find(({ type }) => type === 'table');
     assert.deepEqual(Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join(' '))).slice(1),
         rows.map(cells => cells.map(lines => [].concat(lines).join(' '))));
-    // Without any lines each number stays before its own row
+    // Without any lines each number stays with its own row, and the texts beside each other aren't mixed
     const plain = new PdfPage();
     draw(plain);
-    const pool = texts(await convert(plain)).join(' ');
-    for (const [number, [first]] of rows) assert.ok(pool.includes(`${number}→${first}`), pool);
+    const [open, ...others] = [...(await convertPdf(buildPdf([plain]))).parsed.elements].filter(({ type }) => type === 'table');
+    assert.equal(others.length, 0);
+    assert.deepEqual(Array.from(open.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join(' '))), rows.map(cells => cells.map(lines => [].concat(lines).join(' '))));
 });
 
 test('a paragraph over the whole width stays whole over two columns, wherever its words start', async () => {
