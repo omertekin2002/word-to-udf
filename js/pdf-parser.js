@@ -2792,7 +2792,8 @@ class PdfParser {
         const whole = left + right;
         if (words.has(whole) || (starts.get(whole.slice(0, 3)) || []).some(word => word.length > left.length + 2 && (word.startsWith(whole) || (whole.startsWith(word) && whole.length - word.length <= 5)))) return 'split';
         // "alacaklı-" and "ve borçlu", unless the document splits its words: "çerçe-" and "ve"
-        if (CONJUNCTION.test(start)) return splits && !words.has(left) ? 'split' : 'part';
+        // Nor is a word split after a consonant with a vowel to follow: "ALACAK-" and "İLE"
+        if (CONJUNCTION.test(start)) return splits && !words.has(left) && !(/[^aeıioöuüâîû]$/.test(left) && /^i/.test(right)) ? 'split' : 'part';
         const isWord = text => (words.has(text) && text.length > 2) || SHORT_WORDS.has(text);
         // A surname of two words: "ÖRNEKOĞLU-DENEMECİ"
         if ((isWord(left) && isWord(right)) || /.o[gğ]lu$/.test(left)) return 'part';
@@ -5028,7 +5029,12 @@ class PdfParser {
         const areas = [...colors].sort((a, b) => b.order - a.order);
         for (const line of lines) {
             const near = loose.filter(rule => rule.at > line.y - line.size && rule.at < line.y);
-            const under = strokes.filter(stroke => stroke.at > line.y - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
+            // The words over a stroke can stand a little higher than others of the line, as in another column
+            const baseOver = ({ from, to }) => {
+                const over = line.words.filter(word => word.x1 > from + 1 && word.x0 < to - 1);
+                return over.length > 0 ? Math.min(line.y, most(over.map(word => most(word.chars.map(char => char.y))))) : line.y;
+            };
+            const under = strokes.filter(stroke => stroke.at > baseOver(stroke) - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
                 stroke.thickness <= Math.max(2.5, line.size * 0.3) && this.isUnderline(stroke, line, page));
             const fills = areas.filter(fill => fill.y0 < line.y - line.size * 0.4 && fill.y1 > line.y - line.size * 0.2 &&
                 (boxHeight(fill) < line.size * 2.2 || boxes.has(fill)));

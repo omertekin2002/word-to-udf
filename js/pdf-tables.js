@@ -576,10 +576,17 @@ function textColumns(rows) {
 /** Whether a line only has the rest of sentences, in other columns than the first: it begins no row */
 const isRest = ({ spans }, start) => spans.every(({ from, words }) => from >= start && /^\p{Ll}/u.test(words[0].text));
 
+/** Whether a line can carry on the one above: the first column has no text in it, or one whose first word had no room there or is written small */
+function carriesOn({ spans: [first], size }, { spans: [above] }, start) {
+    const [word] = first.words;
+    return first.from >= start || /^\p{Ll}/u.test(word.text) || (above.from < start && above.to + word.x1 - word.x0 > start - size * 0.5);
+}
+
 /**
  * Where rows begin by the little room their cells have over and under them: all steps between lines
  * are either alike or wider, and every line after a wider one has text in the first column and another
- * (a remark in brackets explains the text above it)
+ * (a remark in brackets explains the text above it), and the others can carry on the line above: rows
+ * of one line differ a little in their steps too, by rounding
  * @returns {?Array<number>} The numbers of those lines, from 0; null where that isn't so
  */
 function spacedRows(lines, start) {
@@ -587,7 +594,8 @@ function spacedRows(lines, start) {
     const smallest = least(steps);
     const begins = steps.map((step, i) => (step > smallest * 1.1 ? i + 1 : 0)).filter(Boolean);
     const isClear = steps.every(step => step <= smallest * 1.04 || step > smallest * 1.1);
-    return isClear && begins.length > 1 && begins.length < steps.length && begins.every(i => lines[i].spans.length > 1 && lines[i].spans[0].from < start && !/^\(/.test(lines[i].spans[0].words[0].text)) ? [0, ...begins] : null;
+    const isCarried = lines.every((line, i) => i === 0 || begins.includes(i) || carriesOn(line, lines[i - 1], start));
+    return isClear && isCarried && begins.length > 1 && begins.length < steps.length && begins.every(i => lines[i].spans.length > 1 && lines[i].spans[0].from < start && !/^\(/.test(lines[i].spans[0].words[0].text)) ? [0, ...begins] : null;
 }
 
 /**
@@ -892,7 +900,9 @@ function splitByText(table, page) {
             return cuts.length > 0 ? cutAtRules(own, cuts) : [own];
         });
         const split = pieces.map(own => own.map(piece => {
-            const found = (piece.length > 2 && (tableRows(piece, columns.xs) || proseRows(piece, columns.xs))) || [piece];
+            // (In columns of prose, the room at the ends of its lines tells a row from a sentence)
+            const isProse = piece.length > 2 && areProse(piece, columns.xs);
+            const found = (piece.length > 2 && ((isProse && proseRows(piece, columns.xs)) || tableRows(piece, columns.xs) || proseRows(piece, columns.xs))) || [piece];
             const values = valueRows(piece, columns.xs);
             return values && values.length > found.length ? values : found;
         }));
@@ -1110,7 +1120,9 @@ function tableStart(page, next) {
     const rows = [[heading], ...begins.map((start, i) => under.slice(start, begins[i + 1]))];
     const drawn = joinRules(page.rules.filter(rule => rule.horizontal && rule.from >= x0 - RULE_JOIN && rule.to <= x1 + RULE_JOIN));
     const edge = (at, low, high) => {
-        const rules = drawn.filter(rule => isBetween(rule.at, low, high));
+        const near = drawn.filter(rule => isBetween(rule.at, low, high)).sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at));
+        // (One further off can underline a title over the table)
+        const rules = near.filter(rule => Math.abs(rule.at - near[0].at) <= RULE_JOIN);
         return { at: rules.length > 0 ? rules[0].at : at, rules };
     };
     const top = page.fills.find(fill => isBetween(heading.y - heading.size / 3, fill.y0, fill.y1) && fill.x0 >= x0 - RULE_JOIN && fill.x1 <= x1 + RULE_JOIN && boxHeight(fill) < heading.size * 4);
@@ -1319,12 +1331,14 @@ function plainLines({ x0, x1, xs, y0, y1, ys }, page, isOver) {
     const lines = textSpans(page.lines, { ...all, ...(isOver ? { y0: -Infinity, y1: y0 } : { y0: y1, y1: Infinity }) }, page.lines);
     if (isOver) lines.reverse();
     const steps = inside.slice(1).map((line, i) => line.y - inside[i].y).filter((step, i) => step > inside[i].size * 0.9);
-    // Lines as far apart as the lowest row is high are rows themselves
+    // Lines as far apart as the lowest row is high are rows themselves, unless they carry on the one above
     const lowest = least(ys.slice(1).map((y, i) => y - ys[i]));
     const own = [];
     for (const line of cutSpans(lines, xs.slice(1, -1))) {
         const pitch = Math.min(line.size * 1.8, Math.max(line.size * 1.2, least([...steps, Infinity])));
-        if (own.length > 0 ? Math.abs(line.y - own[own.length - 1].y) > Math.min(pitch * 1.15, lowest * 0.95) : (isOver ? y0 - line.y : line.y - y1) > line.size * 2.2) break;
+        const last = own[own.length - 1];
+        const isCarried = last && (isOver ? carriesOn(last, line, xs[1]) : carriesOn(line, last, xs[1]));
+        if (last ? Math.abs(line.y - last.y) > (isCarried ? pitch * 1.15 : Math.min(pitch * 1.15, lowest * 0.95)) : (isOver ? y0 - line.y : line.y - y1) > line.size * 2.2) break;
         if (line.spans.some(({ from, to }) => from < x0 - 1 || to > x1 + 1 || xs.slice(1, -1).some(x => from < x - 1 && to > x + 1))) break;
         own.push(line);
     }
