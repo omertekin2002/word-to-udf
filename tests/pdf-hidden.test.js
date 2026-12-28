@@ -48,6 +48,8 @@ test('light text that can be read on what it stands on is written', async () => 
         // A dark layer that lets half of a white area through
         page => page.fill(60, 180, 300, 210, '1 1 1').raw('q /Half gs').fill(60, 180, 300, 210, '0 0 0').raw('Q').text(72, 200, SECRET, { color: '1 1 1' }),
         page => page.fill(60, 180, 300, 210, '1 1 1').text(72, 200, SECRET, { color: '0.75 0.75 0.75' }),
+        // Pale, but it can be made out
+        page => page.fill(60, 180, 300, 210, '1 1 1').text(72, 200, SECRET, { color: '0.94 0.94 0.94' }),
         // White with an outline that shows
         page => page.fill(60, 180, 300, 210, '1 1 1').raw('0 0 0 RG 0.4 w').text(72, 200, SECRET, { color: '1 1 1', mode: 2 })
     ];
@@ -168,6 +170,11 @@ test('the value of a form field without a look of its own is told in a note', as
     assert.deepEqual(Array.from(result.parsed.findings.find(({ code }) => code === 'pdfFormFields').occurrences, ({ example }) => example), ['ad: Deniz Ornek']);
     for (const more of ['/F 6', '/F 4 /Ff 8192']) assert.ok(!(await convertField(more)).codes.includes('pdfFormFields'), more);
     assert.ok(!(await convertField('/F 4 /V ()')).codes.includes('pdfFormFields'));
+    // Drawn on the page itself, under the empty field; and a field with no size, which is a hidden one
+    const drawn = await convert(page => page.text(74, 237, 'Deniz Ornek').annotate(field('')));
+    assert.ok(!drawn.codes.includes('pdfFormFields'));
+    const sizeless = await convert(page => page.annotate(field('').replace('[72 600 300 620]', '[0 0 0 0]')));
+    assert.ok(!sizeless.codes.includes('pdfFormFields'));
 });
 
 test('a line printed twice at the very same place isn\'t bold, one a hair beside itself is', async () => {
@@ -182,4 +189,13 @@ test('a line printed twice at the very same place isn\'t bold, one a hair beside
     assert.ok(await isBold([0], [0], [0.3]));
     assert.ok(await isBold([0], [0.3], [0.3]));
     assert.ok(await isBold([0], [0, 1]));
+});
+
+test('letters filled in one font and outlined in a Type 3 one, as browsers write thick text, are bold', async () => {
+    const font = '<< /Type /Font /Subtype /Type3 /FontBBox [0 0 500 700] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 97 /Widths [500] ' +
+        '/Encoding << /Differences [97 /a] >> /CharProcs << /a @glyph >> /Resources << >> >>';
+    const objects = { glyph: { dictionary: '', data: '500 0 0 0 500 700 d1 50 0 m 450 0 l 250 600 l f' } };
+    const { parsed } = await convert(page => page.text(72, 200, 'aaaaaa').codes(72, 200, Array(6).fill(97), { bytes: 1 }), { fonts: { C: font }, objects });
+    const runs = parsed.elements.flatMap(({ runs: own }) => own || []).filter(({ text }) => text === 'aaaaaa');
+    assert.deepEqual(Array.from(runs, ({ bold }) => bold), [true]);
 });

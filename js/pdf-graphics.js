@@ -202,7 +202,7 @@ function coverFinder(covers, unclear) {
         const isLight = brightness(char.solid) > DARK_BAR;
         const groundOf = point => {
             const ground = groundAt(char, point, isLight);
-            if (!ground || !isSameColor(ground.color, char.solid) || (isLight && contrastOf(ground.color, char.solid) >= 1.15)) return null;
+            if (!ground || !isSameColor(ground.color, char.solid) || (isLight && contrastOf(ground.color, char.solid) >= 1.1)) return null;
             const isUnclear = unclear.some(box => box.order < char.painted && box.order > ground.order && isInBox(box, ...point));
             return isUnclear ? null : ground;
         };

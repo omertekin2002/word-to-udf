@@ -503,6 +503,11 @@ test('a line along the edge of a page doesn\'t turn a scan or a short last page'
         for (const text of ['Arz ederiz.', 'Av. Ad Soyad']) assert.ok(texts(parsed.elements).includes(text), texts(parsed.elements).join('|'));
         assert.ok(codes.includes('pdfRotatedText') && !codes.includes('pdfPageSetup'));
     }
+    // Several lines of small print, the last a little further in
+    const edge = page => [45, 57, 69].reduce((own, x) => own.text(x, 700, EDGE_LINE, { size: 8, angle: 90 }), page);
+    assert.equal((await convert(edge(scan(new PdfPage())))).drawn[0].rotation, 0);
+    const { parsed } = await convert(edge(new PdfPage().text(90, 100, 'Arz ederiz.')));
+    assert.deepEqual(texts(parsed.elements), ['Arz ederiz.']);
 });
 
 test('a page printed sideways is still turned, with an upright page number and a line along its edge', async () => {
@@ -510,4 +515,6 @@ test('a page printed sideways is still turned, with an upright page number and a
     for (let i = 0; i < 5; i++) page.text(120 + i * 60, 700, 'Yan basılmış satır', { angle: 90 });
     const { parsed } = await convert(page);
     assert.equal(texts(parsed.elements).filter(text => text === 'Yan basılmış satır').length, 5, texts(parsed.elements).join('|'));
+    const title = await convert(new PdfPage().text(72, 600, 'EK-1 KEŞİF KROKİSİ', { angle: 90, size: 14 }));
+    assert.deepEqual(texts(title.parsed.elements), ['EK-1 KEŞİF KROKİSİ']);
 });

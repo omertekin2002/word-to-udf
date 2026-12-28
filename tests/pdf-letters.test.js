@@ -608,6 +608,22 @@ test('signs and letters of a font the file says nothing of are read as Windows h
         assert.deepEqual(texts(result), [line]);
         assert.ok(result.codes.includes('pdfTurkishLetters'));
     }
+    // Names no word list has, and signs beside letters
+    const turkish = { 'ğ': 0xF0, 'ı': 0xFD, 'ş': 0xFE, 'Ş': 0xDE };
+    for (const line of ['Şükrü Işık – Ağrı', '“Kiracı”nın Ankara–Mersin yolu dava…ve sonrası']) {
+        const codes = windowsCodes(line).map((code, i) => turkish[line[i]] || code);
+        assert.deepEqual(texts(await convert(new PdfPage().codes(72, 100, codes, { bytes: 1 }), { fonts: { C: undeclared() } })), [line]);
+    }
+});
+
+test('a Macintosh\'s letters stay in a font the file says nothing of', async () => {
+    const codes = { 'ü': 0x9F, 'ö': 0x9A, 'Ö': 0x85, 'ç': 0x8D, 'í': 0x92, 'á': 0x87, 'ñ': 0x96, '“': 0xD2, '”': 0xD3 };
+    for (const line of ['Bölge Müdürü Gül Öztürk “ölçü”', 'María Compañía está aquí']) {
+        const bytes = Array.from(line, char => codes[char] || char.charCodeAt(0));
+        const result = await convert(new PdfPage().codes(72, 100, bytes, { bytes: 1 }), { fonts: { C: undeclared() } });
+        assert.deepEqual(texts(result), [line]);
+        assert.ok(!result.codes.includes('pdfTurkishLetters'));
+    }
 });
 
 test('signs that stand where no letter can show the code page where the font names a wrong one', async () => {
@@ -656,4 +672,45 @@ test('real digits and signs inside words stay as they are', async () => {
     const result = await convert(new PdfPage().codes(72, 100, codes).codes(72, 160, numbersOf(lines[1])), { fonts: { C: font }, objects });
     assert.deepEqual(texts(result), lines);
     assert.ok(!result.codes.includes('pdfTurkishLetters'));
+});
+
+test('spaces of a font that has several, or wide ones, aren\'t taken for a damaged ğ', async () => {
+    const line = 'Davalı taraf belirtti ilgili belgeyi, dedi ile aldı ise geldi ilgi';
+    const other = 0x500;
+    let spaces = 0;
+    const codes = numbersOf(line).map((code, i) => (line[i] === ' ' && spaces++ % 2 ? other : code));
+    for (const widths of [{ ...narrowSpace, [other]: 500 }, { [other]: 500 }]) {
+        const { font, objects } = compositeFont({ ...mapOf(line), [other]: ' ' }, { widths });
+        const result = await convert(new PdfPage().codes(72, 100, codes), { fonts: { C: font }, objects });
+        assert.deepEqual(texts(result), [line]);
+    }
+});
+
+test('what a later page tells of a font isn\'t taken for another font of the same name', async () => {
+    // Two documents put together: each numbers its letters itself, under LibreOffice's one name
+    const damage = { 'ı': '1', 'ş': '_' };
+    const line = 'Davalı şirket gelmiştir, davacı olmuştur, imza alınmıştır 1';
+    const letters = [...new Set(`ış1${line}`)];
+    const own = Array.from('1_Bu kiradetox');
+    const codesOf = (alphabet, text) => Array.from(text, char => 0x200 + alphabet.indexOf(char));
+    const fontOf = (alphabet, id) => {
+        const map = Object.fromEntries(alphabet.map((char, i) => [0x200 + i, alphabet === letters ? damage[char] || char : char]));
+        const { font, objects } = compositeFont(map, { name: 'Ornek', widths: { [0x200 + alphabet.indexOf(' ')]: 250 } });
+        return { font: font.replace('@OrnekMap', `@${id}`), objects: { [id]: objects.OrnekMap } };
+    };
+    const [a, b] = [fontOf(own, 'first'), fontOf(letters, 'second')];
+    const body = Array.from({ length: 14 }).reduce((page, _, i) => page.codes(72, 100 + i * 40, codesOf(letters, line), { font: 'D' }), new PdfPage());
+    const pages = [new PdfPage().codes(72, 100, codesOf(own, 'Bu kira 1 adet kira1 dox_ox')), new PdfPage().codes(72, 100, codesOf(letters, 'alınır'.replace('n', 'm')), { font: 'D' }), body];
+    const result = texts(await convert(pages, { fonts: { C: a.font, D: b.font }, objects: { ...a.objects, ...b.objects } }));
+    assert.equal(result[0], 'Bu kira 1 adet kira1 dox_ox');
+    assert.equal(result[2], 'alımır');
+    assert.ok(result.join(' ').includes('Davalı şirket gelmiştir, davacı olmuştur, imza alınmıştır 1'));
+});
+
+test('a font\'s map with a range that never ends is read in no time', async () => {
+    const { font, objects } = compositeFont({ 5: 'a' });
+    objects.OrnekMap.data = objects.OrnekMap.data.replace('endcmap', '1 beginbfrange <00000000> <FFFFFFFF> <> endbfrange endcmap');
+    const start = Date.now();
+    assert.deepEqual(texts(await convert(new PdfPage().codes(72, 100, [5, 5, 5]), { fonts: { C: font }, objects })), ['aaa']);
+    assert.ok(Date.now() - start < 5000);
 });

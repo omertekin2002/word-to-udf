@@ -140,6 +140,7 @@ function writePdfValue(value) {
 function readUnicodeMap(text) {
     if (/\busecmap\b/.test(text)) return null;
     const map = new Map();
+    let steps = 0; // A damaged range can be endless and give nothing
     const textOf = hex => {
         const digits = hex.replace(/\s/g, '').padStart(4, '0');
         return String.fromCharCode(...(digits.match(/.{4}/g) || []).map(unit => parseInt(unit, 16)));
@@ -152,7 +153,7 @@ function readUnicodeMap(text) {
         for (const [, first, last, value, list] of body.matchAll(/<([\da-f\s]+)>\s*<([\da-f\s]+)>\s*(?:<([\da-f\s]*)>|\[([^\]]*)\])/gi)) {
             const [from, to] = [first, last].map(code => parseInt(code.replace(/\s/g, ''), 16));
             const values = list === undefined ? null : [...list.matchAll(/<([\da-f\s]*)>/gi)].map(([, one]) => one);
-            for (let code = from; code <= to && map.size < MAX_MAPPED_CODES; code++) {
+            for (let code = from; code <= to && steps < MAX_MAPPED_CODES; code++, steps++) {
                 const start = values ? values[code - from] : value;
                 if (start === undefined || start.trim() === '') continue;
                 const own = textOf(start);

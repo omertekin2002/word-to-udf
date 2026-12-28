@@ -61,6 +61,8 @@ const MISREAD_CODE_PAGES = [
 // Windows' quotation marks, dashes, dots, euro and degree signs where they can stand, read as Mac
 // Roman: an apostrophe before an ending is í, a quotation ìthisî. No language writes these letters so
 const MISREAD_SIGNS = [/\p{L}í(?:[ns]?[ıiuüý]n|[ny]?[ıiuüeaý]|[dt][ae]n?|[dt][ıiuüý]r?|l[ıiuüaeý]\p{L}*|n[ıiuüý]n?\p{L}*)$/u, /^[(ì]*ì\p{L}.*[^ì]$/u, /\p{L}î[.,;:)]*$/u, /^[ñó]$/, /^Ä$/, /\d∞/, /\p{L}{2}Ö$/u, /^ß$/];
+// Signs that don't stand beside letters like this in any word, and letters Turkish hasn't
+const MISPLACED_SIGN = /\p{L}[€‚ƒ„‹›¡¢£¤¥¦§¨©ª¬®¯±²³´µ¶·¸¹º¼½¾¿×÷]\p{L}|\p{L}[–—]’\p{L}|\p{L}[†‡ˆ‰˜™]|[ŠšŽžŒœŸ]/u;
 // Accents as characters of their own, by the combining mark that puts them on a letter
 const SPACING_ACCENTS = {
     '\u00A8': '\u0308', '\u00B4': '\u0301', '\u00B8': '\u0327', '\u02C6': '\u0302', '\u02C7': '\u030C',
@@ -182,10 +184,11 @@ const maxWorkTime = () => (typeof document !== 'undefined' && document.hidden ? 
 
 /**
  * Whether a letter printed twice in one color looks bold: a hair beside itself, or once filled and
- * once outlined. At the very same place, as when a line is sent twice, the second changes nothing.
+ * once outlined, which browsers do with a font of outlines (Type 3). At the very same place, as when a
+ * line is sent twice, the second changes nothing.
  */
 const isThickened = (a, b) => a.solid === b.solid &&
-    (Boolean(a.isOutline) !== Boolean(b.isOutline) || Math.max(Math.abs(a.x0 - b.x0), Math.abs(a.y - b.y)) >= Math.max(0.1, a.size * 0.01));
+    (Boolean(a.isOutline) !== Boolean(b.isOutline) || a.font.isType3 !== b.font.isType3 || Math.max(Math.abs(a.x0 - b.x0), Math.abs(a.y - b.y)) >= Math.max(0.1, a.size * 0.01));
 
 /** Whether nothing at all is on a page */
 const isBareSheet = page => ['chars', 'images', 'lost', 'drawings', 'fills', 'rules', 'turned', 'repeated', 'hidden'].every(name => page[name].length === 0) &&
@@ -478,7 +481,7 @@ class PdfParser {
             if (isCancelled()) return null;
             // A font of whose letters the first pages had too few to tell that nothing identifies them
             if (!this.lateFonts && [...fonts.values()].some(font => font.isLate)) {
-                this.lateFonts = new Map([...fonts.values()].map(({ key, codes, isUnnamed, cut, repaired }) => [key, { codes, isUnnamed, cut, repaired }]));
+                this.lateFonts = new Map([...fonts.values()].map(({ key, id, codes, isUnnamed, cut, repaired }) => [sameFontKey({ key, id }), { codes, isUnnamed, cut, repaired }]));
                 return undefined;
             }
             // Pages the file counts after one that is missing, which pdf.js doesn't look for
@@ -800,9 +803,7 @@ class PdfParser {
             if (font.codePage === undefined) font.codePage = this.codePageOf(font, own, words);
             if (font.codePage === undefined) continue;
             for (const char of own) {
-                // The six letters Turkish has at others' codes: see fixTurkishLetters, which asks for Turkish words
-                const isGuess = font.isGuessed && WINDOWS_TURKISH[char.code];
-                const letter = isGuess ? WINDOWS_1252[char.code - 0x80] : MISREAD_CODE_PAGES[font.codePage](char.code);
+                const letter = MISREAD_CODE_PAGES[font.codePage](char.code);
                 char.isRecoded = true;
                 if (!letter || letter === '\0') continue;
                 const read = char.unread ? '?' : char.text;
@@ -834,8 +835,10 @@ class PdfParser {
         if (!font.isUndeclared && signs < (this.codePages.has(1) ? 1 : 2)) return undefined;
         // Words that are right as they are read
         if (signs === 0 && read.some(looksTurkish)) return undefined;
-        font.isGuessed = true;
-        return 1;
+        // A Macintosh's own letters give signs inside words as Windows' codes: "Müdür" is "MŸdŸr"
+        const wrong = letterOf => words.filter(word => word.some(char => own.has(char)) && MISPLACED_SIGN.test(word.map(letterOf).join(''))).length;
+        const asWindows = char => (own.has(char) && MISREAD_CODE_PAGES[1](char.code)) || char.text;
+        return wrong(asWindows) > wrong(char => char.text) ? undefined : 1;
     }
 
     /**

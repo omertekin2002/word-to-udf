@@ -31,8 +31,11 @@ const MAX_CHECK_BOX = 21;
 
 // The most a page's text may slant and still be turned back level, in degrees
 const MAX_PAGE_SKEW = 10;
-// Turned text this close to the page's edge, as a share of the page, is a note along it
+// Turned text this close to the page's edge, as a share of the page, is a note along it; and how close
+// text in small letters is, which can run in several lines
 const EDGE_NOTE = 0.1;
+const SMALL_EDGE_NOTE = 0.15;
+const SMALL_NOTE_SIZE = 10;
 
 // Resolution limits of the pictures written: dots per inch, and pixels on the longer side
 const PICTURE_MAX_DPI = 300;
@@ -551,13 +554,19 @@ const CUT_LETTERS = { '9': '’', '0': 'İ', '1': 'İı', '2': 'ı', '^': 'Ş', 
 const isSpaceWide = width => width > 0.15 && width < 0.4;
 
 /**
+ * What a font is known by when the file is read again: its name alone isn't enough, as documents put
+ * together into one PDF have fonts of the same name with other numbers. pdf.js counts them in order
+ */
+const sameFontKey = ({ key, id }) => `${key} ${String(id).replace(/^g_d\d+_/, '')}`;
+
+/**
  * Learn what the file says of a font's letters. Sets its map: the letters by code, or null if there is
  * none or it isn't known; isNumbered: whether that map shows the font numbers its letters as it likes,
  * so a code it lacks tells nothing; and isUndeclared: a TrueType font of single bytes that says nothing
  * at all of its letters.
  * @param {Object} font - See PdfPageInterpreter.fontNamed
  * @param {Object} letters - inFile: see PdfFile.fonts; known: what a first reading of the pages found
- *   of the fonts, by their key, or null: see PdfParser.lateFonts
+ *   of the fonts, by sameFontKey, or null: see PdfParser.lateFonts
  */
 async function learnLetters(font, { inFile, known }) {
     if (font.map !== undefined) return;
@@ -577,7 +586,7 @@ async function learnLetters(font, { inFile, known }) {
     }
     font.isUndeclared = own.length > 0 && !font.composite && own.every(entry => entry.type === '/TrueType' && !entry.hasEncoding && !entry.hasMap && entry.isSymbolic);
     font.hasEncoding = own.length === 0 || own.some(entry => entry.hasEncoding);
-    const before = known && known.get(font.key);
+    const before = known && known.get(sameFontKey(font));
     if (!before) return;
     for (const [code, entry] of before.codes) if (!font.codes.has(code)) font.codes.set(code, entry);
     Object.assign(font, { isUnnamed: before.isUnnamed, cut: before.cut, repaired: before.repaired });
@@ -634,7 +643,8 @@ function markUnidentified(chars) {
  * Put right the letters of a font whose map lost the first half of some numbers: "Davalı Şahin" reads
  * "Daval1 _ahin". The damage shows where two of the font's codes claim one sign and one of them
  * stands inside words, or where a sign stands inside several words that are Turkish without it. A
- * letter that can't be told from its capital is marked unread.
+ * letter that can't be told from its capital is marked unread. A `ğ` follows a vowel, which most spaces
+ * don't: fonts can have several spaces, and wide ones.
  * @param {Object} font - font.cut keeps what was seen of each such code, on this page and those before
  * @param {Array<Object>} own - The page's letters in this font
  * @param {Array<Object>} chars - All the page's letters
@@ -670,10 +680,11 @@ function repairCutLetters(font, own, chars) {
         const isAddress = /[@/\\]|\p{Ll}{2}\.\p{Ll}/u.test(text);
         word.forEach((char, i) => {
             if (!signOf(char)) return;
-            if (!font.cut.has(char.code)) font.cut.set(char.code, { inside: new Set(), begins: new Set(), ends: new Set(), count: 0, apart: 0, small: 0, capital: 0 });
+            if (!font.cut.has(char.code)) font.cut.set(char.code, { inside: new Set(), begins: new Set(), ends: new Set(), count: 0, apart: 0, astray: 0, small: 0, capital: 0 });
             const seen = font.cut.get(char.code);
             seen.count++;
             const [before, after] = [word[i - 1], word[i + 1]];
+            if (/[\0-\x20]/.test(signOf(char)) && !(before && (/[aeıioöuüâîû]/iu.test(before.text) || /\d/.test(signOf(before) || '')))) seen.astray++;
             const previous = word.slice(0, i).reverse().find(isLetter);
             const next = word.slice(i + 1).find(isLetter);
             const letters = word.filter(isLetter).length;
@@ -694,13 +705,16 @@ function repairCutLetters(font, own, chars) {
 
     const isTurkish = words => [...words].filter(looksTurkish).length;
     const entries = [...signs].filter(([code]) => font.cut.has(code)).map(([code, sign]) => ({ code, sign, ...font.cut.get(code) }))
-        .filter(({ sign, inside, begins, ends, count, apart }) => apart <= count * 0.1 &&
+        .filter(({ sign, inside, begins, ends, count, apart, astray }) => apart <= count * 0.1 && astray <= count * 0.1 &&
             // A digit can begin or end a word that has letters too, as in "1inci"
             (isShared(sign) || /\D/.test(sign) || inside.size > 0 || isTurkish(begins) + isTurkish(ends) > 0));
     // No font calls a letter a control character, or two of its letters by one digit
     const isDamaged = entries.some(({ code, sign, inside, ends, apart }) => {
         if (sign < ' ') return apart === 0 && inside.size > 0;
-        if (!isShared(sign)) return apart === 0 && inside.size > 2 && isTurkish(inside) > 1;
+        // Two words run together can look like one with a ğ: other letters have to show the damage
+        if (sign === ' ') return false;
+        // Endings alone can be the numbers of notes: "karar1"
+        if (!isShared(sign)) return apart === 0 && inside.size > 0 && inside.size + ends.size > 2 && isTurkish(inside) + isTurkish(ends) > 1;
         return isTurkish(inside) + isTurkish(ends) > 0 || (apart === 0 && inside.size > 1 &&
             entries.some(other => other.sign === sign && other.code !== code && other.apart === 0));
     });
@@ -1862,14 +1876,15 @@ function commonSkew(chars) {
 function mainTurn(chars, { width, height }) {
     const counts = new Map();
     let all = 0;
-    for (const { angle, x0, x1, y } of chars) {
+    for (const { angle, x0, x1, y, size } of chars) {
         // Slanted text (a number printed across a scan) doesn't say which way the page is read, but a
         // page scanned askew does
         const isSlanted = Math.abs(angle - Math.round(angle / 90) * 90) > MAX_PAGE_SKEW;
         const turn = isSlanted ? null : ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
         // How far across the page its line runs
         const across = turn === 180 ? y / height : (x0 + x1) / 2 / width;
-        if (turn && (across < EDGE_NOTE || across > 1 - EDGE_NOTE)) continue;
+        const edge = size <= SMALL_NOTE_SIZE ? SMALL_EDGE_NOTE : EDGE_NOTE;
+        if (turn && (across < edge || across > 1 - edge)) continue;
         counts.set(turn, (counts.get(turn) || 0) + 1);
         all++;
     }
@@ -1935,7 +1950,13 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     if (skew !== 0) result = interpret(result.rotation, skew);
 
     const { interpreter, viewport, rotation } = result;
-    annotations.fields = annotations.fields.filter(({ id }) => !interpreter.drawnIn.has(id)).map(({ text }) => text);
+    // One can also be drawn on the page itself, its field left empty over it
+    const isOnPage = ({ value, rect }) => {
+        const area = growBox(boxAround([viewport.convertToViewportPoint(rect[0], rect[1]), viewport.convertToViewportPoint(rect[2], rect[3])]), 3);
+        const written = interpreter.chars.filter(({ x0, x1, y, size }) => isInBox(area, (x0 + x1) / 2, y - size / 3)).map(({ text }) => text).join('');
+        return written.replace(/\s/g, '').includes(value.replace(/\s/g, ''));
+    };
+    annotations.fields = annotations.fields.filter(field => !interpreter.drawnIn.has(field.id) && !isOnPage(field)).map(({ text }) => text);
     for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
     const repaired = markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
@@ -2028,7 +2049,7 @@ function copyBitmap(bitmap) {
  * What a page's annotations hold that the UDF can't: links' addresses, remarks, attached files and
  * the values of form fields
  * @param {Object} page - pdf.js's page
- * @returns {Promise<{links: Array<string>, remarks: Array<string>, files: Array<string>, fields: Array<{id: string, text: string}>,
+ * @returns {Promise<{links: Array<string>, remarks: Array<string>, files: Array<string>, fields: Array<{id: string, value: string, rect: Array<number>, text: string}>,
  *   unprinted: boolean, icons: Set<string>}>}
  *   files: their names, or what the PDF says of one without; unprinted: whether an annotation shows on
  *   screen but never prints; icons: the annotations that only show an icon on the page, by pdf.js's ids
@@ -2073,7 +2094,10 @@ async function readPdfAnnotations(page) {
             const nameOf = value => ((annotation.options || []).find(({ exportValue }) => exportValue === value) || { displayValue: value }).displayValue;
             const value = [annotation.fieldValue].flat().filter(one => typeof one === 'string').map(nameOf).join(', ').replace(/\s+/g, ' ').trim();
             const label = String(annotation.alternativeText || annotation.fieldName || '').trim();
-            if (value) result.fields.push({ id: String(annotation.id), text: label ? `${label}: ${value}` : value });
+            const rect = annotation.rect || [0, 0, 0, 0];
+            // One without a size is hidden like one marked so
+            const hasSize = Math.abs(rect[2] - rect[0]) > 1 && Math.abs(rect[3] - rect[1]) > 1;
+            if (value && hasSize) result.fields.push({ id: String(annotation.id), value, rect, text: label ? `${label}: ${value}` : value });
         }
         if (!((annotation.annotationFlags || 0) & ANNOTATION_PRINT_FLAG)) result.unprinted = true;
     }
