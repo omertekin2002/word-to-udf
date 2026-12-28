@@ -709,3 +709,141 @@ test('a column goes on where its text starts further out than the list beside th
     const starts = texts(await convert(page)).map(text => text.split(' ')[0]);
     assert.deepEqual(starts, ['1)', '2)', '3)', '4)', '5)', '6)', '7)', '8)', '9)', 'Kalan', 'Sonra', 'Sağdaki']);
 });
+
+// ---- Labels and tables of few lines -------------------------------------------------------------
+
+/** Each table's rows with the text of their cells */
+const tablesIn = parsed => Array.from(parsed.elements).filter(element => element.type === 'table')
+    .map(table => Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs || cell.elements).map(textOf).join(' / ').trim())));
+
+test('a label that wrapped in its column stays one label, wherever its value stands', async () => {
+    const page = new PdfPage();
+    const [x, start] = [72, 172];
+    const field = (y, label, value) => page.text(x, y, label).text(start, y, value);
+    field(80, 'Alacaklı', ': Belgin Sarıtaş');
+    // Its value beside its last line, in the middle and beside its first
+    page.text(x, 102, 'Borçlunun açık');
+    field(116, 'adresi', ': Papatya Cad. No 19 Göktepe');
+    page.text(x, 138, 'İşyeri olarak').text(start, 145, ': Işıklar Cad. No 7 Göktepe').text(x, 152, 'kullanılan yer');
+    field(174, 'Vergi No', ': 1234567890');
+    field(196, 'Talebin özeti', ': Aidat borcunun kapatılmaması nedeniyle açılan takibe yapılan itirazın');
+    field(210, 'ile konusu', 'iptali ile takibin devamı, icra inkâr tazminatı ve yargılama giderleri');
+    field(232, 'Tarih', ': 12.05.2024');
+    page.paragraph(270, BODY, { right: RIGHT });
+    assert.deepEqual(texts(await convert(page)).slice(0, -1).map(text => text.replace(/ ?→ ?/, '→')), [
+        'Alacaklı→: Belgin Sarıtaş', 'Borçlunun açık adresi→: Papatya Cad. No 19 Göktepe', 'İşyeri olarak kullanılan yer→: Işıklar Cad. No 7 Göktepe',
+        'Vergi No→: 1234567890',
+        'Talebin özeti ile konusu→: Aidat borcunun kapatılmaması nedeniyle açılan takibe yapılan itirazın iptali ile takibin devamı, icra inkâr tazminatı ve yargılama giderleri',
+        'Tarih→: 12.05.2024'
+    ]);
+});
+
+test('labels under each other that are entries of their own aren\'t joined', async () => {
+    const page = new PdfPage();
+    const rows = [['Borçlunun açık', ': Kemal Durukan'], ['Adresi', ': Papatya Cad. No 19'], ['Vergi No', ': 1234567890'], ['Konusu', ': Kira alacağı']];
+    rows.forEach(([label, value], i) => page.text(72, 80 + i * 14, label).text(150, 80 + i * 14, value));
+    assert.equal(texts(await convert(page)).length, 4);
+});
+
+test('rows of a table with lines around its heading are told by a little room between them', async () => {
+    const page = new PdfPage();
+    page.line(72, 80, RIGHT, 80).line(72, 100, RIGHT, 100);
+    page.text(78, 94, 'Başlık', { font: 'B' }).text(190, 94, 'Açıklama', { font: 'B' });
+    const rows = [['Devir Yasağı'], ['Kişisel Verilerin', 'Korunması'], ['Yıllık İzin'], ['Uyuşmazlığın', 'Çözümü']];
+    const value = ['Taraflar bu sözleşmeden doğan haklarını karşı tarafın', 'onayı olmadan başkasına devredemez ve bu yasağa', 'aykırı davranan taraf doğan zararı karşılar.'];
+    let y = 115;
+    for (const label of rows) {
+        label.forEach((text, i) => page.text(78, y + i * 14.4, text));
+        value.forEach((text, i) => page.text(190, y + i * 14.4, text));
+        y += 2 * 14.4 + 17.6;
+    }
+    page.line(72, y - 10, RIGHT, y - 10);
+    const [table] = tablesIn(await convert(page));
+    assert.deepEqual(table.map(row => row[0]), ['Başlık', 'Devir Yasağı', 'Kişisel Verilerin Korunması', 'Yıllık İzin', 'Uyuşmazlığın Çözümü']);
+    assert.deepEqual(table.slice(1).map(row => row[1].replace(' / ', ' ')), rows.map(() => value.join(' ')));
+});
+
+const CLAIMS = [
+    ['Davacı taşınmazın teslim edildiğini', 've bedelin iki aydır ödenmediğini,', 'sözleşmeyi feshettiğini söylemiştir.'],
+    ['Davalı bedelin elden ödendiğini ve', 'belgenin verilmediğini bildirmiştir.']
+];
+/** Two cells side by side, each with lines of its own; returns the last line's baseline */
+function claims(page, y) {
+    CLAIMS.forEach((lines, k) => lines.forEach((text, i) => page.text([78, 304][k], y + i * 14, text)));
+    return y + 28;
+}
+
+test('a table with a line under each row only has its heading and its last row, one row included', async () => {
+    for (const count of [1, 3]) {
+        const page = new PdfPage();
+        let y = page.paragraph(80, BODY, { right: RIGHT });
+        page.text(170, y + 14, 'İddia', { font: 'B' }).text(395, y + 14, 'Yanıt', { font: 'B' });
+        y += 20;
+        page.line(72, y, RIGHT, y);
+        for (let i = 0; i < count; i++) {
+            y = claims(page, y + 15) + 6;
+            page.line(72, y, RIGHT, y);
+        }
+        page.paragraph(y + 20, BODY, { right: RIGHT });
+        const parsed = await convert(page);
+        const [table] = tablesIn(parsed);
+        assert.ok(table, `${count} rows`);
+        assert.deepEqual(table[0], ['İddia', 'Yanıt']);
+        assert.equal(table.length, count + 1);
+        assert.ok(table.slice(1).every(([a, b]) => a === CLAIMS[0].join(' ') && b === CLAIMS[1].join(' ')));
+        assert.equal(written(parsed).length, 2);
+    }
+});
+
+test('a table that has only its heading and a row at the foot of a page is one with the rest', async () => {
+    const xs = [72, 180, 340, RIGHT];
+    const row = (page, y, cells, options) => cells.forEach((text, i) => page.text(xs[i] + 8, y, text, options));
+    const values = i => [`${i}.`, `0${i}.02.2024`, `${i}75,83 TL`];
+    for (const style of ['lines', 'shaded']) {
+        const [first, second] = [new PdfPage(), new PdfPage()];
+        const heading = (page, y) => {
+            if (style === 'lines') page.line(72, y, RIGHT, y).line(72, y + 20, RIGHT, y + 20);
+            else xs.slice(1).forEach((x, i) => page.fill(xs[i], y, x, y + 20, '0.85 0.85 0.85'));
+            row(page, y + 14, ['Taksit', 'Vade', 'Tutar'], { font: 'B' });
+        };
+        let y = 80;
+        while (y < 660) y = first.paragraph(y, BODY, { right: RIGHT }) + 6;
+        heading(first, 720);
+        row(first, 754, values(1));
+        heading(second, 72);
+        for (let i = 2; i < 9; i++) {
+            if (style === 'shaded' && i % 2 === 0) xs.slice(1).forEach((x, k) => second.fill(xs[k], 92 + (i - 2) * 20, x, 112 + (i - 2) * 20, '0.95 0.95 0.95'));
+            row(second, 106 + (i - 2) * 20, values(i));
+        }
+        if (style === 'lines') second.line(72, 232, RIGHT, 232);
+        second.paragraph(270, BODY, { right: RIGHT });
+        const parsed = await convert(first, second);
+        const tables = tablesIn(parsed);
+        assert.equal(tables.length, 1, style);
+        assert.deepEqual(tables[0].map(([cell]) => cell), ['Taksit', '1.', '2.', '3.', '4.', '5.', '6.', '7.', '8.'], style);
+        assert.ok(!texts(parsed).some(text => /_|Taksit/.test(text)), style);
+    }
+});
+
+test('rows shaded in turn stay rows, however few lines the shaded ones have, and the last keeps all its lines', async () => {
+    const page = new PdfPage();
+    const shade = (from, to, gray) => page.fill(72, from, 298, to, gray).fill(298, from, RIGHT, to, gray);
+    const [dark, light] = ['0.85 0.85 0.85', '0.95 0.95 0.95'];
+    let y = page.paragraph(80, BODY, { right: RIGHT });
+    shade(y, y + 19, dark);
+    page.text(78, y + 13, 'İddia', { font: 'B' }).text(304, y + 13, 'Yanıt', { font: 'B' });
+    y = claims(page, claims(page, y + 34) + 14) + 5;
+    shade(y, y + 19, light);
+    page.text(78, y + 13, 'Belge sunulmamıştır.').text(304, y + 13, 'Belge ektedir.');
+    y = claims(page, y + 34) + 5;
+    shade(y, y + 19, light);
+    page.text(78, y + 13, 'Tanık dinlenmelidir.').text(304, y + 13, 'Tanık yoktur.');
+    y = claims(page, y + 34);
+    page.paragraph(y + 26, BODY, { right: RIGHT });
+    const parsed = await convert(page);
+    const [table] = tablesIn(parsed);
+    const claim = [CLAIMS[0].join(' '), CLAIMS[1].join(' ')];
+    const twice = claim.map(text => `${text} ${text}`);
+    assert.deepEqual(table.map(row => row.map(text => text.replace(/[\s/]+/g, ' '))), [['İddia', 'Yanıt'], twice, ['Belge sunulmamıştır.', 'Belge ektedir.'], claim, ['Tanık dinlenmelidir.', 'Tanık yoktur.'], claim]);
+    assert.equal(written(parsed).length, 2);
+});

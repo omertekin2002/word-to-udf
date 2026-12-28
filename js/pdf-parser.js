@@ -529,6 +529,7 @@ class PdfParser {
         this.pictureBytes = 0;
         this.frame = null; // The last frame around a page: see tablesOf
         this.openBox = null; // The last box a page's end cut: see tablesOf
+        this.tableAtEnd = null; // The last table of the page before: see tablesOf
         this.columns = null; // Those of the last page set in columns: see splitColumns
         this.rowsOver = null; // The table of rows the last page ended with: see restOfRows
         this.messages.length = 0;
@@ -1436,11 +1437,12 @@ class PdfParser {
         this.noteRulePage = undefined; // See isNoteRule
         this.takeSideNumbers(written);
         this.partDrawnNumbers(written);
-        for (const page of written) {
+        for (const [i, page] of written.entries()) {
             if (await isStopped()) return null;
             this.keepLightText(page);
             this.writeFractions(page);
             this.levelRows(page);
+            this.markTableStart(page, written[i + 1]);
             this.writeBlanks(page);
             this.layLines(page);
             this.reportFaintText(page);
@@ -3481,7 +3483,8 @@ class PdfParser {
     /** The page's tables, found once: see findPageTables */
     tablesOf(page) {
         if (page.tables) return page.tables;
-        const { tables, frames, left } = findPageTables(page);
+        const over = page.lines && this.tableAtEnd && this.tableAtEnd.page === page.number - 1 ? this.tableAtEnd.table : null;
+        const { tables, frames, left } = findPageTables(over ? { ...page, over } : page);
         page.tables = tables;
         if (page.lines) {
             // The end of a frame that runs around all pages is no table either
@@ -3502,6 +3505,7 @@ class PdfParser {
             const goesOn = frames.length === 0 && this.openBox && this.openBox.page === page.number - 1 && withOpenBox(page, this.openBox.table, tables);
             if (goesOn) page.tables = goesOn;
             const last = page.tables[page.tables.length - 1];
+            if (last) this.tableAtEnd = { page: page.number, table: last };
             if (last && isBox(last) && isOpenAt(last, false)) this.openBox = { page: page.number, table: last };
         }
         return page.tables;
@@ -4268,6 +4272,79 @@ class PdfParser {
     }
 
     /**
+     * Join the lines of labels too long for their column, in forms and tables without lines: a line
+     * right under a label whose first word had no room there, where the form's entries stand further
+     * apart. Read line by line, its end would be an entry of its own, or stand inside the value.
+     */
+    joinLabels(lines) {
+        const isNear = (a, b) => Math.abs(a - b) <= 1.5;
+        const isWide = (line, i) => line.words[i].x0 - line.words[i - 1].x1 > line.size * 1.2;
+        const firstGap = line => line.words.findIndex((word, i) => i > 0 && i <= 5 && isWide(line, i));
+        const forms = lines.map(line => [line, firstGap(line)]).filter(([, i]) => i > 0).map(([line, i]) => ({ x: line.x0, start: line.words[i].x0 }));
+        const joined = new Map();
+        for (const { x, start } of forms.filter((own, i) => forms.findIndex(other => isNear(other.x, own.x) && isNear(other.start, own.start)) === i)) {
+            // Each line's label and value in this form: either can be missing
+            const parts = lines.map(line => {
+                if (isNear(line.x0, start)) return { label: [], value: line.words };
+                if (!isNear(line.x0, x) || joined.has(line)) return null;
+                const at = line.words.findIndex((word, i) => i > 0 && isNear(word.x0, start) && word.x0 - line.words[i - 1].x1 > line.size * 0.5);
+                const label = at < 0 ? line.words : line.words.slice(0, at);
+                return label.length > 5 || label[label.length - 1].x1 > start - 1 ? null : { label, value: at < 0 ? [] : line.words.slice(at) };
+            });
+            if (parts.filter(own => own && own.label.length > 0 && own.value.length > 0).length < 3) continue;
+            const right = most(parts.filter(Boolean).flatMap(({ value }) => value.map(word => word.x1)));
+            const hasNoRoom = (words, word, end) => words[words.length - 1].x1 + word.chars[0].size * 0.25 + word.x1 - word.x0 > end;
+            const isBold = words => words.every(word => word.chars.every(char => char.bold));
+            const isColon = words => words.length > 0 && words[0].text.startsWith(':');
+            // The labels' lines from the top down: a value centered beside one stands between two of its lines
+            const labels = lines.map((line, i) => i).filter(i => parts[i] && parts[i].label.length > 0);
+            const yOf = i => this.partOf(lines[i], parts[i].label).y;
+            const near = labels.map((i, k) => (k > 0 && parts.slice(labels[k - 1], i).every(Boolean) ? { i, above: labels[k - 1], step: yOf(i) - yOf(labels[k - 1]) } : null)).filter(Boolean);
+            const goesOn = ({ i, above }) => {
+                const [over, own] = [parts[above], parts[i]];
+                // (With a further cell at its end, a line's value goes on nowhere)
+                const isWhole = value => value.every((word, k) => k === 0 || word.x0 - value[k - 1].x1 <= lines[i].size * 1.2);
+                if (over.value.length > 0 && own.value.length > 0 && (isColon(own.value) || !isWhole(over.value) || !isWhole(own.value) || !hasNoRoom(over.value, own.value[0], right - 1.5))) return false;
+                return hasNoRoom(over.label, own.label[0], start - lines[i].size * 1.2) && !/[:.;]$/.test(over.label[over.label.length - 1].text) &&
+                    !LIST_MARKER.test(over.label[0].text) && !LIST_MARKER.test(own.label[0].text) && isBold(over.label) === isBold(own.label);
+            };
+            // Where all entries stand as far apart, a label without a value ends the one above if each value has a colon
+            const hasColons = labels.filter(i => isColon(parts[i].value)).length >= 3 && labels.every(i => parts[i].value.length === 0 || isColon(parts[i].value));
+            const pitch = least(near.map(({ step }) => step));
+            const entries = near.filter(({ step }) => step >= pitch * 1.1);
+            const tight = near.filter(own => !entries.includes(own));
+            const isSpaced = entries.length > 1 && tight.every(({ step }) => step <= pitch * 1.05) && tight.every(goesOn);
+            // (it stands before that label's end, on its line or between the two)
+            const isEnd = ({ i, above }) => hasColons && parts[i].value.length === 0 && isColon(parts[i - 1].value) && (i === above + 1 || (i === above + 2 && parts[above].value.length === 0));
+            const ends = tight.filter(own => own.step <= lines[own.i].size * 1.8 && goesOn(own) && (isSpaced || isEnd(own)));
+            for (const { above: from } of ends.filter(({ above }) => !ends.some(({ i }) => i === above))) {
+                let to = from;
+                for (const { i, above } of ends) if (above === to) to = i;
+                const own = parts.slice(from, to + 1);
+                // The value can begin beside any of them
+                const first = from + own.findIndex(({ value }) => value.length > 0);
+                if (first < from) continue;
+                const line = lines[first];
+                const label = own.flatMap(part => part.label);
+                // Side by side, in the room they had
+                const width = sum(label.map(word => word.x1 - word.x0 + line.size * 0.25));
+                const scale = Math.min(1, (start - line.size * 1.3 - x) / width);
+                let at = x;
+                const placed = label.map((word, k) => {
+                    const place = value => at + (value - word.x0) * scale;
+                    const result = { ...word, x0: at, x1: place(word.x1), gap: k > 0 ? line.size * 0.25 : word.gap, chars: word.chars.map(char => ({ ...char, x0: place(char.x0), x1: place(char.x1), y: line.y })) };
+                    at = result.x1 + line.size * 0.25 * scale;
+                    return result;
+                });
+                const [value, ...rest] = parts[first].value;
+                for (let k = from; k <= to; k++) joined.set(lines[k], parts[k].value.length > 0 && k > first ? { ...this.partOf(lines[k], parts[k].value), isWrapped: true } : null);
+                joined.set(line, { ...line, ...this.lineOf([...placed, { ...value, gap: Math.max(value.gap, value.x0 - placed[placed.length - 1].x1) }, ...rest], line.y, line.size), isFullValue: parts[first].value.length === 1 });
+            }
+        }
+        return joined.size === 0 ? lines : lines.map(line => (joined.has(line) ? joined.get(line) : line)).filter(Boolean);
+    }
+
+    /**
      * Put labels that stand at the middle of a value of several lines before its first line, as forms
      * without lines have them: there they would be read inside the value's sentence. Other labels under
      * or over each other, with their values beside them, tell what is one; where any of them stands at
@@ -4369,7 +4446,7 @@ class PdfParser {
      */
     textAndTables({ lines: all, area }, parsed, page) {
         const middleOf = line => line.y - line.size / 3;
-        const lines = this.raiseLabels(all.filter(line => !line.table && !line.picture), this.isCutAtEnd(this.lastPage));
+        const lines = this.raiseLabels(this.joinLabels(all.filter(line => !line.table && !line.picture)), this.isCutAtEnd(this.lastPage));
         const blocks = [];
         // The lines from one table's edge to the next, with the room they have beside it
         let from = 0;
@@ -4716,6 +4793,20 @@ class PdfParser {
         const before = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4);
         const depth = (stroke.at - line.y) / line.size;
         return before.length > 0 && depth > -0.2 && depth < 0.9;
+    }
+
+    /** Find the few rows of a table at the foot of a page that only the next page shows to be one: see tableStart */
+    markTableStart(page, next) {
+        if (!next || page.chars.length === 0 || next.chars.length === 0) return;
+        // Making lines takes time: only with something drawn at the end of the one page and the start of the other
+        const isDrawn = ({ chars, rules, fills }, isAtEnd) => {
+            const ys = chars.map(char => char.y);
+            const isNear = isAtEnd ? (y => y > most(ys) - 150) : (y => y < least(ys) + 150);
+            return rules.some(rule => rule.horizontal && isNear(rule.at)) || fills.some(fill => isNear(fill.y0) && boxWidth(fill) > 20 && boxHeight(fill) < 60);
+        };
+        if (!isDrawn(page, true) || !isDrawn(next, false)) return;
+        const [own, after] = [page, next].map(({ chars, ...rest }) => ({ ...rest, chars, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
+        page.start = tableStart(own, after);
     }
 
     /**
