@@ -442,6 +442,12 @@ test('the words around a page number go with it when they say nothing else on th
         [p(r('Örnek Büro · ') + page + r(' / ') + pages), ['Örnek Büro']],
         [p(r('Office | Page ') + page + r(' of ') + pages + r(' | Adres')), ['Office | Adres']],
         [p(r('Sayfa ') + page + r(' | Örnek Büro')), ['Örnek Büro']],
+        [p(r('Dosya No: 2026/1, Sayfa ') + page + r('/') + pages), ['Dosya No: 2026/1']],
+        [p(r('Örnek Büro / Sayfa ') + page), ['Örnek Büro']],
+        [p(r('Örnek Büro ') + page + r('/') + pages), ['Örnek Büro']],
+        [p(r('Ek sayfa ') + page + r('/') + pages), ['Ek sayfa /']],
+        [p(r('Örnek Büro | Sayfa ') + page + r(' / Toplam ') + pages), ['Örnek Büro']],
+        [p(r('Örnek Büro Toplam Sayfa: ') + pages), ['Örnek Büro']],
         [p(r('Örnek Büro ') + picture + r(' | Sayfa ') + page), ['Örnek Büro \uFFFC']],
         // What may be the text's own stays: a typed total, a number, a word in a sentence
         [p(r('Sayfa ') + page + r(' / 3')), ['Sayfa  / 3']],
@@ -452,6 +458,7 @@ test('the words around a page number go with it when they say nothing else on th
         [p(r('Ek Sayfa ') + page), ['Ek Sayfa ']],
         [p(r('Bu yazının Sayfa ') + page + r(' ekidir')), ['Bu yazının Sayfa  ekidir']],
         [p(r('Yarımsayfa ') + page), ['Yarımsayfa ']],
+        [p(r('Bilgi, ') + page), ['Bilgi, ']],
         // No page number, nothing goes; an empty paragraph of the author's own stays
         [p(r('Sayfa')) + p('') + p(r('- -')), ['Sayfa', '\u200B', '- -']]
     ]) {

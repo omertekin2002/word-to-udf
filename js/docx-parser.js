@@ -893,9 +893,9 @@ const PAGE_LABEL_OTHER = /[^\p{L}\s\u00AD\u200B./\\|:,;()[\]{}<>\-\u2010-\u2015~
 // "Sayfa No: 1", "- 1/3", with the separator on either side; "no" or "s" alone may belong to a file number or an address.
 // Text may only follow behind a separator: "Sayfa 1 ekidir" is a sentence, and a typed total belongs to the text.
 const PAGE_FIELD_MARK = '\uE000';
-const PAGE_NUMBER_WORDS = new RegExp('(?<before>^|\\s*[|\\-\u2010-\u2015\u00B7\u2022]\\s*|\\s+|(?<=[(\\[]))' +
-    '(?<word>(?:sayfa|sahife|sf|syf|page|pg)\\.?(?:\\s*(?:no|nu|numarası)\\.?)?\\s*:?\\s*)?' +
-    `${PAGE_FIELD_MARK}(?<total>\\s*(?:/|of)\\s*${PAGE_FIELD_MARK})?` +
+const PAGE_NUMBER_WORDS = new RegExp('(?<before>^|\\s*[|,;\\-\u2010-\u2015\u00B7\u2022]\\s*|\\s+/\\s+|\\s+|(?<=[(\\[]))' +
+    '(?<word>(?:toplam\\s+)?(?:sayfa|sahife|sf|syf|page|pg)\\.?(?:\\s*(?:no|nu|numarası)\\.?)?\\s*:?\\s*)?' +
+    `${PAGE_FIELD_MARK}(?<total>\\s*(?:/|of)\\s*(?:toplam\\s+)?${PAGE_FIELD_MARK})?` +
     '(?<after>\\s*$|\\s*[|\\-\u2010-\u2015\u00B7\u2022](?:\\s+|$)|(?=[)\\]]))', 'u');
 
 // Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
@@ -4941,9 +4941,10 @@ function dropPageLabel(segment) {
     const start = found.index;
     const end = start + found[0].length;
     if (!word && !total) return segment;
-    // "Ek sayfa 1": without a separator, only a word that starts with a capital is a label of its own
+    // "Ek sayfa 1": without a separator, only a word that starts with a capital is a label of its own;
+    // a number and its total ("1 / 3") without a word can't be anything else
     const separated = start === 0 || before.trim() !== '' || /[([]$/.test(small.slice(0, start));
-    if (!separated && !(word && /^\p{Lu}/u.test(text.slice(start + before.length)) && !/(?:^|\s)ek$/.test(small.slice(0, start)))) return segment;
+    if (!separated && word && !(/^\p{Lu}/u.test(text.slice(start + before.length)) && !/(?:^|\s)ek$/.test(small.slice(0, start)))) return segment;
 
     // Between two texts one separator stays, the one behind the number
     let [from, to] = [start, end];
