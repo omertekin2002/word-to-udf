@@ -512,6 +512,7 @@ How far this matches the original depends on the PDF: when there is a Word file,
 | --- | --- |
 | `pdfXfaForm` | The PDF is a form only Adobe Reader can show (dynamic XFA), so its content couldn't be read |
 | `pdfLostPages` | A damaged page, one missing from the file, a scan whose picture can't be decoded, or one too large for the browser to draw is missing |
+| `pdfUncountedPages` | The file's page tree holds more pages than it counts, and pdf.js, like other viewers, reads only as many as are counted |
 | `pdfDamagedPages` | Part of a page couldn't be read, as its data in the file is damaged or incomplete; the rest was written |
 | `pdfMissingText` | Text whose font in the PDF couldn't be opened was left out: the font is damaged, or uses an encoding (some Chinese, Japanese and Korean ones) that isn't in the file |
 | `pdfLostPictures` | A picture that can't be decoded or drawn, or that the file doesn't hold, was left out |

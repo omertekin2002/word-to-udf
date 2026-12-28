@@ -12,6 +12,8 @@
 
 // The most pages one gap in a page tree is taken for: a damaged count can say anything
 const MAX_LOST_PAGES = 5000;
+// The most nodes of a page tree looked into to count its pages
+const MAX_PAGE_NODES = 100000;
 // The most of an object read to find its value, in bytes
 const MAX_PDF_VALUE = 4 * 1024 * 1024;
 // The most the packed objects of a file are unpacked to, in bytes
@@ -583,6 +585,30 @@ class PdfFile {
         }
         if (added.size === 0) return null;
         return { bytes: this.append(written, root, tables.length > 0 ? Number(tables[tables.length - 1][1]) : null, Math.max(0, header)), added };
+    }
+
+    /**
+     * How many different pages the page tree holds, whatever number it gives
+     * @returns {number} 0 when that can't be told: see withPagesFilled
+     */
+    pageCount() {
+        const root = this.trailers().map(trailer => trailer.get('/Root')).filter(isPdfReference).pop();
+        const header = this.find('%PDF-', 0);
+        if (!root || this.isLocked() || (header >= 0 && this.find('%PDF-', header + 1) >= 0)) return 0;
+        const catalog = this.valueOf(root);
+        const nodes = [catalog instanceof Map ? catalog.get('/Pages') : null].filter(isPdfReference);
+        const visited = new Set();
+        let count = 0;
+        for (let i = 0; i < nodes.length && i < MAX_PAGE_NODES; i++) {
+            if (visited.has(nodes[i].number)) continue;
+            visited.add(nodes[i].number);
+            const node = this.valueOf(nodes[i]);
+            if (!(node instanceof Map)) continue;
+            const kids = this.resolved(node.get('/Kids'));
+            if (Array.isArray(kids)) nodes.push(...kids.slice(0, MAX_PAGE_NODES).filter(isPdfReference));
+            else if (node.get('/Type') === '/Page') count++;
+        }
+        return count;
     }
 
     /** Whether the file is encrypted, so its strings and streams can't be read here */

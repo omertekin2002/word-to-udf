@@ -31,7 +31,7 @@ const MAX_CANVAS_AREA = 4096 * 4096;
 const MAX_DRAWING_TRIES = 3;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfWhiteText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfUncountedPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfWhiteText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfCrossedText', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
@@ -582,6 +582,10 @@ class PdfParser {
             // Pages the file counts after one that is missing, which pdf.js doesn't look for
             if (pages.length > 0 && pages[pages.length - 1].lost) {
                 for (let number = pages.length + 1; number <= Math.min(declared, MAX_LOST_PAGES); number++) pages.push(this.lostPage(number));
+            } else {
+                // A page tree that counts too few: pdf.js, like other viewers, stops at its number
+                const { pageCount } = await this.lookInFile(read);
+                for (let i = pdf.numPages; i < pageCount; i++) this.addFinding('pdfUncountedPages');
             }
             if (pages.every(page => page.lost)) throw pdfFailure(pages.some(page => page.tooLarge) ? 'pdfTooLarge' : 'pdfCorrupt');
             return await this.buildDocument(pages, signed, isCancelled);
@@ -669,11 +673,11 @@ class PdfParser {
         return (await this.lookInFile(read)).lostContent.has(source.ref.num);
     }
 
-    /** What the file itself says of its pages' content and its fonts, see PdfFile: read once */
+    /** What the file itself says of its pages, their content and its fonts, see PdfFile: read once */
     async lookInFile(read) {
         if (!this.inFile) {
             const file = await PdfFile.read(await read());
-            this.inFile = { lostContent: file.pagesWithLostContent(), fonts: file.fonts() };
+            this.inFile = { lostContent: file.pagesWithLostContent(), fonts: file.fonts(), pageCount: file.pageCount() };
         }
         return this.inFile;
     }
