@@ -121,6 +121,9 @@ test('a shape over the text of a text box, or over the header, is reported', asy
     const under = box('<a:noFill/>', { text: NAME, y: 30, depth: 1 });
     assert.equal(await covers(p(under + box(solid('000000'), { y: 32, depth: 9 }))), 1);
     assert.equal(await covers(p(under.replace('relativeHeight="1"', 'relativeHeight="20"') + box(solid('000000'), { y: 32, depth: 9 }))), 0, 'behind the text box');
+    const wrapped = { text: NAME, height: 30, depth: 0, wrap: '<wp:wrapSquare wrapText="bothSides"/>' };
+    assert.equal(await covers(p(box(solid('FFFFFF'), wrapped) + box(solid('000000'), { y: 2, depth: 0 }))), 1, 'as high as the text box, and after it');
+    assert.equal(await covers(p(box(solid('000000'), { y: 2, depth: 0 }) + box(solid('FFFFFF'), wrapped))), 0, 'as high, and before it');
 
     const parts = inner => ({ parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner }],
         sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708"/>' });
@@ -167,6 +170,28 @@ test('a picture in front of a line covers it unless it is seen through', async (
     }
     assert.equal(await covers(p(picture({}, '<a:alphaModFix amt="50000"/>') + NAME), media(png(() => 255))), 0, 'faded');
     assert.equal(await covers(p(picture({ x: 330, width: 80 }) + NAME), media(png(() => 255))), 0, 'beside the text');
+});
+
+test('a tick box below a text box the text wraps around covers nothing, as Word sets its paragraph under that box', async () => {
+    const tick = options => box(solid('FFFFFF'), { x: 2, y: 3, width: 10, height: 10, text: '', depth: 9, ...options });
+    const list = options => ['Vekâletname', 'Nüfus kayıt örneği', 'Tapu kaydı'].map(name => p(tick(options) + r(name), '<w:ind w:left="720"/>')).join('');
+    const wraps = { 'top and bottom': '<wp:wrapTopAndBottom/>', square: '<wp:wrapSquare wrapText="bothSides"/>' };
+    const form = options => box(solid('FFFFFF'), { width: 440, height: 70, text: r('Başvuranın adı ve adresi'), depth: 1, ...options });
+    for (const [name, wrap] of Object.entries(wraps)) {
+        assert.equal(await covers(p(form({ wrap })) + list()), 0, name);
+        assert.equal(await covers(p(form({ wrap }) + tick({ width: 14 }))), 1, `${name}: in the box's own paragraph`);
+        assert.equal(await covers(p(form({ wrap, depth: 20 }) + tick({ width: 14 }) + r('Ek'), '<w:ind w:left="720"/>')), 0, `${name}: under the box`);
+        assert.equal(await covers(p(form({ wrap })) + p(tick({ y: -30, width: 14 }) + r('Tapu kaydı'))), 1, `${name}: pulled up over it`);
+        assert.equal(await covers(p(form({ wrap })) + p(box(solid('000000'), { width: 100 }) + r('Tapu kaydı'))), 1, `${name}: on the words under it`);
+    }
+    const pair = form({ wrap: wraps.square, width: 200 }) + form({ wrap: wraps.square, width: 200, x: 230 });
+    assert.equal(await covers(p(pair) + list()), 0, 'two side by side');
+    // Beside a narrow box the lines go on at its side, and without a wrap under it
+    assert.equal(await covers(p(form({ wrap: wraps.square, width: 100 })) + p(tick({ y: 10, width: 14 }) + r('Tapu kaydı'), '<w:ind w:left="2400"/>')), 1, 'narrow');
+    assert.equal(await covers(p(form({ y: 20 })) + p(tick({ width: 14, y: 20 }) + r('Tapu kaydı'), '<w:ind w:left="720"/>')), 2, 'no wrap');
+    const old = type => vml('height:70pt;width:440pt;z-index:1', '', `<w10:wrap xmlns:w10="urn:schemas-microsoft-com:office:word" type="${type}"/><v:textbox><w:txbxContent>${p(r('Başvuranın adı'))}</w:txbxContent></v:textbox>`);
+    assert.equal(await covers(p(old('topAndBottom')) + list()), 0, 'VML');
+    assert.equal(await covers(p(old('square')) + list()), 0, 'VML, square');
 });
 
 const INLINE_PICTURE = `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${200 * EMU}"/><wp:docPr id="3" name="Ekran"/>` +
@@ -278,6 +303,49 @@ test('text that can be seen isn\'t reported: automatic color, readable or merely
     }
 });
 
+test('words blacked out in a cell of a footnote\'s table stay unseen, and white ones in it can be read', async () => {
+    const reference = p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>');
+    const cellOf = (text, value, bar) => convertBody(reference, { footnotes: { 1: table([[p(r(text, color(value))), bar]]) + p(r('Not')) } });
+    for (const bar of ['<w:shd w:val="solid" w:color="auto" w:fill="auto"/>', '<w:shd w:val="clear" w:color="auto" w:fill="000000"/>']) {
+        const black = await cellOf('Gizli ad', '000000', bar);
+        assert.deepEqual(contents(black.doc, black.content).find(([text]) => text === 'Gizli ad'), ['Gizli ad', BLACK, BLACK]);
+        assert.equal(found(black.parsed, 'sameColorText')?.count, 1);
+        const white = await cellOf('Okunan', 'FFFFFF', bar);
+        assert.deepEqual(contents(white.doc, white.content).find(([text]) => text === 'Okunan'), ['Okunan', WHITE, BLACK]);
+        assert.equal(found(white.parsed, 'sameColorText'), undefined);
+    }
+});
+
+test('a solid shading in the automatic color is a black bar: black text in it stays unseen, automatic text is white', async () => {
+    const solids = ['w:color="auto" w:fill="auto"', 'w:color="auto" w:fill="FFFF00"', 'w:fill="auto"', '']
+        .map(rest => `<w:shd w:val="solid" ${rest}/>`);
+    const places = {
+        run: (rPr, bar) => p(r('Gizli ad', rPr + bar)),
+        paragraph: (rPr, bar) => p(r('Gizli ad', rPr), bar),
+        cell: (rPr, bar) => table([[p(r('Gizli ad', rPr)), bar]])
+    };
+    for (const [place, body] of Object.entries(places)) {
+        for (const bar of solids) {
+            const black = await convertBody(body(color('000000'), bar) + p(r('Son')));
+            const [, foreground, background] = contents(black.doc, black.content).find(([text]) => text === 'Gizli ad');
+            // A shaded paragraph is written as a one-cell table
+            const behind = place === 'run' ? background : black.doc.querySelector('cell').getAttribute('fillColor');
+            assert.deepEqual([foreground, behind], [BLACK, BLACK], `${place} ${bar}`);
+            assert.equal(found(black.parsed, 'sameColorText')?.count, 1, `${place} ${bar}`);
+
+            const automatic = await convertBody(body('', bar) + p(r('Son')));
+            assert.equal(found(automatic.parsed, 'sameColorText'), undefined, `${place} ${bar}`);
+            assert.equal(contents(automatic.doc, automatic.content).find(([text]) => text === 'Gizli ad')[1], '-1', `${place} ${bar}`);
+        }
+    }
+    // The theme's color wins over black, and one that can't be read is ignored as before
+    const theme = '<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:accent1><a:srgbClr val="FFC000"/></a:accent1></a:clrScheme></a:themeElements></a:theme>';
+    const seen = await convertBody(p(r('Tema', color('000000') + '<w:shd w:val="solid" w:color="auto" w:themeColor="accent1" w:fill="auto"/>') +
+        r('Bozuk', color('000000') + '<w:shd w:val="solid" w:color="12" w:fill="FF0000"/>')), { theme });
+    assert.deepEqual(contents(seen.doc, seen.content).filter(([text]) => ['Tema', 'Bozuk'].includes(text)), [['Tema', BLACK, String(0xFFFFC000 | 0)], ['Bozuk', BLACK, null]]);
+    assert.equal(found(seen.parsed, 'sameColorText'), undefined);
+});
+
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
 const fill = (alpha, name = 'srgbClr', val = '000000') => `<w14:textFill ${W14}><w14:solidFill><w14:${name} w14:val="${val}">` +
     `${alpha === null ? '' : `<w14:alpha w14:val="${alpha}"/>`}</w14:${name}></w14:solidFill></w14:textFill>`;
@@ -303,7 +371,8 @@ test('text whose fill is transparent stays unseen on whatever is behind it, and 
     assert.equal(contents(doc, content).find(([text]) => text === '     ')[1], NAVY, 'underlined blanks');
     assert.deepEqual(await drawnAs(table([[p(hidden, shd('1F3864'))]])), [NAVY, NAVY], 'paragraph in a cell');
     assert.deepEqual(await drawnAs(p(r('Gizli ad', `${fill(100000)}<w:highlight w:val="black"/>`))), [BLACK, BLACK], 'highlight');
-    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:noFill/>', { text: hidden }))), [WHITE, WHITE], 'unknown fill');
+    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:noFill/>', { text: hidden }))), [WHITE, null], 'on the page');
+    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:blipFill><a:blip r:embed="yok"/></a:blipFill>', { text: hidden }))), [WHITE, WHITE], 'unknown fill');
     assert.deepEqual(await drawnAs(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: p(hidden) } }), [WHITE, null], 'note');
 });
 
@@ -370,4 +439,125 @@ test('words of 1 point or less are written in their size and reported without be
     for (const [name, body] of Object.entries(quiet)) {
         assert.equal(found((await convertBody(body + p(r('Son')))).parsed, 'tinyText'), undefined, name);
     }
+});
+
+const GROUPED = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+const area = (x, y, width, height, more = '') => `<a:xfrm><a:off x="${x * EMU}" y="${y * EMU}"/><a:ext cx="${width * EMU}" cy="${height * EMU}"/>${more}</a:xfrm>`;
+const inGroup = members => `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${40 * EMU}"/><wp:docPr id="7" name="Grup"/><a:graphic><a:graphicData uri="${GROUPED}">` +
+    `<wpg:wgp xmlns:wpg="${GROUPED}"><wpg:grpSpPr>${area(0, 0, 300, 40, `<a:chOff x="0" y="0"/><a:chExt cx="${300 * EMU}" cy="${40 * EMU}"/>`)}</wpg:grpSpPr>${members}</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+const gradient = (...colors) => `<a:gradFill><a:gsLst>${colors.map((val, i) => `<a:gs pos="${i * 100000}"><a:srgbClr val="${val}"/></a:gs>`).join('')}</a:gsLst></a:gradFill>`;
+const pattern = (front, back) => `<a:pattFill prst="pct90"><a:fgClr><a:srgbClr val="${front}"/></a:fgClr><a:bgClr><a:srgbClr val="${back}"/></a:bgClr></a:pattFill>`;
+const band = fill => `<w:r><w:drawing><wp:inline><wp:extent cx="${400 * EMU}" cy="${60 * EMU}"/><wp:docPr id="8" name="Bant"/><a:graphic><a:graphicData uri="${WPS}">${wsp(fill)}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+const secret = val => r('Gizli ad', color(val));
+const WHITE_TEXT = secret('FFFFFF');
+
+/** How the text of a box is written (foreground, background), and the codes that may tell of it */
+const boxed = async (body, options) => {
+    const { doc, content, parsed } = await convertBody(body, options);
+    const codes = plain(parsed.findings).filter(({ code }) => ['sameColorText', 'doubtfulText'].includes(code)).map(({ code }) => code);
+    if (codes.length > 0) assert.ok(!JSON.stringify(plain(parsed.findings)).includes('Gizli'), JSON.stringify(plain(parsed.findings)));
+    return [...contents(doc, content).find(([text]) => text === 'Gizli ad').slice(1), ...codes];
+};
+
+test('text that can\'t be seen in a text box without a plain fill stays unseen, and is reported without its words', async () => {
+    const own = (fill, text = WHITE_TEXT, options = {}) => p(r('Önce') + box(fill, { y: 40, text, ...options })) + p(r('Son'));
+    const unfilled = '<a:noFill/>';
+    const onPage = [WHITE, null, 'sameColorText'];
+    const cases = {
+        'no fill': [own(unfilled), onPage],
+        'a transparent fill': [own(solid('1F3864', '<a:alpha val="0"/>')), onPage],
+        'in a cell': [table([[own(unfilled)]]), onPage],
+        'in a dark cell, in its color': [table([[own(unfilled, secret('1F3864')), shd('1F3864')]]), [NAVY, null, 'sameColorText']],
+        'far from a dark shape': [own(unfilled) + p(box(solid('000000'), { from: ['page', 'page'], x: 60, y: 600, behind: 1 })), onPage],
+        'under a dark shape': [p(r('Önce') + box(unfilled, { y: 40, text: WHITE_TEXT }) + box(solid('000000'), { y: 40, depth: 9 })), onPage],
+        'light gradient': [own(gradient('FFFFFF', 'FAFAFA')), onPage],
+        'dark gradient': [own(gradient('000000', '0A0A0A'), secret('101010')), [String(0xFF101010 | 0), String(0xFF0A0A0A | 0), 'sameColorText']],
+        pattern: [own(pattern('000000', '000000'), secret('000000')), [BLACK, BLACK, 'sameColorText']],
+        'on a shape in its group': [p(inGroup(wsp(solid('000000'), { xfrm: area(0, 0, 300, 40) }) + wsp(unfilled, { xfrm: area(10, 0, 200, 40), text: secret('000000') }))), [BLACK, BLACK, 'sameColorText']],
+        'on a white shape in its group': [p(inGroup(wsp(solid('FFFFFF'), { xfrm: area(0, 0, 300, 40) }) + wsp(unfilled, { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT }))), onPage],
+        VML: [p(r('Önce') + vml('', 'filled="f"', `<v:textbox><w:txbxContent>${p(WHITE_TEXT)}</w:txbxContent></v:textbox>`)), onPage],
+        'VML in the line': [p(`<w:r><w:pict><v:shape style="width:300pt;height:40pt" filled="f"><v:textbox><w:txbxContent>${p(WHITE_TEXT)}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`), onPage]
+    };
+    for (const [name, [body, expected]] of Object.entries(cases)) assert.deepEqual(await boxed(body), expected, name);
+    const cell = await convertBody(own(unfilled, `${r('Kutu')}</w:p>${table([[p(r('Gizli ad', color('000000'))), shd('000000')]])}<w:p>`));
+    assert.equal(found(cell.parsed, 'sameColorText').count, 1, 'a black cell in a box');
+    const note = '<w:r><w:footnoteReference w:id="1"/></w:r>';
+    assert.deepEqual(await boxed(p(r('Metin') + note), { footnotes: { 1: own(unfilled) } }), onPage, 'note');
+    assert.deepEqual(await boxed(p(r('Metin') + note), { footnotes: { 1: own('<a:blipFill><a:blip r:embed="yok"/></a:blipFill>', secret('000000')) } }), [BLACK, null, 'doubtfulText'], 'note, on a picture');
+    const header = { parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: own(unfilled) }],
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708"/>' };
+    assert.deepEqual(await boxed(p(r('Metin')), header), onPage, 'header');
+    // The words that can be seen are quoted
+    const { parsed } = await convertBody(own('<a:noFill/>', `${WHITE_TEXT}${r('Görünen söz')}`));
+    assert.deepEqual(found(parsed, 'textBoxes').examples, ['Görünen söz']);
+});
+
+test('light text in a text box on something that can\'t be told stays readable, with a note that it may have been unseen', async () => {
+    const title = options => box('<a:noFill/>', { text: WHITE_TEXT, depth: 9, ...options });
+    const readable = [null, null, 'doubtfulText'];
+    const cases = {
+        'on a dark shape': p(box(solid('1F3864'), { height: 60, width: 400, depth: 1 }) + title({ y: 10, x: 20 })),
+        'on a picture': p(picture({ height: 90, width: 400, depth: 1 }) + title({ y: 10, x: 20 })),
+        'on a shape behind the text of the paragraph before it': p(r('Önce') + box(solid('1F3864'), { behind: 1, height: 90, width: 400 })) + p(title()),
+        'on a picture in the text': p(INLINE_PICTURE) + p(title({ y: -120 }) + r('Ek-1')),
+        'on a dark cell of a table before it': table([[p(r('Hücre')), shd('1F3864')]]) + p(title({ y: -14 }) + r('Metin')),
+        'on a shape in the line of its paragraph': p(band(solid('1F3864')) + title({ y: 10, x: 20 })),
+        'pulled up over a shape in the line before it': p(band(solid('1F3864'))) + p(title({ y: -40, x: 20 }) + r('Metin')),
+        'on a line as thick as a band': p(box('', { prst: 'line', height: 0, y: 15, width: 400, depth: 1, line: `<a:ln w="${30 * EMU}">${solid('1F3864')}</a:ln>` }) + title({ y: 5, x: 10 })),
+        'in a group in the line, over a dark shape': p(box(solid('1F3864'), { behind: 1, height: 60, width: 400 }) + inGroup(wsp('<a:noFill/>', { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT }))),
+        'on black highlighted words': p(title({ width: 100 }) + r('Uzun bir cümlenin sözleri', '<w:highlight w:val="black"/>')),
+        'on an empty dark paragraph': p('', shd('1F3864')) + p(title({ y: -12 }) + r('Metin')),
+        'on a dark table that floats': table([[p(r('Hücre')), shd('1F3864')]]).replace('<w:tbl>', '<w:tbl><w:tblPr><w:tblpPr w:vertAnchor="page" w:horzAnchor="page" w:tblpX="1000" w:tblpY="8000"/></w:tblPr>') +
+            p(r('Metin') + title({ from: ['page', 'page'], x: 60, y: 402 })),
+        'on a dark text frame': p(r('Çerçeve'), `<w:framePr w:w="6000" w:h="600" w:vAnchor="page" w:hAnchor="page" w:x="1000" w:y="8000"/>${shd('1F3864')}`) +
+            p(r('Metin') + title({ from: ['page', 'page'], x: 60, y: 402 })),
+        'on a dark shape in the text box around it': p(box(solid('FFFFFF'), { width: 400, height: 90, text: r('Dış') + box(solid('1F3864'), { width: 300, depth: 1 }) + title({ y: 4 }) })),
+        'by the page, near the end of the page of a dark shape': p(r(LONG.repeat(3))).repeat(12) + p(r('Metin') + box(solid('1F3864'), { from: ['page', 'page'], x: 60, y: 400, width: 450, height: 60, behind: 1 })) +
+            p(r(LONG.repeat(3))) + p(r('Metin') + title({ from: ['page', 'page'], x: 80, y: 420 })),
+        'half on a shape in its group': p(inGroup(wsp(solid('000000'), { xfrm: area(0, 0, 100, 40) }) + wsp('<a:noFill/>', { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT }))),
+        'a gradient from white to dark': p(box(gradient('FFFFFF', '000000'), { text: WHITE_TEXT })),
+        'a picture as its fill': p(box('<a:blipFill><a:blip r:embed="rId_image1"/></a:blipFill>', { text: WHITE_TEXT }))
+    };
+    for (const [name, body] of Object.entries(cases)) assert.deepEqual(await boxed(body, opaque), readable, name);
+    // A banner of the even pages' header, which isn't written
+    const headers = { sectPr: '<w:headerReference w:type="even" r:id="rIdHeader1"/><w:headerReference w:type="default" r:id="rIdHeader2"/>', settings: '<w:evenAndOddHeaders/>', parts: [
+        { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(box(solid('1F3864'), { from: ['page', 'page'], width: 595, height: 90, behind: 1 })) },
+        { name: 'header2.xml', root: 'hdr', type: 'header', id: 'rIdHeader2', inner: p(r('Üst bilgi')) }] };
+    assert.deepEqual(await boxed(p(r('Metin') + title({ from: ['page', 'page'], x: 80, y: 30 })), headers), readable, 'on another header');
+    assert.deepEqual(await boxed(p(box('<a:blipFill><a:blip r:embed="rId_image1"/></a:blipFill>', { text: secret('000000') })), opaque), [BLACK, null, 'doubtfulText'], 'black on a picture');
+    // What can be seen on every color of the fill gets the nearest of them behind it
+    assert.deepEqual(await boxed(p(box(gradient('1F3864', '000000'), { text: WHITE_TEXT }))), [WHITE, NAVY], 'dark gradient');
+    assert.deepEqual(await boxed(p(box(gradient('FFFFFF', 'D9E2F3'), { text: secret('000000') }))), [BLACK, null], 'light gradient');
+    assert.deepEqual(await boxed(p(inGroup(wsp(solid('1F3864'), { xfrm: area(0, 0, 300, 40) }) + wsp('<a:noFill/>', { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT })))), [WHITE, NAVY], 'on a dark shape in its group');
+});
+
+test('VML WordArt that can\'t be seen stays unseen, and any other keeps its color or stays readable', async () => {
+    const wordArt = (attributes, inner = '') => p(r('Önce') + `<w:r><w:pict><v:shapetype id="_x0000_t136"><v:textpath on="t" fitshape="t"/></v:shapetype><v:shape type="#_x0000_t136" ` +
+        `style="width:300pt;height:40pt" ${attributes}>${inner}<v:textpath style="font-family:Arial;font-size:20pt" string="Gizli ad"/></v:shape></w:pict></w:r>`);
+    const cases = {
+        'white without an outline': [wordArt('fillcolor="white" stroked="f"'), [WHITE, null, 'sameColorText']],
+        'white with a white outline': [wordArt('fillcolor="white" strokecolor="white"'), [WHITE, null, 'sameColorText']],
+        transparent: [wordArt('fillcolor="black" stroked="f"', '<v:fill opacity="0"/>'), [WHITE, null, 'sameColorText']],
+        'neither filled nor outlined': [wordArt('filled="f"', '<v:stroke on="f"/>'), [WHITE, null, 'sameColorText']],
+        'black': [wordArt('fillcolor="black"'), [BLACK, null]],
+        'dark blue': [wordArt('fillcolor="#1f3864 [3204]" stroked="f"'), [NAVY, null]],
+        'white with its usual black outline': [wordArt(''), [null, null]],
+        'outlined only': [wordArt('filled="f"'), [null, null]],
+        'white with a shadow': [wordArt('fillcolor="white" stroked="f"', '<v:shadow on="t" color="#868686"/>'), [null, null]],
+        'white in 3-D': [wordArt('fillcolor="white" stroked="f"', '<o:extrusion xmlns:o="urn:schemas-microsoft-com:office:office" on="t"/>'), [null, null]],
+        gradient: [wordArt('fillcolor="white" stroked="f"', '<v:fill type="gradient" color2="black"/>'), [null, null]],
+        'white on a dark shape': [p(box(solid('1F3864'), { height: 90, width: 400, behind: 1 })) + wordArt('fillcolor="white" stroked="f"'), [null, null, 'doubtfulText']]
+    };
+    for (const [name, [body, expected]] of Object.entries(cases)) assert.deepEqual(await boxed(body), expected, name);
+});
+
+test('white letters with an outline that shows, such as Word\'s own WordArt, are written in its color', async () => {
+    const outlined = line => r('Gizli ad', `${color('FFFFFF')}<w14:textOutline xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml" w14:w="9525">${line}</w14:textOutline>`);
+    const line = val => `<w14:solidFill><w14:srgbClr w14:val="${val}"/></w14:solidFill>`;
+    const inBox = text => p(r('Önce') + box('<a:noFill/>', { y: 40, text }));
+    assert.deepEqual(await boxed(inBox(outlined(line('1F3864')))), [NAVY, null], 'in a text box');
+    assert.deepEqual(await boxed(p(outlined(line('1F3864')))), [NAVY, null], 'in the text');
+    assert.deepEqual(await boxed(inBox(outlined(line('FFFFFF')))), [WHITE, null, 'sameColorText'], 'a white outline');
+    assert.deepEqual(await boxed(inBox(outlined('<w14:noFill/>'))), [WHITE, null, 'sameColorText'], 'no outline');
+    assert.deepEqual(await boxed(p(box(solid('1F3864'), { text: outlined(line('1F3864')) }))), [WHITE, NAVY], 'on a dark fill');
 });

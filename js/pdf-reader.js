@@ -394,7 +394,8 @@ function readFontStyle(data) {
                 for (let k = 0; k < length; k += wide ? 2 : 1) {
                     name += String.fromCharCode(wide ? view.getUint16(offset + k) : view.getUint8(offset + k));
                 }
-                style.family = name.trim() || null;
+                style.family = name.trim().replace(SUBSET_TAG, '') || null;
+                style.isTagged = SUBSET_TAG.test(name.trim());
             }
         }
     } catch (error) {
@@ -402,6 +403,11 @@ function readFontStyle(data) {
     }
     return style;
 }
+
+// The tag before the name of a font of which only some letters are embedded. There are two where a PDF
+// program did so to another's file, and Firefox writes a CJK letter for the second one's plus sign, here
+// also with its bytes read as Latin-1
+const SUBSET_TAG = /^(?:[A-Z]{6}(?:\+|\uFF0B|\u5F2B|\u00E5\u00BC\u00AB))+/;
 
 /**
  * The font text is written in: its family as the UYAP editor would know it, and its style
@@ -413,7 +419,7 @@ function readFontStyle(data) {
  *   STAND_IN_WIDTHS.
  */
 function describePdfFont(font) {
-    const name = String((font && font.name) || '').replace(/^[A-Z]{6}\+/, '').replace(/#20/g, ' ');
+    const name = String((font && font.name) || '').replace(SUBSET_TAG, '').replace(/#20/g, ' ');
     const result = { name, family: 'Times New Roman', known: true, usual: false, bold: false, italic: false, symbol: null, standsIn: false };
     const styled = value => ({
         bold: /bold|black|heavy|demi(?!light)|,b/i.test(value) || /[-,](?:bd|bdit|b|bi)$/i.test(value),
@@ -457,8 +463,8 @@ function describePdfFont(font) {
         const fallback = (font && (isLone ? (font.isSerifFont ? 'serif' : 'sans-serif') : font.fallbackName)) || 'serif';
         result.family = fallback === 'monospace' ? 'Courier New' : (fallback === 'sans-serif' ? 'Arial' : 'Times New Roman');
         result.known = Boolean(result.symbol);
-    } else if (own.family && isSame(own.family, base)) {
-        // The font's own record has the spaces its PDF name lacks
+    } else if (own.family && !own.isTagged && isSame(own.family, base)) {
+        // The font's own record has the spaces its PDF name lacks (a tagged one is that name again)
         result.family = own.family;
     } else {
         // Another font, by its own name: "PalatinoLinotype-Bold" is "Palatino Linotype"
@@ -736,11 +742,54 @@ const isSpaceWide = width => width > 0.15 && width < 0.4;
  */
 const sameFontKey = ({ key, id }) => `${key} ${String(id).replace(/^g_d\d+_/, '')}`;
 
+// The letters Word 2007 and 2010 name wrongly in a font's map: Turkish ones that stand next to each
+// other among the glyphs of Microsoft's fonts, but not in Unicode
+const GLYPH_NEIGHBORS = 'ĞğİŞş';
+
+/**
+ * Find the Turkish letters a font's map gives as others. Word 2007 and 2010 write glyphs that follow each
+ * other as a range that counts up from the first one's letter, so after `Ğ` and `ğ` the map has `İ`, `Ş`
+ * and `ş` as `Ġ`, `ġ` and `Ģ`; after `İ`, `Ş` and `ş` are `ı` and `Ĳ`.
+ * @param {Map<number, string>} map - The letters by code
+ * @param {?function(): Promise<?Map<number, Set<string>>>} readGlyphs - See PdfFile.fonts: asked only when
+ *   the map has letters Turkish doesn't
+ * @returns {Promise<Map<number, string>>} The right letters by code; '?Ş' for an `ı` that may be an `Ş`,
+ *   which only the letters around it tell
+ */
+async function misnamedLetters(map, readGlyphs) {
+    const letters = [...map];
+    const found = new Map();
+    const isAfterCapital = code => map.get(code - 1) === 'İ';
+    const isTwice = letters.filter(([, text]) => text === 'ı').length > 1;
+    const odd = letters.filter(([code, text]) => /^[ĠġĢĲ]$/.test(text) || (text === 'ı' && (isTwice || isAfterCapital(code))));
+    if (odd.length === 0) return found;
+    // The embedded font itself tells, if it still has its table of letters
+    const glyphs = readGlyphs ? await readGlyphs() : null;
+    const unknown = odd.filter(([code, text]) => {
+        const own = glyphs && glyphs.get(code);
+        const right = own && !own.has(text) && [...own].find(letter => /^[ĞğİıŞş]$/.test(letter));
+        if (right) found.set(code, right);
+        return !own;
+    });
+    // Else such a run, in a font that has none of the letters it hides
+    for (const [first, text] of unknown.length > 0 ? letters : []) {
+        const at = GLYPH_NEIGHBORS.indexOf(text);
+        if (at < 0 || at > 2) continue;
+        const run = [...GLYPH_NEIGHBORS.slice(at)].map((right, i) => ({ code: first + i, right, read: String.fromCharCode(text.charCodeAt(0) + i) }))
+            .filter(({ code, right, read }) => read !== right && map.get(code) === read);
+        const isHidden = run.every(({ code, right }) => !letters.some(([, other]) => other === right) && unknown.some(([own]) => own === code));
+        // (An `ı` after `İ` is right in a font that numbers its letters as it likes, unless there are more signs)
+        const isSure = isTwice || run.some(({ read }) => read === 'Ĳ');
+        if (isHidden) for (const { code, right, read } of run) if (!found.has(code)) found.set(code, read === 'ı' && !isSure ? `?${right}` : right);
+    }
+    return found;
+}
+
 /**
  * Learn what the file says of a font's letters. Sets its map: the letters by code, or null if there is
  * none or it isn't known; isNumbered: whether that map shows the font numbers its letters as it likes,
- * so a code it lacks tells nothing; and isUndeclared: a TrueType font of single bytes that says nothing
- * at all of its letters.
+ * so a code it lacks tells nothing; isUndeclared: a TrueType font of single bytes that says nothing
+ * at all of its letters; and misnamed: see misnamedLetters.
  * @param {Object} font - See PdfPageInterpreter.fontNamed
  * @param {Object} letters - inFile: see PdfFile.fonts; known: what a first reading of the pages found
  *   of the fonts, by sameFontKey, or null: see PdfParser.lateFonts
@@ -760,6 +809,10 @@ async function learnLetters(font, { inFile, known }) {
         font.isNumbered = maps.every(isNumbered);
         // Which of them this is, and so which codes it lacks, isn't known
         if (maps.length > 1 && maps.some(map => map.size !== font.map.size)) font.isNumbered = false;
+        if (font.composite) {
+            const [first, ...others] = await Promise.all(maps.map((map, i) => misnamedLetters(map, own[i].readGlyphs)));
+            font.misnamed = new Map([...first].filter(([code, letter]) => others.every(other => other.get(code) === letter)));
+        }
     }
     font.isUndeclared = own.length > 0 && !font.composite && own.every(entry => entry.type === '/TrueType' && !entry.hasEncoding && !entry.hasMap && entry.isSymbolic);
     font.hasEncoding = own.length === 0 || own.some(entry => entry.hasEncoding);
@@ -784,7 +837,7 @@ function markUnidentified(chars) {
         if (!byFont.has(char.font)) byFont.set(char.font, []);
         byFont.get(char.font).push(char);
     }
-    const repaired = [...byFont].flatMap(([font, own]) => (font.composite ? repairCutLetters(font, own, chars) : []));
+    const repaired = [...byFont].flatMap(([font, own]) => [...renameLetters(font, own), ...(font.composite ? repairCutLetters(font, own, chars) : [])]);
     const words = drawnWords(chars);
     for (const [font, own] of byFont) {
         const { codes: unidentified, isAll } = unidentifiedCodes(font, words);
@@ -813,6 +866,31 @@ function markUnidentified(chars) {
                 char.unread = false;
             }
         }
+    }
+    return repaired;
+}
+
+/**
+ * Put right the letters of a font whose map names others for them, see misnamedLetters
+ * @param {Array<Object>} own - The page's letters in this font
+ * @returns {Array<string>} What was put right, as 'read → written'
+ */
+function renameLetters(font, own) {
+    const repaired = [];
+    if (!font.misnamed || font.misnamed.size === 0) return repaired;
+    // An `ı` that is never but among capitals is none
+    const isCapital = ({ text }) => /^\p{Lu}$/u.test(text);
+    const isAmongCapitals = code => {
+        const words = drawnWords(own).filter(word => word.some(char => char.code === code));
+        return words.every(word => word.length > 1 && word.every(char => char.code === code || !/^\p{L}/u.test(char.text) || isCapital(char)) && word.some(isCapital));
+    };
+    const letters = new Map([...font.misnamed].filter(([code, letter]) => letter.length === 1 || isAmongCapitals(code)).map(([code, letter]) => [code, letter.slice(-1)]));
+    for (const char of own) {
+        const letter = letters.get(char.code);
+        if (!letter || char.isGiven || char.unread) continue;
+        if (char.text !== letter) repaired.push(`${char.text} → ${letter}`);
+        Object.assign(char, { text: letter, isRepaired: true });
+        Object.assign(font.codes.get(char.code), { text: letter, raw: false });
     }
     return repaired;
 }
@@ -1444,7 +1522,7 @@ class PdfPageInterpreter {
         const isClose = bbox[2] - bbox[0] >= Math.abs(xStep) * 0.99 && bbox[3] - bbox[1] >= Math.abs(yStep) * 0.99;
         const share = count / (steps * steps) * Math.min(1, (bbox[2] - bbox[0]) / Math.abs(xStep)) * Math.min(1, (bbox[3] - bbox[1]) / Math.abs(yStep));
         const found = { isWhole: isClose && !hasPictures && count === steps * steps, color: colors.size === 1 ? [...colors][0] : null, share,
-            isEmpty: [cell.covers, cell.unclear, cell.rules, cell.dots, cell.drawings].every(items => items.length === 0) };
+            isEmpty: [cell.covers, cell.unclear, cell.rules, cell.dots, cell.drawings, cell.chars].every(items => items.length === 0) };
         known.set(key, found);
         return found;
     }
@@ -1459,6 +1537,23 @@ class PdfPageInterpreter {
         if (!tile) return '#808080';
         const { color: own, isEmpty } = this.tile(isStroke);
         return isEmpty ? null : own || '#000000';
+    }
+
+    /**
+     * What letters are filled with now, or outlined with
+     * @returns {{color: ?string, isWhole: boolean, shading: ?Object, shown: number, share: number}} color: null where it
+     *   isn't known or there are several; isWhole: it is all they are painted with, without the gaps of a
+     *   pattern; shading: the gradient, see addCover; shown: their opacity, 0 for a pattern that draws
+     *   nothing; share: how much of them is painted
+     */
+    ink(isStroke = false) {
+        const [color, tile] = isStroke ? [this.state.stroke, this.state.strokeTile] : [this.state.fill, this.state.tile];
+        const shown = this.opacity(isStroke);
+        if (color !== null) return { color, isWhole: true, shading: null, shown, share: 1 };
+        if (!tile) return { color: null, isWhole: true, shading: isStroke ? null : this.state.shading, shown, share: 1 };
+        const pattern = this.tile(isStroke);
+        const isKnown = pattern.isWhole || pattern.share > 0;
+        return { color: pattern.color, isWhole: pattern.isWhole, shading: null, shown: pattern.isEmpty ? 0 : shown, share: isKnown ? pattern.share : 1 };
     }
 
     /** Whether what is painted now in a color hides what is under it by itself */
@@ -1752,17 +1847,24 @@ class PdfPageInterpreter {
         // Letters slanted by the matrix rather than by the font
         const slant = Math.abs(text[0] * text[2] + text[1] * text[3]) /
             ((Math.hypot(text[0], text[1]) * Math.hypot(text[2], text[3])) || 1);
-        // Outlined only, or outlined around white: the outline is what is seen
+        // Outlined only, or outlined around white or around next to nothing: the outline is what is seen
         const isOutline = state.mode === 1 || state.mode === 5;
+        const isBoth = state.mode === 2 || state.mode === 6;
         const isWhite = color => color !== null && brightness(color) > 250;
-        const usesStroke = isOutline || ((state.mode === 2 || state.mode === 6) && isWhite(state.fill));
-        const solid = usesStroke ? state.stroke : state.fill;
+        const [filled, stroked] = [this.ink(), this.ink(true)];
+        const isHollow = isBoth && filled.shown < 0.5 && stroked.shown > filled.shown;
+        const usesStroke = isOutline || isHollow || (isBoth && isWhite(state.fill));
+        const { color: ink, isWhole, shading } = usesStroke ? stroked : filled;
+        const solid = isWhole ? ink : null;
         const alpha = this.opacity(usesStroke);
         const isMask = this.hiddenDepth > 0;
-        const hidden = !(this.visible || (isMask && this.contentStack.every(Boolean))) || this.opacity(isOutline) === 0;
+        const hidden = !(this.visible || (isMask && this.contentStack.every(Boolean))) || (this.opacity(isOutline) === 0 && !(isBoth && stroked.shown > 0));
         const invisible = state.mode === 3 || state.mode === 7;
+        // Painted with a pattern that draws nothing, or little
+        const isUnpainted = !isMask && (usesStroke ? stroked : filled).shown === 0 && alpha > 0;
+        const isSparse = !isMask && !isWhole && (usesStroke ? stroked : filled).share < 0.2;
         // Filled and outlined: how word processors draw bold in a font without one
-        const outlined = state.mode === 2 && state.lineWidth > 0;
+        const outlined = state.mode === 2 && state.lineWidth > 0 && !isHollow;
         if (font.failed && glyphs.length === 0 && !hidden && !invisible && !isMask) this.missing++;
 
         const scale = Math.hypot(text[0], text[1]) * Math.abs(hScale);
@@ -1837,6 +1939,8 @@ class PdfPageInterpreter {
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
                 color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid, modes: [state.blend, state.group.blend].filter(mode => mode !== 'source-over'),
+                // Only a hint of its color, to tell whether it shows: a pattern with gaps, a gradient
+                ...(solid === null && (ink || shading) ? { hint: { color: ink, shading } } : {}),
                 ...(isGuessed ? { isGuessed } : {}), isOutline: usesStroke, alpha, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
@@ -1849,11 +1953,11 @@ class PdfPageInterpreter {
                 if (state.mode === 7) clipped.push(char);
             } else {
                 const shown = masks.map(mask => shownThroughMask(mask, { x0: char.x0, x1: char.x1, y0: middle[1] - size / 6, y1: middle[1] + size / 6 }));
-                if (shown.includes(0)) {
+                if (shown.includes(0) || isUnpainted) {
                     if (string !== ' ') this.masked.push(char);
                     continue;
                 }
-                if (shown.includes(null) && string !== ' ') this.faded++;
+                if ((shown.includes(null) || isSparse) && string !== ' ') this.faded++;
                 if (isCut) char.place = place;
                 this.chars.push(char);
                 if (string !== ' ' && this.scope) this.drawnIn.add(this.scope);
@@ -2320,13 +2424,17 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
     const repaired = markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
-    await readShadings(page, interpreter.covers);
+    await readShadings(page, [...interpreter.covers, ...new Set(interpreter.chars.map(({ hint }) => hint).filter(Boolean))]);
     const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));
     const lost = [...interpreter.images.filter(isLost), ...interpreter.absent];
     interpreter.images = interpreter.images.filter(image => !lost.includes(image) && !isTransparent(image));
     interpreter.unclear.push(...lost);
     interpreter.covers = interpreter.covers.filter(({ image }) => !image || !lost.includes(image));
+    const hinted = interpreter.chars.filter(char => char.hint && takeHint(char));
     const hidden = takeHiddenLetters(interpreter);
+    // Light letters keep their color, as white text has it; others are written in the editor's
+    for (const char of hinted) if (brightness(char.solid) > 200) char.color = blendColor(char.solid, Math.max(char.alpha, MIN_TEXT_OPACITY)); else char.solid = null;
+    hidden.push(...takeHiddenShapes(interpreter, hidden));
     const isWritten = writtenPlaces(interpreter.chars);
     const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
     // (One or two letters are those a cell's background runs over)
@@ -2376,6 +2484,19 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         skew,
         annotations
     };
+}
+
+/**
+ * Give a letter painted with a gradient or a pattern the color it has all over, if it is one
+ * @returns {boolean} Whether it has
+ */
+function takeHint(char) {
+    const { color, colorAt } = char.hint;
+    const points = [...char.body, ...pointsAcross(char, letterWidth(char) * 0.4, 5)];
+    const colors = color ? [color] : colorAt ? points.map(([x, y]) => colorAt(x, y)) : [null];
+    if (!colors.every(own => own && isSameColor(own, colors[0]))) return false;
+    char.solid = colors[Math.floor(colors.length / 2)];
+    return true;
 }
 
 /** Give each area painted with a gradient its colors: colorAt, see gradientColors, and all of them */

@@ -882,3 +882,29 @@ test('a blank of small dots set far apart is written, a pattern of them isn\'t',
     for (let row = 0; row < 12; row++) dots(pattern, 200 + row * 4, 4);
     assert.ok(!texts(await convert(pattern)).join('').includes('___'));
 });
+
+test('the words of a justified paragraph in a narrow column keep their order, however far apart they stand', async () => {
+    const page = new PdfPage();
+    const rows = ['kayıt ile sunulan taraf', 'raporu (Ek-10) ve karar', 'değerlendirildiğinde iddia'];
+    rows.forEach((text, i) => justified(page, 70, 100 + i * 17, text, 290));
+    page.text(70, 151, 'ispatlanamamıştır.').text(70, 191, '2. MADDİ ZARAR', { font: 'B' }).text(70, 231, '3. TANIK ANLATIMLARI', { font: 'B' });
+    const next = ['davalı taraf ve belge', 'imzalanan ve teslim bedel', 'sonra teslim alınan kayıt'];
+    next.forEach((text, i) => justified(page, 70, 251 + i * 17, text, 290));
+    page.text(70, 302, 'tutar ödenmiştir.');
+    const parsed = await convert(page);
+    assert.equal(texts(parsed)[0], `${rows.join(' ')} ispatlanamamıştır.`);
+    assert.equal(texts(parsed).at(-1), `${next.join(' ')} tutar ödenmiştir.`);
+});
+
+test('a bold label that all but reaches the values\' tab stop is parted from its value', async () => {
+    const page = new PdfPage();
+    const rows = [['DAVACI', 'Lale Örnek'], ['DAVA DEĞERİ:', '12.500,00 TL'], ['KONU', 'İtirazın iptali'], ['ADRES', 'Örnek Mahallesi']];
+    const x = 71 + widthOf(rows[1][0], 12) + 0.02;
+    rows.forEach(([label, value], i) => page.text(71, 100 + i * 17, label, { font: 'B' }).text(x, 100 + i * 17, value));
+    // A word bold in part, elsewhere and where no other row has a value
+    page.text(71, 240, 'Yarı', { font: 'B' }).text(71 + widthOf('Yarı', 12), 240, 'sında kalan');
+    const result = await convertPdf(buildPdf([page]));
+    const lines = texts(result.parsed);
+    for (const [label, value] of rows) assert.ok(lines.includes(`${label}→${value}`), lines.join('|'));
+    assert.ok(lines.includes('Yarısında kalan'), lines.join('|'));
+});

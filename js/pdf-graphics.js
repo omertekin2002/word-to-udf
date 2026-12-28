@@ -369,6 +369,111 @@ function takeHiddenLetters(interpreter) {
     return away;
 }
 
+/**
+ * The stretches of a line that something painted later hides, as [from, to]
+ * @param {Array<Object>} covers - Those near it. One hides it only where it reaches past it on both sides:
+ *   a cell's color ends on the cell's lines, or just over them
+ */
+function hiddenStretches({ horizontal, at, from, to, thickness, order }, covers) {
+    const aside = thickness + 0.75;
+    const stretches = [];
+    for (const cover of covers) {
+        const [near, far, start, end] = horizontal ? [cover.y0, cover.y1, cover.x0, cover.x1] : [cover.x0, cover.x1, cover.y0, cover.y1];
+        const [first, last] = [Math.max(from, start), Math.min(to, end)];
+        if (cover.order <= order || near > at - aside || far < at + aside || last < first) continue;
+        if (!cover.contains && cover.clips.length === 0 && !isSeeThrough(cover)) {
+            stretches.push([first, last]);
+            continue;
+        }
+        const step = Math.max(1, (last - first) / 400);
+        const isHidden = along => [at - aside, at, at + aside].every(across => (horizontal ? coversPoint(cover, along, across) : coversPoint(cover, across, along)));
+        for (let along = first + step / 2; along < last; along += step) if (isHidden(along)) stretches.push([along - step / 2, along + step / 2]);
+    }
+    return stretches.sort((a, b) => a[0] - b[0]);
+}
+
+/**
+ * Take the lines, areas and drawings hidden by something painted over them later off a page, as the
+ * letters are: a table or a check box under a white area isn't there for a reader, and one that is ticked
+ * under a black bar isn't to be known. A line that only passes under something keeps its whole length.
+ * @param {PdfPageInterpreter} interpreter - Its rules, dots, fills, drawings and shapes are changed
+ * @param {Array<{char: Object, cover: Object}>} hidden - The letters taken out, see takeHiddenLetters
+ * @returns {Array<{char: Object, cover: Object}>} The check boxes and marks taken out, in the same form
+ */
+function takeHiddenShapes(interpreter, hidden) {
+    const items = ['rules', 'dots', 'fills', 'drawings', 'shapes'].flatMap(name => interpreter[name]);
+    const first = items.reduce((order, item) => Math.min(order, item.order), Infinity);
+    const covers = interpreter.covers.filter(cover => cover.opacity >= OPAQUE && !cover.isThin && cover.order > first && Math.min(boxWidth(cover), boxHeight(cover)) >= 2);
+    if (covers.length === 0) return [];
+    // By strips of the page, as in coverFinder
+    const strip = 24;
+    const strips = new Map();
+    for (const cover of covers) {
+        for (let at = Math.floor(cover.y0 / strip); at <= Math.floor(cover.y1 / strip); at++) {
+            if (!strips.has(at)) strips.set(at, []);
+            strips.get(at).push(cover);
+        }
+    }
+    const coversNear = ({ y0, y1 }) => {
+        const found = new Set();
+        for (let at = Math.floor(y0 / strip); at <= Math.floor(y1 / strip); at++) for (const cover of strips.get(at) || []) found.add(cover);
+        return [...found];
+    };
+    const coverOf = (box, order) => coversNear(box).find(cover => {
+        if (cover.order <= order || !isWithin(box, cover)) return false;
+        if (!cover.contains && cover.clips.length === 0 && !isSeeThrough(cover)) return true;
+        const steps = [0.02, 0.25, 0.5, 0.75, 0.98];
+        return steps.every(down => steps.every(across => coversPoint(cover, box.x0 + boxWidth(box) * across, box.y0 + boxHeight(box) * down)));
+    });
+
+    // Lines whole, though they are drawn cell by cell: [where it first shows, where it last does], or null
+    const seenOf = line => {
+        let [from, to] = [line.from, line.to];
+        const stretches = hiddenStretches(line, coversNear(ruleBox(line)));
+        for (const [start, end] of stretches) if (start <= from + 1.5) from = Math.max(from, end);
+        for (const [start, end] of stretches.sort((a, b) => b[1] - a[1])) if (end >= to - 1.5) to = Math.min(to, start);
+        return to - from > (line.to - line.from > 3 ? 1.5 : 0) ? [from, to] : null;
+    };
+    const seen = new Map();
+    for (const line of joinRules(interpreter.rules)) {
+        // (Painted in more than one step, a part can lie over what hides the others)
+        const orders = line.parts.map(({ order }) => order);
+        const isAtOnce = !coversNear(ruleBox(line)).some(({ order }) => order > least(orders) && order <= most(orders));
+        const ends = isAtOnce ? seenOf(line) : null;
+        for (const rule of line.parts) seen.set(rule, isAtOnce ? ends : seenOf(rule));
+    }
+    const gone = { chars: [...interpreter.chars, ...hidden.map(({ char }) => char)], images: [], rules: [], fills: [], drawings: [], shapes: [] };
+    interpreter.rules = interpreter.rules.flatMap(rule => {
+        const ends = seen.has(rule) ? seen.get(rule) : seenOf(rule);
+        const [from, to] = ends ? [Math.max(rule.from, ends[0]), Math.min(rule.to, ends[1])] : [0, 0];
+        if (from === rule.from && to === rule.to) return [rule];
+        if (to - from > 1) return [{ ...rule, from, to }];
+        gone.rules.push(rule);
+        return [];
+    });
+    interpreter.dots = interpreter.dots.filter(dot => hiddenStretches(dot, coversNear(ruleBox(dot))).length === 0);
+    for (const name of ['fills', 'drawings', 'shapes']) {
+        interpreter[name] = interpreter[name].filter(item => {
+            const isShown = !coverOf(name === 'shapes' && item.stroke ? growBox(item, item.width / 2) : item, item.order);
+            if (!isShown) gone[name].push(item);
+            return isShown;
+        });
+    }
+    if (gone.shapes.length + gone.rules.length === 0) return [];
+    const letters = new Set(gone.chars);
+    takeCheckBoxes(gone);
+    const boxes = gone.chars.filter(char => !letters.has(char));
+    if (boxes.length === 0) return [];
+    // One drawn anew over the white it was painted over with, as a form's fields are, shows all the same
+    const page = { ...interpreter, chars: [...interpreter.chars] };
+    takeCheckBoxes(page);
+    const isShown = char => page.chars.some(other => other.isMark && other.text === char.text && Math.abs(other.x0 - char.x0) <= 2 && Math.abs(other.y - char.y) <= 3);
+    return boxes.filter(char => !isShown(char)).map(char => {
+        const box = { x0: char.x0, x1: char.x1, y0: char.y - char.size * 0.5, y1: char.y - char.size * 0.2 };
+        return { char, cover: coverOf(box, first) };
+    }).filter(({ cover }) => cover);
+}
+
 // ---- Text and shapes on the page ---------------------------------------------------------------
 
 /** Where a letter counts as standing: the middle of it, a little above its baseline */
@@ -869,14 +974,17 @@ function joinShading(page) {
     page.fills = [...page.fills.filter(fill => !used.has(fill)), ...[...used.values()].filter(Boolean)].sort((a, b) => a.order - b.order);
 }
 
-/** Whether a dark filled area is the shading of one of the squares of a table's grid, or more */
-function isCellShading(tables, fill) {
+/**
+ * Whether a dark filled area is the shading of one of the squares of a table's grid, or more
+ * @param {number} [share] - How much of the square it has to cover
+ */
+function isCellShading(tables, fill, share = 0.5) {
     const [x, y] = boxCenter(fill);
     return tables.some(({ xs, ys }) => {
         const [column, row] = [xs.findIndex((at, i) => x >= at && x <= xs[i + 1]), ys.findIndex((at, i) => y >= at && y <= ys[i + 1])];
         if (column < 0 || row < 0) return false;
         const cell = { x0: xs[column], x1: xs[column + 1], y0: ys[row], y1: ys[row + 1] };
-        return boxArea(intersectBoxes(cell, fill)) > boxArea(cell) * 0.5;
+        return boxArea(intersectBoxes(cell, fill)) > boxArea(cell) * share;
     });
 }
 

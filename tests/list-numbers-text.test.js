@@ -384,3 +384,29 @@ test('a list paragraph of a note whose marker shows nothing is written without o
     assert.deepEqual(await converted(item('Giriş') + item('bir', 1) + item('Ara') + item('iki', 1), levels),
         [['1 Giriş', '1.1.\tbir', 'Ara', '2.1.\tiki'], { notesMoved: 1, listNumbersAsText: 2 }]);
 });
+
+test('a marker written as text whose hang is cut at the margin keeps its text beside it, before the paragraph\'s own stops', async () => {
+    const TAB = '<w:r><w:tab/></w:r>';
+    const RIGHT = '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="8505"/></w:tabs>';
+    const stops = async (left, by, text = '%1-)', jc = 'left') => {
+        const levels = lvl(0, 'decimal', text, { after: hanging(left, by) }).replace('<w:lvlJc w:val="left"/>', `<w:lvlJc w:val="${jc}"/>`);
+        const result = await convertBody(p(r('Asıl alacak') + TAB + r('14.250,00 TL'), numPr(1) + RIGHT), list(levels));
+        const [indent, first, tabSet] = layoutOf(result, 'Asıl alacak');
+        return [indent, first, ...tabSet.split(',').filter(stop => parseFloat(stop) <= 425.3)];
+    };
+    assert.deepEqual(await stops(0, 426), ['0.0', null, '21.3:0:0', '425.3:2:1']);
+    assert.deepEqual(await stops(-142, 426), ['0.0', null, '21.3:0:0', '425.3:2:1']);
+    assert.deepEqual(await stops(142, 426), ['7.1', '-7.1', '7.1:0:0', '21.3:0:0', '425.3:2:1']);
+    assert.deepEqual(await stops(426, 426), ['21.3', '-21.3', '21.3:0:0', '425.3:2:1']);
+    // One aligned to end where the line starts stood wholly in the margin: the hang holds a short
+    // one, a wider one needs its own room too
+    assert.deepEqual(await stops(426, 426, '%1-)', 'right'), ['21.3', '-21.3', '21.3:0:0', '425.3:2:1']);
+    assert.deepEqual(await stops(426, 426, 'Madde %1-)', 'right'), ['21.3', '-21.3', '21.3:0:0', '75.3:0:0', '425.3:2:1']);
+});
+
+test('a footnote\'s label keeps its text beside it too where the hang is cut', async () => {
+    const TAB = '<w:r><w:tab/></w:r>';
+    const note = p(r('(a)') + TAB + r('Asıl alacak') + TAB + r('14.250,00 TL'), '<w:tabs><w:tab w:val="right" w:pos="8505"/></w:tabs><w:ind w:left="0" w:hanging="426"/>');
+    const result = await convertBody(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: note } });
+    assert.match(layoutOf(result, 'Asıl alacak')[2], /^21\.3:0:0,425\.3:2:0/);
+});

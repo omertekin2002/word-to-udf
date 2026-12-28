@@ -67,7 +67,7 @@ function noteLineText({ parts, example }) {
  * to check in the UYAP editor under its own heading, each with its count where it has one. A missing
  * hash leaves its line out. Lines end with \r\n and the text starts with a UTF-8 byte order mark.
  * @param {Object} receipt
- * @param {{name: string, size: string, lastModified: ?number, output: string}} receipt.source
+ * @param {{name: string, size: {fileSize: number}, lastModified: ?number, output: string}} receipt.source
  * @param {number} receipt.convertedAt - When the conversion finished (ms since the epoch)
  * @param {?string} receipt.sourceHash - SHA-256 of the source, or null
  * @param {?string} receipt.outputHash - SHA-256 of the .udf, or null
