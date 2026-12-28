@@ -248,6 +248,42 @@ test('a number in the margin of a few pages, or beside a page number at the foot
     assert.deepEqual(examples(both.parsed, 'pdfPageNumberWritten'), ['Sayfa 1 / 3']);
 });
 
+test('a number of all pages after plain spaces is the page\'s, one of a thing\'s parts isn\'t', async () => {
+    const pages = own => runningPages(4, (page, i) => page.text(72, 800, own(i + 1), { size: 8 }));
+    for (const [own, rest] of [[n => `Örnek Hukuk Bürosu ${n}/4`, 'Örnek Hukuk Bürosu'], [n => `Doğrulama kodu: 7K4Q-ZT19 (${n}/4)`, 'Doğrulama kodu: 7K4Q-ZT19'], [n => `${n}/4 Örnek Hukuk Bürosu`, 'Örnek Hukuk Bürosu']]) {
+        const { parsed } = await convertPdf(buildPdf(pages(own)));
+        assert.deepEqual(texts(parsed.footer), [rest]);
+        assert.ok(parsed.pageNumber, rest);
+    }
+    // Annexes and payments are counted so too, and so are the parts of a longer file
+    for (const own of [n => `Örnek belge Ek ${n}/4`, n => `Ödeme planı Taksit ${n}/12`, n => `Örnek Hukuk Bürosu ${n % 2 + 1}/2`]) {
+        const { parsed } = await convertPdf(buildPdf(pages(own)));
+        assert.equal(parsed.pageNumber, null, own(1));
+        assert.ok([...texts(parsed.elements), ...texts(parsed.footer)].includes(own(2)), own(2));
+    }
+});
+
+test('the page and all pages far from a label are the page number, close to it they aren\'t', async () => {
+    const at = x => runningPages(3, (page, i) => page.text(72, 800, 'Örnek Mah. Uzun Sok. No:', { size: 9 }).text(x, 800, `${i + 1} / 3`, { size: 9 }).text(72, 812, '12/19 Örnekkent', { size: 9 }));
+    const far = (await convertPdf(buildPdf(at(490)))).parsed;
+    assert.ok(far.pageNumber);
+    assert.equal(texts(far.footer).join(' '), 'Örnek Mah. Uzun Sok. No: 12/19 Örnekkent');
+    assert.equal((await convertPdf(buildPdf(at(196)))).parsed.pageNumber, null);
+});
+
+test('a bold number alone at the top of several pages is the page\'s, a section\'s isn\'t', async () => {
+    for (const [own, count] of [[n => `-${n}-`, 3], [n => String(n), 4], [n => `(${n})`, 3]]) {
+        const { parsed } = await convertPdf(buildPdf(runningPages(count, (page, i) => i > 0 && page.centered(40, own(i + 1), { font: 'B' }))));
+        assert.ok(parsed.pageNumber, own(2));
+        assert.ok(!texts(parsed.elements).some(text => text === own(2)));
+    }
+    // Where the text begins, or on a page or two only
+    for (const [count, y] of [[4, 75], [2, 40]]) {
+        const { parsed } = await convertPdf(buildPdf(runningPages(count, (page, i) => page.centered(y, String(i + 1), { font: 'B' }).centered(y + 16, `Bölüm adı ${'abcd'[i]}`, { font: 'B' }), { top: 120 })));
+        assert.ok(texts(parsed.elements).some(text => text.startsWith('2')), `${count} pages`);
+    }
+});
+
 test('a letterhead\'s picture missing from a page, or on every other page, is the header\'s', async () => {
     const draw = has => convertPdf(buildPdf([0, 1, 2, 3, 4, 5].map(i => {
         const page = new PdfPage();

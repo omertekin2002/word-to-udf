@@ -178,6 +178,10 @@ const NUMBERS_IN_TEXT = [
     /\s[-–]\s*(?<value>\d{1,4})\s*\/\s*(?<count>\d{1,4})\s*$/u,
     new RegExp(`^${NAMED_NUMBER}(?:\\s*[|•·–-])?(?=\\s)`, 'iu'), new RegExp(`^(?<value>\\d{1,4})${PAGE_COUNT}\\s*[|•·](?=\\s)`, 'iu')
 ];
+// One of so many beside other text, with nothing but spaces between: only the other pages can prove it
+const COUNT_IN_TEXT = [/\s\(?(?<value>\d{1,4})\s?\/\s?(?<count>\d{1,4})\)?\s*$/u, /^\(?(?<value>\d{1,4})\s?\/\s?(?<count>\d{1,4})\)?(?=\s)/u];
+// A number between two dashes or brackets
+const NUMBER_BETWEEN = /^\s*(?:[-–—]\s*[^\s\p{P}]+\s*[-–—]|\([^)]+\)|\[[^\]]+\])\s*$/u;
 // What a footnote starts with
 const NOTE_MARK = /^(?:\d{1,3}(?!\d)[.)]?|\[\d{1,3}\]|\(\d{1,3}\)|[*†‡]+)/;
 // What a number after it is the number of, rather than the page's: "Fatura No", "TANIK", in small letters.
@@ -2461,9 +2465,10 @@ class PdfParser {
      * alone, or alone between wide gaps, with nothing but signs, the word for page and the number of
      * pages around it; or one after that word at either end of other text. The cells of a table can
      * hold several ("Revizyon No 02"): the likeliest comes first.
-     * @returns {Array<Object>} { value, count, line, words, hasWord, isRoman, isListLike, isAlone, isParted, cellsBefore, label } -
+     * @returns {Array<Object>} { value, count, line, words, hasWord, isRoman, isListLike, isAlone, isParted, cellsBefore, label, isBetween, isWeak } -
      *   words: those that are the number's; isAlone: its unit holds nothing else; isParted: a sign
-     *   stands between it and the text before it; label: that text, on its line
+     *   stands between it and the text before it; label: that text, on its line; isBetween: it stands
+     *   between two dashes or brackets; isWeak: only the same line on the other pages can prove it
      */
     pageNumbersIn({ lines, table }) {
         // "Sayfa No" and the number can stand in two columns: how many words before it are its label
@@ -2481,7 +2486,7 @@ class PdfParser {
             return {
                 isLeading: line.words[0] === own[0] && line.words.length > own.length && !/[|•·–-]\s*$/.test(match[0]),
                 gap: gap / line.size, value: isRoman ? romanValue(value) : Number(value), count: count ? Number(count) : null, line, words, isRoman,
-                hasWord: named > 0 || PAGE_WORD.test(match[0]), isListLike: /[.)]\s*$/.test(match[0]),
+                hasWord: named > 0 || PAGE_WORD.test(match[0]), isListLike: /[.)]\s*$/.test(match[0]) && !NUMBER_BETWEEN.test(match[0]), isBetween: NUMBER_BETWEEN.test(match[0]),
                 isAlone: lines.length === 1 && words.size === line.words.length, isParted: /^\s[|•·]/.test(match[0]),
                 cellsBefore: table ? before.filter((word, i) => i === 0 || this.startsColumn(word, line, table.xs)).length : 0,
                 label: before.slice(0, before.length - named).map(word => word.text).join(' ')
@@ -2515,6 +2520,13 @@ class PdfParser {
                 return [numberOf(match, line, words.slice(start, start + match[0].trim().split(' ').length))];
             }
         }
+        for (const line of lines) {
+            const match = COUNT_IN_TEXT.map(pattern => pattern.exec(line.text)).find(Boolean);
+            if (!match) continue;
+            const count = match[0].trim().split(' ').length;
+            const words = match.index === 0 ? line.words.slice(0, count) : line.words.slice(-count);
+            return [{ ...numberOf(match, line, words), isWeak: true }];
+        }
         return [];
     }
 
@@ -2525,15 +2537,28 @@ class PdfParser {
      * or in its own column of the line, and not be set like a heading. Each unit gets its number, or null.
      */
     validNumbers(units, pages, edge) {
+        // The other pages' numbers at the same height that are as far from their pages' own
+        const alikeOf = ({ y, page }, { value, count }, isAlike) => units.filter(unit => Math.abs(unit.y - y) <= 2 &&
+            unit.numbers.some(other => other.value - unit.page.number === value - page.number && other.count === count && isAlike(other)));
+        const restOf = ({ line, words }) => line.words.filter(word => !words.has(word)).map(word => word.text).join('');
+        const isBoldNumber = ({ words }) => [...words].every(word => word.chars.every(char => char.bold));
         const isPlausible = ({ number, size, page, table, y, isSmall }) => {
-            const { value, count, hasWord, isRoman, isListLike, isAlone, label, words } = number;
+            const { value, count, hasWord, isRoman, isListLike, isAlone, label } = number;
             if (count !== null && value > count) return false;
+            if (number.isWeak) {
+                // The same text on all pages of the count, and no kind of thing that is numbered
+                const alike = alikeOf({ y, page }, number, other => other.isWeak && restOf(other) === restOf(number));
+                return new Set(alike.map(unit => unit.page)).size === pages.length && pages.length > 1 && count >= pages.length &&
+                    (count === pages.length || pages.length > 2) && !NUMBERED_THING.test(label.toLocaleLowerCase('tr'));
+            }
             // "Sayfa 1 ..." can also start a line of the text
             const isRunOn = number.isLeading && size > page.area.size - 0.7 && number.line.x1 - number.line.x0 > (page.area.right - page.area.left) * 0.7;
             if (hasWord) return !isRunOn;
             // "Tanık   1" and "Fatura No:   7" are texts with a number, not a name and a page
             const counted = number.isParted && !table ? NUMBER_LABEL : NUMBERED_THING;
-            if (counted.test(label.toLocaleLowerCase('tr')) && (table || number.gap < 8 || !label.includes(' ') || /(?:no|:)\s*$/i.test(label))) return false;
+            // (but one that gives this page and all of them, away from the label, is the page's)
+            const isOwn = count === pages.length && value === page.number && count > 1 && number.gap > 4 && !table;
+            if (!isOwn && counted.test(label.toLocaleLowerCase('tr')) && (table || number.gap < 8 || !label.includes(' ') || /(?:no|:)\s*$/i.test(label))) return false;
             // So are "Adet   1" in a table (a name, a title and a number in one row are a header), and
             // "1.   Taraflar" and "Toplam adet   1" where the text's own lines stand
             const isInMargin = isSmall || y < page.height * 0.075;
@@ -2541,11 +2566,15 @@ class PdfParser {
             if (count === null && value >= 1900 && value < 2100 && pages.length < 12) return false;
             if (isRoman && (isListLike || size > page.area.size - 0.7)) return edge === 'footer' && !isListLike;
             if (edge === 'footer') return true;
-            const isBold = [...words].every(word => word.chars.every(char => char.bold));
-            return !isListLike && size <= page.area.size + 0.6 && !(isBold && isAlone);
+            if (isListLike || size > page.area.size + 0.6) return false;
+            // A bold one alone could be a section's: it has to stand in the margin, on several pages
+            if (!isAlone || !isBoldNumber(number)) return true;
+            const alike = alikeOf({ y, page }, number, other => other.isAlone && isBoldNumber(other) && other.isBetween === number.isBetween);
+            return y < page.height * 0.075 && new Set(alike.map(unit => unit.page)).size >= (number.isBetween ? 2 : 3);
         };
         const rows = [];
-        for (const unit of units) unit.numbers = unit.numbers.filter(number => isPlausible({ ...unit, number }));
+        const plausible = units.map(unit => unit.numbers.filter(number => isPlausible({ ...unit, number })));
+        units.forEach((unit, i) => { unit.numbers = plausible[i]; });
         // Of several, the one that goes up with the pages
         const isCounting = (unit, { value, isRoman }) => units.some(other => other.page !== unit.page && Math.abs(other.y - unit.y) <= 6 &&
             other.numbers.some(own => own.isRoman === isRoman && own.value - other.page.number === value - unit.page.number));
