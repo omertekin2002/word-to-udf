@@ -16,6 +16,7 @@ const MERGE_FINDING_KEYS = {
     mergeSignatures: 'merge.notes.mergeSignatures',
     mergeHeaders: 'merge.notes.mergeHeaders',
     mergeOffsets: 'merge.notes.mergeOffsets',
+    mergeUnshownText: 'merge.notes.mergeUnshownText',
     mergeParts: 'merge.notes.mergeParts',
     mergePageSetup: 'merge.notes.mergePageSetup',
     mergeBackground: 'merge.notes.mergeBackground',
@@ -226,14 +227,17 @@ class UdfMergeApp {
             if (findings.length > 0) this.say('merge.announce', { count: findings.length });
             else this.say('merge.success');
         } catch (error) {
+            const isNamed = Boolean(error) && Object.prototype.hasOwnProperty.call(MERGE_FAILURE_KEYS, error.code);
+            // Saved again, moved or deleted since they were added: all of them, so none is left for the next try
+            const unreadable = [];
+            if (!isNamed) for (const file of files) if (await isUnreadableFile(file)) unreadable.push(file.name);
             this.isMerging = false;
             this.updateButton();
             if (run !== this.run) return;
             console.error('Merge error:', error);
             this.clearStatus();
-            const key = error && Object.prototype.hasOwnProperty.call(MERGE_FAILURE_KEYS, error.code)
-                ? MERGE_FAILURE_KEYS[error.code] : 'merge.error.generic';
-            this.showError(key, { name: (error && error.file) || '' });
+            if (unreadable.length > 0) this.showError('merge.error.fileChanged', { names: unreadable.join(', ') });
+            else this.showError(isNamed ? MERGE_FAILURE_KEYS[error.code] : 'merge.error.generic', { name: (error && error.file) || '' });
             if (hadFocus) this.mergeBtn.focus();
         }
     }

@@ -61,6 +61,8 @@ const FINDING_KEYS = {
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
+    coveredText: 'notes.coveredText',
+    sameColorText: 'notes.sameColorText',
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
@@ -130,7 +132,10 @@ const FINDING_KEYS = {
     pdfDamagedPages: 'notes.pdfDamagedPages',
     pdfMissingText: 'notes.pdfMissingText',
     pdfLostPictures: 'notes.pdfLostPictures',
+    pdfFormFields: 'notes.pdfFormFields',
     pdfCoveredText: 'notes.pdfCoveredText',
+    pdfCutText: 'notes.pdfCutText',
+    pdfFadedText: 'notes.pdfFadedText',
     pdfScannedPages: 'notes.pdfScannedPages',
     pdfUnreadableText: 'notes.pdfUnreadableText',
     pdfUnreadableLines: 'notes.pdfUnreadableLines',
@@ -179,6 +184,9 @@ const FINDING_TIERS = {
     pageNumbers: 'content',
     comments: 'content',
     hiddenText: 'content',
+    // Text or a part of a picture a shape hid in Word, which the UDF shows
+    coveredText: 'content',
+    sameColorText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',
     damagedImage: 'content',
@@ -260,7 +268,10 @@ const FINDING_TIERS = {
     pdfDamagedPages: 'content',
     pdfMissingText: 'content',
     pdfLostPictures: 'content',
+    pdfFormFields: 'content',
     pdfCoveredText: 'content',
+    pdfCutText: 'content',
+    pdfFadedText: 'content',
     pdfScannedPages: 'content',
     pdfUnreadableText: 'content',
     pdfUnreadableLines: 'content',
@@ -323,7 +334,7 @@ const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'm
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
-    'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
+    'pdfFormFields', 'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
@@ -465,10 +476,17 @@ class WordToUdfApp {
         // File input change
         this.fileInput.addEventListener('change', (e) => this.handleFileSelect(e));
 
-        // Drag and drop
-        this.uploadZone.addEventListener('dragover', (e) => this.handleDragOver(e));
-        this.uploadZone.addEventListener('dragleave', (e) => this.handleDragLeave(e));
-        this.uploadZone.addEventListener('drop', (e) => this.handleDrop(e));
+        // Drag and drop: the whole card takes a file, as the upload zone is hidden while a file or a result is shown
+        this.uploadCard.addEventListener('dragover', (e) => this.handleDragOver(e));
+        this.uploadCard.addEventListener('dragleave', (e) => {
+            if (!this.uploadCard.contains(e.relatedTarget)) this.uploadCard.classList.remove('drag-over');
+        });
+        this.uploadCard.addEventListener('drop', (e) => this.handleDrop(e));
+        // A link dropped on the upload zone, such as an attachment dragged out of a web mail, isn't a file:
+        // the browser would leave the page for it
+        for (const type of ['dragover', 'drop']) this.uploadZone.addEventListener(type, (e) => e.preventDefault());
+        // Anywhere else the browser would open a dropped file in place of the page, or in a new tab
+        for (const type of ['dragover', 'drop']) document.addEventListener(type, (e) => this.refuseDrop(e));
 
         // Remove file
         this.removeFile.addEventListener('click', () => this.handleRemoveFile());
@@ -498,29 +516,52 @@ class WordToUdfApp {
         });
     }
 
-    handleDragOver(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.uploadZone.classList.add('drag-over');
+    /** Whether a drag brings files, and not text or a link, which the page leaves to the browser */
+    carriesFiles({ dataTransfer }) {
+        return Boolean(dataTransfer) && (Array.from(dataTransfer.types || []).includes('Files') || dataTransfer.files.length > 0);
     }
 
-    handleDragLeave(e) {
+    /** Whether a conversion is running: it is cancelled with KALDIR / REMOVE, not by a drop */
+    isConverting() {
+        return !this.progressContainer.classList.contains('hidden');
+    }
+
+    handleDragOver(e) {
+        // Left to refuseDrop, which shows that nothing can be dropped here
+        if (!this.carriesFiles(e) || this.isConverting()) return;
         e.preventDefault();
         e.stopPropagation();
-        this.uploadZone.classList.remove('drag-over');
+        this.uploadCard.classList.add('drag-over');
     }
 
     handleDrop(e) {
+        this.uploadCard.classList.remove('drag-over');
+        if (!this.carriesFiles(e) || this.isConverting()) return;
         e.preventDefault();
         e.stopPropagation();
-        this.uploadZone.classList.remove('drag-over');
 
         const files = e.dataTransfer.files;
-        if (files.length > 0) {
-            this.processFile(files[0]);
-            // One that can't be converted has its own message
-            if (files.length > 1 && this.selectedFile === files[0]) setTranslatedText(this.fileNote, 'file.onlyOne', { name: files[0].name });
+        if (files.length === 0) return;
+        const [file] = files;
+        if (!this.downloadSection.classList.contains('hidden')) {
+            // On a result, a new source: converted straight away, as with KAYNAĞI DEĞİŞTİR / REPLACE SOURCE.
+            // Of several files, which one was meant is the user's to confirm first
+            if (files.length === 1 || !isConvertible(file.name)) {
+                this.replaceSource(file);
+                return;
+            }
+            this.handleConvertAnother();
         }
+        this.processFile(file);
+        // One that can't be converted has its own message
+        if (files.length > 1 && this.selectedFile === file) setTranslatedText(this.fileNote, 'file.onlyOne', { name: file.name });
+    }
+
+    /** Keep the browser from opening a file dropped where the page takes none */
+    refuseDrop(e) {
+        if (!this.carriesFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'none';
     }
 
     /** Take away the message that the other files of a drop weren't taken */
@@ -664,6 +705,9 @@ class WordToUdfApp {
             // Read the document, once the browser has painted that it is doing so
             await this.showStage('progress.parsing');
             if (isStale()) return;
+            // The receipt's fingerprint of the source, read now: a file saved again while it is
+            // converted can't be read afterwards
+            const sourceHashing = sha256Hex(file);
             const document = await parser.parse(file, {
                 onPage: (page, pages) => {
                     if (!isStale()) this.showPage(page, pages);
@@ -680,7 +724,7 @@ class WordToUdfApp {
             if (isStale()) return;
 
             // Fingerprint the source and the .udf for the receipt, in the browser
-            const [sourceHash, outputHash] = await Promise.all([sha256Hex(file), sha256Hex(blob)]);
+            const [sourceHash, outputHash] = await Promise.all([sourceHashing, sha256Hex(blob)]);
             if (isStale()) return;
 
             this.convertedBlob = blob;
@@ -720,7 +764,10 @@ class WordToUdfApp {
             let failureKey = isParsing ? SOURCE_TYPE_KEYS[type] : 'error.generic';
             if (error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
                 failureKey = PARSE_FAILURE_KEYS[!isParsing && type === 'pdf' && error.code === 'tooLarge' ? 'pdfTooLarge' : error.code];
+            } else if (isParsing && await isUnreadableFile(file)) {
+                failureKey = 'error.fileChanged';
             }
+            if (isStale()) return;
             this.progressContainer.classList.add('hidden');
             this.convertBtn.classList.remove('hidden');
             this.showError(failureKey);

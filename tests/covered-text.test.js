@@ -1,0 +1,279 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const zlib = require('node:zlib');
+const { convertBody } = require('./helpers');
+
+// Text Word hides without marking it hidden. A box, picture or text box drawn over a line: the UDF can't put anything
+// over text, so what it covered can be read, and a coveredText note says so. Text in the color of what is behind it: it
+// stays unseen in the UDF, also where the shading behind it can't be written, and is a sameColorText note.
+// Neither note quotes the text.
+
+const EMU = 12700;
+const p = (inner, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${inner}</w:p>`;
+const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
+const color = val => `<w:color w:val="${val}"/>`;
+const shd = fill => `<w:shd w:val="clear" w:color="auto" w:fill="${fill}"/>`;
+const solid = (val, alpha = '') => `<a:solidFill><a:srgbClr val="${val}">${alpha}</a:srgbClr></a:solidFill>`;
+const NO_LINE = '<a:ln><a:noFill/></a:ln>';
+const LONG = 'Davacı vekili olarak duruşma gününün taraflara bildirilmesini ve tanıkların dinlenmesini talep ederiz. ';
+
+/** A drawing of width x height points at x, y from its column and paragraph (or what from says), in front of the text */
+const anchored = (graphic, { x = 0, y = 0, width = 280, height = 18, behind = 0, wrap = '<wp:wrapNone/>', from = ['column', 'paragraph'], depth = 5, inCell = 1 } = {}) =>
+    `<w:r><w:drawing><wp:anchor simplePos="0" relativeHeight="${depth}" behindDoc="${behind}" locked="0" layoutInCell="${inCell}" allowOverlap="1">` +
+    `<wp:positionH relativeFrom="${from[0]}"><wp:posOffset>${x * EMU}</wp:posOffset></wp:positionH>` +
+    `<wp:positionV relativeFrom="${from[1]}"><wp:posOffset>${y * EMU}</wp:posOffset></wp:positionV>` +
+    `<wp:extent cx="${width * EMU}" cy="${height * EMU}"/>${wrap}<wp:docPr id="1" name="Nesne"/><a:graphic>${graphic}</a:graphic></wp:anchor></w:drawing></w:r>`;
+const WPS = 'http://schemas.microsoft.com/office/word/2010/wordprocessingShape';
+const wsp = (fill, { text = null, prst = 'rect', line = NO_LINE, xfrm = '' } = {}) => `<wps:wsp><wps:spPr>${xfrm}<a:prstGeom prst="${prst}"/>${fill}${line}</wps:spPr>` +
+    `${text === null ? '' : `<wps:txbx><w:txbxContent>${p(text)}</w:txbxContent></wps:txbx>`}</wps:wsp>`;
+const box = (fill, options = {}) => anchored(`<a:graphicData uri="${WPS}">${wsp(fill, options)}</a:graphicData>`, options);
+const PICTURE = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+const picture = (options = {}, effect = '') => anchored(`<a:graphicData uri="${PICTURE}"><pic:pic><pic:nvPicPr><pic:cNvPr id="2" name="Resim"/></pic:nvPicPr>` +
+    `<pic:blipFill><a:blip r:embed="rId_image1">${effect}</a:blip></pic:blipFill><pic:spPr/></pic:pic></a:graphicData>`, options);
+const vml = (style, attributes = '', inner = '') => '<w:r><w:pict><v:rect style="position:absolute;margin-left:0;margin-top:0;width:280pt;height:18pt;' +
+    `${style}" stroked="f" ${attributes}>${inner}</v:rect></w:pict></w:r>`;
+
+/** A 20 x 10 PNG with alpha, whose pixel alphas alphaOf gives, every row filtered with filter */
+function png(alphaOf, filter = 0) {
+    const chunk = (type, data) => {
+        const length = Buffer.alloc(4);
+        length.writeUInt32BE(data.length);
+        const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+        const crc = Buffer.alloc(4);
+        crc.writeUInt32BE(zlib.crc32(body));
+        return Buffer.concat([length, body, crc]);
+    };
+    const rows = [];
+    for (let y = 0; y < 10; y++) {
+        const row = [...Array(20).keys()].flatMap(x => [200, 200, 200, alphaOf(x, y)]);
+        // Filter 1: each byte less the one a pixel before it
+        rows.push(filter, ...row.map((value, i) => (filter === 1 && i >= 4 ? (value - row[i - 4]) & 255 : value)));
+    }
+    const header = Buffer.from([0, 0, 0, 20, 0, 0, 0, 10, 8, 6, 0, 0, 0]);
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), chunk('IHDR', header),
+        chunk('IDAT', zlib.deflateSync(Buffer.from(rows))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+const plain = value => JSON.parse(JSON.stringify(value));
+const found = (parsed, code) => plain(parsed.findings).find(finding => finding.code === code);
+const covers = async (body, options) => {
+    const { parsed } = await convertBody(body, options);
+    const finding = found(parsed, 'coveredText');
+    return finding ? finding.count : 0;
+};
+const NAME = r('Davalının adı Rıfkı Uydurmaz olarak geçmektedir');
+const around = body => p(r('Birinci satır.')) + body + p(r('Son satır.'));
+const table = cells => `<w:tbl><w:tblGrid>${cells.map(() => '<w:gridCol w:w="4500"/>').join('')}</w:tblGrid><w:tr>` +
+    `${cells.map(([content, tcPr = '']) => `<w:tc><w:tcPr><w:tcW w:w="4500" w:type="dxa"/>${tcPr}</w:tcPr>${content}</w:tc>`).join('')}</w:tr></w:tbl>`;
+
+test('a shape, empty text box or picture over a line is reported where it is, without quoting the line', async () => {
+    const cases = {
+        'black shape': box(solid('000000')),
+        'white shape': box(solid('FFFFFF')),
+        'empty white text box': box(solid('FFFFFF'), { text: '' }),
+        'text box with other words': box(solid('FFFFFF'), { text: r('Adı gizlidir') }),
+        'shape filled by its style': anchored(`<a:graphicData uri="${WPS}"><wps:wsp><wps:spPr/><wps:style><a:lnRef idx="0"/><a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>` +
+            '</wps:style></wps:wsp></a:graphicData>'),
+        'thick line': box('', { prst: 'line', height: 0, y: 8, line: `<a:ln w="${14 * EMU}">${solid('000000')}</a:ln>` }),
+        'VML shape': vml('z-index:5', 'fillcolor="black"'),
+        'VML shape in its default white': vml('')
+    };
+    for (const [name, cover] of Object.entries(cases)) {
+        const { content, parsed } = await convertBody(around(p(cover + NAME)));
+        assert.ok(content.includes('Rıfkı Uydurmaz'), name);
+        assert.deepEqual(found(parsed, 'coveredText'), { code: 'coveredText', count: 1, examples: [],
+            occurrences: [{ example: '', location: { kind: 'paragraph', paragraph: 2 } }] }, name);
+    }
+});
+
+test('a shape is found over text it isn\'t anchored in: a neighbour, a line further down, or anywhere by the page', async () => {
+    assert.equal(await covers(p(box(solid('FFFFFF'), { text: '', y: 14 }) + r('Birinci satır.')) + p(NAME)), 1, 'the next paragraph');
+    assert.equal(await covers(p(r('Birinci satır.')) + p(NAME) + p(box(solid('000000'), { y: -14 }))), 1, 'the one before');
+    assert.equal(await covers(p(box(solid('000000'), { y: 42, height: 12 }) + r(LONG.repeat(6)))), 1, 'a line of a long paragraph');
+    const pageLeft = 100;
+    const lines = p(NAME).repeat(10);
+    assert.equal(await covers(p(box(solid('000000'), { from: ['page', 'margin'], x: pageLeft, y: 60 })) + lines), 1, 'by the page');
+    assert.equal(await covers(p(box(solid('000000'), { from: ['page', 'margin'], x: pageLeft, y: 500 })) + lines), 0, 'where the page is empty');
+});
+
+test('a shape in a table cell is placed by the cell', async () => {
+    const cell = options => table([[p(r('Ad'))], [p(box(solid('000000'), { width: 100, ...options }) + r('Rıfkı Uydurmaz'))]]);
+    assert.equal(await covers(cell()), 1);
+    assert.equal(await covers(cell({ x: 120 })), 0, 'beside the name');
+});
+
+test('a member of a group, and a VML group, cover text where they stand', async () => {
+    const GROUP = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+    const place = (x, y, cx, cy, more = '') => `<a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${cx}" cy="${cy}"/>${more}</a:xfrm>`;
+    const group = x => anchored(`<a:graphicData uri="${GROUP}"><wpg:wgp xmlns:wpg="${GROUP}"><wpg:grpSpPr>` +
+        `${place(0, 0, 400 * EMU, 20 * EMU, '<a:chOff x="1000" y="0"/><a:chExt cx="4000" cy="200"/>')}</wpg:grpSpPr>` +
+        `${wsp(solid('000000'), { xfrm: place(1000 + x, 0, 1000, 200) })}</wpg:wgp></a:graphicData>`, { width: 400, height: 20 });
+    assert.equal(await covers(p(group(0) + r('Rıfkı Uydurmaz'))), 1);
+    assert.equal(await covers(p(group(3000) + r('Rıfkı Uydurmaz'))), 0, 'the member is far to the right');
+
+    const old = left => '<w:r><w:pict><v:group style="position:absolute;margin-left:0;margin-top:0;width:400pt;height:20pt" coordorigin="1000,0" coordsize="4000,200">' +
+        `<v:rect style="position:absolute;left:${left};top:0;width:1000;height:200" fillcolor="black"/></v:group></w:pict></w:r>`;
+    assert.equal(await covers(p(old(1000) + r('Rıfkı Uydurmaz'))), 1);
+    assert.equal(await covers(p(old(4000) + r('Rıfkı Uydurmaz'))), 0);
+});
+
+test('a shape over the text of a text box, or over the header, is reported', async () => {
+    const under = box('<a:noFill/>', { text: NAME, y: 30, depth: 1 });
+    assert.equal(await covers(p(under + box(solid('000000'), { y: 32, depth: 9 }))), 1);
+    assert.equal(await covers(p(under.replace('relativeHeight="1"', 'relativeHeight="20"') + box(solid('000000'), { y: 32, depth: 9 }))), 0, 'behind the text box');
+
+    const parts = inner => ({ parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner }],
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708"/>' });
+    const { parsed } = await convertBody(p(r('Metin')), parts(p(box(solid('000000')) + NAME)));
+    assert.deepEqual(found(parsed, 'coveredText').occurrences, [{ example: '', location: { kind: 'header' } }]);
+    assert.equal(await covers(p(box(solid('FFFFFF'), { from: ['page', 'page'], x: 60, y: 34 }) + r('Metin')), parts(p(NAME))), 1, 'from the body');
+});
+
+test('a shape in a paragraph joined to the next one counts there', async () => {
+    const hidden = '<w:rPr><w:vanish/></w:rPr>';
+    assert.equal(await covers(p(box(solid('000000')), hidden) + p(NAME)), 1);
+    assert.equal(await covers(p(box(solid('000000')) + r('Sayın '), hidden) + p(NAME)), 1);
+});
+
+test('a drawing text wraps around, behind it, seen through, or beside it covers nothing', async () => {
+    const cases = {
+        'behind the text': box(solid('000000'), { behind: 1 }),
+        'square wrap': box(solid('000000'), { wrap: '<wp:wrapSquare wrapText="bothSides"/>' }),
+        'top and bottom wrap': box(solid('000000'), { wrap: '<wp:wrapTopAndBottom/>' }),
+        'no fill': box('<a:noFill/>', { line: `<a:ln w="9525">${solid('FF0000')}</a:ln>` }),
+        'highlighter': box(solid('FFFF00', '<a:alpha val="40000"/>')),
+        'thin line under the text': box('', { prst: 'line', height: 0, y: 14, line: `<a:ln w="9525">${solid('000000')}</a:ln>` }),
+        'to the right of the text': box(solid('FFFFFF'), { x: 330, width: 100, text: r('Kaşe') }),
+        'below the text': box(solid('FFFFFF'), { y: 200, text: r('Kaşe') }),
+        'VML behind the text': vml('z-index:-5', 'fillcolor="black"'),
+        'VML without a fill': vml('', 'filled="f"'),
+        'VML seen through': vml('', 'fillcolor="yellow"', '<v:fill opacity="26214f"/>'),
+        'VML with a wrap': vml('', 'fillcolor="black"', '<w10:wrap xmlns:w10="urn:schemas-microsoft-com:office:word" type="square"/>')
+    };
+    for (const [name, drawing] of Object.entries(cases)) assert.equal(await covers(p(drawing + NAME)), 0, name);
+    // A stamp in the free space beside a centered heading keeps only its own note
+    const { parsed } = await convertBody(p(box(solid('FFFFFF'), { x: 370, width: 90, height: 30, text: r('TEDBİR') }) + r('ASLİYE HUKUK MAHKEMESİNE'), '<w:jc w:val="center"/>'));
+    assert.deepEqual(plain(parsed.findings).map(({ code }) => code), ['textBoxes']);
+    assert.equal(await covers(p(`<w:r><w:rPr><w:vanish/></w:rPr>${box(solid('000000')).slice('<w:r>'.length)}` + NAME)), 0, 'hidden');
+});
+
+test('a picture in front of a line covers it unless it is seen through', async () => {
+    const media = data => ({ media: { 'image1.png': data } });
+    const body = p(picture() + NAME);
+    const signature = (x, y) => (Math.abs(y - 5) < 1 ? 255 : 0);
+    for (const filter of [0, 1]) {
+        assert.equal(await covers(body, media(png(() => 255, filter))), 1, 'opaque, though it has alpha');
+        assert.equal(await covers(body, media(png(signature, filter))), 0, 'a signature on a clear ground');
+    }
+    assert.equal(await covers(p(picture({}, '<a:alphaModFix amt="50000"/>') + NAME), media(png(() => 255))), 0, 'faded');
+    assert.equal(await covers(p(picture({ x: 330, width: 80 }) + NAME), media(png(() => 255))), 0, 'beside the text');
+});
+
+const INLINE_PICTURE = `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${200 * EMU}"/><wp:docPr id="3" name="Ekran"/>` +
+    `${/<a:graphic>.*<\/a:graphic>/.exec(picture())[0]}</wp:inline></w:drawing></w:r>`;
+const opaque = { media: { 'image1.png': png(() => 255) } };
+
+test('a shape over a part of a picture is reported, as the whole picture shows in the UDF', async () => {
+    const bar = options => box(solid('000000'), { x: 50, y: 60, width: 80, height: 14, ...options });
+    const cases = {
+        'in its paragraph': p(bar() + INLINE_PICTURE),
+        'in the paragraph after it': p(INLINE_PICTURE) + p(bar({ y: -100 }) + r('Ek-1')),
+        'in a cell': table([[p(r('Ek'))], [p(bar() + INLINE_PICTURE)]]),
+        'larger than the picture': p(bar({ x: -10, y: -10, width: 330, height: 220 }) + INLINE_PICTURE),
+        'the text wraps around the picture': p(picture({ width: 200, height: 150, wrap: '<wp:wrapSquare wrapText="bothSides"/>', depth: 1 }) + bar({ depth: 9 }))
+    };
+    for (const [name, body] of Object.entries(cases)) assert.equal(await covers(body, opaque), 1, name);
+});
+
+test('an outline, an arrow or a caption by a picture, and a picture on another or behind a text box, cover no picture', async () => {
+    const caption = options => box(solid('FFFFFF'), { text: r('Ek-1'), ...options });
+    const cases = {
+        'red frame': p(box('<a:noFill/>', { x: 50, y: 50, width: 80, height: 40, line: `<a:ln w="28575">${solid('FF0000')}</a:ln>` }) + INLINE_PICTURE),
+        'red arrow': p(box(solid('FF0000'), { prst: 'rightArrow', x: 50, y: 50, width: 80, height: 40 }) + INLINE_PICTURE),
+        'caption beside it': p(caption({ x: 305, y: 50, width: 100, height: 40 }) + INLINE_PICTURE),
+        'caption under it': p(caption({ y: 204, width: 300 }) + INLINE_PICTURE),
+        'picture on a picture': p(picture({ width: 150, height: 100, depth: 1 }) + picture({ x: 100, y: 20, width: 150, height: 100, depth: 2 })),
+        'page background': p(picture({ from: ['page', 'page'], width: 595, height: 842, behind: 1, depth: 1 }) +
+            caption({ from: ['page', 'page'], x: 200, y: 500, depth: 9 }))
+    };
+    for (const [name, body] of Object.entries(cases)) assert.equal(await covers(body, opaque), 0, name);
+});
+
+test('a member of an inline group covers the text box or picture below it in the group', async () => {
+    const GROUP = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+    const place = (x, width, more = '') => `<a:xfrm><a:off x="${x * EMU}" y="0"/><a:ext cx="${width * EMU}" cy="${40 * EMU}"/>${more}</a:xfrm>`;
+    const group = members => `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${40 * EMU}"/><wp:docPr id="4" name="Grup"/><a:graphic>` +
+        `<a:graphicData uri="${GROUP}"><wpg:wgp xmlns:wpg="${GROUP}"><wpg:grpSpPr>${place(0, 300, `<a:chOff x="0" y="0"/><a:chExt cx="${300 * EMU}" cy="${40 * EMU}"/>`)}</wpg:grpSpPr>` +
+        `${members}</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    const name = wsp('<a:noFill/>', { text: NAME, xfrm: place(0, 140) });
+    const photo = /<pic:pic>.*<\/pic:pic>/.exec(picture())[0].replace('<pic:spPr/>', `<pic:spPr>${place(0, 140)}</pic:spPr>`);
+    const bar = x => wsp(solid('000000'), { xfrm: place(x, 100) });
+    assert.equal(await covers(p(group(name + bar(0)))), 1, 'text box');
+    assert.equal(await covers(p(group(photo + bar(0))), opaque), 1, 'picture');
+    assert.equal(await covers(p(group(name + bar(150)))), 0, 'beside it');
+    assert.equal(await covers(p(group(bar(0) + name))), 0, 'below it');
+
+    const old = left => '<w:r><w:pict><v:group style="width:400pt;height:20pt" coordorigin="0,0" coordsize="4000,200">' +
+        `<v:rect style="position:absolute;left:0;top:0;width:1000;height:200"><v:textbox><w:txbxContent>${p(NAME)}</w:txbxContent></v:textbox></v:rect>` +
+        `<v:rect style="position:absolute;left:${left};top:0;width:1000;height:200" fillcolor="black"/></v:group></w:pict></w:r>`;
+    assert.equal(await covers(p(old(0))), 1);
+    assert.equal(await covers(p(old(1500))), 0);
+});
+
+test('a long document with thousands of shapes is looked through in a moment', async () => {
+    const body = p(box(solid('000000'), { x: 600, y: -400, height: 5 }) + r(LONG.repeat(3))).repeat(1500);
+    const start = Date.now();
+    assert.equal(await covers(body), 0);
+    assert.ok(Date.now() - start < 12000);
+});
+
+const contents = (doc, content) => [...doc.querySelectorAll('content')].map(el => [content.substr(Number(el.getAttribute('startOffset')), Number(el.getAttribute('length'))),
+    el.getAttribute('foreground'), el.getAttribute('background')]);
+const BLACK = '-16777216';
+const NAVY = String((0xFF1F3864 | 0));
+
+test('text the lost shading of its paragraph or text box hid stays hidden, and is reported', async () => {
+    const cell = await convertBody(table([[p(r('Gizli ad', color('1F3864')), shd('1F3864'))]]) + p(r('Son')));
+    assert.deepEqual(contents(cell.doc, cell.content).find(([text]) => text === 'Gizli ad'), ['Gizli ad', NAVY, NAVY]);
+    assert.deepEqual(found(cell.parsed, 'sameColorText'), { code: 'sameColorText', count: 1, examples: [],
+        occurrences: [{ example: '', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }] });
+
+    const boxed = await convertBody(p(r('Önce') + box(solid('000000'), { y: 40, text: r('Gizli ad', color('000000')) })));
+    assert.deepEqual(contents(boxed.doc, boxed.content).find(([text]) => text === 'Gizli ad'), ['Gizli ad', BLACK, BLACK]);
+    assert.equal(found(boxed.parsed, 'sameColorText').count, 1);
+});
+
+test('text in the color of its own highlight, shading, cell or the page is written as it is and reported', async () => {
+    const black = color('000000');
+    const cases = {
+        highlight: p(r('Gizli ad', `${black}<w:highlight w:val="black"/>`)),
+        shading: p(r('Gizli ad', black + shd('000000'))),
+        'yellow on yellow': p(r('Gizli ad', `${color('FFFF00')}<w:highlight w:val="yellow"/>`)),
+        paragraph: p(r('Gizli ad', black), shd('000000')),
+        cell: table([[p(r('Gizli ad', black)), shd('000000')]]),
+        'white on the page': p(r('Gizli ad', color('FFFFFF')))
+    };
+    for (const [name, body] of Object.entries(cases)) {
+        const { content, parsed } = await convertBody(body + p(r('Son')));
+        assert.ok(content.includes('Gizli ad'), name);
+        assert.deepEqual([found(parsed, 'sameColorText').count, found(parsed, 'sameColorText').examples], [1, []], name);
+    }
+    const note = await convertBody(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: p(r('Gizli ad', color('FFFFFF'))) } });
+    assert.equal(found(note.parsed, 'sameColorText').count, 1);
+});
+
+test('text that can be seen isn\'t reported: automatic color, readable or merely pale text, and white space', async () => {
+    const cases = {
+        'automatic color, white on black': p(r('Ad', '<w:highlight w:val="black"/>')),
+        'white in a dark cell': table([[p(r('Ad', color('FFFFFF'))), shd('1F3864')]]),
+        'white in a dark paragraph in a cell': table([[p(r('Ad', color('FFFFFF')), shd('1F3864'))]]),
+        'its own background in a cell of its color': table([[p(r('Ad', `${color('000000')}<w:highlight w:val="yellow"/>`)), shd('000000')]]),
+        'pale on white': p(r('Ad', color('D9D9D9'))),
+        'red on a green as bright': p(r('Ad', color('FF0000') + shd('008000'))),
+        'white dots that make room': p(r('Ad') + r('.....', color('FFFFFF')) + r(' ', color('FFFFFF')))
+    };
+    for (const [name, body] of Object.entries(cases)) {
+        const { parsed } = await convertBody(body + p(r('Son')));
+        assert.equal(found(parsed, 'sameColorText'), undefined, name);
+    }
+});

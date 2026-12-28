@@ -169,3 +169,54 @@ test('the petition fixtures give no tablePlacement note', async () => {
         assert.ok(!plain(parsed.findings).some(f => f.code === 'tablePlacement'), petition.name);
     }
 });
+
+test('a centred or right-aligned table that fills its room stands where a left-aligned one does, and gives no note', async () => {
+    // The text is 9072 twips wide
+    const sectPr = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417"/>';
+    const wide = (tblPr, widths, { inner = '', trPr = '' } = {}) => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid>${widths.map(w => `<w:gridCol w:w="${w}"/>`).join('')}</w:tblGrid>` +
+        `<w:tr>${widths.map(() => `<w:tc>${p(r('a'))}</w:tc>`).join('')}</w:tr>` +
+        `<w:tr>${trPr && `<w:trPr>${trPr}</w:trPr>`}${widths.map(() => `<w:tc>${p(r('b'))}${inner && inner + p('')}</w:tc>`).join('')}</w:tr></w:tbl>${p(r('-'))}`;
+    const placed = async (body, options = { sectPr }) => count((await convertBody(body, options)).parsed, 'tablePlacement');
+    const ordinary = tblPr => wide(tblPr, [4536, 4536]).replaceAll('<w:tc>', '<w:tc><w:tcPr><w:tcW w:w="4536" w:type="dxa"/></w:tcPr>');
+    const width = (w, type = 'dxa') => `<w:tblW w:w="${w}" w:type="${type}"/>`;
+
+    for (const val of ['center', 'right', 'end']) {
+        assert.equal(await placed(wide(width(9072) + jc(val), [4536, 4536])), 0, val);
+        assert.equal(await placed(wide(width(5000, 'pct') + jc(val), [4536, 4536])), 0, `${val} %100`);
+        assert.equal(await placed(wide(width(5000, 'pct') + jc(val), [4250, 4250])), 0, `${val} %100, its grid short`);
+        assert.equal(await placed(ordinary(width(0, 'auto') + jc(val))), 0, `${val} auto`);
+        // Equal columns and no other width: Word fits the table to its text
+        assert.equal(await placed(wide(width(0, 'auto') + jc(val), [4536, 4536])), 1, `${val} auto, no cell widths`);
+        assert.equal(await placed(wide(width(4000) + jc(val), [2000, 2000])), 1, `${val} narrow`);
+        // Hanging out into the left margin
+        assert.equal(await placed(wide(width(9672) + jc(val), [4836, 4836])), 1, `${val} wide`);
+        assert.equal(await placed(wide(width(9072) + jc(val) + FLOATING, [4536, 4536])), 1, `${val} floating`);
+        assert.equal(await placed(wide(width(9072) + jc(val) + '<w:bidiVisual/>', [4536, 4536])), 1, `${val} right to left`);
+        // Without page margins the text width isn't known
+        assert.equal(await placed(wide(width(9072) + jc(val), [4536, 4536]), {}), 1, `${val} no margins`);
+        // A row of its own alignment
+        assert.equal(await placed(wide(width(9072), [4536, 4536], { trPr: jc(val) })), 0, `${val} row`);
+        assert.equal(await placed(wide(width(4000), [2000, 2000], { trPr: jc(val) })), 1, `${val} narrow row`);
+    }
+    // Token widths, as docx.js writes them: Word fits the table to its text
+    assert.equal(await placed(wide(jc('center'), [100, 100])), 1);
+    // 300 twips narrower: 150 to each side when centred, 300 on the left when right-aligned
+    assert.equal(await placed(wide(width(8772) + jc('center'), [4386, 4386])), 0);
+    assert.equal(await placed(wide(width(8772) + jc('right'), [4386, 4386])), 1);
+    // A row that skips columns is narrower than its table, and moves by itself; one that skips a sliver doesn't
+    const skipping = (tblPr, skipped, trPr = '') => `<w:tbl><w:tblPr>${width(9072) + tblPr}</w:tblPr><w:tblGrid><w:gridCol w:w="4000"/>` +
+        `<w:gridCol w:w="${5072 - skipped}"/><w:gridCol w:w="${skipped}"/></w:tblGrid>` +
+        `<w:tr>${trPr && `<w:trPr>${trPr}</w:trPr>`}<w:tc>${p(r('a'))}</w:tc><w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr>${p(r('b'))}</w:tc></w:tr>` +
+        `<w:tr><w:trPr><w:gridAfter w:val="1"/>${trPr}</w:trPr><w:tc>${p(r('c'))}</w:tc><w:tc>${p(r('d'))}</w:tc></w:tr></w:tbl>${p(r('-'))}`;
+    assert.equal(await placed(skipping(jc('center'), 2500)), 1);
+    assert.equal(await placed(skipping('', 2500, jc('center'))), 1);
+    assert.equal(await placed(skipping(jc('center'), 36)), 0);
+    // An indent counts only for left-aligned rows: the table's moves the first row, not the centred one
+    const indented = (tblPr, trPr) => placed(wide(width(9072) + tblPr, [4536, 4536], { trPr }));
+    assert.equal(await indented(ind(500), jc('center')), 2);
+    assert.equal(await indented(ind(500) + jc('center'), jc('right')), 0);
+    // A nested table's room is its cell
+    const nested = w => table({ tblPr: jc('center'), rows: [[p(r('iç'))]] }).replace('w:w="1500"', `w:w="${w}"`);
+    assert.equal(await placed(wide(width(9072), [9072], { inner: nested(8856) })), 0);
+    assert.equal(await placed(wide(width(9072), [9072], { inner: nested(4000) })), 1);
+});

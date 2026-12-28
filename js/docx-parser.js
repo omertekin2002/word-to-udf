@@ -225,7 +225,8 @@ const SYMBOL_FONTS = {
     // describes as another size or weight of such a glyph (w-2163 BOX 1 is a smaller w-1168 BOX 2)
     // maps to the same character, and one it only names maps to the character Unicode has since encoded
     // under that name or, for the plain arrows, to the ordinary arrow that way, which text fonts have.
-    // Leaf and quilt ornaments, crosses and asterisks drawn in several weights, and the Windows logo are unmapped.
+    // The full moon of w-2129 is a plain ring, and what LibreOffice saves a list's ○ as: it maps to that, as a font
+    // may draw the moon in color. Leaf and quilt ornaments, crosses and asterisks drawn in several weights, and the Windows logo are unmapped.
     'wingdings': {
         0x21: '✎', // w-1033 U+270E LOWER RIGHT PENCIL
         0x22: '✂', // w-1034 U+2702 BLACK SCISSORS
@@ -518,7 +519,7 @@ const SYMBOL_FONTS = {
         0x7D: '❾', // w-2125 U+277E DINGBAT NEGATIVE CIRCLED DIGIT NINE
         0x7E: '❿', // w-2126 U+277F DINGBAT NEGATIVE CIRCLED NUMBER TEN
         0x80: '☉', // w-2128 U+2609 SUN
-        0x81: '🌕', // w-2129 U+1F315 FULL MOON SYMBOL
+        0x81: '○', // w-2129 U+25CB WHITE CIRCLE, for U+1F315 FULL MOON SYMBOL
         0x82: '☽', // w-2130 U+263D FIRST QUARTER MOON
         0x83: '☾', // w-2131 U+263E LAST QUARTER MOON
         0x84: '¶', // w-2132 U+00B6 PILCROW SIGN
@@ -831,7 +832,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'sameColorText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
@@ -1011,6 +1012,9 @@ const LETTERHEAD_GAP = 12;
 // The w:pgSz and w:pgMar attributes a section's page setup is compared on (see sectionLayoutDiffers)
 const PAGE_SIZE_ATTRIBUTES = ['w:w', 'w:h'];
 const PAGE_MARGIN_ATTRIBUTES = ['w:top', 'w:right', 'w:bottom', 'w:left'];
+// How far two sections' margins may differ, in twips, and still be the same (0.5 pt): 2.5 cm is written
+// as 1417 or 1418, and nobody sees the difference
+const PAGE_MARGIN_TOLERANCE = 10;
 
 // A4 in twips, width and height (210 × 297 mm): the only paper size the UDF documents
 // (<pageFormat mediaSizeName="1">), so the only one the generator writes. A document whose main section's page
@@ -1156,6 +1160,15 @@ const MAX_CANVAS_PIXELS = 40 * 1000 * 1000;
 
 // Bytes; no PNG or JPEG is shorter
 const SMALLEST_PICTURE = 57;
+
+// The optional chunks of a PNG that decide how its picture looks (see withoutMetadata): transparency,
+// color space, significant bits, background and density
+const PNG_PICTURE_CHUNKS = ['tRNS', 'iCCP', 'sRGB', 'gAMA', 'cHRM', 'cICP', 'mDCV', 'cLLI', 'cLLi', 'sBIT', 'bKGD', 'pHYs'];
+// The application segments of a JPEG that do, by marker, and how their contents start: density, color
+// profile and Adobe's color transform. Others hold EXIF, XMP, Photoshop's or a camera maker's data.
+const JPEG_PICTURE_SEGMENTS = { 0xE0: 'JFIF\0', 0xE2: 'ICC_PROFILE\0', 0xEE: 'Adobe' };
+// A JFIF segment without a thumbnail, whose two sizes are its last bytes; density unknown
+const PLAIN_JFIF = [0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0];
 
 // The EXIF tag (TIFF IFD0) that says how a camera was held
 const ORIENTATION_TAG = 0x0112;
@@ -2007,6 +2020,92 @@ function withoutOrientation(bytes, format) {
 }
 
 /**
+ * A PNG's or JPEG's bytes without what the picture doesn't show: where and by whom a photo was
+ * taken, comments, thumbnails, editing data, further pictures and anything after its end. It isn't
+ * encoded again: what decides its pixels, colors and density is copied as it is.
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {Uint8Array} The same array when there is nothing to leave out, when it can't be read as
+ *   far as its picture data, or for another format; else a copy
+ */
+function withoutMetadata(bytes, format) {
+    const parts = format === 'PNG' ? pngPictureParts(bytes) : format === 'JPEG' || format === CMYK_JPEG ? jpegPictureParts(bytes) : null;
+    const length = parts ? parts.reduce((sum, part) => sum + part.length, 0) : bytes.length;
+    if (length === bytes.length) return bytes;
+    const copy = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts) {
+        copy.set(part, at);
+        at += part.length;
+    }
+    return copy;
+}
+
+/**
+ * The parts of a PNG that make up its picture: its signature, its critical chunks (a capital first
+ * letter) and those in PNG_PICTURE_CHUNKS. An animation's further frames, which Word doesn't show, aren't.
+ * @param {Uint8Array} bytes
+ * @returns {Array<Uint8Array>|null} null when it has no picture data
+ */
+function pngPictureParts(bytes) {
+    const chunks = pngChunks(bytes);
+    if (!chunks.some(({ type }) => type === 'IDAT')) return null;
+    return [bytes.subarray(0, 8), ...chunks.filter(({ type }) => /^[A-Z]/.test(type) || PNG_PICTURE_CHUNKS.includes(type))
+        .map(({ start, end }) => bytes.subarray(start, end))];
+}
+
+/**
+ * The parts of a JPEG that make up its picture: every segment and scan up to its end, but comments
+ * and the application segments other than JPEG_PICTURE_SEGMENTS. Markers are looked for as decoders
+ * do, so one inside a segment, such as the end of an EXIF thumbnail, isn't taken for the picture's.
+ * A JFIF segment's own thumbnail goes too. EXIF data also says that the colors are stored as YCbCr:
+ * where nothing else does, a JFIF segment, which says the same, takes its place, as some decoders
+ * (Java's) otherwise guess, and may show such a photo in false colors.
+ * @param {Uint8Array} bytes
+ * @returns {Array<Uint8Array>|null} null when it can't be read as far as its picture data
+ */
+function jpegPictureParts(bytes) {
+    const startsWith = (at, text) => Array.from(text).every((letter, i) => bytes[at + i] === letter.charCodeAt(0));
+    const parts = [bytes.subarray(0, 2)];
+    let [at, scanned, inScan, hasExif, saysColors] = [2, false, false, false, false];
+    while (true) {
+        let next = bytes.indexOf(0xFF, at);
+        // In a scan, 0xFF 0x00 is data; elsewhere 0xFF repeated is filling
+        while (next >= 0 && next + 1 < bytes.length && [0x00, 0xFF].includes(bytes[next + 1])) next = bytes.indexOf(0xFF, next + 1);
+        const found = next >= 0 && next + 1 < bytes.length;
+        if (inScan) parts.push(bytes.subarray(at, found ? next : bytes.length));
+        // A picture cut short: what there is of it stays
+        if (!found) break;
+        const marker = bytes[next + 1];
+        const standalone = marker === 0x01 || (marker >= 0xD0 && marker <= 0xD9);
+        const end = standalone ? next + 2 : next + 2 + (bytes[next + 2] << 8 | bytes[next + 3]);
+        if (!standalone && (end < next + 4 || end > bytes.length)) {
+            if (scanned) parts.push(bytes.subarray(next));
+            break;
+        }
+        const name = JPEG_PICTURE_SEGMENTS[marker];
+        const application = marker >= 0xE0 && marker <= 0xEF;
+        if (application ? name && startsWith(next + 4, name) : marker !== 0xFE) {
+            if (marker === 0xE0 && end > next + PLAIN_JFIF.length) {
+                parts.push(Uint8Array.from(PLAIN_JFIF.slice(0, 4)), bytes.subarray(next + 4, next + 16), new Uint8Array(2));
+            } else parts.push(bytes.subarray(next, end));
+            if (marker === 0xE0 || marker === 0xEE) saysColors = true;
+        } else if (marker === 0xE1 && startsWith(next + 4, 'Exif\0')) hasExif = true;
+        // Components named R, G and B are stored as such, whatever the EXIF data says
+        if (hasExif && !saysColors && marker >= 0xC0 && marker <= 0xC2 && bytes[next + 9] === 3 &&
+            !['R', 'G', 'B'].every((letter, i) => bytes[next + 10 + 3 * i] === letter.charCodeAt(0))) {
+            parts.splice(1, 0, Uint8Array.from(PLAIN_JFIF));
+            saysColors = true;
+        }
+        at = end;
+        if (marker === 0xD9) break;
+        if (marker === 0xDA) scanned = inScan = true;
+        else if (!standalone) inScan = false;
+    }
+    return scanned ? parts : null;
+}
+
+/**
  * The upright box around a picture turned by any angle
  * @param {number} width
  * @param {number} height
@@ -2609,6 +2708,11 @@ function shadingColor(shd) {
 function solidOrFill(shd) {
     const solidColor = shd.getAttribute('w:val') === 'solid' ? hexColor(shd.getAttribute('w:color') || 'auto') : null;
     return solidColor === null ? hexColor(shd.getAttribute('w:fill') || 'auto') : solidColor;
+}
+
+/** Whether a table's grid has more than one column, all equally wide, as programs write one without laying the table out */
+function equalColumns(grid) {
+    return grid.length > 1 && grid.every(width => Math.abs(width - grid[0]) <= 0.1);
 }
 
 /**
@@ -4170,6 +4274,348 @@ function paragraphHeight(paragraph, width) {
     return height;
 }
 
+// Drawings in front of the text (see DocxParser.reportCovers). A shape with less than this share of opacity lets the
+// text under it be read; a smaller box, or one less of whose width lies on a line, hides no word (points)
+const COVER_OPACITY = 0.9;
+const MIN_COVER_WIDTH = 6;
+const MIN_COVER_HEIGHT = 4;
+// How far off the place of a line is taken to be: a few points, and a share of its distance from where it is known
+const LAYOUT_SLACK = 3;
+const LAYOUT_DRIFT = 0.05;
+const MAX_LAYOUT_DRIFT = 40;
+// The space between a table cell's edge and its text, Word's default
+const CELL_TEXT_INSET = 5.4;
+// Preset shapes that are a line, an arrow, or open in the middle, so their fill doesn't cover the box they stand in
+const OPEN_SHAPES = /^(?:line|arc|frame|halfFrame|donut|noSmoking|blockArc)$|connector|brac(?:e|ket)|arrow/i;
+
+const HAS_WORDS = /[\p{L}\p{N}]/u;
+
+// How far apart two colors' red, green or blue may be, and their contrast (see contrastRatio), for text in the one
+// to disappear on the other
+const SAME_COLOR_STEP = 24;
+const SAME_COLOR_CONTRAST = 1.1;
+
+/**
+ * Whether text in a color can't be seen on a background: they are the same, or as good as
+ * @param {string} color - '#RRGGBB'
+ * @param {string} background
+ * @returns {boolean} false for one that can't be read
+ */
+function blendsIn(color, background) {
+    if (!(contrastRatio(color, background) <= SAME_COLOR_CONTRAST)) return false;
+    // Red and green of one brightness have no contrast, but are told apart
+    const channels = hex => [0, 2, 4].map(at => parseInt(hex.replace('#', '').slice(at, at + 2), 16));
+    const other = channels(background);
+    return channels(color).every((value, i) => Math.abs(value - other[i]) <= SAME_COLOR_STEP);
+}
+
+/**
+ * Keep the text that can't be seen on what Word draws behind it as it is: its color stays, and a paragraph's shading or
+ * text box's fill that isn't written goes behind the letters. Text in no color of its own is black or white, whichever shows.
+ * @param {Array<Object>} items - Parsed items
+ * @param {string} written - The fill they are written on, '' for one that isn't known
+ * @returns {boolean} Whether any words can't be seen
+ */
+function hideUnseenText(items, written) {
+    let found = false;
+    for (const item of items) {
+        if (item.type !== 'text' || !item.color || item.text.trim() === '') continue;
+        const drawn = item.background || (item.backdrop === undefined ? written : item.backdrop);
+        if (!drawn || !blendsIn(item.color, drawn)) continue;
+        if (!item.background && !(written && blendsIn(item.color, written))) item.background = drawn;
+        // Dots or dashes in white only make room
+        if (HAS_WORDS.test(item.text)) found = true;
+    }
+    return found;
+}
+
+/**
+ * About where a paragraph's words stand, line by line. There are no fonts to measure with, so it is only as good
+ * as estimatedWidth.
+ * @param {Object} paragraph - A parsed paragraph, its line spacing settled
+ * @param {number} left - Where its column starts
+ * @param {number} width - How wide its column is, in points
+ * @param {number} tabInterval - Points between the default tab stops
+ * @param {WeakSet} floating - Pictures that take no room in Word
+ * @returns {Array<{height: number, size: number, spans: Array<[number, number]>, pictures: Array<[number, number]>, ends: string}>}
+ *   size: of its largest letters; spans, pictures: from where to where words and pictures are; ends: 'pageBreak' for a
+ *   line a page break ends
+ */
+function paragraphLines(paragraph, left, width, tabInterval, floating) {
+    const start = left + (paragraph.leftIndent || 0);
+    const end = Math.max(start + MIN_TEXT_COLUMN, left + width - (paragraph.rightIndent || 0));
+    const markRun = paragraph.markRun || {};
+    const lines = [];
+    let x = start + (paragraph.firstLineIndent || 0);
+    let line = null;
+    const begin = () => {
+        line = { height: 0, size: 0, spans: [], pictures: [], ends: '', tabbed: false };
+    };
+    const finish = ends => {
+        if (line.height === 0) line.height = (markRun.fontSize || 12) * singleLineShare(markRun.fontFamily);
+        line.height *= Math.max(1, paragraph.lineSpacing || 1);
+        line.ends = ends;
+        const free = Math.max(0, end - x);
+        const shift = line.tabbed ? 0 : paragraph.alignment === 'right' ? free : paragraph.alignment === 'center' ? free / 2 : 0;
+        for (const span of [...line.spans, ...line.pictures]) {
+            span[0] += shift;
+            span[1] += shift;
+        }
+        lines.push(line);
+        begin();
+        x = start;
+    };
+    const widthOf = item => {
+        const { least, most } = estimatedWidth(item);
+        return (least + most) / 2;
+    };
+    begin();
+    const items = [...(paragraph.marker || []), ...paragraph.runs];
+    items.forEach((item, i) => {
+        if (item.type === 'break' || item.type === 'pageBreak') {
+            finish(item.type);
+            return;
+        }
+        if (item.type === 'tab') {
+            line.tabbed = true;
+            const stop = (paragraph.tabStops || []).find(({ position }) => left + position > x + 0.5);
+            if (!stop) {
+                x = left + (Math.floor((x - left) / tabInterval + 0.01) + 1) * tabInterval;
+                return;
+            }
+            // The text after a right-aligned or centered stop ends there, or stands around it
+            let after = 0;
+            for (let k = i + 1; k < items.length && !['tab', 'break', 'pageBreak'].includes(items[k].type); k++) after += widthOf(items[k]);
+            const share = stop.alignment === TAB_ALIGNMENTS.center ? 0.5 : [TAB_ALIGNMENTS.right, TAB_ALIGNMENTS.decimal].includes(stop.alignment) ? 1 : 0;
+            x = Math.max(x, left + stop.position - after * share);
+            return;
+        }
+        if (item.type === 'image') {
+            if (floating.has(item) || !item.data) return;
+            line.height = Math.max(line.height, item.height || 0);
+            line.pictures.push([x, x + (item.width || 0)]);
+            x += item.width || 0;
+            return;
+        }
+        if (item.type !== 'text' || item.text === '') return;
+        const size = item.fontSize || 12;
+        const height = size * singleLineShare(item.fontFamily);
+        const shown = HAS_WORDS.test(item.text);
+        let rest = widthOf(item);
+        const lead = rest * (item.text.length - item.text.trimStart().length) / item.text.length;
+        const trail = rest * (item.text.length - item.text.trimEnd().length) / item.text.length;
+        let from = x + lead;
+        for (;;) {
+            line.height = Math.max(line.height, height);
+            line.size = Math.max(line.size, size);
+            // The blanks a line wraps at don't start the next one
+            const wraps = rest - trail > end - x && end - x < rest;
+            const to = wraps ? end : x + rest - trail;
+            if (shown && to > from) line.spans.push([from, to]);
+            if (!wraps) break;
+            rest -= Math.max(end - x, 1);
+            x = end;
+            finish('');
+            from = x;
+        }
+        x += rest;
+    });
+    finish('');
+    return lines;
+}
+
+/** Whether a floating drawing (see DocxParser.meetFloating) is in a header or footer */
+function isInMargin({ location }) {
+    return ['header', 'footer'].includes(location.kind);
+}
+
+/** Whether a DrawingML color or fill is as good as opaque: no a:alpha in it lets the text under it be read */
+function isOpaqueFill(fill) {
+    return Array.from(fill.getElementsByTagNameNS(DRAWING_NS, 'alpha')).every(alpha => {
+        const share = drawingPercentage(alpha.getAttribute('val'));
+        return share === null || share >= COVER_OPACITY * 100000;
+    });
+}
+
+/**
+ * What a DrawingML shape or picture hides the text under it with
+ * @param {Element} member - A wps:wsp, a:sp, connector, pic:pic or a:pic
+ * @returns {{blip: Element|null}|null} blip: the picture it shows, whose own transparency counts; null when the text shows through
+ */
+function drawingPaint(member) {
+    const named = (element, name) => (element ? Array.from(element.children).find(el => el.localName === name) : undefined);
+    const pictureOf = blip => {
+        const alpha = blip && childElement(blip, 'alphaModFix', DRAWING_NS);
+        const share = alpha ? drawingPercentage(alpha.getAttribute('amt')) : null;
+        const clear = !blip || (share !== null && share < COVER_OPACITY * 100000) || childElement(blip, 'clrChange', DRAWING_NS);
+        return clear ? null : { blip };
+    };
+    if (member.localName === 'pic') return pictureOf(named(named(member, 'blipFill'), 'blip'));
+    const properties = named(member, 'spPr');
+    const geometry = properties && childElement(properties, 'prstGeom', DRAWING_NS);
+    if (member.localName === 'cxnSp' || (geometry && OPEN_SHAPES.test(geometry.getAttribute('prst') || ''))) return null;
+    const fillOf = element => Array.from(element ? element.children : []).find(el => el.namespaceURI === DRAWING_NS && /Fill$/.test(el.localName));
+    let fill = fillOf(properties);
+    for (let el = member.parentElement; fill && fill.localName === 'grpFill' && el; el = el.parentElement) {
+        const group = named(el, 'grpSpPr');
+        if (group) fill = fillOf(group);
+    }
+    if (!fill) {
+        const reference = named(named(member, 'style'), 'fillRef');
+        return reference && !['', '0', '1000'].includes((reference.getAttribute('idx') || '').trim()) && isOpaqueFill(reference) ? { blip: null } : null;
+    }
+    if (fill.localName === 'blipFill') return pictureOf(named(fill, 'blip'));
+    return !['noFill', 'grpFill'].includes(fill.localName) && isOpaqueFill(fill) ? { blip: null } : null;
+}
+
+/**
+ * The weight of a straight DrawingML line's opaque stroke, which drawn thick over a text hides it as a box does
+ * @param {Element} member - See drawingPaint
+ * @returns {number} Points; 0 for another shape
+ */
+function lineWeight(member) {
+    const properties = Array.from(member.children).find(el => el.localName === 'spPr');
+    const geometry = properties && childElement(properties, 'prstGeom', DRAWING_NS);
+    const line = properties && childElement(properties, 'ln', DRAWING_NS);
+    if (!line || !geometry || !['line', 'straightConnector1'].includes(geometry.getAttribute('prst')) || childElement(line, 'noFill', DRAWING_NS)) return 0;
+    return isOpaqueFill(line) ? (Number(line.getAttribute('w')) || 0) / EMUS_PER_POINT : 0;
+}
+
+/**
+ * The same for a VML shape (see drawingPaint). A shape's v:shapetype may turn its fill off.
+ * @param {Element} shape
+ * @returns {{blip: Element|null}|null}
+ */
+function vmlPaint(shape) {
+    const child = name => childElement(shape, name, VML_NS);
+    if (['line', 'polyline', 'curve', 'arc'].includes(shape.localName) || child('textpath')) return null;
+    const fill = child('fill');
+    const picture = child('imagedata') || (fill && isPictureFill(fill) ? fill : null);
+    if (picture) return picture.getAttribute('chromakey') ? null : { blip: picture };
+    const name = (shape.getAttribute('type') || '').replace(/^#/, '');
+    const type = name && Array.from(shape.ownerDocument.getElementsByTagNameNS(VML_NS, 'shapetype')).find(el => el.getAttribute('id') === name);
+    const settings = [vmlBoolean(fill, 'on'), vmlBoolean(shape, 'filled'), type ? vmlBoolean(type, 'filled') : null];
+    if (settings.find(value => value !== null) === false) return null;
+    const opacity = vmlFixed(fill ? fill.getAttribute('opacity') : shape.getAttribute('opacity'));
+    return opacity !== null && opacity < COVER_OPACITY ? null : { blip: null };
+}
+
+/**
+ * Where a member of a drawing stands in it
+ * @param {Element} member - See drawingPaint
+ * @param {Element} drawing - The w:drawing
+ * @param {{width: number, height: number}} size - The drawing's, in points
+ * @returns {{left: number, top: number, width: number, height: number}} Points from its top left corner
+ */
+function drawingMemberBox(member, drawing, size) {
+    const properties = Array.from(member.children).find(el => el.localName === 'spPr');
+    const xfrm = properties && childElement(properties, 'xfrm', DRAWING_NS);
+    const read = (element, name, attribute) => {
+        const child = element && childElement(element, name, DRAWING_NS);
+        return (child && Number(child.getAttribute(attribute))) || 0;
+    };
+    const group = drawingGroup(drawing);
+    let box = { left: 0, top: 0, ...size };
+    if (group && drawingExtent(xfrm && childElement(xfrm, 'ext', DRAWING_NS))) {
+        box = { left: read(xfrm, 'off', 'x'), top: read(xfrm, 'off', 'y'), width: read(xfrm, 'ext', 'cx'), height: read(xfrm, 'ext', 'cy') };
+        for (let el = member.parentElement; el && el !== drawing; el = el.parentElement) {
+            const holder = Array.from(el.children).find(child => child.localName === 'grpSpPr');
+            const outer = holder && childElement(holder, 'xfrm', DRAWING_NS);
+            if (!outer) continue;
+            const [across, down] = ['cx', 'cy'].map(side => read(outer, 'ext', side) / (read(outer, 'chExt', side) || Infinity) || 1);
+            // The outermost group's own place is the drawing's
+            box = {
+                left: (box.left - read(outer, 'chOff', 'x')) * across + (el === group ? 0 : read(outer, 'off', 'x')),
+                top: (box.top - read(outer, 'chOff', 'y')) * down + (el === group ? 0 : read(outer, 'off', 'y')),
+                width: box.width * across, height: box.height * down
+            };
+        }
+        for (const side of Object.keys(box)) box[side] /= EMUS_PER_POINT;
+    }
+    if (isSideways(xfrmTurn(xfrm).units)) {
+        box = { left: box.left + (box.width - box.height) / 2, top: box.top + (box.height - box.width) / 2, width: box.height, height: box.width };
+    }
+    const weight = lineWeight(member);
+    if (weight > Math.min(box.width, box.height)) {
+        const [across, down] = box.width < box.height ? [weight, 0] : [0, weight];
+        box = { left: box.left - across / 2, top: box.top - down / 2, width: box.width + across, height: box.height + down };
+    }
+    return box;
+}
+
+/**
+ * Where a VML shape stands in the outermost v:group holding it
+ * @param {Element} shape
+ * @param {Element} outermost - That group, or the shape itself without one
+ * @returns {{left: number, top: number, width: number, height: number}} Points from its top left corner
+ */
+function vmlMemberBox(shape, outermost) {
+    const { width, height } = vmlShapeSize(shape);
+    const box = { left: 0, top: 0, width, height };
+    for (let el = shape; el !== outermost; el = el.parentElement) {
+        const origin = (el.parentElement.getAttribute('coordorigin') || '').split(',').map(part => parseFloat(part) || 0);
+        [['left', 'width'], ['top', 'height']].forEach(([edge, side], i) => {
+            const length = vmlStyleLength(el, edge) || { value: 0, unit: '' };
+            box[edge] += vmlLengthToPoints(el, side, { ...length, value: length.value - (origin[i] || 0) }) || 0;
+        });
+    }
+    if (isSideways(vmlStyleTurn(shape).units || 0)) {
+        return { left: box.left + (width - height) / 2, top: box.top + (height - width) / 2, width: height, height: width };
+    }
+    return box;
+}
+
+/**
+ * Whether a picture hides what is under it: a JPEG, BMP or TIFF does, and a PNG that has no transparency or hardly uses it
+ * @param {Uint8Array} bytes
+ * @param {string|null} format - See imageFormat
+ * @returns {Promise<boolean>} false for one that can't be told
+ */
+async function isOpaquePicture(bytes, format) {
+    if (format !== 'PNG') return ['JPEG', CMYK_JPEG, 'BMP', 'TIFF'].includes(format);
+    if (bytes.length < 29) return false;
+    const chunks = pngChunks(bytes);
+    const { width, height } = pixelSize(bytes, format);
+    const [depth, colorType] = [bytes[24], bytes[25]];
+    const alphas = chunks.find(({ type }) => type === 'tRNS');
+    // Color type 4 is gray with alpha, 6 color with alpha, 3 a palette, whose entries tRNS makes transparent
+    if (![4, 6].includes(colorType) && !alphas) return true;
+    const channels = { 3: 1, 4: 2, 6: 4 }[colorType];
+    if (!channels || bytes[28] !== 0 || depth < 8 || (colorType === 3 && depth !== 8)) return false;
+    const parts = chunks.filter(({ type }) => type === 'IDAT').map(({ start, end }) => bytes.subarray(start + 8, end - 4));
+    const packed = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    parts.reduce((at, part) => (packed.set(part, at), at + part.length), 0);
+    const data = await inflatePdfStream(packed);
+    const step = channels * depth / 8;
+    const stride = width * step + 1;
+    if (width === 0 || height === 0 || data.length < stride * height) return false;
+    const palette = colorType === 3 ? bytes.subarray(alphas.start + 8, alphas.end - 4) : null;
+    let clear = 0;
+    for (let y = 0; y < height; y++) {
+        const row = y * stride + 1;
+        const filter = data[row - 1];
+        for (let x = 0; x < stride - 1; x++) {
+            const before = x >= step ? data[row + x - step] : 0;
+            const above = y > 0 ? data[row + x - stride] : 0;
+            if (filter === 1) data[row + x] += before;
+            else if (filter === 2) data[row + x] += above;
+            else if (filter === 3) data[row + x] += (before + above) >> 1;
+            else if (filter === 4) {
+                const corner = x >= step && y > 0 ? data[row + x - step - stride] : 0;
+                const [a, b, c] = [Math.abs(above - corner), Math.abs(before - corner), Math.abs(before + above - 2 * corner)];
+                data[row + x] += a <= b && a <= c ? before : b <= c ? above : corner;
+            }
+        }
+        // The alpha comes last in a pixel, its high byte first
+        for (let x = step - depth / 8; x < stride - 1; x += step) {
+            const value = data[row + x];
+            const alpha = palette ? (value < palette.length ? palette[value] : 255) : value;
+            if (alpha < COVER_OPACITY * 255) clear++;
+        }
+    }
+    return clear <= width * height * (1 - COVER_OPACITY);
+}
+
 /**
  * What a paragraph's space before adds to the space after of the paragraph before it, when the larger
  * of the two counts (see DocxParser.collapseSpacing)
@@ -5661,6 +6107,8 @@ class DocxParser {
         // The width a table can take where the content being parsed is, in points: the text width, or
         // in a cell the cell's. known: whether the document gives it (see parse)
         this.tableSpace = { width: writtenTextWidth({}), known: false };
+        // The fill of the nearest filled cell or text box around the content being parsed; null without one
+        this.backgroundFill = null;
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out note references
@@ -5743,6 +6191,11 @@ class DocxParser {
         // The main section's page in points: its size, margins and the header's distance from the edge
         this.page = null;
         this.pageColorShown = false; // See showsPageColor
+        // The floating drawings met (see meetFloating), the pictures of them, which take no room in Word, and where
+        // each parsed paragraph is (see addFinding)
+        this.floating = [];
+        this.floatingImages = new WeakSet();
+        this.paragraphPlaces = new WeakMap();
         // Whether a column break (w:br w:type="column") starts a new page: in a section with one
         // column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -5791,6 +6244,7 @@ class DocxParser {
             this.tableRun = {};
             // The fill of the text box being parsed (see textBoxFill), undefined outside one
             this.boxFill = undefined;
+            this.backgroundFill = null;
             this.refreshedControls = new Map();
             this.tableSpace = { width: writtenTextWidth({}), known: false };
             this.parsingNote = false;
@@ -5831,6 +6285,9 @@ class DocxParser {
             this.letterheads = new Map();
             this.backdrops = null;
             this.page = null;
+            this.floating = [];
+            this.floatingImages = new WeakSet();
+            this.paragraphPlaces = new WeakMap();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -5887,6 +6344,9 @@ class DocxParser {
             const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
             this.tableSpace = { width: this.textWidth, known };
 
+            // Before anything is parsed: white shading shows on a colored page (see shadingShows)
+            this.pageColorShown = await this.showsPageColor();
+
             // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves
             // through and the text width their positional tabs are placed by
             this.footnotes = await this.parseNotes('footnote');
@@ -5912,7 +6372,6 @@ class DocxParser {
 
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
-            this.pageColorShown = await this.showsPageColor();
             const elements = await this.extractElements();
             // The list groups, from the paragraphs as they are written (see assignListGroups)
             this.assignListGroups([headersFooters.header, headersFooters.footer, ...this.letterheads.values()], elements);
@@ -5920,11 +6379,22 @@ class DocxParser {
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
             this.reportPlaceholders();
+            try {
+                await this.reportCovers(elements, headersFooters, pageSetup, defaultTabStop);
+            } catch (error) {
+                // An estimate for a note must not cost the document
+                rethrowFatal(error);
+                console.warn('Could not tell what the floating drawings cover:', error);
+            }
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
             await this.applyTransforms();
             const pageBackground = this.finishBackground(headersFooters.background);
+            // What text stands on over a picture isn't known
+            for (const blocks of [headersFooters.header, headersFooters.footer, elements]) {
+                this.keepUnseenText(blocks || [], pageBackground ? '' : '#FFFFFF');
+            }
 
             // A body whose only content is embedded chunks (w:altChunk), which aren't converted,
             // would give an empty UDF
@@ -6191,8 +6661,8 @@ class DocxParser {
                 this.unreadableImages.add(path);
                 continue;
             }
-            this.images[path] = arrayBufferToBase64(data);
             this.imageFormats[path] = imageFormat(data);
+            this.images[path] = arrayBufferToBase64(withoutMetadata(data, this.imageFormats[path]));
             this.imageSizes[path] = pixelSize(data, this.imageFormats[path]);
             if (isCutShort(data, this.imageFormats[path])) this.damagedImages.add(path);
         }
@@ -6973,7 +7443,8 @@ class DocxParser {
      * by the cell's alignment. A row with text in one cell only, or with a cell whose
      * text can't be set on one line that way (it would run into the next column, is a list
      * item or has tabs of its own), gives its cells' paragraphs one after another, each indented to its column.
-     * A cell that continues a merge from the row above, and an empty one, adds nothing.
+     * A cell that continues a merge from the row above, whose text Word hides, and an empty one add
+     * nothing. A continuation with no merge above it is an ordinary cell (see verticalMerges).
      * @param {Object} table - The parsed table
      * @param {number} room - The width it stands in, in points
      * @returns {Array<Object>} Parsed paragraphs
@@ -6985,13 +7456,14 @@ class DocxParser {
         const start = ['right', 'end'].includes(jc) ? free : jc === 'center' ? free / 2
             : ind && ind.type === 'dxa' ? Math.min(Math.max(ind.w / 20, 0), free) : 0;
         const lines = [];
-        for (const row of table.rows) {
+        const merges = verticalMerges(table);
+        for (const [i, row] of table.rows.entries()) {
             let column = row.gridBefore || 0;
             const cells = [];
-            for (const cell of row.cells) {
+            for (const [j, cell] of row.cells.entries()) {
                 const left = Math.min(start + table.columnWidths.slice(0, column).reduce((sum, width) => sum + width, 0), room);
                 const right = Math.min(left + table.columnWidths.slice(column, column += cell.colspan).reduce((sum, width) => sum + width, 0), room);
-                if (cell.vMergeContinue) continue;
+                if (merges[i][j].joinsAbove) continue;
                 const paragraphs = this.headerFooterCell(cell, right - left);
                 if (paragraphs.some(paragraph => paragraph.runs.some(showsContent))) cells.push({ left, right, paragraphs, vAlign: cell.vAlign });
             }
@@ -7156,6 +7628,7 @@ class DocxParser {
                 const layoutFindings = [];
                 const paragraphs = this.parseNoteParagraphs(note, relationships, pictures, layoutFindings);
                 this.noteParagraphs[type][id] = paragraphs;
+                for (const { items } of paragraphs) if (hideUnseenText(items, '#FFFFFF')) findings.push(['sameColorText', '']);
                 // The layout is lost only where the paragraphs are written: an empty note's placeholder has its own
                 if (noteShows(notes[id], paragraphs)) findings.push(...layoutFindings);
                 findings.push(...pictures.findings);
@@ -9039,7 +9512,7 @@ class DocxParser {
     /**
      * Whether two sections' page setups differ: their orientation, their page width or height (w:pgSz), or their top, right, bottom
      * or left margin (w:pgMar). Values are compared as parsed, in twips, so one written in other
-     * units isn't a difference. Only values both sections set are compared: one either leaves out, or that can't
+     * units isn't a difference, and neither is one within PAPER_SIZE_TOLERANCE or PAGE_MARGIN_TOLERANCE. Only values both sections set are compared: one either leaves out, or that can't
      * be read, isn't a known difference. The orientation is compared when both have a w:pgSz.
      * @param {Element|null} sectPr - A section's w:sectPr
      * @param {Element|null} other - The other section's
@@ -9054,12 +9527,18 @@ class DocxParser {
                 const points = el ? this.measureToPoints(el.getAttribute(attribute)) : null;
                 return points === null ? null : Math.round(points * 20);
             };
-            const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => read(pgSz, attribute));
-            return [this.isLandscape(pgSz), width, height, ...PAGE_MARGIN_ATTRIBUTES.map(attribute => read(pgMar, attribute))];
+            return {
+                landscape: this.isLandscape(pgSz),
+                size: PAGE_SIZE_ATTRIBUTES.map(attribute => read(pgSz, attribute)),
+                margins: PAGE_MARGIN_ATTRIBUTES.map(attribute => read(pgMar, attribute))
+            };
         };
         const own = setup(sectPr);
         const others = setup(other);
-        return own.some((value, i) => value !== null && others[i] !== null && value !== others[i]);
+        const differ = (values, others, tolerance) => values.some((value, i) =>
+            value !== null && others[i] !== null && Math.abs(value - others[i]) > tolerance);
+        return (own.landscape !== null && others.landscape !== null && own.landscape !== others.landscape) ||
+            differ(own.size, others.size, PAPER_SIZE_TOLERANCE) || differ(own.margins, others.margins, PAGE_MARGIN_TOLERANCE);
     }
 
     /**
@@ -9302,6 +9781,7 @@ class DocxParser {
             }
             const shown = !showsNothing(current.paragraph.runs);
             const paragraph = shown ? this.joinParagraphs(current.paragraph, rest.paragraph) : rest.paragraph;
+            if (!shown) this.moveFloating(current.paragraph, rest.paragraph);
             // Word shows a line a field's code runs over as one line, so there's nothing to report
             if (shown && !markInFieldInstruction(current.last)) joined = true;
             current = {
@@ -9476,6 +9956,7 @@ class DocxParser {
         this.contextualSpacing.set(first, { ...this.contextualSpacing.get(first), end: this.contextAfter(second) });
         // The second's positional tabs are settled with the first's layout (see settlePositionalTabs).
         // The first's lost stops, if it held no positional tab, were reported when it was parsed.
+        this.moveFloating(second, first);
         const place = this.positionalTabPlaces.get(second);
         if (place && !this.positionalTabPlaces.has(first)) this.positionalTabPlaces.set(first, { ...place, lostTabStops: false });
         return first;
@@ -9610,12 +10091,13 @@ class DocxParser {
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
-        const { tableParagraph, tableRun, boxFill } = this;
+        const { tableParagraph, tableRun, boxFill, backgroundFill } = this;
         this.tableParagraph = {};
         this.tableRun = {};
         try {
             for (const textBox of textBoxes) {
                 this.boxFill = this.textBoxFill(textBox);
+                this.backgroundFill = this.boxFill || backgroundFill;
                 const boxBlocks = this.parseBlocks(textBox, inCell);
                 const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
                 if (shown) this.addFinding('textBoxes', shortExample(text));
@@ -9629,6 +10111,7 @@ class DocxParser {
             this.tableParagraph = tableParagraph;
             this.tableRun = tableRun;
             this.boxFill = boxFill;
+            this.backgroundFill = backgroundFill;
         }
         return { paragraph, blocks };
     }
@@ -9910,6 +10393,8 @@ class DocxParser {
         for (const run of runs) {
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
+        this.paragraphPlaces.set(paragraph, this.inDiscardedCell ? null : copyLocation(this.location));
+        this.meetFloating(paragraph, runs, style.run);
         if (hidden.found) this.addFinding('hiddenText', shortExample(hidden.text));
         if (!this.pageNumber && !this.inDiscardedCell) this.pageNumber = paragraph.runs.find(item => item.type === 'pageField' && item.isNumber) || null;
         if (dropPageLabels(paragraph.runs) && !paragraph.numbering) {
@@ -9971,7 +10456,7 @@ class DocxParser {
         if (this.hasRevisions(para)) this.addFinding('trackedChanges', shortExample(paragraphText(paragraph)));
 
         // Subscript text, written on the baseline (see parseRun)
-        if (paragraph.runs.some(run => run.subscript && run.text.trim() !== '')) this.addFinding('subscript', shortExample(paragraphText(paragraph)));
+        if (paragraph.runs.some(run => run.type === 'text' && run.subscript && run.text.trim() !== '')) this.addFinding('subscript', shortExample(paragraphText(paragraph)));
 
         // Double-struck text, written with a single strikethrough (see parseRun)
         if (lost.doubleStrike) this.addFinding('doubleStrikethrough', shortExample(paragraphText(paragraph)));
@@ -10018,7 +10503,7 @@ class DocxParser {
             const edges = this.paragraphBorderEdges(style.paragraph, own, table);
             // Not a paragraph Word's Accept All removes, which isn't written
             if (!removed && (Object.values(edges).some(Boolean) || shading)) {
-                const box = { edges, shading: shading || null, example: shortExample(paragraphText(paragraph)), location: copyLocation(this.location), written: false };
+                const box = { edges, shading: shading || null, shadingShows: this.shadingShows(shading), example: shortExample(paragraphText(paragraph)), location: copyLocation(this.location), written: false };
                 // Only a paragraph of the body itself can have a table around it
                 if (pageOfItsOwn && !inTableCell(para) && !paragraph.numbering && !this.parsingNote) {
                     this.paragraphBoxes.set(paragraph, box);
@@ -11232,12 +11717,24 @@ class DocxParser {
     }
 
     /**
+     * Whether a paragraph's shading can be seen where the paragraph being parsed stands: white, as text
+     * pasted from web pages has it, shows only over a text box's or cell's own fill or a page color
+     * @param {string|null|undefined} shading - '#RRGGBB', or nothing without one
+     * @returns {boolean}
+     */
+    shadingShows(shading) {
+        if (!shading) return false;
+        const isWhite = color => color.toUpperCase() === '#FFFFFF';
+        return !isWhite(shading) || (this.backgroundFill ? !isWhite(this.backgroundFill) : this.pageColorShown);
+    }
+
+    /**
      * Report the borders and shading of a paragraph that is written without them
      * @param {Object} box - See writeParagraphBoxes
      */
     reportLostBox(box) {
         if (Object.values(box.edges).some(Boolean)) this.addFinding('paragraphBorders', box.example, box.location);
-        if (box.shading) this.addFinding('paragraphShading', box.example, box.location);
+        if (box.shadingShows) this.addFinding('paragraphShading', box.example, box.location);
     }
 
     /**
@@ -12200,12 +12697,334 @@ class DocxParser {
         // A picture Word floats (wp:anchor: wrapped, behind or in front of the text) is
         // written inline where it is anchored, as the UDF can't position it
         if (embedded && anchor) {
+            if (!childElement(anchor, 'wrapTopAndBottom', WORDML_DRAWING_NS)) for (const image of images) this.floatingImages.add(image);
             this.pictureFinding('floatingImages', this.nearestParagraphText(drawing));
         }
         if (grouped.length > 1 || (group && leftOut)) {
             this.pictureFinding('groupedDrawings', this.nearestParagraphText(drawing));
         }
         return images;
+    }
+
+    /**
+     * Keep the text of some blocks that can't be seen unseen (see hideUnseenText), and report it once per paragraph
+     * @param {Array<Object>} blocks - Parsed paragraphs and tables
+     * @param {string} written - The fill they are written on, '' for one that isn't known
+     */
+    keepUnseenText(blocks, written) {
+        for (const block of blocks) {
+            if (block.type === 'table') {
+                for (const cell of block.rows.flatMap(row => row.cells)) this.keepUnseenText(cell.blocks || cell.paragraphs, cell.bgColor || written);
+            } else if (block.type === 'paragraph') {
+                const place = this.paragraphPlaces.get(block);
+                // A cell written empty has no place
+                if (hideUnseenText([...(block.marker || []), ...block.runs], written) && place) this.addFinding('sameColorText', '', place);
+            }
+        }
+    }
+
+    /**
+     * Note a paragraph's floating drawings, to tell once the text around them is known which of them cover it (see
+     * reportCovers): those of its runs that are shown, but not the ones in its text boxes
+     * @param {Object} paragraph - The parsed paragraph
+     * @param {Array<Element>} runs - Its runs
+     * @param {Object} styleRun - Run properties from its style (see resolveStyle)
+     */
+    meetFloating(paragraph, runs, styleRun) {
+        if (this.inDiscardedCell) return;
+        const holds = [...PICTURE_ELEMENTS, 'AlternateContent'];
+        for (const run of runs) {
+            if (!Array.from(run.children).some(child => holds.includes(child.localName))) continue;
+            const drawings = PICTURE_ELEMENTS.flatMap(name => Array.from(run.getElementsByTagNameNS(WORD_NS, name)))
+                .filter(el => !this.isInTextBox(el, run) && this.isInReadBranch(el));
+            if (drawings.length === 0 || this.parseRunFormatting(run, styleRun).hidden) continue;
+            for (const drawing of drawings) {
+                const floating = drawing.localName === 'drawing' ? this.floatingDrawing(drawing) : this.floatingShape(drawing);
+                if (floating) {
+                    this.floating.push({ ...floating, paragraph, location: copyLocation(this.location),
+                        relationships: this.partRelationships || this.relationships });
+                }
+            }
+        }
+    }
+
+    /**
+     * Give the floating drawings met in one paragraph to the one it is joined to, or left out before
+     * @param {Object} from - A parsed paragraph
+     * @param {Object} to
+     */
+    moveFloating(from, to) {
+        for (const drawing of this.floating) if (drawing.paragraph === from) drawing.paragraph = to;
+    }
+
+    /**
+     * A floating DrawingML drawing, or an inline group, as reportCovers looks at it
+     * @param {Element} drawing - The w:drawing
+     * @returns {{front: boolean, behind: boolean, depth: number, members: Array<{paint: Object|null, box: Object, text: boolean, picture: boolean}>,
+     *   inCell: boolean, at: Function|null}|null} front: it is drawn over the text, which doesn't wrap around it; behind:
+     *   it is drawn behind the text; depth: the higher, the nearer; members: its shapes and pictures, what each hides with
+     *   (see drawingPaint), where it stands in the drawing and whether it has text of its own or is a picture; inCell: a
+     *   table cell it is in, not the page, places it; at: its place on a page (see placeOnPage), and whether that is its
+     *   distance from its paragraph, null for an inline group, whose members can only cover one another. null for an
+     *   inline drawing that is no group
+     */
+    floatingDrawing(drawing) {
+        const anchor = childElement(drawing, 'anchor', WORDML_DRAWING_NS);
+        const holder = anchor || (drawingGroup(drawing) && childElement(drawing, 'inline', WORDML_DRAWING_NS));
+        const size = extentPoints(holder && childElement(holder, 'extent', WORDML_DRAWING_NS));
+        if (!(size.width >= 0 && size.height >= 0)) return null;
+        const pictures = Array.from(holder.getElementsByTagName('*')).filter(el => el.localName === 'pic' &&
+            [PICTURE_NS, DRAWING_NS].includes(el.namespaceURI) && !this.isInTextBox(el, drawing) && this.isInReadBranch(el));
+        const members = [...this.drawingShapes(drawing), ...pictures].sort((a, b) => (a.compareDocumentPosition(b) & 4 ? -1 : 1)).map(member => ({
+            paint: drawingPaint(member) || (lineWeight(member) >= MIN_COVER_HEIGHT ? { blip: null } : null),
+            box: drawingMemberBox(member, drawing, size), text: this.findTextBoxes(member).some(box => this.textBoxShows(box)),
+            picture: member.localName === 'pic'
+        }));
+        if (!anchor) return { front: false, behind: false, depth: 0, members, inCell: false, at: null };
+        const vertical = childElement(anchor, 'positionV', WORDML_DRAWING_NS);
+        const beside = ['', 'paragraph', 'line'].includes((vertical && vertical.getAttribute('relativeFrom')) || '');
+        const behind = liesBehindText(anchor);
+        return {
+            front: !behind && Boolean(childElement(anchor, 'wrapNone', WORDML_DRAWING_NS)), behind,
+            depth: Number(anchor.getAttribute('relativeHeight')) || 0, members,
+            inCell: !['0', 'false', 'off'].includes((anchor.getAttribute('layoutInCell') || '').trim().toLowerCase()),
+            at: page => ({ ...drawingPagePosition(anchor, size, page), beside })
+        };
+    }
+
+    /**
+     * The same for a floating VML shape, or a VML group (see floatingDrawing)
+     * @param {Element} element - The w:pict or w:object
+     * @returns {Object|null}
+     */
+    floatingShape(element) {
+        const shapes = Array.from(element.getElementsByTagNameNS(VML_NS, '*')).filter(el => VML_SHAPE_ELEMENTS.includes(el.localName) &&
+            !isVmlCanvasBackground(el) && !this.isInTextBox(el, element) && this.isInReadBranch(el));
+        const outer = shapes.length > 0 ? outermostVmlGroup(shapes[0], element) || shapes[0] : null;
+        if (!outer || WATERMARK_SHAPE_IDS.test(outer.getAttribute('id') || '')) return null;
+        const floats = isVmlAbsolute(outer, element);
+        if (!floats && outer.localName !== 'group') return null;
+        const members = shapes.filter(shape => shape === outer || outer.contains(shape)).map(shape => ({
+            paint: vmlPaint(shape), box: vmlMemberBox(shape, outer), text: this.findTextBoxes(shape).some(box => this.textBoxShows(box)),
+            picture: Boolean(childElement(shape, 'imagedata', VML_NS))
+        }));
+        if (!floats) return { front: false, behind: false, depth: 0, members, inCell: false, at: null };
+        const size = vmlShapeSize(outer);
+        const depth = Number(vmlStyleValue(outer, 'z-index')) || 0;
+        return {
+            front: depth >= 0 && !isVmlWrapped(outer), behind: depth < 0, depth, members,
+            inCell: !['f', 'false', '0'].includes((outer.getAttributeNS(OFFICE_NS, 'allowincell') || '').trim().toLowerCase()),
+            at: page => ({ ...vmlPagePosition(outer, size, page),
+                beside: ['', 'text', 'line'].includes((vmlStyleValue(outer, 'mso-position-vertical-relative') || '').toLowerCase()) })
+        };
+    }
+
+    /**
+     * Report each drawing in front of the text that lies on words, a covered name, say, or on a picture, such as a
+     * blacked out part of a screenshot: the UDF has neither the shape nor its place, so what is under it shows. Where the lines are is only estimated (see storyLayout), so nothing is
+     * left out for it, and a doubtful case is reported. The finding quotes nothing, as it would show what was covered.
+     * @param {Array<Object>} elements - The body's blocks
+     * @param {{header: Array<Object>|null, footer: Array<Object>|null}} headersFooters
+     * @param {Object} pageSetup - See parsePageSetup
+     * @param {number|undefined} defaultTabStop - See readDefaultTabStop
+     */
+    async reportCovers(elements, headersFooters, pageSetup, defaultTabStop) {
+        const covers = this.floating.filter(({ front, members }) => (front || members.length > 1) && members.some(({ paint }) => paint));
+        if (covers.length === 0) return;
+
+        const { page } = this;
+        const tabInterval = defaultTabStop > 1 ? defaultTabStop : 36;
+        const lay = (blocks, top) => this.storyLayout(blocks || [], top, tabInterval);
+        const header = lay(headersFooters.header, page.header);
+        const footerTop = page.height - pageSetup.footerOffset - lay(headersFooters.footer, 0).height;
+        // The first pages' own headers stand at the top of the page, not in the body's text
+        const letterheads = [...this.letterheads.values()];
+        const inLetterhead = new Set(letterheads.flat());
+        const margins = [header, lay(headersFooters.footer, footerTop), ...letterheads.map(blocks => lay(blocks, page.header))];
+        const body = lay(elements.filter(block => !inLetterhead.has(block)), Math.max(page.top, page.header + header.height));
+
+        const opaque = new Map();
+        const hides = async ({ blip }, relationships) => {
+            if (!blip) return true;
+            const id = this.pictureRelationship(blip, relationships);
+            const path = id && Object.prototype.hasOwnProperty.call(relationships, id) && relationships[id].path;
+            const file = this.partFile(path);
+            if (!file || this.unreadableImages.has(path)) return false;
+            if (!opaque.has(path)) {
+                const bytes = await this.readPart(file);
+                opaque.set(path, await isOpaquePicture(bytes, imageFormat(bytes)));
+            }
+            return opaque.get(path);
+        };
+
+        const spots = new Map();
+        for (const cover of covers) {
+            const stories = isInMargin(cover) ? margins : [body, ...margins];
+            for (const [i, { paint }] of cover.members.entries()) {
+                if (!paint || !this.liesOnContent(cover, i, stories, spots) || !await hides(paint, cover.relationships)) continue;
+                this.addFinding('coveredText', '', cover.location);
+                break;
+            }
+        }
+    }
+
+    /**
+     * About where the lines and paragraphs of a story, such as the body, stand
+     * @param {Array<Object>} blocks - Its paragraphs and tables
+     * @param {number} top - Where it starts on the page, in points
+     * @param {number} tabInterval - Points between the default tab stops
+     * @returns {{lines: Array<Object>, places: Map<Object, Object>, height: number}} lines: those with words or pictures,
+     *   each with where its letters are from top to bottom, in the story as if it had one long page (flow) and on its page
+     *   (letters), how far off the latter may be (drift), and where it starts and how high it is; places: each paragraph's, and its cell's
+     */
+    storyLayout(blocks, top, tabInterval) {
+        const { page } = this;
+        const pageEnd = page.height - page.bottom;
+        const lines = [];
+        const places = new Map();
+        const down = (at, height) => {
+            at.flow += height;
+            at.y += height;
+            at.drift += height * LAYOUT_DRIFT;
+        };
+        const nextPage = at => {
+            at.y = page.top;
+            at.page++;
+        };
+        const lay = (block, at, left, width, cell) => {
+            // The page starts here for certain
+            const breakPage = () => {
+                nextPage(at);
+                at.drift = 0;
+            };
+            if (block.type === 'pageBreak' || block.startsPage) breakPage();
+            if (block.type === 'table') {
+                layTable(block, at, left, width);
+                return;
+            }
+            // A text box's text isn't in the lines (see liesOnContent)
+            if (block.type !== 'paragraph' || this.textBoxBlocks.has(block)) return;
+            places.set(block, { ...at, top: at.y, left, width, cell, before: block.spaceBefore || 0 });
+            down(at, block.spaceBefore || 0);
+            for (const { height, size, spans, pictures, ends } of paragraphLines(block, left, width, tabInterval, this.floatingImages)) {
+                if (at.y + height > pageEnd && at.y > page.top) nextPage(at);
+                if (spans.length > 0 || pictures.length > 0) {
+                    // The small letters, from the baseline up, which is where a word is read
+                    const base = height - size * 0.22;
+                    const span = [base - size * 0.5, base];
+                    lines.push({ spans, pictures, height, page: at.page, drift: at.drift, start: { flow: at.flow, page: at.y },
+                        flow: span.map(y => at.flow + y), letters: span.map(y => at.y + y) });
+                }
+                down(at, height);
+                if (ends === 'pageBreak' && !cell) breakPage();
+            }
+            down(at, block.spaceAfter || 0);
+        };
+        const layTable = (table, at, left, width) => {
+            const total = table.columnWidths.reduce((sum, column) => sum + column, 0);
+            const scale = total > width * 1.1 ? width / total : 1;
+            for (const row of table.rows) {
+                const start = { ...at };
+                let column = row.gridBefore || 0;
+                let end = { ...at };
+                down(end, row.height || 0);
+                for (const cell of row.cells) {
+                    const x = left + table.columnWidths.slice(0, column).reduce((sum, part) => sum + part, 0) * scale;
+                    const across = table.columnWidths.slice(column, column += cell.colspan).reduce((sum, part) => sum + part, 0) * scale;
+                    const own = { ...start };
+                    const room = Math.max(MIN_TEXT_COLUMN, across - 2 * CELL_TEXT_INSET);
+                    for (const block of cell.blocks || cell.paragraphs) lay(block, own, x + CELL_TEXT_INSET, room, { top: start.y, flow: start.flow });
+                    if (own.flow > end.flow) end = own;
+                }
+                Object.assign(at, end);
+            }
+        };
+        const at = { flow: 0, y: top, page: 0, drift: 0 };
+        for (const block of blocks) lay(block, at, page.left, page.width - page.left - page.right, null);
+        return { lines, places, height: at.flow };
+    }
+
+    /**
+     * Whether a member of a drawing lies on words or on a picture, as far as can be told. A picture on another one isn't
+     * looked at, nor one behind the text, which is there to have something on it.
+     * @param {Object} cover - See meetFloating
+     * @param {number} index - The member's place among the drawing's
+     * @param {Array<Object>} stories - The layouts its paragraph may be in (see storyLayout)
+     * @param {Map<Object, Object|null>} spots - Where the drawings stand, as far as already looked up
+     * @returns {boolean}
+     */
+    liesOnContent(cover, index, stories, spots) {
+        const { box, paint } = cover.members[index];
+        if (!(box.width >= MIN_COVER_WIDTH && box.height >= MIN_COVER_HEIGHT)) return false;
+        const { page } = this;
+        const overlap = (from, to, start, end) => Math.min(to, end) - Math.max(from, start);
+        // Another drawing's member, or one below it in the same drawing, whose places are measured from those given
+        const coversMember = (member, own, other) => (member.text || (member.picture && !paint.blip)) &&
+            overlap(own.left + box.left, own.left + box.left + box.width, other.left + member.box.left, other.left + member.box.left + member.box.width) >= 2 * MIN_COVER_WIDTH &&
+            overlap(own.top + box.top, own.top + box.top + box.height, other.top + member.box.top, other.top + member.box.top + member.box.height) >= 2 * MIN_COVER_HEIGHT;
+        const corner = { left: 0, top: 0 };
+        if (cover.members.some((member, k) => k < index && coversMember(member, corner, corner))) return true;
+        if (!cover.front) return false;
+
+        const story = stories.find(({ places }) => places.has(cover.paragraph));
+        // A header that isn't written; anywhere else, such as in a text box, only its paragraph's own words are known to be near
+        if (!story) return !isInMargin(cover) && HAS_WORDS.test(paragraphText(cover.paragraph));
+
+        // Where a drawing stands on the page; rise is how far below its paragraph's top that is, null when it isn't placed by it.
+        // In a table cell Word places it by the cell's edges, unless it is told not to.
+        const findSpot = drawing => {
+            const place = story.places.get(drawing.paragraph);
+            if (!place || !drawing.at) return null;
+            if (place.cell && drawing.inCell) {
+                const inside = drawing.at({ width: place.width, height: page.height, left: 0, right: 0, top: 0, bottom: 0, header: 0 });
+                const start = inside.beside ? place : { top: place.cell.top, flow: place.cell.flow };
+                return { place, left: place.left + inside.left, top: start.top + inside.top, rise: start.flow + inside.top - place.flow };
+            }
+            const { left, top, beside } = drawing.at(page);
+            const rise = beside ? top - page.header : null;
+            return { place, left, top: beside ? place.top + rise : top, rise };
+        };
+        // A drawing's paragraph is in one story only
+        const spotOf = drawing => {
+            if (!spots.get(drawing)) spots.set(drawing, findSpot(drawing));
+            return spots.get(drawing);
+        };
+        // How wide lines are isn't known where the text is in columns
+        const columns = story === stories[0] && this.sections.some(({ sectPr }) => sectPr && hasColumns(sectPr));
+
+        const spot = spotOf(cover);
+        const { place, left, top, rise } = spot;
+        const from = left + box.left;
+        const onSpan = ([start, end]) => columns || overlap(from, from + box.width, start - LAYOUT_SLACK, end + LAYOUT_SLACK) >= MIN_COVER_WIDTH;
+        // The middle of the one is in the other, so a drawing that only touches a picture isn't on it
+        const amid = (at, length, start, size) => Math.abs(at + length / 2 - start - size / 2) <= Math.max(length, size) / 2;
+        const onLine = (line, letters, lineTop, start, drift) => {
+            // Most lines are nowhere near: a long document with many drawings has millions of pairs
+            const reach = LAYOUT_SLACK + MAX_LAYOUT_DRIFT;
+            if (lineTop > start + box.top + box.height + reach || lineTop + line.height < start + box.top - reach) return false;
+            const slack = LAYOUT_SLACK + Math.min(drift, MAX_LAYOUT_DRIFT);
+            return (overlap(start + box.top - slack, start + box.top + box.height + slack, ...letters) >= (letters[1] - letters[0]) * 0.35 &&
+                line.spans.some(onSpan)) || (!paint.blip && amid(start + box.top, box.height, lineTop, line.height) &&
+                line.pictures.some(([start, end]) => columns || amid(from, box.width, start, end - start)));
+        };
+        const onPage = (line, drift) => onLine(line, line.letters, line.start.page, top, drift);
+        // From its paragraph's top, with or without the space before it
+        const besideLine = line => {
+            const distance = line.flow[0] - place.flow;
+            return onLine(line, line.flow, line.start.flow, place.flow + rise, (distance < 0 ? -distance : distance) * LAYOUT_DRIFT + place.before);
+        };
+        if (story.lines.some(line => (rise !== null ? besideLine(line) : line.page === place.page && onPage(line, line.drift)))) return true;
+        // The header and footer are on every page
+        if (!isInMargin(cover) && stories.some(other => other !== story && other.lines.some(line => onPage(line, rise === null ? 0 : place.drift)))) return true;
+
+        // The text of another drawing behind it, or the picture
+        return this.floating.some(other => {
+            if (other === cover || !(other.front ? other.depth < cover.depth : other.at)) return false;
+            if (!other.members.some(({ text, picture }) => text || (picture && !other.behind))) return false;
+            const its = spotOf(other);
+            return Boolean(its) && its.place.page === place.page &&
+                other.members.some(member => (member.text || !other.behind) && coversMember(member, spot, its));
+        });
     }
 
     /**
@@ -12338,6 +13157,7 @@ class DocxParser {
                 // outermost group's own style says whether the picture floats.
                 if (path && isVmlAbsolute(outermostVmlGroup(picture, element) || shape, element)) {
                     floating = true;
+                    this.floatingImages.add(image);
                     if (this.inHeaderFooter) this.fitPage(image);
                 }
                 // Its crop, turn, grayscale and black and white are applied, as for a DrawingML
@@ -12741,7 +13561,7 @@ class DocxParser {
             const style = this.resolvedTableStyle(tblPr);
             table.placement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
         }
-        const narrow = this.settleColumns(table, tblGrid, tblPr, rowProperties, cellElements);
+        const { narrow, width } = this.settleColumns(table, tblGrid, tblPr, rowProperties, cellElements);
 
         // Each cell's table style formatting, conditional formats included: its shading where the
         // cell sets none of its own, and the run properties its paragraphs take
@@ -12779,6 +13599,7 @@ class DocxParser {
         this.tableRun = wholeTableRun;
         // A nested table's room is the cell it is in, less the cell's margins
         const outerSpace = this.tableSpace;
+        const outerFill = this.backgroundFill;
         const cellSpaces = table.rows.map(row => {
             let column = row.gridBefore;
             return row.cells.map(cell => {
@@ -12789,6 +13610,11 @@ class DocxParser {
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         // The alignment the rows give the table together (see rowsAlignment)
         const rowsPlacement = this.rowsAlignment(rowProperties);
+        // How much of its room the table leaves free, which is how far its alignment can move it. A row that
+        // skips columns is narrower than the table, so it moves further
+        const free = width === null ? null : outerSpace.width - width;
+        const skipsColumns = ({ gridBefore, gridAfter }) => table.columnWidths.reduce((sum, w, c) =>
+            sum + (c < gridBefore || c >= table.columnWidths.length - gridAfter ? w : 0), 0) * 20 > TABLE_INDENT_TOLERANCE;
         try {
             table.rows.forEach((row, i) => {
                 reportOmitted(omittedRows[i]);
@@ -12802,6 +13628,7 @@ class DocxParser {
                     this.tableRun = tooDeep ? wholeTableRun : formats[i][j].run;
                     this.tableParagraph = tooDeep ? wholeTableParagraph : formats[i][j].paragraph;
                     this.tableSpace = cellSpaces[i][j];
+                    this.backgroundFill = cell.bgColor || outerFill;
                     try {
                         // Each w:tc's content, located at its own position. A cell joined by
                         // w:hMerge keeps a continuation's content after the first's, as Word's
@@ -12853,7 +13680,8 @@ class DocxParser {
                 // The exceptions the row's cells can't be written with, located at its first cell
                 if (!flattened) {
                     const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
-                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), rowsPlacement)) {
+                    const rowFree = skipsColumns(row) ? null : free;
+                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), rowsPlacement, rowFree)) {
                         if (enterCell) enterCell(rowNumbers[i], 1);
                         this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
                     }
@@ -12878,7 +13706,7 @@ class DocxParser {
             };
             // A table written as a table that Word doesn't draw at the left margin, inline: the
             // <table> has no alignment, indent or position
-            if (!flattened && this.tableMoved(tblPr, rowsPlacement)) tableNote('tablePlacement');
+            if (!flattened && this.tableMoved(tblPr, rowsPlacement, table.rows.some(skipsColumns) ? null : free)) tableNote('tablePlacement');
             // A table clearly narrower than the room it has: its widths are written, but whether the
             // editor keeps the table's own width isn't known
             if (!flattened && narrow) tableNote('tableWidth');
@@ -12906,6 +13734,7 @@ class DocxParser {
             this.tableParagraph = outerParagraph;
             this.tableRun = outerRun;
             this.tableSpace = outerSpace;
+            this.backgroundFill = outerFill;
         }
 
         return table;
@@ -13365,19 +14194,35 @@ class DocxParser {
      * Whether Word draws a table somewhere other than at the left margin, inline with the text
      * (see tablePlacement): its alignment, resolved through its table style chain to its own
      * w:tblPr (see resolvedTableStyle), or the one all its rows set (see rowsAlignment), is center,
-     * right or end; its indent, resolved the same way, is a dxa width more than
+     * right or end and it doesn't fill its room (see alignmentMoves); its indent, resolved the same way, is a dxa width more than
      * TABLE_INDENT_TOLERANCE from 0 (nil is 0; pct and auto aren't read); it floats (w:tblpPr); or
      * its first column is the rightmost one (w:bidiVisual)
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {{jc?: string}} rowsPlacement - The alignment its rows set together
+     * @param {number|null} free - See alignmentMoves
      * @returns {boolean}
      */
-    tableMoved(tblPr, rowsPlacement) {
+    tableMoved(tblPr, rowsPlacement, free) {
         if (tblPr && childElement(tblPr, 'tblpPr')) return true;
         const style = this.resolvedTableStyle(tblPr);
         const { jc, ind, rightToLeft } = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
-        if (rightToLeft || MOVED_TABLE_ALIGNMENTS.includes(jc)) return true;
+        if (rightToLeft) return true;
+        if (MOVED_TABLE_ALIGNMENTS.includes(jc)) return this.alignmentMoves(jc, free);
         return Boolean(ind) && ind.type === 'dxa' && Math.abs(ind.w) > TABLE_INDENT_TOLERANCE;
+    }
+
+    /**
+     * Whether an alignment puts a table's left edge more than TABLE_INDENT_TOLERANCE from the left margin,
+     * on either side: a centred table as wide as the text stands where a left-aligned one does, and one
+     * wider than the text hangs out into the margin
+     * @param {string|undefined} jc - Its w:jc
+     * @param {number|null} free - The width of its room it leaves free, in points, below 0 for a table
+     *   wider than that; null when it isn't known, and any such alignment then counts
+     * @returns {boolean}
+     */
+    alignmentMoves(jc, free) {
+        if (!MOVED_TABLE_ALIGNMENTS.includes(jc)) return false;
+        return free === null || Math.abs(jc === 'center' ? free / 2 : free) * 20 > TABLE_INDENT_TOLERANCE;
     }
 
     /**
@@ -13556,7 +14401,8 @@ class DocxParser {
      * - tablePlacement: its w:jc (its w:trPr's over its exceptions') or w:tblInd moves the row from
      *   where its table is. The table's
      *   alignment and indent resolve as in tableMoved; the row's are those with its own over them.
-     *   Center differs from right or end, and either from left (start, both or none). Indents
+     *   Center differs from right or end, and either from left (start, both or none), unless the table
+     *   fills its room, where they are one place (see alignmentMoves). Indents
      *   are compared only between left-aligned rows, as dxa widths (nil is 0; pct and auto aren't
      *   read) more than TABLE_INDENT_TOLERANCE apart.
      * - cellLayout: its w:tblCellSpacing differs from the table's (its own, else its style
@@ -13570,9 +14416,10 @@ class DocxParser {
      * @param {Element|null} trPr - The row's w:trPr
      * @param {Array<Element>} tcs - The row's w:tc elements
      * @param {{jc?: string}} rowsPlacement - The alignment the table's rows set together (see rowsAlignment)
+     * @param {number|null} free - See alignmentMoves; null too for a row that skips columns
      * @returns {string[]} Finding codes
      */
-    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, rowsPlacement) {
+    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, rowsPlacement, free) {
         const codes = [];
         const style = this.resolvedTableStyle(tblPr);
 
@@ -13582,8 +14429,9 @@ class DocxParser {
         if (own.jc !== undefined || own.ind !== undefined) {
             const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
             const rowPlacement = Object.assign({}, tablePlacement, own);
-            const side = ({ jc }) => jc === 'center' ? 'center' : MOVED_TABLE_ALIGNMENTS.includes(jc) ? 'right' : 'left';
-            const indent = ({ ind }) => !ind ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
+            const side = ({ jc }) => !this.alignmentMoves(jc, free) ? 'left' : jc === 'center' ? 'center' : 'right';
+            // Word reads no indent for a row that isn't left-aligned
+            const indent = ({ jc, ind }) => !ind || MOVED_TABLE_ALIGNMENTS.includes(jc) ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
             const [tableIndent, rowIndent] = [indent(tablePlacement), indent(rowPlacement)];
             if (side(rowPlacement) !== side(tablePlacement) || (side(rowPlacement) === 'left' &&
                 tableIndent !== undefined && rowIndent !== undefined && Math.abs(rowIndent - tableIndent) > TABLE_INDENT_TOLERANCE)) {
@@ -13838,7 +14686,8 @@ class DocxParser {
      * @param {Element|null} tblPr - Its w:tblPr
      * @param {Array<Element|null>} rowProperties - Its rows' w:trPr
      * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each row's cells
-     * @returns {boolean} Whether the table is clearly narrower than the room it has (see tableWidth)
+     * @returns {{narrow: boolean, width: number|null}} Whether the table is clearly narrower than the room it
+     *   has (see tableWidth), and its width in points, or null when it or its room isn't known
      */
     settleColumns(table, tblGrid, tblPr, rowProperties, cellElements) {
         const { rows } = table;
@@ -13932,7 +14781,13 @@ class DocxParser {
         widths = widths.slice(0, columns);
         this.widenTextSlivers(table, widths, cellElements);
         table.columnWidths = widths.map(width => Math.round(width * 100) / 100);
-        return this.tableSpace.known && !guessed && total(widths) < this.tableSpace.width * NARROW_TABLE_SHARE;
+        const isKnown = this.tableSpace.known && !guessed;
+        const narrow = isKnown && total(widths) < this.tableSpace.width * NARROW_TABLE_SHARE;
+        // Word fits a table to its text when nothing but token or equal grid columns, as programs write
+        // without laying the table out, says how wide it is. A share of the page holds whatever the grid says
+        const fitted = !tableWidth && (placeholder || (!fixed && equalColumns(grid) && !cellWidths.flat().some(Boolean)));
+        const drawn = preferred && preferred.share && !fixed ? tableWidth : total(widths);
+        return { narrow, width: isKnown && !fitted ? drawn : null };
     }
 
     /**
@@ -13949,7 +14804,7 @@ class DocxParser {
     isPlaceholderGrid(grid, cells, fixed) {
         const sum = list => list.reduce((total, width) => total + width, 0);
         const [gridTotal, cellTotal] = [sum(grid), sum(cells)];
-        const alike = grid.length > 1 && grid.every(width => Math.abs(width - grid[0]) <= 0.1);
+        const alike = equalColumns(grid);
         if (!fixed && !alike && gridTotal >= NO_ROOM_COLUMN * grid.length) return false;
         return Math.abs(cellTotal - gridTotal) > gridTotal * 0.1 || grid.some((width, c) => {
             const share = cells[c] / cellTotal;

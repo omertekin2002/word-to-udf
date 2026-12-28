@@ -31,7 +31,7 @@ const MAX_CANVAS_AREA = 4096 * 4096;
 const MAX_DRAWING_TRIES = 3;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
@@ -46,16 +46,23 @@ const TURKISH_WORDS = new Set(['ve', 'bir', 'bu', 'ile', 'için', 'olan', 'olara
     'dilekçesi', 'adres', 'adresi', 'sözleşme', 'sözleşmesi', 'sayın', 'müdürlüğü', 'türk', 'türkiye', 'açıklamalar', 'sonuç', 'talep', 'nedeniyle']);
 // Other words and endings a letter put right makes, for fonts that need more to go by
 const TURKISH_FORMS = /^(?:ayrıca|adına|karşı|arasında|tarafından|alacağı|alacaklı|borçlu|ödeme|başvuru|şekilde|değil|gereği|istanbul|dosyası|sözleşmenin|şirketin|davalının|davacının|mahkemesine)$|[dtl][ıiuü]ğ[ıiuü]|m[ıiuü]ş(?:t[ıiuü]r)?$|[ıi]nda$/;
-// The Turkish letters of fonts of single bytes whose codes are read by another code page: Mac
-// Turkish or Windows-1254 codes read as Mac Roman. By code: what is read, and what it stands for
+// The signs and letters the codes from 0x80 on stand for on a Macintosh, and in Windows-1252
+const MAC_ROMAN = 'ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00A0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›\uFB01\uFB02‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uF8FFÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ';
+const WINDOWS_1252 = '€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ' + Array.from({ length: 96 }, (_, i) => String.fromCharCode(0xA0 + i)).join('');
+// The Turkish letters of Mac Turkish and of Windows-1254, by code: what is at theirs otherwise
+const MAC_TURKISH = { 0xDA: 'Ğ', 0xDB: 'ğ', 0xDC: 'İ', 0xDD: 'ı', 0xDE: 'Ş', 0xDF: 'ş' };
+const WINDOWS_TURKISH = { 0xD0: 'Ğ', 0xDD: 'İ', 0xDE: 'Ş', 0xF0: 'ğ', 0xFD: 'ı', 0xFE: 'ş' };
+// The code pages of fonts of single bytes that are read as Mac Roman and aren't: what a code
+// stands for in each, or undefined where it is read rightly
 const MISREAD_CODE_PAGES = [
-    { 0xDA: ['\u2044', 'Ğ'], 0xDB: ['\u00A4\u20AC', 'ğ'], 0xDC: ['\u2039', 'İ'], 0xDD: ['\u203A', 'ı'], 0xDE: ['fi', 'Ş'], 0xDF: ['fl', 'ş'] },
-    {
-        0xC7: ['\u00AB', 'Ç'], 0xD0: ['\u2013', 'Ğ'], 0xD6: ['\u00F7', 'Ö'], 0xDC: ['\u2039', 'Ü'], 0xDD: ['\u203A', 'İ'], 0xDE: ['fi', 'Ş'], 0xE2: ['\u201A', 'â'],
-        0xE7: ['\u00C1', 'ç'], 0xEE: ['\u00D3', 'î'], 0xF0: ['\uFFFD', 'ğ'], 0xF6: ['\u02C6', 'ö'], 0xFB: ['\u02DA', 'û'], 0xFC: ['\u00B8', 'ü'], 0xFD: ['\u02DD', 'ı'],
-        0xFE: ['\u02DB', 'ş']
-    }
+    code => MAC_TURKISH[code],
+    code => WINDOWS_TURKISH[code] || (code < 0x80 ? undefined : WINDOWS_1252[code - 0x80])
 ];
+// Windows' quotation marks, dashes, dots, euro and degree signs where they can stand, read as Mac
+// Roman: an apostrophe before an ending is í, a quotation ìthisî. No language writes these letters so
+const MISREAD_SIGNS = [/\p{L}í(?:[ns]?[ıiuüý]n|[ny]?[ıiuüeaý]|[dt][ae]n?|[dt][ıiuüý]r?|l[ıiuüaeý]\p{L}*|n[ıiuüý]n?\p{L}*)$/u, /^[(ì]*ì\p{L}.*[^ì]$/u, /\p{L}î[.,;:)]*$/u, /^[ñó]$/, /^Ä$/, /\d∞/, /\p{L}{2}Ö$/u, /^ß$/];
+// Signs that don't stand beside letters like this in any word, and letters Turkish hasn't
+const MISPLACED_SIGN = /\p{L}[€‚ƒ„‹›¡¢£¤¥¦§¨©ª¬®¯±²³´µ¶·¸¹º¼½¾¿×÷]\p{L}|\p{L}[–—]’\p{L}|\p{L}[†‡ˆ‰˜™]|[ŠšŽžŒœŸ]/u;
 // Accents as characters of their own, by the combining mark that puts them on a letter
 const SPACING_ACCENTS = {
     '\u00A8': '\u0308', '\u00B4': '\u0301', '\u00B8': '\u0327', '\u02C6': '\u0302', '\u02C7': '\u030C',
@@ -184,9 +191,17 @@ function pdfFailure(code) {
  */
 const maxWorkTime = () => (typeof document !== 'undefined' && document.hidden ? 2000 : 50);
 
+/**
+ * Whether a letter printed twice in one color looks bold: a hair beside itself, or once filled and
+ * once outlined, which browsers do with a font of outlines (Type 3). At the very same place, as when a
+ * line is sent twice, the second changes nothing.
+ */
+const isThickened = (a, b) => a.solid === b.solid &&
+    (Boolean(a.isOutline) !== Boolean(b.isOutline) || a.font.isType3 !== b.font.isType3 || Math.max(Math.abs(a.x0 - b.x0), Math.abs(a.y - b.y)) >= Math.max(0.1, a.size * 0.01));
+
 /** Whether nothing at all is on a page */
 const isBareSheet = page => ['chars', 'images', 'lost', 'drawings', 'fills', 'rules', 'turned', 'repeated', 'hidden'].every(name => page[name].length === 0) &&
-    page.missing + page.invisible === 0;
+    page.missing + page.invisible + page.masked === 0;
 
 /** Whether a letter or word is in Turkish, by what it would be once its letters are put right */
 function looksTurkish(word) {
@@ -409,12 +424,18 @@ class PdfParser {
         this.messages = [];
         const stopListening = listenToPdfLibrary(message => this.messages.push(message));
         try {
-            const document = await this.readFile(library, await read(), null, options);
-            if (document !== undefined) return document;
-            // A page is missing from the page tree, and pdf.js finds none after it: fill its place
-            const repaired = (await PdfFile.read(await read())).withPagesFilled();
-            const { bytes, added } = repaired || { bytes: await read(), added: new Set() };
-            return await this.readFile(library, bytes, added, options);
+            this.inFile = null;
+            this.lateFonts = null;
+            let [bytes, added] = [null, null];
+            for (;;) {
+                const { lateFonts } = this;
+                const document = await this.readFile(library, bytes ? bytes.slice() : await read(), added, options);
+                if (document !== undefined) return document;
+                if (this.lateFonts !== lateFonts) continue;
+                // A page is missing from the page tree, and pdf.js finds none after it: fill its place
+                const repaired = (await PdfFile.read(await read())).withPagesFilled();
+                [bytes, added] = repaired ? [repaired.bytes, repaired.added] : [null, new Set()];
+            }
         } finally {
             stopListening();
         }
@@ -425,14 +446,14 @@ class PdfParser {
      * @param {Uint8Array} bytes - What to read
      * @param {?Set<number>} added - The object numbers of the empty pages put where the file misses
      *   some; null if it wasn't looked for such places yet
-     * @returns {Promise<Object|null|undefined>} undefined if it should be, before going on
+     * @returns {Promise<Object|null|undefined>} undefined if it should be, before going on, or if the
+     *   pages have to be read again with what the last of them told of the fonts (see lateFonts)
      */
     async readFile(library, bytes, added, { read, onPage, isCancelled }) {
         this.findings = new Map();
         this.codePages = new Set();
         this.reportedStrokes = new Set();
         this.pictureBytes = 0;
-        this.contentLost = null;
         this.frame = null; // The last frame around a page: see tablesOf
         this.columns = null; // Those of the last page set in columns: see splitColumns
         this.messages.length = 0;
@@ -467,6 +488,11 @@ class PdfParser {
                 pages.push(isLost ? this.lostPage(number) : await this.readPage(library, source, number, fonts, layers, read));
             }
             if (isCancelled()) return null;
+            // A font of whose letters the first pages had too few to tell that nothing identifies them
+            if (!this.lateFonts && [...fonts.values()].some(font => font.isLate)) {
+                this.lateFonts = new Map([...fonts.values()].map(({ key, id, codes, isUnnamed, cut, repaired }) => [sameFontKey({ key, id }), { codes, isUnnamed, cut, repaired }]));
+                return undefined;
+            }
             // Pages the file counts after one that is missing, which pdf.js doesn't look for
             if (pages.length > 0 && pages[pages.length - 1].lost) {
                 for (let number = pages.length + 1; number <= Math.min(declared, MAX_LOST_PAGES); number++) pages.push(this.lostPage(number));
@@ -554,8 +580,16 @@ class PdfParser {
         if (this.messages.filter(message => ABSENT_OBJECT.test(message)).length > page.absent) return true;
         // It says nothing of content that isn't in the file, all of a page's or a part of it
         if (!source.ref) return false;
-        if (!this.contentLost) this.contentLost = (await PdfFile.read(await read())).pagesWithLostContent();
-        return this.contentLost.has(source.ref.num);
+        return (await this.lookInFile(read)).lostContent.has(source.ref.num);
+    }
+
+    /** What the file itself says of its pages' content and its fonts, see PdfFile: read once */
+    async lookInFile(read) {
+        if (!this.inFile) {
+            const file = await PdfFile.read(await read());
+            this.inFile = { lostContent: file.pagesWithLostContent(), fonts: file.fonts() };
+        }
+        return this.inFile;
     }
 
     /**
@@ -564,7 +598,8 @@ class PdfParser {
      *   page written as one
      */
     async convertPage(library, source, number, fonts, layers, read) {
-        const page = await readPdfPage(library, source, fonts, layers);
+        const known = { inFile: (await this.lookInFile(read)).fonts, known: this.lateFonts };
+        const page = await readPdfPage(library, source, fonts, layers, known);
         page.number = number;
         page.pictures = [];
         page.isBlank = isBareSheet(page);
@@ -578,8 +613,10 @@ class PdfParser {
         for (const name of page.annotations.files) this.addFinding('pdfAttachments', name, number);
 
         if (page.missing > 0) this.addFinding('pdfMissingText', '', number);
+        for (const field of page.annotations.fields) this.addFinding('pdfFormFields', field, number);
+        for (const letter of page.repaired) this.addFinding('pdfTurkishLetters', letter, number);
         this.dropTinyText(page);
-        this.fixCodePages(page);
+        this.fixCodePages([page]);
         const letters = page.chars.filter(char => char.text !== ' ');
         const pageBox = { x0: 0, y0: 0, x1: page.width, y1: page.height };
         const unread = letters.some(char => char.unread) ? this.unreadLines(page) : { boxes: [], letters: 0, lines: 0 };
@@ -753,33 +790,64 @@ class PdfParser {
     }
 
     /**
-     * Put right the letters of fonts whose codes are read by the wrong code page (see
-     * MISREAD_CODE_PAGES), where that makes Turkish words of them
+     * Put right the letters and signs of fonts whose codes are read by the wrong code page (see
+     * MISREAD_CODE_PAGES), where that makes Turkish words of them, where signs stand as no letter can,
+     * or where the file says nothing at all of the font's letters: programs that compress PDFs
+     * (Ghostscript) leave that out, and those fonts' codes are Windows'.
+     * @param {Array<Object>} pages - A page as it is read, and all of them at the end: a title page can
+     *   have too few words to tell by
      */
-    fixCodePages(page) {
-        const words = drawnWords(page.chars);
-        const fonts = new Set(page.chars.filter(char => !char.font.composite && !char.font.symbol && char.code >= 0x80).map(char => char.font));
-        for (const font of fonts) {
-            const repairs = MISREAD_CODE_PAGES.map((table, i) => {
-                const letterOf = ({ font: own, code, text }) => {
-                    const entry = own === font && table[code];
-                    return entry && text !== '' && entry[0].includes(text) ? entry[1] : null;
-                };
-                const changed = words.filter(word => word.some(letterOf)).map(word => word.map(char => letterOf(char) || char.text).join(''));
-                return { i, letterOf, count: changed.length, known: new Set(changed.filter(looksTurkish)).size };
-            });
-            const best = repairs.reduce((a, b) => (b.known > a.known ? b : a));
-            // A heading of a word or two goes by what the text around it showed
-            if (best.known < (this.codePages.has(best.i) ? 1 : 2) || best.known < best.count * 0.1) continue;
-            this.codePages.add(best.i);
-            for (const char of page.chars) {
-                const letter = best.letterOf(char);
-                if (!letter) continue;
-                this.addFinding('pdfTurkishLetters', `${char.unread ? '?' : char.text} → ${letter}`);
-                char.text = letter;
+    fixCodePages(pages) {
+        const isCoded = ({ font, code }) => !font.composite && !font.symbol && code >= 0x80;
+        // What a code is read as shows whether it was read as Mac Roman
+        const isMac = ({ font, code }) => {
+            const { text = '' } = font.codes.get(code) || {};
+            return text.normalize('NFKC') === MAC_ROMAN[code - 0x80].normalize('NFKC') || (code === 0xDB && text === '\u00A4');
+        };
+        const chars = pages.flatMap(page => page.chars.filter(char => isCoded(char) && !char.isRecoded && isMac(char)));
+        if (chars.length === 0) return;
+        const words = pages.flatMap(page => drawnWords(page.chars));
+        for (const font of new Set(chars.map(char => char.font))) {
+            const own = new Set(chars.filter(char => char.font === font));
+            if (font.codePage === undefined) font.codePage = this.codePageOf(font, own, words);
+            if (font.codePage === undefined) continue;
+            for (const char of own) {
+                const letter = MISREAD_CODE_PAGES[font.codePage](char.code);
+                char.isRecoded = true;
+                if (!letter || letter === '\0') continue;
+                const read = char.unread ? '?' : char.text;
+                char.text = letter === '\u00A0' ? ' ' : letter === '\u00AD' ? '-' : letter;
                 char.unread = false;
+                if (char.text !== read && char.text !== ' ') this.addFinding('pdfTurkishLetters', `${read} → ${char.text}`);
             }
         }
+    }
+
+    /**
+     * Which of the MISREAD_CODE_PAGES a font needs, or undefined if none, or if there is too little to tell
+     * @param {Set<Object>} own - The font's letters that one of them can change
+     */
+    codePageOf(font, own, words) {
+        const repairs = MISREAD_CODE_PAGES.map((letterAt, i) => {
+            const letterOf = char => (own.has(char) ? letterAt(char.code) : undefined);
+            const changed = words.filter(word => word.some(letterOf)).map(word => word.map(char => letterOf(char) || char.text).join(''));
+            return { i, count: changed.length, known: new Set(changed.filter(looksTurkish)).size };
+        });
+        const best = repairs.reduce((a, b) => (b.known > a.known ? b : a));
+        // A heading of a word or two goes by what the text around it showed
+        if (best.known >= (this.codePages.has(best.i) ? 1 : 2) && best.known >= best.count * 0.1) {
+            this.codePages.add(best.i);
+            return best.i;
+        }
+        const read = words.filter(word => word.some(char => own.has(char))).map(word => word.map(char => char.text).join(''));
+        const signs = MISREAD_SIGNS.filter(sign => read.some(word => sign.test(word))).length;
+        if (!font.isUndeclared && signs < (this.codePages.has(1) ? 1 : 2)) return undefined;
+        // Words that are right as they are read
+        if (signs === 0 && read.some(looksTurkish)) return undefined;
+        // A Macintosh's own letters give signs inside words as Windows' codes: "Müdür" is "MŸdŸr"
+        const wrong = letterOf => words.filter(word => word.some(char => own.has(char)) && MISPLACED_SIGN.test(word.map(letterOf).join(''))).length;
+        const asWindows = char => (own.has(char) && MISREAD_CODE_PAGES[1](char.code)) || char.text;
+        return wrong(asWindows) > wrong(char => char.text) ? undefined : 1;
     }
 
     /**
@@ -1046,7 +1114,7 @@ class PdfParser {
     takeBars(page) {
         const covered = new Map();
         for (const { char, cover } of page.hidden) {
-            if (cover.color === null || brightness(cover.color) > DARK_BAR || Math.abs(char.angle) > 2) continue;
+            if (cover.color === null || brightness(cover.color) > DARK_FILL || Math.abs(char.angle) > 2) continue;
             covered.set(cover, (covered.get(cover) || 0) + (char.x1 - char.x0) * char.size);
         }
         const bars = [...covered].filter(([cover, area]) => area > boxArea(cover) * 0.25).map(([cover]) => cover);
@@ -1089,9 +1157,11 @@ class PdfParser {
             bars.push(markLetter(page, { text: '█'.repeat(Math.max(1, Math.round(boxWidth(box) / (size * 0.7)))), x0: area.x0, x1: area.x1, y, size, color, solid: color, font }));
         };
         const rows = new Map();
+        const numbers = new Map();
         for (const { char, cover } of page.hidden) {
-            if (Math.abs(char.angle) > 2 || cover.color === null || brightness(cover.color) > DARK_BAR) continue;
-            const key = `${cover.order} ${Math.round(char.y)}`;
+            if (Math.abs(char.angle) > 2 || cover.color === null || cover.glyph || brightness(cover.color) > DARK_FILL) continue;
+            if (!numbers.has(cover)) numbers.set(cover, numbers.size);
+            const key = `${numbers.get(cover)} ${Math.round(char.y)}`;
             if (!rows.has(key)) rows.set(key, { cover, chars: [] });
             rows.get(key).chars.push(char);
         }
@@ -1110,7 +1180,9 @@ class PdfParser {
         }
         page.chars = page.chars.concat(bars);
         // Once a page: how much is hidden is no one's business either
-        if (page.hidden.length > 0) this.addFinding('pdfCoveredText', '', page.number);
+        if (page.hidden.length + page.masked > 0) this.addFinding('pdfCoveredText', '', page.number);
+        for (let i = 0; i < page.cut; i++) this.addFinding('pdfCutText', '', page.number);
+        if (page.faded > 0) this.addFinding('pdfFadedText', '', page.number);
         page.hidden = [];
     }
 
@@ -1144,6 +1216,7 @@ class PdfParser {
         };
         this.addFinding('pdfLayout');
         if (signed) this.addFinding('pdfSignature');
+        this.fixCodePages(pages.filter(page => !page.picture));
         this.fixTurkishLetters(pages);
 
         const written = pages.filter(page => !page.picture && !page.lost);
@@ -1356,7 +1429,8 @@ class PdfParser {
                 places.delete(key);
                 seen = shown;
                 // Only a hair apart and in one color, they thicken the letters
-                if (Math.max(across, down) < size * 0.12 && piece.chars[0].solid === other.chars[0].solid) for (const char of seen.chars) char.bold = true;
+                if (Math.max(across, down) < size * 0.12 && isThickened(piece.chars[0], other.chars[0])) for (const char of seen.chars) char.bold = true;
+                else if (piece.chars[0].solid === other.chars[0].solid) seen.chars.forEach((char, k) => { char.bold = piece.chars[k].bold || other.chars[k].bold; });
             }
             places.set(`${Math.floor(seen.x0 / size)} ${Math.floor(seen.y / size)} ${text}`, seen);
         }
@@ -1387,7 +1461,7 @@ class PdfParser {
             if (twins.every(Boolean)) {
                 piece.chars.forEach((char, i) => {
                     const twin = twins[i];
-                    if (char.solid === twin.solid) twin.bold = true;
+                    if (char.solid === twin.solid) twin.bold = twin.bold || char.bold || isThickened(char, twin);
                     else if (seenCopy([twin, char]) === char) Object.assign(twin, { color: char.color, solid: char.solid, background: char.background });
                 });
                 continue;
@@ -1614,7 +1688,7 @@ class PdfParser {
             }
             if (!copies.has(twin)) copies.set(twin, [{ ...twin }]);
             copies.get(twin).push(char);
-            if (char.solid === copies.get(twin)[0].solid) twin.bold = true;
+            if (isThickened(char, copies.get(twin)[0])) twin.bold = true;
         }
         for (const [letter, drawn] of copies) {
             const seen = seenCopy(drawn);
@@ -3450,7 +3524,7 @@ class PdfParser {
         const whitesUnder = char => page.whites.filter(({ order }) => order < char.painted);
         for (const char of page.chars) {
             // Pale because it is half transparent isn't light: the ink counts
-            if (!char.color || brightness(char.solid) < 200) continue;
+            if (!char.color || brightness(char.solid) < 200 || char.isBare) continue;
             const [x, y] = [(char.x0 + char.x1) / 2, char.y - char.size / 3];
             const isBehind = box => isInBox(box, x, y) && (box.isClear || box.order < char.painted);
             const fill = page.fills.filter(box => isBehind(box) && brightness(char.solid) - brightness(box.color) > 50 && !isWhitened(box, x, y, whitesUnder(char))).pop();

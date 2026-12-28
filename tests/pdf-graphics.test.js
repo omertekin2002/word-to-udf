@@ -489,3 +489,32 @@ test('an O among letters drawn as shapes isn\'t a choice button', async () => {
     assert.ok(!/[○◉]/.test(xml), texts(parsed.elements).join('|'));
     assert.ok(imagesOf(parsed.elements).length > 0);
 });
+
+const EDGE_LINE = 'Bu evrak elektronik imza ile imzalanmıştır. Doğrulama kodu ABCD-1234-EFGH, adres ornek.example';
+
+test('a line along the edge of a page doesn\'t turn a scan or a short last page', async () => {
+    for (const [x, y, angle] of [[20, 700, 90], [580, 150, -90]]) {
+        const scanned = await convert(scan(new PdfPage()).text(x, y, EDGE_LINE, { size: 8, angle }));
+        assert.equal(scanned.drawn[0].rotation, 0);
+        assert.ok(scanned.drawn[0].box.x1 < scanned.drawn[0].box.y1);
+
+        const closing = new PdfPage().text(72, 100, 'Arz ederiz.').text(380, 160, 'Av. Ad Soyad').text(x, y, EDGE_LINE, { size: 8, angle });
+        const { parsed, codes } = await convert([letterPage(), closing]);
+        for (const text of ['Arz ederiz.', 'Av. Ad Soyad']) assert.ok(texts(parsed.elements).includes(text), texts(parsed.elements).join('|'));
+        assert.ok(codes.includes('pdfRotatedText') && !codes.includes('pdfPageSetup'));
+    }
+    // Several lines of small print, the last a little further in
+    const edge = page => [45, 57, 69].reduce((own, x) => own.text(x, 700, EDGE_LINE, { size: 8, angle: 90 }), page);
+    assert.equal((await convert(edge(scan(new PdfPage())))).drawn[0].rotation, 0);
+    const { parsed } = await convert(edge(new PdfPage().text(90, 100, 'Arz ederiz.')));
+    assert.deepEqual(texts(parsed.elements), ['Arz ederiz.']);
+});
+
+test('a page printed sideways is still turned, with an upright page number and a line along its edge', async () => {
+    const page = new PdfPage().text(290, 820, '4').text(20, 700, EDGE_LINE, { size: 8, angle: 90 });
+    for (let i = 0; i < 5; i++) page.text(120 + i * 60, 700, 'Yan basılmış satır', { angle: 90 });
+    const { parsed } = await convert(page);
+    assert.equal(texts(parsed.elements).filter(text => text === 'Yan basılmış satır').length, 5, texts(parsed.elements).join('|'));
+    const title = await convert(new PdfPage().text(72, 600, 'EK-1 KEŞİF KROKİSİ', { angle: 90, size: 14 }));
+    assert.deepEqual(texts(title.parsed.elements), ['EK-1 KEŞİF KROKİSİ']);
+});
