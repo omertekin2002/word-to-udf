@@ -1269,6 +1269,7 @@ class PdfParser {
         this.lastPage = null; // See appendPage: what the next page's text can run on from
         this.blankSheets = [];
         this.columns = null; // See columnsBefore
+        this.sheet = null; // See sheetHalves
         this.notesPage = undefined; // See takeFootnotes
         this.noteNumber = 0;
         for (const page of pages) {
@@ -3440,8 +3441,6 @@ class PdfParser {
         const footnotes = this.takeFootnotes(page, lines);
         lines = lines.filter(line => !footnotes.includes(line));
 
-        this.reportStrokes(page);
-
         let { pictures } = page;
         const parsed = new Map();
         for (const table of tables) {
@@ -3463,6 +3462,8 @@ class PdfParser {
             ...pictures.filter(isAlone).map(picture => objectOf(picture, area.size, { picture }))].sort((a, b) => a.y - b.y);
         const regions = this.regionsOf(flow, area, page);
         const blocks = [...margins('header'), ...this.regionBlocks(regions, page, parsed, pictures), ...margins('footer')];
+        // (Rows found among the columns can have lines between them)
+        this.reportStrokes(page);
 
         this.placeOverlays(blocks, page.overlays.map(line => this.lineWithout(line, inTables)).filter(Boolean), area, page);
         return {
@@ -3544,7 +3545,7 @@ class PdfParser {
         const isAround = level => level.length > 2 || lines.some(line => !level.includes(line) && level.some(other =>
             Math.abs(line.y - other.y) < line.size * 1.8 && Math.abs(line.x0 - other.x0) <= SAME_POSITION && Math.max(line.x1 - line.x0, other.x1 - other.x0) > (area.right - area.left) * 0.3));
         for (const { table } of all.filter(line => line.table).sort((a, b) => a.table.y0 - b.table.y0)) {
-            const block = parsed.get(table);
+            const block = parsed.get(table) || this.tableOf(table, page, []);
             const start = Math.max(from, countTo(table.y0));
             const to = countTo(table.y1);
             const level = lines.slice(start, to);
@@ -4131,6 +4132,12 @@ class PdfParser {
     splitColumns(lines, area, page, depth = 0) {
         const whole = [{ lines, area, columns: null }];
         const isText = line => !line.table && !line.picture;
+        const halves = depth === 0 ? this.sheetHalves(lines, area, page) : null;
+        if (halves) {
+            this.addFinding('pdfColumns', (halves[1].lines.find(isText) || { text: '' }).text, page.number);
+            const columns = { top: least(lines.map(line => line.y - line.size)), bottom: most(lines.map(line => line.y)), areas: halves.map(half => half.area) };
+            return halves.flatMap(half => this.splitColumns(half.lines, half.area, page, 1).map(region => ({ ...region, columns: region.columns || columns })));
+        }
         if (lines.filter(isText).length < 3 || depth > 2) return whole;
         const candidates = new Map();
         for (let x = area.left + (area.right - area.left) * 0.12; x < area.right - (area.right - area.left) * 0.12; x += 2) {
@@ -4184,6 +4191,15 @@ class PdfParser {
         for (const { x, run } of [...candidates.values()].sort((a, b) => b.count - a.count).slice(0, 12)) {
             const found = splitAt(run, x);
             if (!this.areColumns(found.sides.map(half => half.filter(isText)), found.areas, area, page, depth)) continue;
+            const rows = this.rowsBeside(lines, run, x, page);
+            if (rows) {
+                const [before, after] = [lines.slice(0, rows.from), lines.slice(rows.to)];
+                return [
+                    ...(before.length > 0 ? this.splitColumns(before, area, page, depth) : []),
+                    { lines: [objectOf(rows.table, area.size, { table: rows.table })], area, columns: null },
+                    ...(after.length > 0 ? this.splitColumns(after, area, page, depth) : [])
+                ];
+            }
             split = found;
             // Both sides can end and start again further down: columns of their own, or signatures
             const end = this.columnsEnd(run, x);
@@ -4215,6 +4231,81 @@ class PdfParser {
             ...regions.flat(),
             ...(after.length > 0 ? this.splitColumns(after, area, page, depth) : [])
         ];
+    }
+
+    /**
+     * The two halves of a sheet on which two pages are printed side by side: nothing crosses its
+     * middle, and on both sides of it the text has the same margins, moved by half a sheet. Labels
+     * beside values, signatures and the columns of a table end anywhere.
+     * @returns {?Array<{lines: Array<Object>, area: Object}>} The left one first, or null
+     */
+    sheetHalves(lines, area, page) {
+        const middle = page.width / 2;
+        if (page.width < page.height * 1.2) return null;
+        const boxes = lines.flatMap(line => (line.table || line.picture ? [line] : line.words));
+        const strip = Math.max(middle - most(boxes.filter(({ x0, x1 }) => x0 + x1 < page.width).map(({ x1 }) => x1)), 0) +
+            Math.max(least(boxes.filter(({ x0, x1 }) => x0 + x1 >= page.width).map(({ x0 }) => x0)) - middle, 0);
+        if (strip < Math.max(area.size * 3, page.width * 0.05) || boxes.some(({ x0, x1 }) => x0 < middle && x1 > middle)) return null;
+        const sides = [word => word.x1 <= middle, word => word.x0 >= middle].map(isOn => lines.map(line => {
+            if (line.table || line.picture) return isOn(line) ? line : null;
+            const words = line.words.filter(isOn);
+            return words.length === 0 ? null : words.length === line.words.length ? line : this.partOf(line, words);
+        }).filter(Boolean));
+        const ends = sides.map((own, i) => ({ left: least(own.map(({ x0 }) => x0)) - middle * i, right: most(own.map(({ x1 }) => x1)) - middle * i }));
+        const isNear = (a, b) => Math.abs(a - b) <= 6;
+        // The last sheet's pages can be short
+        const isLike = this.sheet && this.sheet.width === page.width && ends.every(end => isNear(end.left, this.sheet.left) && end.right <= this.sheet.right + 6);
+        if (sides.some(own => own.length === 0)) return null;
+        if (!isLike) {
+            if (sides.some(own => own.length < 4) || !isNear(ends[0].left, ends[1].left) || !isNear(ends[0].right, ends[1].right)) return null;
+            const wraps = sides.map((own, i) => this.wrapsOf(own, ends[i].right + middle * i, ends[i].right + middle * i).wraps);
+            const text = sides.map(own => own.filter(line => !line.table && !line.picture));
+            const level = text[0].filter(line => text[1].some(other => Math.abs(other.y - line.y) < 0.5)).length;
+            if (wraps.some(count => count === 0) || (wraps.some(count => count < 3) && level > Math.min(...text.map(own => own.length)) * 0.8)) return null;
+            this.sheet = { width: page.width, left: Math.min(ends[0].left, ends[1].left), right: Math.max(ends[0].right, ends[1].right) };
+        }
+        const { left, right } = this.sheet;
+        return sides.map((own, i) => ({ lines: own, area: { ...area, middle: null, left: left + middle * i, right: right + middle * i, justified: area.justified || this.isJustifiedAt(right + middle * i, own.filter(line => !line.table && !line.picture)) } }));
+    }
+
+    /**
+     * The table that texts on both sides of a strip are, if they stand in rows (see levelRows), with
+     * its letters in its cells
+     * @param {Array<Object>} run - The lines found to stand on both sides of the strip at `x`
+     * @returns {?{table: Object, from: number, to: number}} The lines it takes the place of, or null
+     */
+    rowsBeside(lines, run, x, page) {
+        // The strip can be a little narrower beside the lines around the run
+        const words = run.flatMap(line => (line.table || line.picture ? [] : line.words));
+        let [start, end] = [most(words.filter(word => word.x1 <= x).map(word => word.x1)), least(words.filter(word => word.x0 >= x).map(word => word.x0))];
+        const isClear = line => {
+            if (!line || line.table || line.picture) return false;
+            const [left, right] = [line.words.filter(word => word.x0 < end - 1), line.words.filter(word => word.x0 >= end - 1)];
+            const reach = Math.max(start, ...left.map(word => word.x1));
+            if (left.length > 0 && right.length > 0 ? right[0].x0 - reach < line.size * 0.6 : reach > end) return false;
+            [start, end] = [reach, Math.min(end, ...right.map(word => word.x0))];
+            return true;
+        };
+        let [from, to] = [lines.indexOf(run[0]), lines.indexOf(run[run.length - 1]) + 1];
+        while (isClear(lines[from - 1])) from--;
+        while (isClear(lines[to])) to++;
+        x = (start + end) / 2;
+        while (from < to && !(lines[from].x0 < x && lines[from].x1 > x)) from++;
+        const own = lines.slice(from, to);
+        if (own.length < 3 || own.some(line => line.table || line.picture)) return null;
+        const box = { x0: -Infinity, x1: Infinity, y0: -Infinity, y1: Infinity };
+        const spans = textSpans(own, box, page.lines);
+        const [left, right] = [least(own.map(line => line.x0)), most(own.map(line => line.x1))];
+        const across = this.strokesOf(page).filter(stroke => !stroke.isCurve && stroke.from < left + 3 && stroke.to > right - 3 &&
+            stroke.at > own[0].y - own[0].size * 2 && stroke.at < own[own.length - 1].y + own[0].size * 1.5);
+        const found = levelRows(spans, x, across.length > 1 && across.some(({ at }) => at > own[0].y && at < own[own.length - 1].y));
+        if (!found) return null;
+        const table = proseTable(found.rows, x, across.map(stroke => ({ ...stroke, horizontal: true, parts: stroke.rules })));
+        const taken = own.slice(0, found.end);
+        const letters = taken.flatMap(line => line.words.flatMap(word => word.chars));
+        if (fillTables([table], writtenPieces(letters)).size < letters.length) return null;
+        for (const stroke of across) if (stroke.rules.some(rule => table.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
+        return { table, from, to: from + taken.length };
     }
 
     /**

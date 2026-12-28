@@ -654,3 +654,102 @@ test('a word a little wider than its cell leaves the next cell its text', async 
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(viewOf(table), ['Miktarla · Açıklama · Tutar', '1 · Kira · 5,00', '2 · Aidat · 6,00']);
 });
+
+test('amounts hardly wider than their cells stay in these, a space from each other', async () => {
+    const xs = [72, 222, 282, 342, 402];
+    const target = page().table(xs, [120, 138, 156], []);
+    const rows = [['Kira alacağı', '1.404.631,00', '1.052.885,00', '38.165,00'], ['Aidat borcu', '96.332,00', '3.608.010,00', '2.446.395,00']];
+    // Set to the right, against the cells' sides
+    rows.forEach((row, i) => row.forEach((text, j) => (j === 0 ? target.text(77, 133 + i * 18, text, { size: 9.5 }) : target.right(xs[j + 1] + 0.8, 133 + i * 18, text, { size: 9.5 }))));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rows.map(row => row.join(' · ')));
+});
+
+// ---- Rows of prose side by side ----------------------------------------------------------------
+
+const CLAIMS = [
+    ['Teslim edilen makinenin ayıplı olduğu ve iki kez onarım gördüğü ileri sürülmüştür.', 'Makine çalışır halde teslim edilmiş ve tutanak karşı tarafça imzalanmıştır, ayrıca yapılan onarım bakım niteliğindedir ve ayıp değildir.'],
+    ['İhtarnamenin süresinde gönderildiği savunulmuştur ve bu nedenle hak düşürücü sürenin geçmediği, talebin de süresinde olduğu iddia edilmiştir.', 'İhtar yanlış adrese gönderilmiştir.'],
+    ['Cezai şartın ödenmesi gerektiği belirtilmiştir.', 'Cezai şart fahiştir ve indirilmelidir, taraflar arasındaki sözleşme de buna engel değildir çünkü hüküm karşılıklı değildir.']
+];
+/** Rows of texts from column to column, each under the longest cell of the one before; gives back their ends */
+const writeRows = (target, columns, rows, y, { leading = 14, gap = 0, size = 11 } = {}) => rows.map(cells =>
+    (y = Math.max(...cells.map((text, i) => (text ? target.paragraph(y, text, { ...columns[i], size, leading, justify: true }) : y))) + gap));
+const SIDES = [{ left: 76, right: 290 }, { left: 304, right: 518 }];
+
+test('claims beside their answers stay rows, with lines or without, and what follows stays under them', async () => {
+    const closing = 'Bu nedenlerle davanın reddini dileriz.';
+    for (const [gap, isRuled] of [[0, false], [7, false], [0, true], [4, true]]) {
+        const target = new PdfPage().text(76, 84, 'Tarafların beyanları karşılaştırmalı olarak aşağıda sunulmuştur, buna göre:');
+        target.text(76, 110, 'Davacı iddiası', { font: 'B', size: 11 }).text(304, 110, 'Cevabımız', { font: 'B', size: 11 });
+        const end = writeRows(target, SIDES, CLAIMS, 124, { gap }).pop();
+        if (isRuled) target.line(70, 100, 524, 100).line(70, 113, 524, 113).line(70, end - 8, 524, end - 8);
+        target.text(76, end + 16, closing);
+        const parsed = await convert(target);
+        const [table, ...more] = tablesOf(parsed);
+        assert.equal(more.length, 0);
+        assert.deepEqual(viewOf(table).map(row => row.replace(/\|/g, ' ')), ['Davacı iddiası · Cevabımız', ...CLAIMS.map(row => row.join(' · '))]);
+        assert.equal(outline(parsed).pop(), closing);
+        assert.ok(!codesOf(parsed).includes('pdfColumns'));
+        assert.deepEqual([edgesOf(table.rows[0].cells[0]), edgesOf(table.rows[1].cells[1])], isRuled ? ['tb', 't'] : ['', '']);
+    }
+});
+
+test('a table of prose in three columns keeps its rows between rules, in a frame and as wide as its cells', async () => {
+    const columns = [{ left: 76, right: 110 }, { left: 130, right: 318 }, { left: 330, right: 518 }];
+    const rows = CLAIMS.map((row, i) => [String(i + 1), ...row]);
+    for (const isFramed of [false, true]) {
+        const target = new PdfPage().text(76, 84, 'Taraflar aşağıdaki değişiklikleri görüşmüştür.');
+        ['Madde', 'Mevcut hüküm', 'Önerilen hüküm'].forEach((text, i) => target.text(columns[i].left, 110, text, { font: 'B', size: 11 }));
+        const end = writeRows(target, columns, rows, 124).pop();
+        for (const y of isFramed ? [98, end - 6] : [98, 114, end - 6]) target.line(70, y, 524, y);
+        if (isFramed) target.line(70, 98, 70, end - 6).line(524, 98, 524, end - 6);
+        const parsed = await convert(target.text(72, end + 24, 'Taraflar bunu kabul eder.'));
+        const [table] = tablesOf(parsed);
+        assert.deepEqual(viewOf(table).map(row => row.replace(/\|/g, ' ')), ['Madde · Mevcut hüküm · Önerilen hüküm', ...rows.map(row => row.join(' · '))]);
+        assert.ok(!codesOf(parsed).includes('pdfColumns'));
+    }
+});
+
+test('two texts in columns under one headline and between two rules are read one after the other', async () => {
+    const target = new PdfPage().line(72, 60, 523, 60).centered(80, 'Örnek Bülten', { font: 'B', size: 16 }).line(72, 90, 523, 90);
+    const side = (rows, area) => rows.reduce((y, text) => target.paragraph(y, text, { ...area, size: 11, leading: 14, justify: true }), 110);
+    side(CLAIMS.map(([text]) => text), SIDES[0]);
+    side(CLAIMS.map(([, text]) => text), SIDES[1]);
+    const parsed = await convert(target.line(72, 330, 523, 330));
+    assert.equal(tablesOf(parsed).length, 0);
+    assert.ok(codesOf(parsed).includes('pdfColumns'));
+    assert.deepEqual(outline(parsed).filter(text => /\p{L}/u.test(text)), ['Örnek Bülten', ...CLAIMS.map(([text]) => text), ...CLAIMS.map(([, text]) => text)]);
+});
+
+test('two pages printed side by side on a sheet are read one after the other', async () => {
+    const half = { left: 54, right: 366 };
+    const next = { left: 475, right: 787 };
+    const text = (target, y, own, area) => target.paragraph(y, own, { ...area, size: 8.5, leading: 12.2, justify: true });
+    const left = new PdfPage({ size: [842, 595] }).text(170, 64, 'ÖRNEK DİLEKÇE', { font: 'B', size: 9 });
+    let y = 83;
+    for (const [label, value] of [['DAVACI', ': Çiçek Örnekoğlu'], ['VEKİLİ', ': Av. İsim Soyisim, Örnek Mah. 12/5'], ['KONU', ': Alacak istemi']]) {
+        left.text(57, y, label, { font: 'B', size: 8.5 }).text(138, y, value, { size: 8.5 });
+        y += 12.2;
+    }
+    y = text(left, y + 8, `${BODY} ${BODY} ${BODY}`, half);
+    left.table([54, 82, 260, 366], [y, y + 16, y + 32], []);
+    ['Sıra', 'Kalem', 'Tutar', '1', 'Kira alacağı', '12.500,00'].forEach((own, i) => left.text([60, 88, 266][i % 3], y + 11 + 16 * Math.floor(i / 3), own, { size: 8 }));
+    text(left, y + 50, `İlk sayfanın sonu. ${BODY}`, half);
+    y = text(left, 64, `Sonraki sayfanın başı. ${BODY} ${BODY} ${BODY}`, next);
+    left.text(690, y + 14, 'Davacı Vekili', { size: 8.5 }).text(686, y + 26.2, 'Av. İsim Soyisim', { size: 8.5 }).text(475, y + 52, 'Ek-1: Örnek belge', { size: 8.5 });
+    const parsed = await convert(left);
+    const all = outline(parsed);
+    const at = start => all.findIndex(own => own.startsWith(start));
+    assert.deepEqual([at('DAVACI→: Çiçek Örnekoğlu') > 0, all.includes('<Sıra · Kalem · Tutar / 1 · Kira alacağı · 12.500,00>')], [true, true], all.join('\n'));
+    const order = ['ÖRNEK', 'DAVACI', 'KONU', BODY.slice(0, 20), '<Sıra', 'İlk', 'Sonraki', 'Davacı Vekili', 'Av.', 'Ek-1'].map(at);
+    assert.deepEqual(order, [...order].sort((a, b) => a - b), all.join('\n'));
+    assert.ok(order[0] >= 0 && codesOf(parsed).includes('pdfColumns'));
+});
+
+test('labels beside values and signatures on a wide page are no two pages', async () => {
+    const target = new PdfPage({ size: [842, 595] });
+    const rows = [['Dosya numarası', '2024/00 Esas'], ['Davacı', 'Çiçek Örnekoğlu'], ['Davalı', 'Örnek Yapı Limited Şirketi'], ['Konu', 'Kira bedelinin tespiti'], ['Teslim alan', 'Teslim eden']];
+    rows.forEach((row, i) => row.forEach((own, j) => target.text([54, 475][j], 80 + 18 * i, own)));
+    assert.deepEqual(outline(await convert(target)).filter(own => /\p{L}/u.test(own)), rows.map(row => row.join('→')));
+});
