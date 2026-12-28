@@ -542,6 +542,11 @@ function drawnWords(chars) {
     return words;
 }
 
+// Turkish letters whose number in a font's map lost its first half (0131 written 31), as Ghostscript
+// leaves some, or is one too high as well: the characters they are read as, the capital first. And its
+// apostrophe
+const CUT_LETTERS = { '9': '’', '0': 'İ', '1': 'İı', '2': 'ı', '^': 'Ş', '_': 'Şş', '`': 'ş', '\x1E': 'Ğ', '\x1F': 'Ğğ', ' ': 'ğ' };
+
 /** Whether a glyph is as wide as fonts make their space, in ems */
 const isSpaceWide = width => width > 0.15 && width < 0.4;
 
@@ -575,7 +580,7 @@ async function learnLetters(font, { inFile, known }) {
     const before = known && known.get(font.key);
     if (!before) return;
     for (const [code, entry] of before.codes) if (!font.codes.has(code)) font.codes.set(code, entry);
-    font.isUnnamed = before.isUnnamed;
+    Object.assign(font, { isUnnamed: before.isUnnamed, cut: before.cut, repaired: before.repaired });
 }
 
 /**
@@ -585,6 +590,7 @@ async function learnLetters(font, { inFile, known }) {
  * "ş" reads "ġ" and "DAVA" reads "'$9$". Those are marked unread. Spaces the map lacks, or maps
  * to a control character, are put right: they show nothing, and their width tells them.
  * @param {Array<Object>} chars - A page's letters (see PdfPageInterpreter)
+ * @returns {Array<string>} The letters a damaged map gave that were put right, as 'read → written'
  */
 function markUnidentified(chars) {
     const byFont = new Map();
@@ -592,12 +598,13 @@ function markUnidentified(chars) {
         if (!byFont.has(char.font)) byFont.set(char.font, []);
         byFont.get(char.font).push(char);
     }
+    const repaired = [...byFont].flatMap(([font, own]) => (font.composite ? repairCutLetters(font, own, chars) : []));
     const words = drawnWords(chars);
     for (const [font, own] of byFont) {
         const { codes: unidentified, isAll } = unidentifiedCodes(font, words);
         font.trusted = font.trusted || new Set();
         for (const char of own) {
-            if (!unidentified.has(char.code)) {
+            if (char.isRepaired || !unidentified.has(char.code)) {
                 if (!char.unread && char.text !== ' ') font.trusted.add(char.code);
                 continue;
             }
@@ -607,6 +614,7 @@ function markUnidentified(chars) {
             if (font.trusted.has(char.code)) font.isLate = true;
         }
         if (isAll) font.isUnnamed = true;
+        for (const code of new Set(own.map(char => char.code))) font.codes.get(code).drawn = true;
         // Only where the font's letters are known: in another, any code can be a letter's
         const codes = [...font.codes.keys()];
         const known = codes.filter(code => !unidentified.has(code) && !font.codes.get(code).unread).length;
@@ -619,6 +627,111 @@ function markUnidentified(chars) {
             }
         }
     }
+    return repaired;
+}
+
+/**
+ * Put right the letters of a font whose map lost the first half of some numbers: "Davalı Şahin" reads
+ * "Daval1 _ahin". The damage shows where two of the font's codes claim one sign and one of them
+ * stands inside words, or where a sign stands inside several words that are Turkish without it. A
+ * letter that can't be told from its capital is marked unread.
+ * @param {Object} font - font.cut keeps what was seen of each such code, on this page and those before
+ * @param {Array<Object>} own - The page's letters in this font
+ * @param {Array<Object>} chars - All the page's letters
+ * @returns {Array<string>} What was put right, as 'read → written'
+ */
+function repairCutLetters(font, own, chars) {
+    const claims = new Map();
+    for (const [code, { text, raw }] of font.codes) if (CUT_LETTERS[text] && !raw) claims.set(text, [...(claims.get(text) || []), code]);
+    const isShared = text => claims.get(text).length > 1;
+    const signs = new Map();
+    for (const [text, codes] of claims) {
+        for (const code of codes) {
+            // A space, or one mapped to a control character, is as wide as one
+            if (/[\0-\x20]/.test(text) && (isSpaceWide(font.codes.get(code).width) || (text === ' ' && !isShared(text)))) continue;
+            signs.set(code, text);
+        }
+    }
+    if (signs.size === 0) return [];
+    font.cut = font.cut || new Map();
+    const signOf = char => (char && char.font === font ? signs.get(char.code) : undefined);
+    const candidates = own.filter(signOf);
+    if (candidates.length === 0) return [];
+    // Spaces among them would break the words
+    const texts = new Map(candidates.map(char => [char, char.text]));
+    for (const char of candidates) if (char.text === ' ') char.text = '\uFFFD';
+    const isLetter = char => Boolean(char) && !char.unread && !signOf(char) && /\p{L}/u.test(char.text);
+    const isPart = char => isLetter(char) || Boolean(signOf(char));
+    const smallOf = sign => CUT_LETTERS[sign].slice(-1);
+    for (const word of drawnWords(chars)) {
+        if (!word.some(signOf)) continue;
+        const isCapital = word.every(char => !isLetter(char) || /\p{Lu}/u.test(char.text));
+        const text = word.map(char => (signOf(char) ? (isCapital ? CUT_LETTERS[signOf(char)][0] : smallOf(signOf(char))) : char.text)).join('');
+        const isAddress = /[@/\\]|\p{Ll}{2}\.\p{Ll}/u.test(text);
+        word.forEach((char, i) => {
+            if (!signOf(char)) return;
+            if (!font.cut.has(char.code)) font.cut.set(char.code, { inside: new Set(), begins: new Set(), ends: new Set(), count: 0, apart: 0, small: 0, capital: 0 });
+            const seen = font.cut.get(char.code);
+            seen.count++;
+            const [before, after] = [word[i - 1], word[i + 1]];
+            const previous = word.slice(0, i).reverse().find(isLetter);
+            const next = word.slice(i + 1).find(isLetter);
+            const letters = word.filter(isLetter).length;
+            if (isAddress || !letters || word.some(other => !signOf(other) && /\p{N}/u.test(other.text))) seen.apart++;
+            else if (isPart(before) && isPart(after) && letters > 1) seen.inside.add(text);
+            else if (isPart(after) && !isPart(before) && !(before && /[\p{N}.,]/u.test(before.text) && !isLetter(word[i - 2]))) {
+                if (letters > 1) seen.begins.add(text.replace(/^ı/, 'i'));
+            } else if (isPart(before) && !isPart(after) && !/\p{N}/u.test(after ? after.text : '')) {
+                if (letters > 2) seen.ends.add(text);
+            } else if (/\d/.test(signOf(char)) || !(isLetter(word[i - 2]) || isLetter(word[i + 2]))) seen.apart++; // Not the _ of "A._."
+            // The letter before it, the one two on in "A.Ş.", or the one after it when it isn't the first
+            const beside = isPart(before) ? previous || next : !isPart(after) ? word[i - 2] || word[i + 2] : null;
+            if (beside && /\p{Ll}/u.test(beside.text)) seen.small++;
+            else if (/\p{Lu}/u.test((beside || {}).text || '') || (isPart(after) && next && /\p{Lu}/u.test(next.text))) seen.capital++;
+        });
+    }
+    for (const char of candidates) char.text = texts.get(char);
+
+    const isTurkish = words => [...words].filter(looksTurkish).length;
+    const entries = [...signs].filter(([code]) => font.cut.has(code)).map(([code, sign]) => ({ code, sign, ...font.cut.get(code) }))
+        .filter(({ sign, inside, begins, ends, count, apart }) => apart <= count * 0.1 &&
+            // A digit can begin or end a word that has letters too, as in "1inci"
+            (isShared(sign) || /\D/.test(sign) || inside.size > 0 || isTurkish(begins) + isTurkish(ends) > 0));
+    // No font calls a letter a control character, or two of its letters by one digit
+    const isDamaged = entries.some(({ code, sign, inside, ends, apart }) => {
+        if (sign < ' ') return apart === 0 && inside.size > 0;
+        if (!isShared(sign)) return apart === 0 && inside.size > 2 && isTurkish(inside) > 1;
+        return isTurkish(inside) + isTurkish(ends) > 0 || (apart === 0 && inside.size > 1 &&
+            entries.some(other => other.sign === sign && other.code !== code && other.apart === 0));
+    });
+    if (!isDamaged) return [];
+    const letters = new Map();
+    const isTaken = letter => [...letters.values()].includes(letter);
+    const found = entries.filter(({ sign, inside, begins, ends, apart }) => inside.size + begins.size + ends.size > 0 || (apart === 0 && isShared(sign)));
+    for (const { code, sign, small, capital } of found) {
+        const [first, last] = [CUT_LETTERS[sign][0], smallOf(sign)];
+        letters.set(code, first === last ? first : small > 0 && small >= capital ? last : capital > 0 ? first : null);
+    }
+    // At the start of a word nothing tells a capital, but two codes don't stand for one letter
+    for (const { code, sign } of found) {
+        if (letters.get(code)) continue;
+        const [first, last] = [CUT_LETTERS[sign][0], smallOf(sign)];
+        letters.set(code, isTaken(last) ? first : isTaken(first) ? last : '\uFFFD');
+    }
+    const repaired = [];
+    font.repaired = font.repaired || new Map();
+    for (const [code, letter] of letters) {
+        // Pages before this one had too little to tell
+        if (font.codes.get(code).drawn && font.repaired.get(code) !== letter) font.isLate = true;
+        font.repaired.set(code, letter);
+    }
+    for (const char of candidates) {
+        const letter = letters.get(char.code);
+        if (!letter) continue;
+        Object.assign(char, { text: letter, unread: letter === '\uFFFD', isRepaired: true });
+        if (!char.unread) repaired.push(`${signs.get(char.code).replace(/[\0-\x20]/, '?')} → ${letter}`);
+    }
+    return repaired;
 }
 
 /**
@@ -1566,7 +1679,8 @@ function levelingMatrix(skew, { width, height }) {
  *   takeHiddenLetters); lost: the places of the pictures that can't be read, and absent how many of
  *   them the file doesn't hold; turned: text that doesn't run left to right, as { text, chars } per
  *   line; slanted: how many of its letters stand askew,
- *   not along an edge of the page or in a pale watermark; repeated: text of a pattern; width,
+ *   not along an edge of the page or in a pale watermark; repeated: text of a pattern; repaired: see
+ *   markUnidentified; width,
  *   height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
  *   annotations: see readPdfAnnotations
  */
@@ -1590,7 +1704,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
 
     const { interpreter, viewport, rotation } = result;
     for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
-    markUnidentified(interpreter.chars);
+    const repaired = markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
     const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));
     const lost = [...interpreter.images.filter(isLost), ...interpreter.absent];
@@ -1613,6 +1727,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         slanted: interpreter.chars.filter(isSlanted).length,
         turned: [...turned.values()].map(chars => ({ chars, text: chars.map(char => char.text).join('').replace(/\s+/g, ' ').trim() })).filter(({ text }) => text !== ''),
         repeated: [...new Set(interpreter.repeated.map(chars => drawnWords(chars).map(word => word.map(char => char.text).join('')).join(' ')))].filter(Boolean),
+        repaired,
         invisible: interpreter.invisible,
         missing: interpreter.missing,
         rules: interpreter.rules,

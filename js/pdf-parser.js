@@ -471,7 +471,7 @@ class PdfParser {
             if (isCancelled()) return null;
             // A font of whose letters the first pages had too few to tell that nothing identifies them
             if (!this.lateFonts && [...fonts.values()].some(font => font.isLate)) {
-                this.lateFonts = new Map([...fonts.values()].map(({ key, codes, isUnnamed }) => [key, { codes, isUnnamed }]));
+                this.lateFonts = new Map([...fonts.values()].map(({ key, codes, isUnnamed, cut, repaired }) => [key, { codes, isUnnamed, cut, repaired }]));
                 return undefined;
             }
             // Pages the file counts after one that is missing, which pdf.js doesn't look for
@@ -594,6 +594,7 @@ class PdfParser {
         for (const name of page.annotations.files) this.addFinding('pdfAttachments', name, number);
 
         if (page.missing > 0) this.addFinding('pdfMissingText', '', number);
+        for (const letter of page.repaired) this.addFinding('pdfTurkishLetters', letter, number);
         this.dropTinyText(page);
         this.fixCodePages([page]);
         const letters = page.chars.filter(char => char.text !== ' ');

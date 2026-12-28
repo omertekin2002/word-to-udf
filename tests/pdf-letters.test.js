@@ -629,3 +629,31 @@ test('a title page is put right by what the pages after it show of the code page
     const result = await convert(pages, { fonts: { C: font } });
     assert.deepEqual(texts(result), ['KİRA SÖZLEŞMESİ', '<pageBreak>', 'Şirketin yükümlülüğü davacı tarafından yerine getirilmemiş']);
 });
+
+test('letters whose number in the font\'s map lost its first half are put right, digits and signs stay', async () => {
+    const cut = { 'ı': '1', 'İ': '1', 'ş': '_', 'Ş': '_', 'ğ': '\x1F', 'Ğ': '\x1F' };
+    const shifted = { 'ı': '2', 'İ': '1', 'ş': '`', 'Ş': '_', 'ğ': '\x1F', 'Ğ': '\x1F' };
+    const lines = ['Davalı şirket vekili, 14.03.2021 tarihli dilekçesinde davacı alacaklı olmadığını belirtti.', 'Tanık İsmail Şahin ile Işık Ltd. Şti. dinlenmiş, 21 adet imzası alınmıştır.',
+        'KARŞILIĞI İNŞAAT', 'A.Ş. ve 34ABC12 plakalı araç'];
+    for (const damage of [cut, shifted]) {
+        const map = Object.fromEntries(Object.entries(mapOf(lines.join(''))).map(([code, char]) => [code, damage[char] || char]));
+        const { font, objects } = compositeFont(map, { widths: narrowSpace });
+        // The first page has only the heading, which tells little by itself
+        const pages = [new PdfPage().codes(72, 100, numbersOf(lines[2])), lines.reduce((page, line, i) => page.codes(72, 100 + i * 60, numbersOf(line)), new PdfPage())];
+        const result = await convert(pages, { fonts: { C: font }, objects });
+        assert.deepEqual(texts(result), [lines[2], '<pageBreak>', ...lines]);
+        assert.ok(result.codes.includes('pdfTurkishLetters'));
+    }
+});
+
+test('real digits and signs inside words stay as they are', async () => {
+    // Two glyphs for one digit, as proportional and tabular figures are, a serial number and a gap to fill in
+    const lines = ['Daire 1 ve 12 m1 alan, A1 blok, AB1C plaka, ornek_1@ornek.example', 'Adı ____ ve kararı1 dosya_adı_son'];
+    const codes = numbersOf(lines[0]);
+    const other = 0x400;
+    codes[lines[0].indexOf('B1C') + 1] = other;
+    const { font, objects } = compositeFont({ ...mapOf(lines.join('')), [other]: '1' }, { widths: narrowSpace });
+    const result = await convert(new PdfPage().codes(72, 100, codes).codes(72, 160, numbersOf(lines[1])), { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), lines);
+    assert.ok(!result.codes.includes('pdfTurkishLetters'));
+});
