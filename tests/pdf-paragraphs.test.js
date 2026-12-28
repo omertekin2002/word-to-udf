@@ -766,6 +766,24 @@ test('totals after typed dots are lines of their own, each with a leader; dots i
     assert.deepEqual(Array.from(find(parsed, 'KDV').tabStops, ({ alignment, leader }) => [alignment, leader]), [[2, 1]]);
 });
 
+test('dots before any short text are leaders beside each other, but a sentence goes on after them', async () => {
+    const page = new PdfPage();
+    const row = (y, text, value) => {
+        const from = 72 + widthOf(`${text} `, 12);
+        return page.text(72, y, `${text} ${'.'.repeat(Math.floor((520 - widthOf(value, 12) - from) / 6))}`).right(523, y, value);
+    };
+    const rows = [['Tarih', '../../20..'], ['Süre', '3 ay'], ['Taraf', 'a) Davacı'], ['Vekâlet', '2.000,00 TL.'], ['Not', 'yok']];
+    rows.forEach(([text, value], i) => row(100 + i * 18, text, value));
+    page.text(72, 190, 'Yukarıdaki bilgiler taraflarca doldurulur.');
+    // The name that follows a blank wraps before its next capital, at the right edge
+    row(230, 'Davacının talebi üzerine', 'Örnek Hukuk');
+    page.text(72, 248, 'Mahkemesi Başkanlığına gönderilen yazıya cevap verilmiştir.');
+    const parsed = await convert(page);
+    const [sentence, ...others] = texts(parsed).reverse();
+    assert.deepEqual(others.reverse(), [...rows.map(own => own.join('→')), 'Yukarıdaki bilgiler taraflarca doldurulur.']);
+    assert.match(sentence, /^Davacının talebi üzerine \.{30,} ?Örnek Hukuk Mahkemesi Başkanlığına/);
+});
+
 test('a label under a line of labels and values starts a line, however full that one is', async () => {
     const page = new PdfPage();
     page.paragraph(80, prose('Metin', 40), { right: 523 });
@@ -774,9 +792,13 @@ test('a label under a line of labels and values starts a line, however full that
     // What wraps out of an address isn't one
     page.text(72, 260, 'ADRES').text(180, 260, ': Deneme Mah. Örnek Cad. Uzunca Sokak Yeşilce Apt. No: 25');
     page.text(72, 278, 'Daire: 3 Örnekkent');
+    // A sentence beside a label wraps before a word and a colon too
+    page.text(72, 310, 'KONU').text(180, 310, ': Örnek Asliye Hukuk Mahkemesinin verdiği ve bize ulaşan');
+    page.text(72, 328, 'Karar No: 2021/456 sayılı ilamın kaldırılmasıdır.');
     const parsed = await convert(page);
     assert.deepEqual(texts(parsed).slice(1), ['Müşteri: Örnek Ad→IBAN: TR00 0000 1111 2222 3333', 'Dönem: 01.03.2023 - 31.05.2023',
-        'ADRES→: Deneme Mah. Örnek Cad. Uzunca Sokak Yeşilce Apt. No: 25 Daire: 3 Örnekkent']);
+        'ADRES→: Deneme Mah. Örnek Cad. Uzunca Sokak Yeşilce Apt. No: 25 Daire: 3 Örnekkent',
+        'KONU→: Örnek Asliye Hukuk Mahkemesinin verdiği ve bize ulaşan Karar No: 2021/456 sayılı ilamın kaldırılmasıdır.']);
 });
 
 test('a heading centered over narrow columns is a line of its own over their first row', async () => {
@@ -798,4 +820,7 @@ test('text on white painted over a dark area has no background', async () => {
     const looks = start => Array.from(find(parsed, start).runs, ({ color, background }) => [color || null, background || null]);
     assert.deepEqual(looks('Çerçevedeki'), [[null, null]]);
     assert.deepEqual(looks('Koyu'), [['#FFFFFF', '#1A3366']]);
+    // Of two colors the one painted last shows
+    const marked = new PdfPage().fill(72, 90, 400, 112, '0.1 0.2 0.4').fill(78, 94, 160, 110, '1 1 0').text(80, 106, 'Vurgulu söz');
+    assert.deepEqual(Array.from(find(await convert(marked), 'Vurgulu').runs, ({ background }) => background), ['#FFFF00']);
 });

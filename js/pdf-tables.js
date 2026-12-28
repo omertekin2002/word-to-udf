@@ -579,15 +579,17 @@ function centeredRows(lines, [start]) {
 /**
  * The rows some lines of text between two lines of a table are, or null if they can as well be the
  * lines of one: each row has text in the first column and another, and no prose is cut
+ * @param {boolean} [isRuled] - Whether lines part the columns: then a row of single lines can have nothing in the first
  * @returns {?Array<Array<Object>>}
  */
-function tableRows(lines, xs) {
+function tableRows(lines, xs, isRuled = false) {
     const centered = centeredRows(lines, xs);
     if (centered) return centered;
     const begins = textRows(lines, xs, false);
     const steps = lines.slice(1).map((line, i) => line.y - lines[i].y);
     const isEven = most(steps) <= least(steps) * 1.25;
-    if (begins.length < 3 || !begins.every((i, k) => lines[i].spans.length > 1 && (lines[i].spans[0].from < xs[0] || k === begins.length - 1))) return null;
+    const isSingle = isRuled && begins.length === lines.length && lines.filter(({ spans }) => spans[0].from < xs[0]).length > 2;
+    if (begins.length < 3 || !begins.every((i, k) => lines[i].spans.length > 1 && (lines[i].spans[0].from < xs[0] || k === begins.length - 1 || (isSingle && k > 0)))) return null;
     // Where most of them can as well carry on the row above, they are the lines of a paragraph in each cell
     const carried = carriedOn(lines, xs);
     if (begins.filter(i => carried[i]).length > (begins.length - 1) / 2) return null;
@@ -686,9 +688,9 @@ function addTextRows(table, page) {
         const isClosed = xs.slice(1).every((x, i) => [row, row + 1].every(at => at === 0 || at === ys.length - 1 || table.has(true, at, xs[i], x)));
         const lines = isClosed ? cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs) : [];
         if (lines.length < 3 || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
-        const rows = areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1));
+        const rows = areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true);
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
-        const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length === 1;
+        const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;
         if (rows && rows.filter(isShort).length < rows.length * 0.75) return [];
         return rows ? rows.slice(1).map(([first], i) => rowLine(rows[i], first, table)) : [];
     });

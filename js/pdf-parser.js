@@ -123,8 +123,8 @@ const TYPED_RULE = /^(?:[._…·‥‐‑–—=*-]\s?){5,}$/;
 const LEADER_LINE = /(?:[.…·‥]\s?){4,}\s*(?:\d{1,4}|[ivxlc]{1,7}|[IVXLC]{1,7})$/;
 // The same before a value: an amount, a share, a date
 const LEADER_VALUE = /(?:[.…·‥]\s?){4,}\s*(?:[%₺$€]\s?)?\d[\d.,/:-]*\s?(?:[%₺$€]|TL|TRY|USD|EUR)?$/;
-// or before a few words, which a capital begins
-const LEADER_TEXT = /(?:[.…·‥]\s?){4,}\s*["“(]?\p{Lu}[^…·‥]{0,40}$/u;
+// or before anything else that is short
+const LEADER_TEXT = /(?:[.…·‥]\s?){4,}(?:(?!\.{4})[^…·‥]){1,40}$/;
 // The widest line spacing taken for a paragraph's own, as a multiple of the font size
 const MAX_PITCH = 3.7;
 // "Dönem:", "Karar No :", at the start of a line
@@ -3719,7 +3719,8 @@ class PdfParser {
         const colors = page.fills.filter(fill => !shading.has(fill) && !ruling.has(fill));
         // A color of its own shows on that of the box around it
         const boxes = new Set(colors.filter(fill => this.isTextBox(page, fill, letters)));
-        const areas = [...colors.filter(fill => !boxes.has(fill)), ...boxes];
+        // The one painted last shows
+        const areas = [...colors].sort((a, b) => b.order - a.order);
         for (const line of [...page.lines, ...page.overlays]) {
             const near = loose.filter(rule => rule.at > line.y - line.size && rule.at < line.y);
             const under = strokes.filter(stroke => stroke.at > line.y - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
@@ -4085,23 +4086,36 @@ class PdfParser {
             while (at > 3 && ![1, 2, 3, 4].every(back => isDot(chars[at - back]))) at--;
             return at > 3 ? at : -1;
         };
-        const isLeading = (line, below) => {
+        // The same, with the first dots of a date to fill in, "../../20..", which belong to it
+        const startOfValue = line => {
+            const chars = line.words.flatMap(word => word.chars);
+            const at = endOfDots(chars);
+            const [, dots = ''] = /^\/(\.{2,4})\//.exec(chars.slice(at).map(char => char.text).join('')) || [];
+            return at - dots.length;
+        };
+        const formOf = line => [LEADER_LINE, LEADER_VALUE, LEADER_TEXT].find(own => own.test(line.text));
+        const isRow = (line, below) => {
             if (Math.abs(line.x1 - area.right) > SAME_POSITION * 1.5) return false;
-            const form = [LEADER_LINE, LEADER_VALUE, LEADER_TEXT].find(own => own.test(line.text));
+            const form = formOf(line);
             if (!form || !/[\p{L}\d]/u.test(line.text.slice(0, line.text.search(form)))) return false;
             if (form === LEADER_LINE) return true;
             // In a sentence the dots stand for words left out, or to be filled in, often in more than one place
             if (/…|[.·‥]{3}/.test(line.text.slice(0, line.text.search(form))) || (below && /^[.…·‥_]{2,}/.test(below.text))) return false;
             const chars = line.words.flatMap(word => word.chars);
-            const to = endOfDots(chars);
+            const to = startOfValue(line);
+            if (to < 1 || chars[to]?.text === '/' || !chars.slice(to).some(char => /[\p{L}\d]/u.test(char.text))) return false;
             let from = to;
             while (from > 0 && isDot(chars[from - 1])) from--;
-            const isLong = to > 0 && chars[to - 1].x1 - chars[from].x0 > (area.right - area.left) * (form === LEADER_VALUE ? 0.1 : 0.25);
+            const isLong = chars[to - 1].x1 - chars[from].x0 > (area.right - area.left) * (form === LEADER_VALUE ? 0.1 : 0.25);
             return isLong && !(below && below.y - line.y < line.size * MAX_PITCH && this.goesOn(line, below));
         };
-        for (const line of lines.filter((own, i) => isLeading(own, lines[i + 1]))) {
+        const rows = lines.map((line, i) => isRow(line, lines[i + 1]));
+        // Words close over other text can as well be a sentence that goes on there, unless another such line is beside theirs
+        const isLeading = (line, i) => rows[i] && (formOf(line) !== LEADER_TEXT || rows[i - 1] || rows[i + 1] ||
+            !lines[i + 1] || lines[i + 1].y - line.y > line.size * MAX_PITCH / 2);
+        for (const line of lines.filter(isLeading)) {
             const chars = line.words.flatMap(word => word.chars);
-            const from = endOfDots(chars);
+            const from = startOfValue(line);
             if (from < 0 || from === chars.length) continue;
             let dots = from;
             // Not the point of "5." or "vb.", a word before them
@@ -4415,8 +4429,10 @@ class PdfParser {
         // As many columns, in a line that had room for more: a heading over its values needn't stand where they do
         if (own.length > 1 && next.length === own.length && last.x1 < last.right - last.size * 2) return true;
         const isAtStart = Math.abs(line.x0 - first.x0) <= SAME_POSITION;
-        // Another label under one, however little room the value beside that left
-        if (isAtStart && LABEL.test(line.text) && !(ADDRESS.test(last.text) && ADDRESS_LABEL.test(line.text))) return true;
+        // Another label under a row that ends with one and its value, however little room that left
+        const at = last.words.indexOf(column);
+        const isLabeled = words => LABEL.test(words.map(({ text }) => text).join(' '));
+        if (isAtStart && LABEL.test(line.text) && isLabeled(last.words.slice(0, at)) && isLabeled(last.words.slice(at)) && !(ADDRESS.test(last.text) && ADDRESS_LABEL.test(line.text))) return true;
         const start = Math.min(first.x0, last.x0);
         // The last cell of a borderless table ends a little before the edge
         const isAtEdge = last.right - last.x1 <= (column.gap > last.size * 4 ? last.size * 0.6 : SAME_POSITION);

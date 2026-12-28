@@ -574,6 +574,20 @@ test('a table with lines around and between its columns alone keeps its rows', a
     assert.deepEqual(viewOf(ruled), view);
 });
 
+test('rows without a line between them can have nothing in the first column, unless only one has', async () => {
+    const xs = [72, 122, 322, 422];
+    const ys = [133, 147, 161, 175, 189];
+    const convertRows = async rows => {
+        const target = page();
+        rows.forEach((cells, i) => cells.forEach((text, j) => text && target.text(xs[j] + 5, ys[i], text)));
+        return viewOf(tablesOf(await convert(down(across(target, [120, 195], [72, 422]), xs, [120, 195])))[0]);
+    };
+    const rows = [['Sıra', 'Kalem', 'Tutar'], ['1', 'Asıl alacak', '10.000,00'], ['', 'İşlemiş faiz', '1.500,00'], ['', 'Masraf', '250,00'], ['2', 'Harç', '80,00']];
+    assert.deepEqual(await convertRows(rows), rows.map(row => row.join(' · ')));
+    // The lines of one row's cells
+    assert.equal((await convertRows([['Kalem', '1.000,00', 'evet'], ['', '250,00', 'belki'], ['', '99,50', 'yok']])).length, 1);
+});
+
 test('the paragraphs of a row stay whole where a table has lines between its columns', async () => {
     const texts = ['Vergi dairesinin düzenlediği ödeme emri zamanaşımına uğramış bir alacağa dayanmaktadır; bu husus kayıtlarla da sabittir.',
         'Hastanın dosyasında onam formu bulunmadığı gibi aydınlatma yapıldığına dair herhangi bir kayıt da yoktur ve sunulmamıştır.'];
