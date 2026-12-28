@@ -1877,7 +1877,8 @@ class PdfPageInterpreter {
         const isCut = state.clip.x0 > 0 || state.clip.x1 < this.pageBox.x1 || state.clipShapes.length > 0;
         const clipSides = `${state.clip.x0.toFixed(1)} ${state.clip.x1.toFixed(1)}`;
         const cutOff = (string, middle, letter) => {
-            if (string && string !== ' ' && !isMask && !invisible && isInBox(this.pageBox, ...middle)) this.cut.push({ text: string, ...letter });
+            // (null: one only the text given for it names, see givenTexts)
+            if (string !== ' ' && !isMask && !invisible && isInBox(this.pageBox, ...middle)) this.cut.push({ text: string, ...letter });
         };
         let x = 0;
         for (const glyph of glyphs) {
@@ -2352,10 +2353,10 @@ function levelingMatrix(skew, { width, height }) {
     return [cos, -sin, sin, cos, x - x * cos - y * sin, y + x * sin - y * cos];
 }
 
-/** Whether a letter is among some others at its place, a point up or down */
+/** Whether a letter, or any where its text is null, is among some others at its place, a point up or down */
 function writtenPlaces(chars) {
     const spot = (text, x, y) => `${text} ${x} ${y}`;
-    const written = new Set(chars.map(char => spot(char.text, Math.round(char.x0), Math.round(char.y))));
+    const written = new Set(chars.flatMap(char => [char.text, null].map(text => spot(text, Math.round(char.x0), Math.round(char.y)))));
     return ({ text, x0, y }) => [-1, 0, 1].some(dx => [-1, 0, 1].some(dy => written.has(spot(text, Math.round(x0) + dx, Math.round(y) + dy))));
 }
 
