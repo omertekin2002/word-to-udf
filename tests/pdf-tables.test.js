@@ -894,4 +894,10 @@ test('labels and quantities at the middle of amounts broken over two lines are w
         value.forEach((text, k) => more.text(240, y + (k - (value.length - 1) / 2) * 12.6, text, { size: 11 }));
     });
     assert.ok(!outline(await convert(more)).some(text => /Ödendi 0 TL/.test(text)));
+    // The wide spaces of a justified line are no gap between cells
+    const wide = page({ after: 320 });
+    const text = 'Kiracı bu sözleşmede yazılı kira bedelini her ayın ilk beş günü içinde banka hesabına yatırır ve bunu geciktirirse ' +
+        'muvaffakiyetsizleştirilemeyeceklerdenmişsinizcesine sorumlu olur, ayrıca doğacak bütün giderleri de karşılar.';
+    [118, 190].forEach((y, i) => wide.text(77, y + (wide.paragraph(y, text, { left: 115, right: 518, size: 11, leading: 12.6, justify: true }) - y - 12.6) / 2, String(i + 1), { size: 11 }));
+    assert.deepEqual(outline(await convert(wide)).slice(1, -1), ['1', '2'].map(own => `${own}→${text}`));
 });

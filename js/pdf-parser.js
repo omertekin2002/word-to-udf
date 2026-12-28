@@ -3689,9 +3689,13 @@ class PdfParser {
                 if (from === to) return;
                 const value = lines.slice(from, to + 1).filter(other => other !== line || isBeside);
                 const isMiddle = Math.abs((yOf(value[0]) + yOf(value[value.length - 1])) / 2 - labelY) <= pitch * 0.15;
-                // The text of a further cell on a line of the value would come to stand inside it
-                const isLast = value.every(other => (other === line ? line.words.slice(beside.label.length) : other.words)
-                    .every((word, k, all) => k === 0 || word.x0 - all[k - 1].x1 <= line.size * 1.2));
+                // The text of a further cell on a line of the value would come to stand inside it. Its gap
+                // is wider than the others of the line, which justified text stretches alike.
+                const isLast = value.every(other => {
+                    const own = other === line ? line.words.slice(beside.label.length) : other.words;
+                    const gaps = own.slice(1).map((word, k) => word.x0 - own[k].x1).sort((g, h) => h - g);
+                    return gaps.length === 0 || gaps[0] <= line.size * 1.2 || (gaps.length > 1 && gaps[0] < gaps[1] * 1.5);
+                });
                 const isAtTop = Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
                 values.push({ pitch, isAtTop, isRaised: from < i && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
