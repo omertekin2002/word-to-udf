@@ -211,6 +211,43 @@ test('numbers in the margin that don\'t count the pages stay', async () => {
     assert.ok(single.content.includes('1'));
 });
 
+test('a number of the text that goes up with the pages stays, in a cell, before an item or after a line', async () => {
+    const items = ['Balkon demiri gevşemiştir', 'Mutfak dolabı şişmiştir', 'Tavan boyası dökülmüştür', 'Kapı eşiği çatlaktır'];
+    const cases = {
+        cell: (page, i) => page.text(76, 116, String(i + 1)).text(96, 116, items[i]).line(70, 102, 524, 102).line(70, 140, 524, 140)
+            .line(70, 102, 70, 140).line(90, 102, 90, 140).line(524, 102, 524, 140),
+        // Nothing is ruled between the number and the text
+        row: (page, i) => page.text(40, 116, String(i + 1)).text(96, 116, items[i]).line(36, 102, 524, 102).line(36, 140, 524, 140),
+        item: (page, i) => page.text(72, 116, String(i + 5)).text(90, 116, items[i]),
+        far: (page, i) => page.text(36, 116, String(i + 1)).text(72, 116, items[i]),
+        quantity: (page, i) => page.text(72, 116, items[i]).text(500, 116, String(i + 1))
+    };
+    for (const [name, draw] of Object.entries(cases)) {
+        for (const hasFooter of [true, false]) {
+            const { content, parsed } = await convertPdf(buildPdf(items.map((item, i) => {
+                const page = new PdfPage().text(name === 'far' || name === 'quantity' ? 72 : 96, 84, `${'ABCD'[i]} bölümü`);
+                draw(page, i);
+                if (hasFooter) page.centered(800, `Sayfa ${i + 1} / 4`);
+                return page.paragraph(170, prose(`Metin${i}`, 40), { left: 96 }) && page;
+            })));
+            items.forEach((item, i) => {
+                const number = String(i + (name === 'item' ? 5 : 1));
+                const text = content.replace(/\s+/g, '');
+                assert.ok(text.includes((name === 'quantity' ? item + number : number + item).replace(/ /g, '')), `${name} ${hasFooter}: ${text.slice(0, 200)}`);
+            });
+            assert.equal(Boolean(parsed.pageNumber), hasFooter);
+        }
+    }
+});
+
+test('a number in the margin of a few pages, or beside a page number at the foot, stays', async () => {
+    const some = await convertPdf(buildPdf(runningPages(5, (page, i) => (i === 2 || i === 3 ? page.text(552, 420, String(i + 1), { size: 9 }) : page))));
+    for (const number of ['3', '4']) assert.ok(some.content.includes(number));
+    const both = await convertPdf(buildPdf(runningPages(3, (page, i) => page.text(552, 420, String(i + 1), { size: 9 }).centered(810, `Sayfa ${i + 1} / 3`, { size: 9 }))));
+    for (const number of ['1', '2', '3']) assert.ok(both.content.includes(number));
+    assert.deepEqual(examples(both.parsed, 'pdfPageNumberWritten'), ['Sayfa 1 / 3']);
+});
+
 test('a letterhead\'s picture missing from a page, or on every other page, is the header\'s', async () => {
     const draw = has => convertPdf(buildPdf([0, 1, 2, 3, 4, 5].map(i => {
         const page = new PdfPage();

@@ -2305,7 +2305,9 @@ class PdfParser {
     /**
      * Take the page numbers in the margin beside the text, where Word has some, off the pages before
      * they join the line they are level with, and the short line at them: a number alone on its side
-     * of all other text, at the same height on the pages and going up with them. Sets sideNumber.
+     * of all other text, at the same height on the pages and going up with them. The number of an item
+     * or a table's row can do so too, so it has to stand clear of the text in the outer part of the
+     * margin, and be the only one that counts the pages. In doubt it stays: that shows. Sets sideNumber.
      */
     takeSideNumbers(pages) {
         const found = [];
@@ -2317,19 +2319,26 @@ class PdfParser {
                 const outer = pieces.reduce((a, b) => (a && (isLeft ? a.x0 <= b.x0 : a.x1 >= b.x1) ? a : b), null);
                 const text = outer ? outer.chars.map(char => char.text).join('') : '';
                 if (!/^\d{1,4}$/.test(text) || pieces.length < 4) continue;
-                const edge = isLeft ? Math.min(...pieces.filter(piece => piece !== outer).map(piece => piece.x0)) : Math.max(...pieces.filter(piece => piece !== outer).map(piece => piece.x1));
-                if (isLeft ? edge - outer.x1 < 4 : outer.x0 - edge < 4) continue;
+                const others = pieces.filter(piece => piece !== outer);
+                const edge = isLeft ? Math.min(...others.map(piece => piece.x0)) : Math.max(...others.map(piece => piece.x1));
+                const margin = isLeft ? edge : page.width - edge;
+                const middle = (outer.x0 + outer.x1) / 2;
+                const isOutside = (isLeft ? edge - outer.x1 : outer.x0 - edge) >= 18 && (isLeft ? middle : page.width - middle) <= margin * 0.62;
+                if (!isOutside || this.isRuledIn(page, outer, isLeft, edge)) continue;
                 // (Those above or below all text are in the header or footer: see edgeUnits)
                 const isBeside = pieces.some(piece => piece.y1 < outer.y0) && pieces.some(piece => piece.y0 > outer.y1);
-                found.push({ page, isLeft, isBeside, edge, chars: outer.chars, offset: Number(text) - page.number, y: outer.y1, margin: isLeft ? left : page.width - right });
+                const [{ y, size }] = outer.chars;
+                const isOnLine = others.some(({ chars: [char] }) => Math.abs(char.y - y) <= 0.5 && Math.abs(char.size - size) <= 0.3);
+                found.push({ page, isLeft, isBeside, isOnLine, edge, chars: outer.chars, offset: Number(text) - page.number, y: outer.y1, margin: isLeft ? left : page.width - right });
             }
         }
         // On facing pages the margins change sides
         const isAlike = (a, b) => a.offset === b.offset && Math.abs(a.y - b.y) <= 6 && Math.abs(a.margin - b.margin) <= 8;
         for (const own of found) {
             const alike = found.filter(other => isAlike(own, other));
-            if (new Set(alike.map(({ page }) => page)).size < Math.max(2, pages.length * 0.4) || own.page.sideNumber) continue;
-            if (alike.filter(({ isBeside }) => isBeside).length < alike.length * 0.5) continue;
+            if (new Set(alike.map(({ page }) => page)).size < Math.max(2, pages.length * 0.6) || own.page.sideNumber) continue;
+            if (alike.filter(({ isBeside }) => isBeside).length < alike.length * 0.5 || alike.every(({ isOnLine }) => isOnLine)) continue;
+            if (alike.filter(({ page }) => this.hasEdgeNumber(page)).length >= alike.length * 0.5) continue;
             const { page, isLeft, edge, chars } = own;
             const [line] = this.buildLines(chars.map(char => ({ ...char })));
             [page.sideNumber] = this.pageNumbersIn({ lines: [line], table: null });
@@ -2337,6 +2346,23 @@ class PdfParser {
             const near = growBox({ x0: line.x0, x1: line.x1, y0: line.y - line.size, y1: line.y }, line.size * 3);
             page.rules = page.rules.filter(rule => !((isLeft ? ruleBox(rule).x1 < edge : ruleBox(rule).x0 > edge) && rule.to - rule.from < 100 && boxesTouch(ruleBox(rule), near)));
         }
+    }
+
+    /** Whether lines or a color make a cell of a text beside all other, up to `edge`: a line between the two, or some that hold both */
+    isRuledIn(page, { x0, x1, y0, y1 }, isLeft, edge) {
+        const reaches = box => box.x0 <= x0 + 1 && box.x1 >= x1 - 1 && (isLeft ? box.x1 > edge : box.x0 < edge);
+        const isRow = (top, bottom) => bottom - top < page.height * 0.5;
+        const across = page.rules.filter(rule => rule.horizontal && reaches(ruleBox(rule))).map(({ at }) => at);
+        return page.rules.some(rule => !rule.horizontal && rule.from < y0 + 1 && rule.to > y1 - 1 && (isLeft ? isBetween(rule.at, x1, edge) : isBetween(rule.at, edge, x0))) ||
+            across.some(top => top <= y0 + 1 && across.some(bottom => bottom >= y1 - 1 && isRow(top, bottom))) ||
+            page.fills.some(fill => reaches(fill) && fill.y0 <= y0 + 1 && fill.y1 >= y1 - 1 && isRow(fill.y0, fill.y1));
+    }
+
+    /** Whether a page has a number of its own at its top or foot, before its lines are known */
+    hasEdgeNumber(page) {
+        const chars = page.chars.filter(({ y }) => y < page.height * 0.12 || y > page.height * 0.88);
+        return this.buildLines(chars.map(char => ({ ...char }))).some(line => this.pageNumbersIn({ lines: [line], table: null })
+            .some(({ value, isRoman }) => !isRoman && value === page.number));
     }
 
     /**
