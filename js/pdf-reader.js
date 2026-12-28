@@ -2111,6 +2111,10 @@ class PdfPageInterpreter {
         if (color === null || brightness(color) > 250) return;
         const length = horizontal ? boxWidth(shown) : boxHeight(shown);
         const at = horizontal ? (shown.y0 + shown.y1) / 2 : (shown.x0 + shown.x1) / 2;
+        // Some programs draw a border twice as wide and clip half of it away (a chart's bar can be a wide one)
+        const { clip } = this.state;
+        const visible = Math.min(at + thickness / 2, horizontal ? clip.y1 : clip.x1) - Math.max(at - thickness / 2, horizontal ? clip.y0 : clip.x0);
+        if (!isArea && thickness < 5 && visible > 0.1 && visible < thickness * 0.7) thickness = visible;
         (length < 1 ? this.dots : this.rules).push({
             horizontal, at, from: horizontal ? shown.x0 : shown.y0, to: horizontal ? shown.x1 : shown.y1,
             thickness: Math.max(thickness, 0.25), color, isArea, order: this.order, path: this.pathKey(), ...(style ? { style } : {}),

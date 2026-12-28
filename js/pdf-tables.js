@@ -743,13 +743,14 @@ function tableRows(lines, xs, isRuled = false) {
  * where the next one's first word wouldn't have fitted
  * @param {Array<Object>} lines - See textSpans
  * @param {Array<number>} xs - Where the columns part
+ * @param {number} [share] - How many of the lines end so
  */
-function areProse(lines, xs) {
+function areProse(lines, xs, share = 0.7) {
     return [-Infinity, ...xs].every((start, i) => {
         const spans = lines.flatMap(line => line.spans.filter(({ from }) => from >= start && from < (i < xs.length ? xs[i] : Infinity)));
         const end = most(spans.map(span => span.to));
         const wraps = spans.slice(1).filter(({ words: [first] }, k) => spans[k].words.length > 1 && spans[k].to + first.x1 - first.x0 > end - 1.5).length;
-        return spans.length >= 5 && wraps >= (spans.length - 1) * 0.7;
+        return spans.length >= 5 && wraps >= (spans.length - 1) * share;
     });
 }
 
@@ -1162,10 +1163,12 @@ function openTables(rules, fills, page, letters) {
                 const [first] = stack;
                 const table = gridOf(withOuterColumns(stack, page), page, letters);
                 if (!table || table.xs.length < 3) continue;
-                // Between columns of prose they are the columns', unless paragraphs beside each other are rows
+                // Between columns of prose they are the columns', unless paragraphs beside each other are rows,
+                // in all of them: beside one line they can start level by chance (Headings, short paragraphs and
+                // lists stand among them: half of the lines will do)
                 const isOpen = [table.down[0], table.down[table.down.length - 1]].every(({ rules: own }) => own.every(rule => rule.virtual));
                 const text = isOpen ? joinCells(textSpans(page.lines, table), table.xs.slice(1, -1)) : [];
-                if (isOpen && areProse(text, table.xs.slice(1, -1)) && !proseRows(text, table.xs.slice(1, -1))) continue;
+                if (isOpen && areProse(text, table.xs.slice(1, -1), 0.5) && !table.xs.slice(1, -1).every(x => proseRows(text, [x]))) continue;
                 if (first.to - first.from > page.height * 0.6) {
                     // Rules between columns of prose, down the page, aren't a table's, but it may go
                     // on over a whole page between its outer lines

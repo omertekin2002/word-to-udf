@@ -448,3 +448,107 @@ test('a numbered list beside prose is a column of its own, with its numbers', as
     for (let i = 1; i <= 9; i++) assert.ok(found.some(text => text.startsWith(`${i})→Madde${i} `)), `${i}\n${found.join('\n')}`);
     assert.ok(found[0].startsWith('Sol ') && found[0].endsWith(' sonu.'), found.join('\n'));
 });
+
+test('a title that begins at the edge of the second of three columns stands before all of them', async () => {
+    const page = new PdfPage().centered(80, 'YENİ KİRA SÖZLEŞMESİ', { size: 14, font: 'B' });
+    [[72, 205, 120], [231, 364, 144], [390, 523, 36]].forEach(([left, right, count], i) =>
+        page.paragraph(102, prose(`Sütun${i + 1}`, count), { left, right, size: 10, leading: 13 }));
+    assert.deepEqual(await orderOf(page, ['YENİ KİRA SÖZLEŞMESİ', 'Sütun1', 'Sütun2', 'Sütun3']), []);
+});
+
+test('the last paragraph of the first column is no heading of the table under both', async () => {
+    const page = new PdfPage();
+    // It stands level with the end of the second column, twice as near to the text above it as to the table
+    page.paragraph(100, prose('Soldaki', 130), { left: 56, right: 290, size: 10, leading: 13 });
+    const lines = page.operators.filter(line => / Tj/.test(line)).length;
+    const foot = 100 + (lines - 1) * 13 + 20;
+    page.text(56, foot, 'Kalan bedel ödenmemiştir.', { size: 10 });
+    for (let i = 0; i <= lines; i++) page.text(313, 100 + i * 13, i === 0 ? 'Sağdaki taraf teslim tanık belge kayıtlı' : i < lines ? 'dava kusur teslim tanık belge kayıtlıdır' : 'karar sonu.', { size: 10 });
+    [['Kalem', 'Tutar'], ['Boya', '1.250'], ['Cam', '340']].forEach((cells, i) =>
+        cells.forEach((text, k) => page.text([56, 486][k], foot + 40 + i * 20, text, { size: 10, font: i === 0 ? 'B' : 'T' })));
+    assert.deepEqual(await orderOf(page, ['Soldaki', 'Kalan bedel', 'Sağdaki', 'karar sonu.', 'Kalem', 'Tutar', 'Boya']), []);
+});
+
+test('signatures under two columns, at their edges, stay side by side', async () => {
+    for (const address of ['', ', Deneme Mahallesi Misal Caddesi 5']) {
+        const page = new PdfPage();
+        const foot = Math.max(...SIDES.map((side, i) => page.paragraph(100, prose(i ? 'Sağdaki' : 'Soldaki', i ? 86 : 80), side)));
+        [['KİRAYA VEREN', `Ali Örnek${address}`, '(imza)'], ['KİRACI', `Oya Deneme${address}`, '(imza)']].forEach((lines, side) => lines.forEach((text, i) =>
+            page.text(SIDES[side].left, foot + 30 + i * 14, text, { size: 10, font: i === 0 ? 'B' : 'T' })));
+        assert.deepEqual(await orderOf(page, ['Soldaki', 'Sağdaki', 'KİRAYA VEREN', 'KİRACI', 'Ali Örnek', 'Oya Deneme']), [], address);
+    }
+});
+
+test('a date over the right one of two columns stands before both', async () => {
+    const page = new PdfPage();
+    page.text(SIDES[1].left, 80, 'Tarih: 05.03.2025', { size: 10 });
+    SIDES.forEach((side, i) => page.paragraph(105, prose(i ? 'Sağdaki' : 'Soldaki', 80), side));
+    assert.deepEqual(await orderOf(page, ['Tarih: 05.03.2025', 'Soldaki', 'Sağdaki']), []);
+});
+
+test('the lines between three columns are the columns\', though headings and short paragraphs stand in them', async () => {
+    const page = new PdfPage();
+    [[72, 205], [231, 364], [390, 523]].forEach(([left, right], i) => {
+        const at = { left, right, size: 10, leading: 13 };
+        let y = 100;
+        for (let k = 1; k < 5; k++) {
+            page.text(left, y, `Başlık ${i + 1}${k}`, { size: 10, font: 'B' });
+            y = page.paragraph(y + 14, prose(`Sütun${i + 1}n${k}`, 24 + (i + k) % 3 * 3), at) + 9 + i;
+        }
+    });
+    page.line(218, 90, 218, 420).line(377, 90, 377, 420);
+    assert.deepEqual(await orderOf(page, ['Başlık 11', 'Sütun1n1', 'Sütun1n4', 'Başlık 21', 'Sütun2n4', 'Başlık 31', 'Sütun3n4']), []);
+});
+
+// ---- Near what the rules above are for -------------------------------------------------------------
+
+test('a list whose items go back to the margin keeps them whole after one whose items hang', async () => {
+    const page = new PdfPage();
+    let y = 100;
+    for (const i of [1, 2, 3]) y = page.paragraph(y, `${i}. ${prose(`Asılı${i}`, 24)}`, { hanging: 20, leading: 15 });
+    y = page.paragraph(y + 20, prose('Ara', 30), { leading: 15 }) + 10;
+    // The first line of the item is full, and ends with a sentence
+    const [first, next] = ['1. Kiracı evi özenle kullanmış ve bütün bedelleri her ay zamanında bankaya ödemiştir.', 'Bunu gösteren belgeler ektedir ve asılları istenirse sunulur.'];
+    page.text(72, y, first).text(72, y + 15, next);
+    page.text(72, y + 30, '2. Son madde.');
+    assert.ok(Math.abs(72 + widthOf(first, 12) - 523) < 25);
+    assert.ok(texts((await convert(page)).elements).some(text => text.replace(/→/g, ' ') === `${first} ${next}`));
+});
+
+test('footnotes are found where a stamp or a heading stands further to the left', async () => {
+    for (const add of [page => page.text(30, 815, 'Bu belge elektronik imzalıdır.', { size: 8 }), page => page.text(40, 70, 'I. AÇIKLAMALAR', { font: 'B' })]) {
+        const page = fullPage('Birinci', { to: 560 }).text(72, 620, 'Bildirim yazılı yapılır.').text(72 + widthOf('Bildirim yazılı yapılır.', 12), 616, '1', { size: 7 });
+        page.line(72, 700, 190, 700).text(72, 712, '1', { size: 10 }).text(89, 712, 'Örnek eser, sayfa kırk bir.', { size: 10 });
+        const parsed = await convert([add(page), fullPage('İkinci', { to: 300 })]);
+        assert.ok(codes(parsed).includes('pdfFootnotes'));
+        assert.match(texts(parsed.elements).pop(), /Örnek eser, sayfa kırk bir\.$/);
+    }
+});
+
+test('a footnote under two columns can fill the page\'s width, or go on under the second', async () => {
+    const wide = 'Bütün sayfaya yayılan bir dipnot metni burada uzunca yer alır ve sütunları aşarak sağ kenara kadar gider.';
+    const first = twoColumns(new PdfPage(), { to: 600 }).line(72, 700, 190, 700).text(72, 709, '1', { size: 5 }).text(75, 712, wide, { size: 9 });
+    assert.equal(texts((await convert([first, fullPage('Son', { to: 200 })])).elements).pop(), `1${wide}`);
+    const page = twoColumns(new PdfPage()).line(72, 720, 136, 720).text(72, 729, '1', { size: 5 }).text(75, 732, 'Bu not sol sütunun altında başlar ve sonra', { size: 9 });
+    page.line(310, 720, 374, 720).text(310, 732, 'sağdakinin altında biter.', { size: 9 }).text(310, 740, '2', { size: 5 }).text(313, 743, 'İkinci not.', { size: 9 });
+    const shown = texts((await convert([page, fullPage('Son', { to: 200 })])).elements).join(' ');
+    assert.match(shown, /1Bu not sol sütunun altında başlar ve sonra sağdakinin altında biter\. 2İkinci not\.$/);
+});
+
+test('a large number over a heading, or on pages that end early, is a part\'s', async () => {
+    const headed = [1, 2, 3].map(i => fullPage(`S${i}n`, { from: 110 }).centered(60, String(i), { size: 16 }).centered(84, ['Giriş', 'Olaylar', 'Sonuç'][i - 1], { size: 14 }));
+    const short = [1, 2, 3].map(i => fullPage(`S${i}n`, { from: 140, to: 300 }).text(72, 60, String(i), { size: 16 }));
+    for (const pages of [headed, short]) {
+        const parsed = await convert(pages);
+        assert.ok(!parsed.pageNumber);
+        assert.deepEqual(texts(parsed.elements).filter(text => /^\d$/.test(text)), ['1', '2', '3']);
+    }
+});
+
+test('a border of which half is clipped away is as thick as what shows', async () => {
+    const page = new PdfPage().text(80, 115, 'Kiracı').text(210, 115, 'Örnek');
+    // Drawn on the frame's edge, 2 points wide, and only its inside shows
+    for (const [x0, x1] of [[72, 200], [200, 400]]) page.raw(`q ${x0} 712 ${x1 - x0} 30 re W n 2 w 0 G ${x0} 742 m ${x1} 742 l S ${x0} 712 m ${x1} 712 l S ${x0} 712 m ${x0} 742 l S ${x1} 712 m ${x1} 742 l S Q`);
+    const [table] = (await convert(page)).elements.filter(({ type }) => type === 'table');
+    assert.deepEqual(Array.from(table.rows[0].cells, ({ borders }) => borders.top.size), [8, 8]);
+});
