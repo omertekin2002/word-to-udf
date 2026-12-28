@@ -135,6 +135,40 @@ test('a bookmark or comment range between a drop cap and its paragraph doesn\'t 
     assert.deepEqual(paragraphs(table.doc, table.content).slice(0, 2), ['T', 'hücre']);
 });
 
+test('a frame with only a page break after a drop cap is passed over', async () => {
+    const FRAMED = '<w:framePr w:w="2000" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>';
+    const pageBreak = pPr => p('<w:r><w:br w:type="page"/></w:r>', pPr);
+    const box = content => '<w:r><w:pict><v:shape style="width:144pt;height:200pt"><v:textbox>' +
+        `<w:txbxContent>${content}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+    const cap = p(r('Z', CAP_RUN), DROP_CAP);
+    for (const [name, xml, expected] of [
+        ['frame', cap + pageBreak(FRAMED) + p(r('eytin')) + p(r('Son')), ['Zeytin', 'Son']],
+        ['two frames', cap + pageBreak(FRAMED) + pageBreak(FRAMED) + p(r('eytin')) + p(r('Son')), ['Zeytin', 'Son']],
+        ['a second drop cap', cap + pageBreak(DROP_CAP) + p(r('eytin')) + p(r('Son')), ['Zeytin', 'Son']],
+        ['in a text box', p(r('Dış') + box(cap + pageBreak('') + p(r('eytin')))) + p(r('Son')), ['Dış', 'Zeytin', 'Son']],
+        ['at the end', p(r('İlk')) + cap + pageBreak(FRAMED), ['İlk', 'Z']],
+        ['before a table', cap + pageBreak(FRAMED) + tbl([p(r('hücre'))]) + p(r('Son')), ['Z', 'hücre', 'Son']],
+        ['that ends a section', cap + pageBreak(FRAMED + '<w:sectPr/>') + p(r('eytin')) + p(r('Son')), ['Z', 'eytin', 'Son']]
+    ]) {
+        const { doc, content, parsed } = await convertBody(xml);
+        assert.deepEqual(paragraphs(doc, content).filter(text => text.trim() !== ''), expected, name);
+        assert.equal(plain(parsed.findings).find(({ code }) => code === 'dropCaps').count, 1, name);
+        assert.equal(plain(parsed.elements).filter(({ type }) => type === 'pageBreak').length, name === 'that ends a section' ? 1 : 0, name);
+    }
+
+    // The text box anchored in the frame that is passed over is kept
+    const boxed = await convertBody(cap + p('<w:r><w:br w:type="page"/></w:r>' + box(p(r('Kutu'))), FRAMED) + p(r('eytin')));
+    assert.deepEqual(paragraphs(boxed.doc, boxed.content), ['Zeytin', 'Kutu']);
+
+    // It still counts where a later note says where it is
+    const after = await convertBody(cap + pageBreak(FRAMED) + p(r('eytin')) + p(r('S', CAP_RUN), DROP_CAP) + p(r('on')));
+    assert.deepEqual(occurrences(after.parsed, 'dropCaps').map(({ location }) => location.paragraph), [1, 3]);
+
+    // A page break in an ordinary paragraph ends the page
+    const ordinary = await convertBody(cap + pageBreak('') + p(r('eytin')));
+    assert.match(ordinary.xml, /<page-break \/>/);
+});
+
 test('a drop cap inside a table cell joins the next paragraph in that cell', async () => {
     const { doc, content, parsed } = await convertBody(
         tbl([p(r('D', CAP_RUN), DROP_CAP) + p(r('elil listesi')), p(r('ikinci hücre'))]));
