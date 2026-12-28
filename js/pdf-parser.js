@@ -6991,8 +6991,9 @@ class PdfParser {
         if (isIndented) return null;
         const isWithin = other => other.x0 > area.left + SAME_POSITION || other.x1 > area.right - SAME_POSITION;
         const width = area.right - area.left;
+        const isOnOther = Math.abs(last.x0 + last.x1 - line.x0 - line.x1) / 2 <= Math.max(3, width * 0.008);
         if (isLevel ? this.isCenteredIn(last, area) && this.isCenteredIn(line, area)
-            : this.isMiddle(last, area) && this.isMiddle(line, area) && isWithin(last) && isWithin(line)) return 'center';
+            : this.isMiddle(last, area) && this.isMiddle(line, area) && isWithin(last) && isWithin(line) && isOnOther) return 'center';
         // Lines ending level that start in different places. The first of them can fill the width.
         const isSetRight = other => Math.abs(other.x1 - area.right) <= SAME_POSITION && !this.isStretched(other);
         const differ = (one, other) => Math.abs(one.x0 - other.x0) > SAME_POSITION;
