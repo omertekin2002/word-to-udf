@@ -4814,8 +4814,22 @@ class PdfParser {
             return rules.some(rule => rule.horizontal && isNear(rule.at)) || fills.some(fill => isNear(fill.y0) && boxWidth(fill) > 20 && boxHeight(fill) < 60);
         };
         if (!isDrawn(page, true) || !isDrawn(next, false)) return;
-        const [own, after] = [page, next].map(({ chars, ...rest }) => ({ ...rest, chars, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
-        page.start = tableStart(own, after);
+        // and with a heading that is on both, letter by letter at the same places
+        const rowsOf = chars => {
+            const rows = new Map();
+            for (const char of chars) {
+                if (char.text.trim() === '') continue;
+                const y = Math.round(char.y * 10);
+                if (!rows.has(y)) rows.set(y, []);
+                rows.get(y).push(char);
+            }
+            return [...rows.values()].filter(row => row.length > 1).map(row => row.sort((a, b) => a.x0 - b.x0));
+        };
+        const keyOf = row => row.map(char => char.text).join('');
+        const after = new Map(rowsOf(next.chars).map(row => [keyOf(row), row]));
+        if (!rowsOf(page.chars).some(row => after.has(keyOf(row)) && Math.abs(after.get(keyOf(row))[0].x0 - row[0].x0) <= 1.5)) return;
+        const [own, follower] = [page, next].map(({ chars, ...rest }) => ({ ...rest, chars, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
+        page.start = tableStart(own, follower);
     }
 
     /**
