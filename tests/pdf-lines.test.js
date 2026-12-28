@@ -380,3 +380,115 @@ test('two bold rows of columns in a frame stay two lines', async () => {
     const cells = Array.from(parsed.elements).filter(({ type }) => type === 'table').flatMap(({ rows }) => Array.from(rows)).flatMap(({ cells }) => Array.from(cells));
     assert.deepEqual(cells.flatMap(({ paragraphs }) => Array.from(paragraphs).map(textOf)), ['Ay→Kira Bedeli (TL)→Fark', 'Ödenen→Ödenecek']);
 });
+
+test('the only numbered paragraph with an indented first line goes on at the margin after a finished sentence', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true });
+    const lines = ['1. Davalı şirket kira bedelini noter aracılığıyla teslim etmiştir.', 'Bilirkişi bu bedeli yazılı onay alınmadan incelemiştir. Tanık da görevini yapmıştır.'];
+    justified(page, 107, 200, lines[0]);
+    page.text(72, 214, lines[1]);
+    page.paragraph(234, BODY, { right: RIGHT, leading: 14, justify: true });
+    const found = texts(await convert(page));
+    assert.ok(found.includes(lines.join(' ')), found.join('\n'));
+});
+
+test('a centered title that nearly fills its line, or takes two, isn\'t part of the full line under it', async () => {
+    const page = new PdfPage();
+    const centered = (y, text) => page.text((595 - widthOf(text, 12)) / 2, y, text, { font: 'B' });
+    let y = page.paragraph(80, BODY, { right: RIGHT, justify: true, leading: 14 }) + 10;
+    const titles = [['TAŞINMAZIN BOŞALTILMASI VE KİRA BEDELİNİN FAİZİYLE ÖDENMESİNE İLİŞKİN İSTEK'],
+        ['TAŞINMAZIN BOŞALTILMASI VE KİRA BEDELİNİN FAİZİYLE ÖDENMESİNE İLİŞKİN İSTEK', 'HAKKINDAKİ AÇIKLAMALARIMIZ VE DAYANDIĞIMIZ BELGELERİN TÜMÜNÜN LİSTESİ']];
+    const first = 'Taşınmazların-boşaltılması için gönderilen yazı karşı tarafa ulaşmış ve süresi';
+    for (const title of titles) {
+        for (const line of title) {
+            centered(y, line);
+            y += 14;
+        }
+        justified(page, 72, y, first);
+        page.text(72, y + 14, 'içinde yanıtlanmamıştır.');
+        y += 38;
+    }
+    const found = texts(await convert(page));
+    for (const title of titles) assert.ok(found.includes(title.join(' ')), found.join('\n'));
+    assert.equal(found.filter(text => text === `${first} içinde yanıtlanmamıştır.`).length, 2);
+});
+
+test('an entry goes on in a hanging line after "2." or with it', async () => {
+    const page = new PdfPage();
+    const entries = [['ÖRNEKÇİ, Kira Sözleşmelerinde Tahliye Nedenleri ile Yargılama Usulüne İlişkin Not, 2.', 'Bası, İzmir 2021.'],
+        ['KURGUSAL, Örnek Hukuku ve Uygulamadaki Güncel Sorunları Üzerine Bir İnceleme Yazısı,', '3. Bası, Ankara 2019.'],
+        ['YERTUTUCU, Kat Mülkiyetinde Aidat Alacağının Takibi ve İtirazın İptali Davaları, Ankara,', 'Hayali Yayınları 2018.']];
+    let y = page.paragraph(80, BODY, { right: RIGHT, justify: true, leading: 14 }) + 6;
+    for (const [first, second] of entries) {
+        justified(page, 72, y, first);
+        page.text(100, y + 14, second);
+        y += 32;
+    }
+    page.paragraph(y, BODY, { right: RIGHT, justify: true, leading: 14 });
+    const found = texts(await convert(page));
+    for (const entry of entries) assert.ok(found.includes(entry.join(' ')), found.join('\n'));
+});
+
+test('a clause and a label in bold start a paragraph after a full line, but not after one that wrapped', async () => {
+    const full = 'Tanık, kira bedelinin ödendiğini ve anahtarın teslim edildiğini açıklamıştır.';
+    for (const start of ['MADDE 5 -', 'Cevap:']) {
+        for (const isWrapped of [false, true]) {
+            const page = new PdfPage();
+            let y = page.paragraph(80, `${BODY} ${BODY}`, { right: RIGHT, justify: true, leading: 14 });
+            if (isWrapped) justified(page, 72, y, 'Tanık, kira bedelinin ödendiğini ve anahtarı teslim ettiğini söylemiştir.');
+            else page.text(RIGHT - widthOf(full, 12), y, full);
+            y += 14;
+            page.text(72, y, start, { font: 'B' }).text(72 + widthOf(start, 12) + 9, y, 'Kiracı bu bedeli süresi içinde ödemiştir.');
+            page.paragraph(y + 28, BODY, { right: RIGHT, justify: true, leading: 14 });
+            assert.equal(texts(await convert(page)).some(text => text.startsWith(start)), !isWrapped, `${start} ${isWrapped}`);
+        }
+    }
+});
+
+test('an ordinal at the start of a wrapped line isn\'t the next item of the list', async () => {
+    const page = new PdfPage();
+    const items = ['1. Kiracı bedeli ödememiştir.', ['2. Yönetim kurulu ihtarnameyi kiracıya göndermiş ve bunun için Örnekköy', '3. Noterliğinde düzenlenen belge sunulmuştur.'], '3. Tanık dinlenmelidir.'];
+    page.paragraph(80, BODY, { right: RIGHT, justify: true, leading: 14 });
+    page.text(72, 140, items[0]);
+    justified(page, 72, 154, items[1][0]);
+    page.text(72, 168, items[1][1]).text(72, 182, items[2]);
+    page.paragraph(202, BODY, { right: RIGHT, justify: true, leading: 14 });
+    assert.deepEqual(texts(await convert(page)).slice(1, 4), [items[0], items[1].join(' '), items[2]]);
+});
+
+test('a line set flush left in a justified text goes on with a name in a line that reaches the edge', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(80, `${BODY} ${BODY}`, { right: RIGHT, justify: true, leading: 14 });
+    const last = 'Sigorta-kuruluşu raporu incelemiş ve ödenecek tutarı yazılı olarak bildirmiştir';
+    // Under an item's text, and after the start of another sentence
+    page.text(72, y, '4.').text(90, y, 'Site yönetimi yazılı onayı noter aracılığıyla istemiş ve dün Örnekköy');
+    justified(page, 90, y + 14, last);
+    page.text(90, y + 28, 've bu süre geçmiştir.');
+    page.text(72, y + 42, 'Kiracı bedeli noter aracılığıyla ödemiş ve kanıtlamıştır. Görevli bilirkişi');
+    justified(page, 72, y + 56, last);
+    page.text(72, y + 70, 've bu süre geçmiştir.');
+    page.paragraph(y + 84, BODY, { right: RIGHT, justify: true, leading: 14 });
+    const found = texts(await convert(page));
+    assert.equal(found.length, 4, found.join('\n'));
+    assert.match(found[1], /Örnekköy Sigorta-kuruluşu/);
+    assert.match(found[2], /bilirkişi Sigorta-kuruluşu/);
+});
+
+test('the lines of a narrow justified value, of two words each, are one paragraph without tabs', async () => {
+    const page = new PdfPage();
+    const lines = ['Kooperatif yönetim kurulunun', 'görevlendirdiği sorumlunun', 'düzenlediği tutanakların', 'geçersizliğinin saptanması', 'istemi'];
+    page.text(70, 100, 'KONU', { font: 'B' }).text(190, 100, ':');
+    lines.forEach((line, i) => (i < 4 ? justified(page, 210, 100 + i * 15, line, { right: 366 }) : page.text(210, 100 + i * 15, line)));
+    page.paragraph(185, BODY, { left: 70, right: 525, justify: true, leading: 15 });
+    assert.deepEqual(texts(await convert(page)), [`KONU→:→${lines.join(' ')}`, BODY]);
+});
+
+test('a bold heading at the margin right under names at the margin isn\'t part of their row', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, BODY, { right: RIGHT, justify: true, leading: 14 });
+    const names = [['KİRACI', 'KEFİL', 'KİRAYA VEREN'], ['Defne Örnek', 'Sinan Deneme', 'Yonca Karanfil Misaloğlu']];
+    names.forEach((row, i) => row.forEach((name, k) => page.text([72, 210, 360][k], 150 + i * 14, name, { font: i === 0 ? 'B' : 'T' })));
+    page.text(72, 178, 'EKLER:', { font: 'B' });
+    page.paragraph(192, BODY, { right: RIGHT, justify: true, leading: 14 });
+    assert.deepEqual(texts(await convert(page)).slice(1, 4), [...names.map(row => row.join('→')), 'EKLER:']);
+});
