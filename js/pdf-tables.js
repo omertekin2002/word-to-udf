@@ -1448,16 +1448,20 @@ function tableOfText(across, { xs, parts, rows: found }, down, page) {
             rows.push([]);
             return;
         }
-        const heading = isFirst ? groupedHeading(part, xs) : null;
+        // A heading in two levels, with the table's other rows under it where no line parts these
+        const [upper, names, ...under] = isFirst ? found[i].rows : [];
+        const isNamed = under.length > 0 && !names.some(({ spans }) => spans.some(({ words }) => words.some(({ text }) => /\d/.test(text))));
+        const heading = !isFirst ? null : (isNamed && groupedHeading([...upper, ...names], xs)) || groupedHeading(part, xs);
+        const body = heading && heading.rows.flat().length < part.length ? under : [];
         isFirst = false;
         const cuts = part.length > 1 ? partialRules({ x0, x1 }, page, xs, across[i], across[i + 1]) : [];
         drawn.push(...cuts);
-        const own = heading ? heading.rows : found[i].rows;
+        const own = heading ? [...heading.rows, ...body] : found[i].rows;
         if (heading) grouped = { row: rows.length, under: heading.under };
         own.forEach((row, k) => {
             rows.push(row);
             if (k === 0) return;
-            const line = heading ? lineUnderGroups(heading, page, xs, { x0, x1 }) : drawnBetween(cuts, own[k - 1], row[0], { x0 }) || rowLine(own[k - 1], row[0], { x0, x1 });
+            const line = heading && k === 1 ? lineUnderGroups(heading, page, xs, { x0, x1 }) : drawnBetween(cuts, own[k - 1], row[0], { x0 }) || rowLine(own[k - 1], row[0], { x0, x1 });
             drawn.push(...line.rules.filter(rule => !rule.virtual));
             lines.push(line);
         });

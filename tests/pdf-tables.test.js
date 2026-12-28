@@ -1242,3 +1242,16 @@ test('names in the middle of their columns tell where these part', async () => {
     const widths = table.columnWidths.map(width => width / table.columnWidths.reduce((sum, other) => sum + other, 0) * 450);
     [90, 160, 100, 100].forEach((width, i) => assert.ok(Math.abs(widths[i] - width) < 2, widths.join(' ')));
 });
+
+test('the rows under a heading in two levels stay rows where no line parts them from it', async () => {
+    const target = across(page(), [106, 161]);
+    [['Dönem', 77, 118], ['Ödenen', 281, 118], ['Ödenmesi Gereken', 410, 118], ['Asıl', 216, 130], ['Ek', 305, 130], ['Asıl', 389, 130], ['Ek', 479, 130]].forEach(([text, x, y]) => target.text(x, y, text, { size: 10, font: 'B' }));
+    const rows = [['Ocak 2020', '66,65', '6.816,91', '5.158,11', '4.346,32'], ['Mart 2021', '913,05', '165,33', '71,74', '633,88']];
+    rows.forEach(([label, ...values], i) => {
+        target.text(77, 142 + i * 12, label, { size: 10 });
+        values.forEach((value, k) => target.right([254, 341, 427, 517][k], 142 + i * 12, value, { size: 10 }));
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(flat(table).slice(-2), rowsOf(rows));
+    assert.equal(table.rows.length, 4);
+});
