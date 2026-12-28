@@ -7183,10 +7183,13 @@ class PdfParser {
         const above = group[group.length - 1];
         const isWrapped = (above.isFlush && this.isStretched(above)) || (Boolean(this.vocabulary && this.vocabulary.marksWraps) && Boolean(above.words.at(-1).chars.at(-1).spaceAfter));
         const isDone = this.isFinished(above, line) && !isWrapped;
+        // (A question's number, "Soru 5:", in bold, tells it by itself)
+        const isBold = own => own.chars.every(char => char.bold);
+        if (/^\p{Lu}\p{L}+ \d{1,3} ?:/u.test(line.text) && line.words.slice(0, 2).every(isBold) && !isBold(above.words.at(-1)) && SENTENCE_END.test(above.text)) return true;
         if (/^(?:(?:Ek|EK|Geçici|GEÇİCİ) )?(?:Madde|MADDE) \d{1,3}\s*[-–—.:]/.test(line.text) && (isDone || /[._…]{8,}$/.test(above.text))) return true;
         // So does a label in bold: "Cevap:"
         const label = line.words.findIndex(({ text: own }) => own.endsWith(':'));
-        if (isDone && label >= 0 && LABEL.test(line.text) && line.words.slice(0, label + 1).every(({ chars }) => chars.every(char => char.bold)) && !above.words.at(-1).chars.at(-1).bold) return true;
+        if (isDone && label >= 0 && LABEL.test(line.text) && line.words.slice(0, label + 1).every(isBold) && !above.words.at(-1).chars.at(-1).bold) return true;
         if (!line.isItem) return false;
         const [first, last] = [group[0], group[group.length - 1]];
         const { text } = line.words[0];
@@ -7253,10 +7256,16 @@ class PdfParser {
         // A paragraph of one line that is indented like the others, and ends as far from the edge by chance
         const isIndented = !block && lines.length === 1 && first.isIndentedAlike && width > 0 && first.x1 - first.x0 > width * 0.6 &&
             SENTENCE_END.test(first.text) && this.weightOf(first) !== 'bold' && !this.isUpper(first);
-        // In the middle, a line wouldn't have been broken before a word it has room for: it starts further in
-        const isBroken = lines.some((line, i) => i > 0 && line.x0 <= left + SAME_POSITION && lines[i - 1].x0 > left + SAME_POSITION * 4 && this.goesOn(lines[i - 1], line) &&
-            lines[i - 1].x1 + this.neededRoom(lines[i - 1], line) >= right - 1.5 && lines[i - 1].x1 - lines[i - 1].x0 + this.neededRoom(lines[i - 1], line) < width - 1.5);
-        const isCentered = !hasTabs && !isInset && !first.inColumn && !isNumbered && !isBroken && !(isLevel && !block) && !isIndented && lines.some(line => this.isCenteredIn(line, block || area)) &&
+        // Under a line set in, one back at the margin isn't centered where its middle is another or where the line
+        // above, in the middle, would have had room for the next word
+        const middleOf = line => (line.x0 + line.x1) / 2;
+        const isBack = lines.some((line, i) => {
+            const above = lines[i - 1];
+            if (i === 0 || line.x0 > left + SAME_POSITION || above.x0 <= left + SAME_POSITION * 4) return false;
+            const needed = this.neededRoom(above, line);
+            return Math.abs(middleOf(line) - middleOf(above)) > 1.75 || (this.goesOn(above, line) && above.x1 + needed >= right - 1.5 && above.x1 - above.x0 + needed < width - 1.5);
+        });
+        const isCentered = !hasTabs && !isInset && !first.inColumn && !isNumbered && !isBack && !(isLevel && !block) && !isIndented && lines.some(line => this.isCenteredIn(line, block || area)) &&
             lines.every(line => this.isMiddle(line, block || area));
         const isRight = !hasTabs && !isInset && !isCentered && lines.every(line => Math.abs(line.x1 - right) <= SAME_POSITION) &&
             lines.every(line => line.x0 > left + (lines.length > 1 ? SAME_POSITION : width * 0.3)) && (lines.length === 1 || !lines.some(line => this.isStretched(line))) &&

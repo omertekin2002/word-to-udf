@@ -1179,3 +1179,24 @@ test('an indented first line that ends as far from the edge is not centered wher
     const parsed = await convert(page);
     assert.ok(Array.from(parsed.elements || parsed).every(({ alignment }) => alignment !== 'center'));
 });
+
+test('a numbered question in bold starts a paragraph after a full line', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    for (const [name, text, end] of [['Soru 1:', 'Taraflar kira bedelini ödemiş midir?', 0], ['Yanıt:', '', 519], ['Soru 2:', 'Belgeler süresinde sunulmuş mudur?', 0]]) {
+        const x = 72 + widthOf(`${name} `, 12, 'B');
+        page.text(72, y, name, { font: 'B' }).text(x, y, text || `${filled(x, end - 6, 3)}.`);
+        y += 20;
+    }
+    page.text(72, y, `Yanıt: ${filled(110, 520, 5)}`).text(72, y + 20, 'talep olunur.');
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('Soru 2:')), all.join('|'));
+});
+
+test('an indented line over one back at the margin is not centered where their middles differ', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, filled(72, 524, 1)).text(72, 108, filled(72, 522, 4)).text(72, 126, 'karar verilmiştir.');
+    page.text(86, 160, filled(86, 514, 2)).text(72, 178, `${filled(72, 518, 5, { first: 'değerlendirilmiş' })}.`);
+    const parsed = await convert(page);
+    assert.ok(Array.from(parsed.elements || parsed).every(({ alignment }) => alignment !== 'center'));
+});
