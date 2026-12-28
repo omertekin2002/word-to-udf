@@ -8049,6 +8049,7 @@ class PdfParser {
         const margin = Math.max(0, least([...cellOf.keys()].map(paragraph => slackOf(paragraph).before)));
         const isDrawn = paragraph => Boolean(cellOf.get(paragraph).borders.left && cellOf.get(paragraph).borders.right);
         for (const paragraphs of columns.values()) {
+            const isInMiddle = own => slackOf(own).after > 8 && Math.abs(slackOf(own).before - slackOf(own).after) <= 1;
             const values = paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0 && /\d/.test(paragraph.lines[0].text));
             // (Dates a hair wider than others, yet starting exactly where they do, stand at the left of a cell they nearly fill)
             const rangeOf = numbers => most(numbers) - least(numbers);
@@ -8068,7 +8069,9 @@ class PdfParser {
                 const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.6);
                 // (Between lines drawn at its sides, a text has to stand in its cell that way)
                 const at = own.map(placeOf);
-                return { alignment, own, range: most(at) - least(at), isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: (alignment === 'left' || !startAlike) && spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
+                return { alignment, own, range: most(at) - least(at), isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: (alignment === 'left' || !startAlike) &&
+                    // (A heading that fills its cell can end where values in the middle of theirs do)
+                    !(alignment === 'right' && values.length > 1 && spreadOf(values) === 0 && values.every(isInMiddle)) && spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
             });
             // (A heading is often set another way than what is under it. Where widths differ by a point or two, all three
             // places are nearly one, and exactly one only as the texts are set)
@@ -8109,7 +8112,10 @@ class PdfParser {
             if (centered.length < 2 || centered.length < texts.length * 0.5) continue;
             for (const { cell, paragraph } of texts) {
                 const isEven = paragraph.lines.every(line => Math.abs(line.x0 - cell.x0 - (cell.x1 - line.x1)) <= 1.5);
-                if (paragraph.alignment === 'left' && !paragraph.tabStops && isEven) align(paragraph, 'center');
+                // (Not where the column shows it isn't: other texts in it stand in another middle)
+                const others = columns.get(`${cell.column} ${cell.right}`) || [];
+                const isOff = paragraph.lines.length === 1 && others.some(other => widthsOf([other, paragraph]).length > 1 && Math.abs(middleOf(other) - middleOf(paragraph)) > 3);
+                if (paragraph.alignment === 'left' && !paragraph.tabStops && isEven && !isOff) align(paragraph, 'center');
             }
         }
     }
