@@ -372,6 +372,22 @@ test('the paragraphs of a header table\'s cells share lines one by one, and empt
     assert.deepEqual(headerLines, ['Büro\tAdres', '\tTelefon', 'Faks', 'Alt satır']);
 });
 
+test('a header or footer table cell that continues a merge that never started keeps its text; a true continuation\'s stays hidden', async () => {
+    const continued = inner => ['<w:vMerge/>', p(r(inner))];
+    const cases = [
+        [[[continued('Büro'), p(r('Tel'))], [p(''), p(r('Faks'))]], ['Büro\tTel', 'Faks']],
+        [[[p(r('Büro')), p(r('Tel'))], [continued('Şube'), p(r('Faks'))]], ['Büro\tTel', 'Şube\tFaks']],
+        [[[['<w:vMerge w:val="restart"/>', p(r('Büro'))], p(r('Tel'))], [continued('Gizli'), p(r('Faks'))], [continued('Gizli'), p(r('Web'))]],
+            ['Büro\tTel', 'Faks', 'Web']]
+    ];
+    for (const kind of ['header', 'footer']) {
+        for (const [rows, expected] of cases) {
+            const { doc, content } = await convertBody(p(r('Gövde')), { sectPr: reference(kind) + A4, parts: [part(kind, grid([4500, 4572], rows) + p(''))] });
+            assert.deepEqual(lines(doc.querySelector(kind), content), expected, kind);
+        }
+    }
+});
+
 test('a header table cell too wide for one line keeps the cells as paragraphs indented to their columns', async () => {
     const long = 'Örnek Mahallesi Uzun Örnek Sokağı No: 0 Kat: 0 Daire: 0 Örnek İlçesi Ankara Türkiye';
     const { headerEl, headerLines } = await convertHeader(grid([4536, 4536], [[p(r('Büro')), p(r(long))]]) + p(''));
