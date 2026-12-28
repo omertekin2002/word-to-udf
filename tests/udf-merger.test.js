@@ -587,8 +587,38 @@ test('a page the same as the first file\'s, or of an unknown paper, is not fitte
     assert.deepEqual(values(await annexed(body, { properties: PORTRAIT })), ['900', '300', '600']);
     assert.deepEqual(values(await annexed(body, { properties: LANDSCAPE.replace('mediaSizeName="1"', 'mediaSizeName="8"') })), ['900', '300', '600']);
     const higher = await annexed(body, { first: LANDSCAPE, properties: PORTRAIT });
-    assert.deepEqual(values(higher), ['900', '226.7', '453.5']);
+    const [, width, height] = values(higher).map(Number);
+    assert.equal(higher.body[0].getAttribute('columnSpans'), '900');
+    assert.ok(height > 430 && height <= 453.6 - 16, 'with room for the line it stands on');
+    assert.ok(Math.abs(width - height / 2) < 0.2);
     assert.deepEqual(higher.codes, ['mergePageSetup', 'mergeFitted']);
+});
+
+test('a table as wide as the first file\'s text is not reported as changed, and columns without a width don\'t keep a wide one from fitting', async () => {
+    const table = spans => `<table columnCount="2" columnSpans="${spans}"><row><cell><paragraph>{a}</paragraph></cell><cell><paragraph>{b}</paragraph></cell></row></table>`;
+    for (const spans of ['227,227', '151,151,152', '453.6', '227.3,227.1']) {
+        const { body: [element], codes } = await annexed([table(spans)]);
+        assert.equal(element.getAttribute('columnSpans'), spans);
+        assert.deepEqual(codes, ['mergePageSetup'], spans);
+    }
+    const inside = await annexed([table('350,350').replace('<paragraph>{b}</paragraph>', table('108,108'))]);
+    assert.equal(inside.body[0].querySelector('table').getAttribute('columnSpans'), '108,108');
+    for (const [spans, written] of [['350,350,', '227,227,'], ['0,700', '0,454']]) {
+        const { body: [element], codes } = await annexed([table(spans)]);
+        assert.equal(element.getAttribute('columnSpans'), written);
+        assert.deepEqual(codes, ['mergePageSetup', 'mergeFitted']);
+    }
+});
+
+test('a picture of a thin line stays one that can be seen when it is made narrower', async () => {
+    const heightOf = async height => {
+        const { body: [paragraph] } = await annexed([`<paragraph><image imageData="x" width="680" height="${height}" startOffset="0" length="0" /></paragraph>`]);
+        return Number(paragraph.firstElementChild.getAttribute('height'));
+    };
+    assert.equal(await heightOf('0.5'), 0.5);
+    assert.equal(await heightOf('1'), 1);
+    assert.equal(await heightOf('1.2'), 1);
+    assert.equal(await heightOf('30'), 20);
 });
 
 test('a nested table and what is in it are measured against their cell', async () => {

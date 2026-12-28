@@ -43,6 +43,11 @@ const UNSEEN_ATTRIBUTES = new Set(['startOffset', 'length', 'resolver', 'style',
 const BLANK = /^[\s\u200B]*$/;
 // How far two margins may differ and still be the same, in points
 const PAGE_FORMAT_TOLERANCE = 0.5;
+// How far something may reach past its room and still count as fitting, in points: only rounding
+const FIT_TOLERANCE = 1;
+// The room a picture as high as the page needs for the rest of its line, in points: without it the
+// picture could go to a page of its own and leave an empty one before it
+const PICTURE_LINE_ROOM = 16;
 
 /**
  * An Error for a merge failure the page explains to the user
@@ -636,11 +641,11 @@ ${elements.join('\n')}
     fitToPage(document, first) {
         const [own, page] = [document, first].map(file => this.textArea(file));
         if (!own || !page) return;
-        const isNarrower = own.width > page.width + 1;
-        const isLower = own.height > page.height + 1;
+        const isNarrower = own.width > page.width + FIT_TOLERANCE;
+        const isLower = own.height > page.height + FIT_TOLERANCE;
         if (!isNarrower && !isLower) return;
         const isFitted = this.fitWidth(document, this.partsOf(document).body, isNarrower ? own : null,
-            { width: isNarrower ? page.width : Infinity, height: isLower ? page.height : Infinity });
+            { width: isNarrower ? page.width : Infinity, height: isLower ? page.height - PICTURE_LINE_ROOM : Infinity });
         if (isFitted) this.addFinding('mergeFitted', document);
     }
 
@@ -664,19 +669,24 @@ ${elements.join('\n')}
                 Math.min(room.width, LEAST_LINE));
             for (const image of Array.from(paragraph.getElementsByTagName('image'))) {
                 const [imageWidth, imageHeight] = ['width', 'height'].map(name => Number(image.getAttribute(name)));
-                if (!(imageWidth > 0 && imageHeight > 0) || (imageWidth <= width + 1 && imageHeight <= room.height + 1)) continue;
+                if (!(imageWidth > 0 && imageHeight > 0) || (imageWidth <= width + FIT_TOLERANCE && imageHeight <= room.height + FIT_TOLERANCE)) continue;
                 const scale = Math.min(width / imageWidth, room.height / imageHeight);
-                image.setAttribute('width', String(Math.floor(imageWidth * scale * 10) / 10));
-                image.setAttribute('height', String(Math.floor(imageHeight * scale * 10) / 10));
+                // The picture of a thin line isn't made thinner than a point, or it could disappear
+                const scaled = size => String(Math.max(Math.min(size, 1), Math.floor(size * scale * 10) / 10));
+                image.setAttribute('width', scaled(imageWidth));
+                image.setAttribute('height', scaled(imageHeight));
                 isFitted = true;
             }
         }
         for (const table of blocks.filter(({ tagName }) => tagName === 'table')) {
-            const spans = (table.getAttribute('columnSpans') || '').split(',').map(Number);
-            const isWider = spans.every(span => span > 0) && spans.reduce((sum, span) => sum + span, 0) > room.width;
-            const widths = isWider ? writtenColumnWidths({ rows: [], columnWidths: spans }, room.width) : spans;
+            const given = (table.getAttribute('columnSpans') || '').split(',');
+            // One without a width that can be read stays as it is written
+            const spans = given.map(span => (Number(span) > 0 ? Number(span) : 0));
+            const total = spans.reduce((sum, span) => sum + span, 0);
+            const isWider = Number.isFinite(total) && total > room.width + FIT_TOLERANCE;
+            const widths = spans.map(span => (isWider && span > 0 ? Math.max(1, Math.round(span * room.width / total)) : span));
             if (isWider) {
-                table.setAttribute('columnSpans', widths.join(','));
+                table.setAttribute('columnSpans', widths.map((width, i) => (spans[i] > 0 ? width : given[i])).join(','));
                 isFitted = true;
             }
             for (const row of childrenNamed(table, 'row')) {
