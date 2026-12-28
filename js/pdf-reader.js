@@ -395,6 +395,7 @@ function readFontStyle(data) {
                     name += String.fromCharCode(wide ? view.getUint16(offset + k) : view.getUint8(offset + k));
                 }
                 style.family = name.trim().replace(SUBSET_TAG, '') || null;
+                style.isTagged = SUBSET_TAG.test(name.trim());
             }
         }
     } catch (error) {
@@ -462,8 +463,8 @@ function describePdfFont(font) {
         const fallback = (font && (isLone ? (font.isSerifFont ? 'serif' : 'sans-serif') : font.fallbackName)) || 'serif';
         result.family = fallback === 'monospace' ? 'Courier New' : (fallback === 'sans-serif' ? 'Arial' : 'Times New Roman');
         result.known = Boolean(result.symbol);
-    } else if (own.family && isSame(own.family, base)) {
-        // The font's own record has the spaces its PDF name lacks
+    } else if (own.family && !own.isTagged && isSame(own.family, base)) {
+        // The font's own record has the spaces its PDF name lacks (a tagged one is that name again)
         result.family = own.family;
     } else {
         // Another font, by its own name: "PalatinoLinotype-Bold" is "Palatino Linotype"
