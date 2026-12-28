@@ -422,8 +422,8 @@ function describePdfFont(font) {
     const name = String((font && font.name) || '').replace(SUBSET_TAG, '').replace(/#20/g, ' ');
     const result = { name, family: 'Times New Roman', known: true, usual: false, bold: false, italic: false, symbol: null, standsIn: false };
     const styled = value => ({
-        bold: /bold|black|heavy|demi(?!light)|,b/i.test(value) || /[-,](?:bd|bdit|b|bi)$/i.test(value),
-        italic: /italic|oblique|kursiv/i.test(value) || /[-,](?:it|bdit|i|bi)$/i.test(value)
+        bold: /bold|black|heavy|demi(?!light)|,b/i.test(value) || /[-,](?:bd|bdita?|b|bi)$/i.test(value),
+        italic: /italic|oblique|kursiv/i.test(value) || /[-,](?:ita?|bdita?|i|bi)$/i.test(value)
     });
 
     let source = name;

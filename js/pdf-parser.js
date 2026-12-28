@@ -7162,6 +7162,8 @@ class PdfParser {
         if (hangs && startsAlike) return false;
         // An ordinal in the middle of a sentence can happen to go on from an item's number: "Örnekköy / 3. Noterliğinde"
         if (/^\d{1,3}\.$/.test(text) && /[\p{L}\d]$/u.test(last.text) && isWrapped) return false;
+        // Nor is the letter of a case number an item's: "2025/585 / E. sayılı"
+        if (/^[EK]\.$/.test(text) && /\d{4}\/\d+$/.test(last.text)) return false;
         if (line.hangsAlike && !SENTENCE_END.test(last.text)) return false;
         return Boolean(line.inSequence) || (Boolean(line.isFirst) && SENTENCE_END.test(last.text));
     }

@@ -1048,3 +1048,12 @@ test('a line under the text of an item goes on with it, though it is a little fu
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.startsWith('c)') && text.endsWith('ödememiştir.')), all.join('|'));
 });
+
+test('the letter of a case number at the start of a line is no item, though a list has its neighbors', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, 'D. Tapu kaydı incelenmiştir.').text(72, 110, 'F. Vergi levhası incelenmiştir.');
+    page.text(72, 150, filled(72, 522, 3)).text(72, 164, filled(72, 522, 1, { last: '2025/585' })).text(72, 178, filled(72, 522, 6, { first: 'E. sayılı' })).text(72, 192, 'karar verilmiştir.');
+    page.paragraph(230, prose('Taraflar', 60), { justify: true });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.includes('2025/585 E. sayılı')), all.join('|'));
+});
