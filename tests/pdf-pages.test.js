@@ -414,14 +414,15 @@ test('a bullet painted in one step with a table\'s lines leaves them', async () 
 test('a table with lines only across parts the columns of a cell that fills its own', async () => {
     const rows = [['Gün', 'Harcama', 'Sorumlu', 'Bedel'], ['04.09.2023', 'Belgelerin çevrilmesi için yapılan toplam harcama', 'Kâtip', '3.410,00'], ['09.09.2023', 'Fotokopi', 'Vekil', '185,50'],
         ['21.09.2023', 'Haciz yerine gidiş geliş ile taşıma', 'Asıl', '6.075,00'], ['02.10.2023', 'İlan', 'Vekil', '990,00']];
-    for (const size of [10, 11, 12, 14]) for (const gap of [10.5, 10.8, 12]) {
+    for (const size of [10, 11, 12, 14]) for (const gap of [10.5, 10.8, 12]) for (const from of [0, 1]) {
         const widths = rows[0].map((_, i) => Math.max(...rows.map(row => widthOf(row[i], size))));
         const xs = widths.reduce((all, width) => [...all, all[all.length - 1] + width + gap], [60]);
         const page = new PdfPage().text(60, 80, 'Harcamalar aşağıdadır.');
         rows.forEach((row, r) => row.forEach((cell, i) => page.text(xs[i], 114 + r * size * 1.8, cell, { size })));
-        for (let r = 0; r <= rows.length; r++) page.line(55, 114 - size * 1.3 + r * size * 1.8, xs[4], 114 - size * 1.3 + r * size * 1.8);
+        // With `from` 1 no line is drawn over the heading
+        for (let r = from; r <= rows.length; r++) page.line(55, 114 - size * 1.3 + r * size * 1.8, xs[4], 114 - size * 1.3 + r * size * 1.8);
         const { parsed } = await convertPdf(buildPdf([page]));
-        assert.deepEqual(rowsIn(tablesIn(parsed)), rows.map(row => row.join(' | ')), `${size} ${gap}`);
+        assert.deepEqual(rowsIn(tablesIn(parsed)), rows.map(row => row.join(' | ')), `${size} ${gap} ${from}`);
     }
 });
 

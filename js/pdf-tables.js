@@ -409,9 +409,10 @@ function isColumnGap(lines, line, from, to) {
  * The stretches of a line in a table that text fills: words no further apart than words are
  * @param {Array<Object>} lines - The page's lines
  * @param {Object} box - Only the words in it count
+ * @param {Array<Object>} [around] - The lines that tell its columns, where `lines` are only some of the page's
  * @returns {Array<{y: number, size: number, spans: Array<{from: number, to: number, words: Array<Object>}>}>}
  */
-function textSpans(lines, box) {
+function textSpans(lines, box, around = lines) {
     const result = [];
     for (const line of lines) {
         const y = line.y - line.size / 3;
@@ -422,7 +423,7 @@ function textSpans(lines, box) {
             if (middle <= box.x0 - 1 || middle >= box.x1 + 1) continue;
             const last = spans[spans.length - 1];
             const gap = last ? word.x0 - last.to : 0;
-            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.55 && isColumnGap(lines, line, last.to, word.x0))) {
+            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.55 && isColumnGap(around, line, last.to, word.x0))) {
                 last.to = Math.max(last.to, word.x1);
                 last.words.push(word);
             } else {
@@ -666,7 +667,7 @@ function addOpenRows(table, page, tables) {
         const near = page.lines.filter(line => (isTop ? isBetween(edge - line.y, 0, line.size * 0.8) : isBetween(line.y - edge, line.size * 0.5, line.size * 1.5)));
         if (near.length !== 1) continue;
         const [line] = near;
-        const all = textSpans(near, { x0: -Infinity, x1: Infinity, y0: -Infinity, y1: Infinity })[0].spans;
+        const all = textSpans(near, { x0: -Infinity, x1: Infinity, y0: -Infinity, y1: Infinity }, page.lines)[0].spans;
         const isInColumn = span => xs.some((x, i) => i > 0 && span.from >= xs[i - 1] - 1 && span.to <= x + 1);
         if (all.length < 2 || !all.every(span => isInColumn(span) && isLevelWith(span, inside))) continue;
         const at = isTop ? line.y - line.size * 1.1 : line.y + line.size * 0.35;
@@ -674,7 +675,7 @@ function addOpenRows(table, page, tables) {
         if (tables.some(other => other !== table && boxesTouch(other, band, -1))) continue;
         // Text that goes on in columns further away, such as names for signatures, is no row
         const isNext = other => isBetween(isTop ? line.y - other.y : other.y - line.y, line.size * 0.5, line.size * 2.2);
-        if (textSpans(page.lines.filter(isNext), { x0, x1, y0: -Infinity, y1: Infinity }).some(({ spans }) => spans.length > 1)) continue;
+        if (textSpans(page.lines.filter(isNext), { x0, x1, y0: -Infinity, y1: Infinity }, page.lines).some(({ spans }) => spans.length > 1)) continue;
         const row = { at, rules: [] };
         const down = result.down.map(({ at: x, rules }) => ({ at: x, rules: [...rules, virtualRule(false, x, band.y0, band.y1)] }));
         const { rules } = result;
