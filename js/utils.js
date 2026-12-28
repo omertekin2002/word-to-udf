@@ -740,6 +740,92 @@ async function isUnreadableFile(file) {
   }
 }
 
+/**
+ * The words of the document that no finding may quote: those a reader can't see, unless they stand elsewhere where they
+ * can be seen. All findings go through quote() last (see listFindings in js/docx-parser.js and buildDocument in js/pdf-parser.js), however they came by their example.
+ */
+class UnseenWords {
+  constructor() {
+    this.words = { seen: new Set(), unseen: new Set() };
+    // Two words in a row: a hidden sentence may be made of words that each stand elsewhere too
+    this.pairs = { seen: new Set(), unseen: new Set() };
+    // What shows of the words that are unseen in part
+    this.shares = new Map();
+  }
+
+  /** The words of a text, spelled one way: small letters, a dotted and a dotless i alike */
+  static split(text) {
+    return Array.from(text.matchAll(/[\p{L}\p{N}]+/gu), ({ 0: word, index }) =>
+      ({ word: word.toLocaleLowerCase('tr').replaceAll('\u0131', 'i').normalize('NFC'), start: index, end: index + word.length }));
+  }
+
+  /**
+   * Take in a paragraph, or text that isn't written
+   * @param {Array<{text: string, isSeen: boolean}>} parts - Its pieces in order. A word with an unseen letter is unseen.
+   */
+  read(parts) {
+    const text = parts.map(part => part.text).join('');
+    const hidden = [];
+    let at = 0;
+    for (const { text: { length }, isSeen } of parts) {
+      if (!isSeen) hidden.push([at, at + length]);
+      at += length;
+    }
+    let k = 0;
+    let before = null;
+    for (const { word, start, end } of UnseenWords.split(text)) {
+      while (k < hidden.length && hidden[k][1] <= start) k++;
+      const kind = k < hidden.length && hidden[k][0] < end ? 'unseen' : 'seen';
+      this.words[kind].add(word);
+      if (kind === 'unseen') {
+        let share = '';
+        let from = start;
+        for (let i = k; i < hidden.length && hidden[i][0] < end; i++) {
+          share += text.slice(from, Math.max(from, hidden[i][0]));
+          from = hidden[i][1];
+        }
+        this.shares.set(word, share + text.slice(Math.min(from, end), end));
+      }
+      if (before && before.kind === kind) this.pairs[kind].add(`${before.word} ${word}`);
+      before = { word, kind };
+    }
+  }
+
+  /**
+   * An example without the words that mustn't be told
+   * @param {string} example - Cut short with an ellipsis, maybe in the middle of a word (see shortExample)
+   * @returns {string}
+   */
+  quote(example) {
+    if (!example || this.words.unseen.size === 0) return example;
+    const { words, pairs } = this;
+    const only = (kinds, key) => kinds.unseen.has(key) && !kinds.seen.has(key);
+    const found = UnseenWords.split(example);
+    const secret = found.map(({ word }) => only(words, word));
+    for (let i = 1; i < found.length; i++) {
+      if (only(pairs, `${found[i - 1].word} ${found[i].word}`)) secret[i - 1] = secret[i] = true;
+    }
+    // Cut short, also in front of an arrow
+    found.forEach(({ word, end }, i) => {
+      if (example[end] !== '\u2026' || words.seen.has(word)) return;
+      const starts = other => other.startsWith(word);
+      if ([...words.unseen].some(starts) && ![...words.seen].some(starts)) secret[i] = true;
+    });
+    if (!secret.includes(true)) return example;
+    let rest = '';
+    let at = 0;
+    found.forEach(({ start, end }, i) => {
+      if (!secret[i]) return;
+      // A sign before such a word goes with it, as the plus of an equation does
+      rest += (this.shares.get(found[i].word) ? example.slice(at, start) : example.slice(at, start).replace(/[^\s\p{L}\p{N}\p{P}]+$/u, '')) +
+        (words.unseen.has(found[i].word) ? this.shares.get(found[i].word) : '');
+      at = end;
+    });
+    rest = (rest + example.slice(at)).replace(/\s+/g, ' ').trim();
+    return /[\p{L}\p{N}]/u.test(rest) ? rest : '';
+  }
+}
+
 // Word ML namespace
 const WORD_NS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const DRAWING_NS = 'http://schemas.openxmlformats.org/drawingml/2006/main';

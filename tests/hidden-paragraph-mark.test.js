@@ -177,7 +177,7 @@ test('a hidden mark set in the paragraph style\'s w:rPr joins like one set on th
 test('a paragraph whose text and mark are all hidden leaves nothing behind, and only hiddenText is reported', async () => {
     const result = await convertBody(p(r('A')) + p(r('gizli', '<w:vanish/>'), HIDDEN) + p(r('B')));
     assert.deepEqual(paragraphs(result), ['A', 'B']);
-    assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'hiddenText', count: 1, examples: ['gizli'] }]);
+    assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'hiddenText', count: 1, examples: [] }]);
     // An empty one with a hidden mark adds nothing either; B keeps its own layout
     const empty = await convertBody(p(r('A')) + p('', '<w:jc w:val="center"/>' + HIDDEN) + p(r('B')));
     assert.deepEqual(paragraphs(empty), ['A', 'B']);
