@@ -64,6 +64,7 @@ const FINDING_KEYS = {
     coveredText: 'notes.coveredText',
     clippedText: 'notes.clippedText',
     sameColorText: 'notes.sameColorText',
+    doubtfulText: 'notes.doubtfulText',
     tinyText: 'notes.tinyText',
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
@@ -193,6 +194,8 @@ const FINDING_TIERS = {
     coveredText: 'content',
     clippedText: 'content',
     sameColorText: 'content',
+    // Text that may not have been seen in Word, which the UDF shows
+    doubtfulText: 'content',
     tinyText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',

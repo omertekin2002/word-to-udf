@@ -323,7 +323,8 @@ test('text whose fill is transparent stays unseen on whatever is behind it, and 
     assert.equal(contents(doc, content).find(([text]) => text === '     ')[1], NAVY, 'underlined blanks');
     assert.deepEqual(await drawnAs(table([[p(hidden, shd('1F3864'))]])), [NAVY, NAVY], 'paragraph in a cell');
     assert.deepEqual(await drawnAs(p(r('Gizli ad', `${fill(100000)}<w:highlight w:val="black"/>`))), [BLACK, BLACK], 'highlight');
-    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:noFill/>', { text: hidden }))), [WHITE, WHITE], 'unknown fill');
+    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:noFill/>', { text: hidden }))), [WHITE, null], 'on the page');
+    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:blipFill><a:blip r:embed="yok"/></a:blipFill>', { text: hidden }))), [WHITE, WHITE], 'unknown fill');
     assert.deepEqual(await drawnAs(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: p(hidden) } }), [WHITE, null], 'note');
 });
 
@@ -390,4 +391,94 @@ test('words of 1 point or less are written in their size and reported without be
     for (const [name, body] of Object.entries(quiet)) {
         assert.equal(found((await convertBody(body + p(r('Son')))).parsed, 'tinyText'), undefined, name);
     }
+});
+
+const GROUPED = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+const area = (x, y, width, height, more = '') => `<a:xfrm><a:off x="${x * EMU}" y="${y * EMU}"/><a:ext cx="${width * EMU}" cy="${height * EMU}"/>${more}</a:xfrm>`;
+const inGroup = members => `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${40 * EMU}"/><wp:docPr id="7" name="Grup"/><a:graphic><a:graphicData uri="${GROUPED}">` +
+    `<wpg:wgp xmlns:wpg="${GROUPED}"><wpg:grpSpPr>${area(0, 0, 300, 40, `<a:chOff x="0" y="0"/><a:chExt cx="${300 * EMU}" cy="${40 * EMU}"/>`)}</wpg:grpSpPr>${members}</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+const gradient = (...colors) => `<a:gradFill><a:gsLst>${colors.map((val, i) => `<a:gs pos="${i * 100000}"><a:srgbClr val="${val}"/></a:gs>`).join('')}</a:gsLst></a:gradFill>`;
+const pattern = (front, back) => `<a:pattFill prst="pct90"><a:fgClr><a:srgbClr val="${front}"/></a:fgClr><a:bgClr><a:srgbClr val="${back}"/></a:bgClr></a:pattFill>`;
+const secret = val => r('Gizli ad', color(val));
+const WHITE_TEXT = secret('FFFFFF');
+
+/** How the text of a box is written (foreground, background), and the codes that may tell of it */
+const boxed = async (body, options) => {
+    const { doc, content, parsed } = await convertBody(body, options);
+    const codes = plain(parsed.findings).filter(({ code }) => ['sameColorText', 'doubtfulText'].includes(code)).map(({ code }) => code);
+    if (codes.length > 0) assert.ok(!JSON.stringify(plain(parsed.findings)).includes('Gizli'), JSON.stringify(plain(parsed.findings)));
+    return [...contents(doc, content).find(([text]) => text === 'Gizli ad').slice(1), ...codes];
+};
+
+test('text that can\'t be seen in a text box without a plain fill stays unseen, and is reported without its words', async () => {
+    const own = (fill, text = WHITE_TEXT, options = {}) => p(r('Önce') + box(fill, { y: 40, text, ...options })) + p(r('Son'));
+    const unfilled = '<a:noFill/>';
+    const onPage = [WHITE, null, 'sameColorText'];
+    const cases = {
+        'no fill': [own(unfilled), onPage],
+        'a transparent fill': [own(solid('1F3864', '<a:alpha val="0"/>')), onPage],
+        'in a cell': [table([[own(unfilled)]]), onPage],
+        'in a dark cell, in its color': [table([[own(unfilled, secret('1F3864')), shd('1F3864')]]), [NAVY, null, 'sameColorText']],
+        'far from a dark shape': [own(unfilled) + p(box(solid('000000'), { from: ['page', 'page'], x: 60, y: 600, behind: 1 })), onPage],
+        'under a dark shape': [p(r('Önce') + box(unfilled, { y: 40, text: WHITE_TEXT }) + box(solid('000000'), { y: 40, depth: 9 })), onPage],
+        'light gradient': [own(gradient('FFFFFF', 'FAFAFA')), onPage],
+        'dark gradient': [own(gradient('000000', '0A0A0A'), secret('101010')), [String(0xFF101010 | 0), String(0xFF0A0A0A | 0), 'sameColorText']],
+        pattern: [own(pattern('000000', '000000'), secret('000000')), [BLACK, BLACK, 'sameColorText']],
+        'on a shape in its group': [p(inGroup(wsp(solid('000000'), { xfrm: area(0, 0, 300, 40) }) + wsp(unfilled, { xfrm: area(10, 0, 200, 40), text: secret('000000') }))), [BLACK, BLACK, 'sameColorText']],
+        'on a white shape in its group': [p(inGroup(wsp(solid('FFFFFF'), { xfrm: area(0, 0, 300, 40) }) + wsp(unfilled, { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT }))), onPage],
+        VML: [p(r('Önce') + vml('', 'filled="f"', `<v:textbox><w:txbxContent>${p(WHITE_TEXT)}</w:txbxContent></v:textbox>`)), onPage],
+        'VML in the line': [p(`<w:r><w:pict><v:shape style="width:300pt;height:40pt" filled="f"><v:textbox><w:txbxContent>${p(WHITE_TEXT)}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`), onPage]
+    };
+    for (const [name, [body, expected]] of Object.entries(cases)) assert.deepEqual(await boxed(body), expected, name);
+    const cell = await convertBody(own(unfilled, `${r('Kutu')}</w:p>${table([[p(r('Gizli ad', color('000000'))), shd('000000')]])}<w:p>`));
+    assert.equal(found(cell.parsed, 'sameColorText').count, 1, 'a black cell in a box');
+    const note = '<w:r><w:footnoteReference w:id="1"/></w:r>';
+    assert.deepEqual(await boxed(p(r('Metin') + note), { footnotes: { 1: own(unfilled) } }), onPage, 'note');
+    assert.deepEqual(await boxed(p(r('Metin') + note), { footnotes: { 1: own('<a:blipFill><a:blip r:embed="yok"/></a:blipFill>', secret('000000')) } }), [BLACK, null, 'doubtfulText'], 'note, on a picture');
+    const header = { parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: own(unfilled) }],
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708"/>' };
+    assert.deepEqual(await boxed(p(r('Metin')), header), onPage, 'header');
+    // The words that can be seen are quoted
+    const { parsed } = await convertBody(own('<a:noFill/>', `${WHITE_TEXT}${r('Görünen söz')}`));
+    assert.deepEqual(found(parsed, 'textBoxes').examples, ['Görünen söz']);
+});
+
+test('light text in a text box on something that can\'t be told stays readable, with a note that it may have been unseen', async () => {
+    const title = options => box('<a:noFill/>', { text: WHITE_TEXT, depth: 9, ...options });
+    const readable = [null, null, 'doubtfulText'];
+    const cases = {
+        'on a dark shape': p(box(solid('1F3864'), { height: 60, width: 400, depth: 1 }) + title({ y: 10, x: 20 })),
+        'on a picture': p(picture({ height: 90, width: 400, depth: 1 }) + title({ y: 10, x: 20 })),
+        'on a shape behind the text of the paragraph before it': p(r('Önce') + box(solid('1F3864'), { behind: 1, height: 90, width: 400 })) + p(title()),
+        'on a picture in the text': p(INLINE_PICTURE) + p(title({ y: -120 }) + r('Ek-1')),
+        'on a dark cell of a table before it': table([[p(r('Hücre')), shd('1F3864')]]) + p(title({ y: -14 }) + r('Metin')),
+        'half on a shape in its group': p(inGroup(wsp(solid('000000'), { xfrm: area(0, 0, 100, 40) }) + wsp('<a:noFill/>', { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT }))),
+        'a gradient from white to dark': p(box(gradient('FFFFFF', '000000'), { text: WHITE_TEXT })),
+        'a picture as its fill': p(box('<a:blipFill><a:blip r:embed="rId_image1"/></a:blipFill>', { text: WHITE_TEXT }))
+    };
+    for (const [name, body] of Object.entries(cases)) assert.deepEqual(await boxed(body, opaque), readable, name);
+    assert.deepEqual(await boxed(p(box('<a:blipFill><a:blip r:embed="rId_image1"/></a:blipFill>', { text: secret('000000') })), opaque), [BLACK, null, 'doubtfulText'], 'black on a picture');
+    // What can be seen on every color of the fill gets the nearest of them behind it
+    assert.deepEqual(await boxed(p(box(gradient('1F3864', '000000'), { text: WHITE_TEXT }))), [WHITE, NAVY], 'dark gradient');
+    assert.deepEqual(await boxed(p(box(gradient('FFFFFF', 'D9E2F3'), { text: secret('000000') }))), [BLACK, null], 'light gradient');
+    assert.deepEqual(await boxed(p(inGroup(wsp(solid('1F3864'), { xfrm: area(0, 0, 300, 40) }) + wsp('<a:noFill/>', { xfrm: area(10, 0, 200, 40), text: WHITE_TEXT })))), [WHITE, NAVY], 'on a dark shape in its group');
+});
+
+test('VML WordArt that can\'t be seen stays unseen, and any other keeps its color or stays readable', async () => {
+    const wordArt = (attributes, inner = '') => p(r('Önce') + `<w:r><w:pict><v:shapetype id="_x0000_t136"><v:textpath on="t" fitshape="t"/></v:shapetype><v:shape type="#_x0000_t136" ` +
+        `style="width:300pt;height:40pt" ${attributes}>${inner}<v:textpath style="font-family:Arial;font-size:20pt" string="Gizli ad"/></v:shape></w:pict></w:r>`);
+    const cases = {
+        'white without an outline': [wordArt('fillcolor="white" stroked="f"'), [WHITE, null, 'sameColorText']],
+        'white with a white outline': [wordArt('fillcolor="white" strokecolor="white"'), [WHITE, null, 'sameColorText']],
+        transparent: [wordArt('fillcolor="black" stroked="f"', '<v:fill opacity="0"/>'), [WHITE, null, 'sameColorText']],
+        'neither filled nor outlined': [wordArt('filled="f"', '<v:stroke on="f"/>'), [WHITE, null, 'sameColorText']],
+        'black': [wordArt('fillcolor="black"'), [BLACK, null]],
+        'dark blue': [wordArt('fillcolor="#1f3864 [3204]" stroked="f"'), [NAVY, null]],
+        'white with its usual black outline': [wordArt(''), [null, null]],
+        'outlined only': [wordArt('filled="f"'), [null, null]],
+        'white with a shadow': [wordArt('fillcolor="white" stroked="f"', '<v:shadow on="t" color="#868686"/>'), [null, null]],
+        gradient: [wordArt('fillcolor="white" stroked="f"', '<v:fill type="gradient" color2="black"/>'), [null, null]],
+        'white on a dark shape': [p(box(solid('1F3864'), { height: 90, width: 400, behind: 1 })) + wordArt('fillcolor="white" stroked="f"'), [null, null, 'doubtfulText']]
+    };
+    for (const [name, [body, expected]] of Object.entries(cases)) assert.deepEqual(await boxed(body), expected, name);
 });
