@@ -121,8 +121,17 @@ const SENTENCE_END = /[.:;!?…]["”’')\]]*$/;
 const TYPED_RULE = /^(?:[._…·‥‐‑–—=*-]\s?){5,}$/;
 // A contents list's line: its text, dots and a page number
 const LEADER_LINE = /(?:[.…·‥]\s?){4,}\s*(?:\d{1,4}|[ivxlc]{1,7}|[IVXLC]{1,7})$/;
+// The same before a value: an amount, a share, a date
+const LEADER_VALUE = /(?:[.…·‥]\s?){4,}\s*(?:[%₺$€]\s?)?\d[\d.,/:-]*\s?(?:[%₺$€]|TL|TRY|USD|EUR)?$/;
+// or before a few words, which a capital begins
+const LEADER_TEXT = /(?:[.…·‥]\s?){4,}\s*["“(]?\p{Lu}[^…·‥]{0,40}$/u;
 // The widest line spacing taken for a paragraph's own, as a multiple of the font size
 const MAX_PITCH = 3.7;
+// "Dönem:", "Karar No :", at the start of a line
+const LABEL = /^\p{Lu}[\p{L}.]*(?: [\p{L}.()]+){0,3} ?:/u;
+// An address, and the parts of one that look like a label where it wraps before them
+const ADDRESS = /(?:^|\s)(?:mah|cad|sok|sk|cd|bulv|blv|apt|site)(?:\.|\p{L}*)(?=\s)|\sno ?:/iu;
+const ADDRESS_LABEL = /^(?:no|daire|kat|blok|apt|d|k|(?:iç |dış )?kapı(?: no)?)\.? ?:/iu;
 // A hyphen that ends a word at the end of a line, right after a letter, a digit or a bracket
 const LINE_HYPHEN = /[\p{L}\p{N})][-\u2010]$/u;
 // Words that join two others
@@ -2032,6 +2041,7 @@ class PdfParser {
         if (spaceAfter) return apart;
         // A file number, "2024/" and "1234"
         if (/\d\/$/.test(end) && /^\d/.test(start)) return joined;
+        if (this.isBrokenValue(end, start, line)) return joined;
         const isAddress = /:\/\/|www\.|@/i.test(end) && !/^(?:https?:|www\.)/i.test(start) && !/[,;)]$/.test(end);
         if (isAddress && (/[?&=_%#@]$/.test(end) || /^[/?&=_#.]\w/.test(start) || (/[=&?_%]/.test(start) && !start.includes('@')) ||
             (/[/.]$/.test(end) && /^[\w-]+(?:[./][\w-]+)*(?:\/|\.(?:html?|aspx?|php|jsp|pdf|docx?|com|org|net|gov|edu|tr))[.,;)]*$/i.test(start)))) return joined;
@@ -2039,6 +2049,16 @@ class PdfParser {
         const fills = line.words.length === 1 && last.chars.length > 20 && /[\p{L}\p{N}]/u.test(end);
         if (this.vocabulary && this.vocabulary.endsSpaces && (isAddress || fills)) return joined;
         return apart;
+    }
+
+    /**
+     * Whether a date or an amount wider than its cell was broken between two digits: the line has no
+     * room for one more, and only the two pieces together are a whole one
+     */
+    isBrokenValue(end, start, line) {
+        const isWhole = text => /^(?:\d{1,2}([./])\d{1,2}\1(?:\d{2}|(?:19|20)\d{2})|\d{1,3}(?:\.\d{3})*,\d{2})$/.test(text);
+        return Boolean(line.cellWidth) && line.words.length === 1 && /\d$/.test(end) && /^\d{1,3}$/.test(start) &&
+            line.x1 - line.x0 + line.size * 0.5 > line.cellWidth - 11 && isWhole(end + start) && !isWhole(end);
     }
 
     /** Whether a hyphen at the end of a line can have split a word: letters of one case around it */
@@ -2656,8 +2676,9 @@ class PdfParser {
      * Where the text of some lines starts and wraps
      * @param {Array<Array<Object>>} pages - Each page's lines outside its tables
      * @param {Array<Object>} tables - The pages' tables
-     * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean}} isSure:
-     *   whether the lines show both edges
+     * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean, isApart: boolean}}
+     *   isSure: whether the lines show both edges; isApart: whether there are only short ones, in the
+     *   right part of the page, which end where they were ended
      */
     measureEdges(pages, tables, width) {
         const lines = pages.flat();
@@ -2686,6 +2707,7 @@ class PdfParser {
         const mirrored = width - left;
         let right = furthest;
         let isSure = justified;
+        let isApart = false;
         if (justified) {
             const flush = edges.filter(({ isFlush }) => isFlush);
             const outer = clusterPositions(flush.map(({ from }) => from), 0.7).filter(at => flush.filter(({ from }) => Math.abs(from - at) <= 1).length >= 3);
@@ -2705,19 +2727,27 @@ class PdfParser {
         // Next to no text outside the tables: they show the margins better than a heading does
         if (!isSure && tables.length > 0) {
             const [from, to] = [least(tables.map(table => table.x0)), most(tables.map(table => table.x1))];
-            if (left > width * 0.25) left = from;
+            if (left > width * 0.25) {
+                left = from;
+                right = most(lines.map(line => line.x1), right);
+            }
             left = Math.min(left, from);
             right = Math.max(right, to);
         } else if (left > width * 0.25 && lines.every(isCentered)) {
             left = least(lines.map(line => line.x0), DEFAULT_PDF_MARGIN);
             right = Math.max(width - left, furthest);
+        } else if (left > width * 0.25 && long.length === 0) {
+            // Short lines in the right part of the page alone, as a title or a signature, show no margin
+            isApart = true;
+            left = DEFAULT_PDF_MARGIN;
+            right = Math.max(width - left, most(lines.map(line => line.x1), 0));
         } else if (left > width * 0.4) {
             left = least(lines.map(line => line.x0));
             right = Math.max(right, width - left);
         }
         // Lines of uneven length don't show the right margin well; the middle of the page does as well
         const middle = !justified && Math.abs((left + right - width) / 2) < 12 ? width / 2 : null;
-        return { left, right, justified, middle, isSure };
+        return { left, right, justified, middle, isSure, isApart };
     }
 
     /**
@@ -3119,7 +3149,7 @@ class PdfParser {
         const pieces = writtenPieces(page.lines.flatMap(line => line.words.flatMap(word => word.chars)));
         for (const line of page.overlays) for (const piece of writtenPieces(line.words.flatMap(word => word.chars))) pieces.push(piece);
         const inTables = fillTables(tables, pieces);
-        this.styleWords(page, tables, shadeCells(tables, page.fills, letters), letters);
+        this.styleWords(page, tables, shadeCells(tables, page, letters), letters);
         for (const { text } of placeTurnedText(tables, page.turned)) this.addFinding('pdfRotatedText', text, page.number);
 
         let lines = page.lines;
@@ -3417,12 +3447,13 @@ class PdfParser {
      * color as its background or, on a picture, drawing or gradient, make it black
      */
     keepLightText(page) {
+        const whitesUnder = char => page.whites.filter(({ order }) => order < char.painted);
         for (const char of page.chars) {
             // Pale because it is half transparent isn't light: the ink counts
             if (!char.color || brightness(char.solid) < 200) continue;
             const [x, y] = [(char.x0 + char.x1) / 2, char.y - char.size / 3];
             const isBehind = box => isInBox(box, x, y) && (box.isClear || box.order < char.painted);
-            const fill = page.fills.filter(box => isBehind(box) && brightness(char.solid) - brightness(box.color) > 50).pop();
+            const fill = page.fills.filter(box => isBehind(box) && brightness(char.solid) - brightness(box.color) > 50 && !isWhitened(box, x, y, whitesUnder(char))).pop();
             if (fill) char.background = fill.color;
             else if ([page.images, page.drawings, page.backdrops].some(boxes => boxes.some(isBehind))) char.color = null;
         }
@@ -3484,6 +3515,17 @@ class PdfParser {
     }
 
     /**
+     * The lines drawn through a line's words. With single spacing they are as near to the line above,
+     * whose underline or blank they aren't.
+     * @returns {Set<Object>}
+     */
+    strikesOf(strokes, lines) {
+        return new Set(strokes.filter(({ at, from, to }) => lines.some(line => line.y > at && line.y - line.size < at &&
+            sum(line.words.filter(({ chars: [{ y, size, font }] }) => !font.symbol && y - at > size * 0.15 && y - at < size * 0.5)
+                .map(word => Math.max(0, Math.min(word.x1, to) - Math.max(word.x0, from)))) > (to - from) * 0.5)));
+    }
+
+    /**
      * Whether a line drawn close under a line of text underlines it: it starts and ends where words
      * do, or runs over spaces. One that starts under a word after a label and runs on past the last
      * word is a blank with something written on it; one under a table's row or a heading, from edge to
@@ -3530,8 +3572,9 @@ class PdfParser {
         const size = heaviestGroup(lines.map(line => [line.size, line.x1 - line.x0]), 0.3).value || DEFAULT_PDF_FONT_SIZE;
         const blanks = [];
         const alone = [];
+        const strikes = this.strikesOf(strokes, lines);
         for (const [i, stroke] of strokes.entries()) {
-            if (this.isNoteRule(stroke, lines, size, page)) continue;
+            if (strikes.has(stroke) || this.isNoteRule(stroke, lines, size, page)) continue;
             // The second line of a double one
             const isTwin = strokes.slice(0, i).some(other => stroke.at - other.at < 4 && Math.abs(other.from - stroke.from) < 3 && Math.abs(other.to - stroke.to) < 3);
             const line = lines.filter(({ y, size: own }) => stroke.at > y - own * 0.2 && stroke.at < y + own * 0.9)
@@ -3668,7 +3711,9 @@ class PdfParser {
      * @param {LetterRows} letters - The page's letters
      */
     styleWords(page, tables, shading, letters) {
-        const strokes = this.strokesOf(page);
+        const all = this.strokesOf(page);
+        const strikes = this.strikesOf(all, [...page.lines, ...page.overlays]);
+        const strokes = all.filter(stroke => !strikes.has(stroke));
         const ruling = new Set(tables.flatMap(rulesOfTable));
         const loose = page.rules.filter(rule => rule.horizontal && rule.thickness <= 2.5 && !ruling.has(rule));
         const colors = page.fills.filter(fill => !shading.has(fill) && !ruling.has(fill));
@@ -3708,7 +3753,8 @@ class PdfParser {
                         char.underline = true;
                         stroke.used = true;
                     }
-                    const fill = fills.find(box => middle > box.x0 && middle < box.x1 && (box.isClear || box.order < char.painted) && !char.isMark);
+                    const fill = fills.find(box => middle > box.x0 && middle < box.x1 && (box.isClear || box.order < char.painted) && !char.isMark &&
+                        !isWhitened(box, middle, char.y - char.size / 3, page.whites.filter(({ order }) => order < char.painted)));
                     if (fill) char.background = fill.color;
                 }
             }
@@ -4032,21 +4078,41 @@ class PdfParser {
             const words = line.words.filter(word => word !== dots);
             Object.assign(line, { words, text: words.map(word => word.text).join(' '), hasLeader: true });
         }
-        const isLeading = line => LEADER_LINE.test(line.text) && Math.abs(line.x1 - area.right) <= SAME_POSITION * 1.5 &&
-            /[\p{L}\d]/u.test(line.text.slice(0, line.text.search(LEADER_LINE)));
-        for (const line of lines.filter(isLeading)) {
+        const isDot = char => Boolean(char) && /^[.…·‥]+$/.test(char.text);
+        // Where the text after a line's last run of dots begins, among its letters
+        const endOfDots = chars => {
+            let at = chars.length;
+            while (at > 3 && ![1, 2, 3, 4].every(back => isDot(chars[at - back]))) at--;
+            return at > 3 ? at : -1;
+        };
+        const isLeading = (line, below) => {
+            if (Math.abs(line.x1 - area.right) > SAME_POSITION * 1.5) return false;
+            const form = [LEADER_LINE, LEADER_VALUE, LEADER_TEXT].find(own => own.test(line.text));
+            if (!form || !/[\p{L}\d]/u.test(line.text.slice(0, line.text.search(form)))) return false;
+            if (form === LEADER_LINE) return true;
+            // In a sentence the dots stand for words left out, or to be filled in, often in more than one place
+            if (/…|[.·‥]{3}/.test(line.text.slice(0, line.text.search(form))) || (below && /^[.…·‥_]{2,}/.test(below.text))) return false;
             const chars = line.words.flatMap(word => word.chars);
-            let from = chars.length;
-            while (/[\p{L}\d]/u.test(chars[from - 1].text)) from--;
+            const to = endOfDots(chars);
+            let from = to;
+            while (from > 0 && isDot(chars[from - 1])) from--;
+            const isLong = to > 0 && chars[to - 1].x1 - chars[from].x0 > (area.right - area.left) * (form === LEADER_VALUE ? 0.1 : 0.25);
+            return isLong && !(below && below.y - line.y < line.size * MAX_PITCH && this.goesOn(line, below));
+        };
+        for (const line of lines.filter((own, i) => isLeading(own, lines[i + 1]))) {
+            const chars = line.words.flatMap(word => word.chars);
+            const from = endOfDots(chars);
+            if (from < 0 || from === chars.length) continue;
             let dots = from;
             // Not the point of "5." or "vb.", a word before them
             const starts = new Set(line.words.filter(word => /[\p{L}\d]/u.test(word.text)).map(word => word.chars[word.chars.length - 1]));
-            while (/^[.…·‥]+$/.test(chars[dots - 1].text) && !(dots < from && starts.has(chars[dots - 1]))) dots--;
-            const number = chars.slice(from);
+            while (isDot(chars[dots - 1]) && !(dots < from && starts.has(chars[dots - 1]))) dots--;
             const gone = new Set(chars.slice(dots, from));
-            const words = line.words.map(word => ({ ...word, chars: word.chars.filter(char => !gone.has(char) && !number.includes(char)) }))
+            const value = new Set(chars.slice(from));
+            const words = line.words.flatMap(word => [false, true].map(isValue => ({ ...word, chars: word.chars.filter(char => !gone.has(char) && value.has(char) === isValue) })))
                 .filter(word => word.chars.length > 0);
-            words.push({ x0: number[0].x0, x1: number[number.length - 1].x1, gap: line.size * 3, chars: number, spaces: 0, spacesWidth: 0, hasLeader: true });
+            const first = words.find(word => value.has(word.chars[0]));
+            Object.assign(first, { x0: first.chars[0].x0, gap: line.size * 3, spaces: 0, spacesWidth: 0, hasLeader: true });
             for (const word of words) {
                 word.text = word.chars.map(char => char.text).join('');
                 word.x1 = Math.max(...word.chars.map(char => char.x1));
@@ -4256,6 +4322,7 @@ class PdfParser {
         if (!goesOn && last.words[last.words.length - 1].chars.some(char => char.isBlank)) return false;
         // A word split by a hyphen goes on, however short the line is
         const isSplit = this.isSplitWord(last.words[last.words.length - 1].text, line.words[0].text);
+        if (area.isApart && !isSplit && !/^\p{Ll}/u.test(line.text)) return false;
         if (!goesOn && !isSplit && this.endsWithoutSpace(last)) return false;
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
@@ -4335,7 +4402,7 @@ class PdfParser {
 
     /**
      * Whether a line is complete in itself: its last column stands at the right edge, as a date, an
-     * amount or a page number does, or the next line has the same columns
+     * amount or a page number does, or the next line has the same columns or a label of its own
      */
     endsRow(last, line, first) {
         if (last.hasLeader) return true;
@@ -4344,13 +4411,18 @@ class PdfParser {
         if (own.length === 0) return false;
         const column = own[own.length - 1];
         if (Math.abs(line.x0 - column.x0) <= SAME_POSITION) return false; // The column's text goes on
+        const next = tabs(line);
+        // As many columns, in a line that had room for more: a heading over its values needn't stand where they do
+        if (own.length > 1 && next.length === own.length && last.x1 < last.right - last.size * 2) return true;
+        const isAtStart = Math.abs(line.x0 - first.x0) <= SAME_POSITION;
+        // Another label under one, however little room the value beside that left
+        if (isAtStart && LABEL.test(line.text) && !(ADDRESS.test(last.text) && ADDRESS_LABEL.test(line.text))) return true;
         const start = Math.min(first.x0, last.x0);
         // The last cell of a borderless table ends a little before the edge
         const isAtEdge = last.right - last.x1 <= (column.gap > last.size * 4 ? last.size * 0.6 : SAME_POSITION);
         if (isAtEdge && column.x0 > start + (last.right - start) * 0.5) return true;
         // Amounts of another length start elsewhere, but end level
-        const next = tabs(line);
-        return Math.abs(line.x0 - first.x0) <= SAME_POSITION && next.length > 0 && (Math.abs(line.x1 - last.x1) <= SAME_POSITION ||
+        return isAtStart && next.length > 0 && (Math.abs(line.x1 - last.x1) <= SAME_POSITION ||
             next.some(word => own.some(other => Math.abs(other.x0 - word.x0) <= SAME_POSITION)));
     }
 
@@ -4931,6 +5003,7 @@ class PdfParser {
             else if (above > 8 && above > below * 2.5) cell.vAlign = 'bottom';
         }
 
+        for (const line of lines) line.cellWidth = cell.x1 - cell.x0;
         this.markTabs(lines, area);
         const blocks = [];
         // A picture or a table parts the text over it from the text under it
@@ -4972,6 +5045,11 @@ class PdfParser {
         if (result.alignment === 'left' && !result.tabStops) {
             if (Math.abs(slackLeft - slackRight) <= Math.max(3, width * 0.04) && slackLeft > insetLeft + 2.6) result.alignment = 'center';
             else if (slackRight <= Math.max(7, insetRight + 1.5) && slackLeft > Math.max(12, width * 0.2) && paragraph.lines.length === 1) result.alignment = 'right';
+        }
+        // The rest of a value broken between two digits shows how the whole is aligned
+        const rest = paragraph.lines[paragraph.lines.length - 1];
+        if (paragraph.lines.length === 2 && rest.x0 > paragraph.lines[0].x0 + SAME_POSITION && this.isBrokenValue(paragraph.lines[0].text, rest.text, paragraph.lines[0])) {
+            result.alignment = Math.abs(rest.x0 + rest.x1 - left - right) <= rest.size * 0.5 ? 'center' : 'right';
         }
         // The longest line of any text ends where the cell's text does
         if (result.alignment === 'justify' && !isStretched(paragraph.lines, area.right)) result.alignment = 'left';

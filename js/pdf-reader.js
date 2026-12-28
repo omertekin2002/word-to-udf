@@ -823,6 +823,7 @@ class PdfPageInterpreter {
         this.rules = [];    // Horizontal and vertical lines
         this.dots = [];     // Pieces of lines under a point long, which dotted borders are drawn as
         this.fills = [];    // Filled rectangles
+        this.whites = [];   // Those in white, which part the text on them from what is under them
         this.backdrops = []; // Areas filled with a gradient or a pattern
         this.images = [];   // Pictures' boxes
         this.drawings = []; // Curves' and slanted lines' boxes
@@ -1195,7 +1196,7 @@ class PdfPageInterpreter {
         const [, color, operators, matrix, bbox, xStep, yStep] = this.state.pattern;
         let repeats = false;
         const { stack, state, order, paths } = this;
-        const counts = [this.rules, this.fills, this.backdrops, this.images, this.drawings, this.covers, this.shapes, this.absent].map(list => [list, list.length]);
+        const counts = [this.rules, this.fills, this.whites, this.backdrops, this.images, this.drawings, this.covers, this.shapes, this.absent].map(list => [list, list.length]);
         const letters = this.chars.length;
         const group = { ...state.group, alpha: this.opacity() };
         const { clip } = state;
@@ -1387,6 +1388,7 @@ class PdfPageInterpreter {
     addFill(box, color) {
         if (boxWidth(box) < 1 || boxHeight(box) < 1) return;
         if (color === null) this.backdrops.push({ ...box, order: this.order, path: this.pathKey() });
+        if (color !== null && brightness(color) > 250 && this.hides(color)) this.whites.push({ ...box, order: this.order });
         if (color === null || brightness(color) > 250) return;
         // What is under it shows through: a highlight, however late it is painted
         this.fills.push({ ...box, color, order: this.order, path: this.pathKey(), isClear: !this.hides(color) });
@@ -1555,6 +1557,7 @@ async function readPdfPage(library, page, fonts, layers) {
         rules: interpreter.rules,
         dots: interpreter.dots,
         fills: interpreter.fills,
+        whites: interpreter.whites,
         backdrops: interpreter.backdrops,
         images: interpreter.images,
         drawings: interpreter.drawings,
