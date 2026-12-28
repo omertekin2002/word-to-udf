@@ -5438,6 +5438,7 @@ class PdfParser {
         const goesOn = isUnderColumn && this.noteRulePage === page.number && first.y - at < size * 3;
         if (isUnderColumn && !goesOn && !this.raisedLetters(first).has(first.words[0].chars[0])) return false;
         const isTextAbove = () => {
+            if ((page.others || []).some(({ bottom }) => bottom < at)) return true;
             const above = lines.filter(line => line.y < at && line.x1 - line.x0 > page.width * 0.4 && !page.tables.some(table => line.y > table.y0 && line.y - line.size / 2 < table.y1));
             return above.length === 0 || above.some(line => line.size > this.textSize - 0.3);
         };

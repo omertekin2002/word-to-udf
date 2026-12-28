@@ -200,11 +200,16 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [],
         const top = Math.min(next.y0, least(left.map(({ y0 }) => y0)));
         const isOver = k => top - stretches[k].y > next.size * 3;
         while (to < stop && stretches[to].x0 > edge + next.size * 0.15 && (to === i || !(isNew(to) || isNumber(to) || isOver(to)))) to++;
+        // (nor is a heading under both, centered on the page: it ends before the second one starts)
+        const under = stretches.slice(i, to).findIndex((own, k, all) => k > 1 && own.y > all[k - 1].y && own.x1 < least(all.slice(0, k).map(({ x0 }) => x0)));
+        if (under > 0) to = i + under;
         const beside = stretches.findIndex((_, k) => k > i && k < to && isStepUp(k));
         const right = stretches.slice(i, to);
         // (A header drawn after the text is above it, and beside nothing)
-        // (but a short cell can stand beside the middle of a long one, whose upper lines are drawn before)
-        const isMore = k => k > floor && stretches[k].y > stretches[k - 1].y && stretches[k].y - stretches[k - 1].y < next.size * 1.8 && stretches[k - 1].x1 <= next.x0 - next.size * 0.25 && !stretches[k - 1].table;
+        // (but a short cell can stand beside the middle of a long one, whose upper lines are drawn before: as far
+        // from each other as the others are, or they are the row above)
+        const pitch = left.length > 1 && left[1].y > left[0].y ? (left[1].y - left[0].y) * 1.05 + 0.3 : next.size * 1.8;
+        const isMore = k => k > floor && stretches[k].y > stretches[k - 1].y && stretches[k].y - stretches[k - 1].y < Math.min(pitch, next.size * 1.8) && stretches[k - 1].x1 <= next.x0 - next.size * 0.25 && !stretches[k - 1].table;
         let begin = from;
         while (isMore(begin)) begin--;
         if (most(right.map(({ y }) => y)) <= stretches[begin].y0) continue;
@@ -569,7 +574,7 @@ function columnParts(page) {
     const keyOf = box => (columnOfBox(page, box) || {}).key;
     const [rules, fills] = [page.rules.map(rule => [keyOf(ruleBox(rule)), rule]), page.fills.map(fill => [keyOf(fill), fill])];
     return [{}, ...page.sets.flatMap(({ columns }) => columns)].map(({ key }) => ({
-        ...page, sets: null, column: key, tables: null, strokes: null,
+        ...page, sets: null, column: key, others: key ? [] : page.sets, tables: null, strokes: null,
         chars: page.chars.filter(char => char.column === key),
         ...(page.lines && { lines: page.lines.filter(line => line.column === key) }),
         rules: rules.filter(([own]) => own === key).map(([, rule]) => rule),

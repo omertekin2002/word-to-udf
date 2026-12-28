@@ -515,3 +515,56 @@ test('a row whose label is shorter than the one above it stays in their table', 
         assert.deepEqual(rows.map(([labels, text]) => `${labels.join(' ')},${text}`).filter(row => !cells.includes(row)), [], `seed ${seed}`);
     }
 });
+
+test('notes under columns that stand in no column stay under the text, though what is over the columns is small too', async () => {
+    const layout = new Layout(31);
+    const page = new PdfPage();
+    const next = new PdfPage();
+    const abstract = layout.sentence(60);
+    page.text(200, 80, 'İnceleme Yazısı', { size: 14, font: 'B' }).paragraph(120, abstract, { size: 8, leading: 11 });
+    const [first, second] = [layout.linesOf(layout.sentence(190), 208, 10), layout.linesOf(layout.sentence(330), 208, 10)];
+    const lineOf = (own, x, y, text) => own.text(x, y, text, { size: 10 });
+    first.slice(0, 38).forEach((line, i) => lineOf(page, 72, 214.5 + i * 13.5, line));
+    second.slice(0, 38).forEach((line, i) => lineOf(page, 316, 214.5 + i * 13.5, line));
+    page.line(72, 724, 186, 724, 0.3);
+    const notes = [layout.sentence(24), layout.sentence(30)];
+    let y = 737;
+    notes.forEach((note, i) => {
+        page.text(72, y - 3, String(i + 1), { size: 5 });
+        y = page.paragraph(y, note, { left: 78, size: 8, leading: 11 }) + 3;
+    });
+    second.slice(38).forEach((line, i) => lineOf(next, 72, 90 + i * 13.5, line));
+    next.paragraph(400, layout.sentence(120), { size: 10, leading: 13.5 });
+    const found = texts((await convert([page, next])).elements).map(lettersOf).join('');
+    assert.ok(found.includes(lettersOf(second.join(' '))), 'the text goes on over the page');
+});
+
+test('a heading centered under columns is none of the last one', async () => {
+    const layout = new Layout(32);
+    const page = new PdfPage();
+    const sides = [layout.sentence(30), layout.sentence(30)];
+    sides.forEach((text, k) => page.paragraph(90, text, { left: 142 + k * 232, right: 236 + k * 232, size: 10, leading: 13.5 }));
+    const y = 90 + Math.max(...sides.map(text => layout.linesOf(text, 94, 10).length)) * 13.5 + 20;
+    page.text((page.width - widthOf('Kaynaklar', 12)) / 2, y, 'Kaynaklar');
+    page.paragraph(y + 30, layout.sentence(60), { size: 10, leading: 15 });
+    const { elements } = await convert(page);
+    const heading = Array.from(elements).find(element => element.type !== 'table' && textOf(element) === 'Kaynaklar');
+    assert.ok(heading && heading.alignment === 'center', 'centered on the page');
+    assert.deepEqual(misplaced(sides, texts(elements)), []);
+});
+
+test('rows over the one with a short cell at its middle stay rows of their own', async () => {
+    const page = new PdfPage();
+    const rows = [[1, 'Servis sorumlusu kombiyi ekte sunulan yazıyla\nsaklamıştır.', ''], [2, 'Bunun üzerine taşeron firma kapıdaki levhayı tek taraflı\nolarak askıya almış ve bunu bildirmiştir. Yaklaşık iki yıl\nsonra kabul eksiklerini sözlü uyarıya rağmen\nertelemiştir.', ''],
+        [3, 'Belediye ile şirket arasında bedel üzerinden\nanlaşma sağlanmış, ancak değer esas alınmıştır.', 'Evet'], [4, 'Kanun hükmü uyarınca bu yönde başka\nbir açıklama getirilmemiştir.', 'Kısmen']];
+    page.text(258, 90, 'IV. Yürürlük', { font: 'B' });
+    let y = 110;
+    for (const [number, text, answer] of rows) {
+        page.text(86, y, String(number), { size: 11 });
+        text.split('\n').forEach((line, i) => page.text(114, y + i * 14, line, { size: 11 }));
+        if (answer) page.text(474, y, answer, { size: 11 });
+        y += text.split('\n').length * 14 + 4;
+    }
+    const cells = tablesOf((await convert(page)).elements).flatMap(cellsOf);
+    assert.deepEqual(cells.filter(row => /1.*2|2.*3|3.*4/.test(row[0]) || row.some(text => text.includes('Yürürlük'))), []);
+});
