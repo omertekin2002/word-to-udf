@@ -6359,20 +6359,30 @@ function tabStopKey(position) {
 /**
  * Lay paragraph properties over each other, outermost first: the nearest layer that sets one wins. A space
  * or indent a layer gives in lines or characters (see UNIT_MEASURES) holds against the plain ones of the layers
- * after it, until one gives it in lines or characters again, 0 included (MS-OI29500, 17.3.1.12 and 17.3.1.33).
+ * after it, until one gives it in lines or characters again (MS-OI29500, 17.3.1.12 and 17.3.1.33). A 0 in lines or
+ * characters only takes the held one away, so the plain ones count again: Word writes w:firstLineChars="0" alone on
+ * a list item whose style has a first-line indent in characters, and the numbering level's hanging indent shows.
  * @param {Array<Object>} layers - Paragraph properties, outermost (inherited) first
- * @returns {Object} Only the properties set somewhere
+ * @returns {Object} Only the properties set somewhere; with plainMeasures, the plain values under those that hold,
+ *   for layers laid over these
  */
 function layParagraphLayers(layers) {
-    const merged = {};
+    const plain = {};
+    const held = {};
     for (const layer of layers) {
-        const own = { ...layer };
+        Object.assign(plain, layer, layer.plainMeasures);
         for (const [unit, keys] of Object.entries(UNIT_MEASURES)) {
-            if (merged[unit] && own[unit] === undefined) for (const key of keys) delete own[key];
+            for (const key of keys) {
+                if (layer[unit] && layer[key] !== undefined) held[key] = layer[key];
+                else if (layer[unit] === false) delete held[key];
+            }
         }
-        Object.assign(merged, own);
     }
-    return merged;
+    delete plain.plainMeasures;
+    if (Object.keys(held).length === 0) return plain;
+    const plainMeasures = {};
+    for (const key of Object.keys(held)) plainMeasures[key] = plain[key];
+    return { ...plain, ...held, plainMeasures };
 }
 
 /**
@@ -10022,13 +10032,6 @@ class DocxParser {
                     if (key === 'leftIndent') props.leftIndentTwips = twips;
                 }
             }
-            // An indent in characters (w:leftChars...), whose length Word writes beside it, holds against
-            // later plain ones (see UNIT_MEASURES)
-            for (const [unit, names] of Object.entries({ charsLeft: ['w:leftChars', 'w:startChars'],
-                charsRight: ['w:rightChars', 'w:endChars'], charsFirst: ['w:hangingChars', 'w:firstLineChars'] })) {
-                const counts = names.map(name => parseInt(ind.getAttribute(name), 10)).filter(Number.isFinite);
-                if (counts.length > 0) props[unit] = counts.some(count => count !== 0);
-            }
             // A hanging indent is a negative first-line indent (see hangingIndent). It replaces an
             // inherited first-line indent, and wins over w:firstLine on the same w:ind (ECMA-376 17.3.1.12).
             const hanging = this.measureToTwips(ind.getAttribute('w:hanging'));
@@ -10039,6 +10042,15 @@ class DocxParser {
             } else if (firstLine !== null) {
                 props.firstLineIndent = twipsToTenths(firstLine);
                 props.firstLineIndentTwips = firstLine;
+            }
+            // An indent in characters (w:leftChars...), whose length Word writes beside it, holds against
+            // later plain ones (see UNIT_MEASURES). Without that length it isn't read, so it holds nothing.
+            for (const [unit, names] of Object.entries({ charsLeft: ['w:leftChars', 'w:startChars'],
+                charsRight: ['w:rightChars', 'w:endChars'], charsFirst: ['w:hangingChars', 'w:firstLineChars'] })) {
+                const counts = names.map(name => parseInt(ind.getAttribute(name), 10)).filter(Number.isFinite);
+                if (counts.length === 0) continue;
+                const nonzero = counts.some(count => count !== 0);
+                if (!nonzero || props[UNIT_MEASURES[unit][0]] !== undefined) props[unit] = nonzero;
             }
         }
 
@@ -11466,7 +11478,7 @@ class DocxParser {
         const list = this.listItem(pPr, style);
         const layers = this.paragraphLayers(table, style, list, own);
         Object.assign(paragraph, layParagraphLayers(layers));
-        for (const unit of Object.keys(UNIT_MEASURES)) delete paragraph[unit];
+        for (const key of [...Object.keys(UNIT_MEASURES), 'plainMeasures']) delete paragraph[key];
         const rightToLeft = this.mirrorRightToLeft(paragraph);
         paragraph.lineSpacing = this.lineSpacing(paragraph);
 

@@ -106,6 +106,26 @@ test('a style is numbered at the level that names it', async () => {
     assert.match(content, /1\.\s*Konu\s*1\.1\.\s*Birinci\s*1\.2\.\s*İkinci\s*2\.\s*Kendi düzeyi/);
 });
 
+test('a 0 in characters brings back the plain indent under one in characters, and one without a length holds nothing', async () => {
+    const styles = normal() + style('Liste', '<w:ind w:firstLine="420" w:firstLineChars="200"/>') +
+        style('Dayali', '<w:ind w:firstLine="100"/>').replace('<w:pPr>', '<w:basedOn w:val="Liste"/><w:pPr>') +
+        style('Uzunluksuz', '<w:ind w:firstLineChars="200"/>');
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+        '<w:lvlText w:val="%1."/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="720" w:hanging="360"/></w:pPr></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+    const plain = await convertBody(p('Liste maddesi', numPr), { styles, numbering });
+    const result = await convertBody(p('Liste maddesi', pStyle('Liste') + numPr + '<w:ind w:firstLineChars="0"/>') +
+        p('Dayalı sıfır', pStyle('Dayali') + '<w:ind w:firstLineChars="0"/>') + p('Dayalı tutulan', pStyle('Dayali')) +
+        p('Uzunluğu yok', pStyle('Uzunluksuz') + '<w:ind w:firstLine="567"/>'), { styles, numbering });
+    for (const name of ['LeftIndent', 'FirstLineIndent']) {
+        assert.equal(attributeOf(result, 'Liste maddesi', name), attributeOf(plain, 'Liste maddesi', name));
+    }
+    assert.equal(attributeOf(result, 'Dayalı sıfır', 'FirstLineIndent'), '5.0');
+    assert.equal(attributeOf(result, 'Dayalı tutulan', 'FirstLineIndent'), '21.0');
+    assert.equal(attributeOf(result, 'Uzunluğu yok', 'FirstLineIndent'), '28.4');
+});
+
 test('a space in lines and an indent in characters hold against later plain ones', async () => {
     const styles = normal() + style('Satirli', '<w:spacing w:before="156" w:beforeLines="50" w:after="240"/>') +
         style('Girintili', '<w:ind w:left="480" w:leftChars="200" w:right="240"/>');
