@@ -236,6 +236,22 @@ const HANGING = ['Kiracı taşınmazı teslim aldığı tarihten beri aidatları
     'olduğundan itirazın iptali istemiyle işbu davanın açılması bize', 'zorunlu olmuş ve dilekçemiz ekinde sunulan belgeler toplanmış',
     'bulunmaktadır.'];
 
+test('rows that begin with a number and have a place to choose at their end stay apart, however far they stand from each other', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(90, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true }) + 14;
+    const rows = [['3 aylık aidat hesabımın dökümünü istiyorum'], ['12 ortak alana ait bakım sözleşmesinin bana', 'gönderilmesini istiyorum'],
+        ['5 yönetim kurulu kararının birer örneğinin', 'adresime ulaştırılmasını talep ediyorum'], ['2 toplantının tutanaklarını görmek istiyorum']];
+    for (const lines of rows) {
+        for (const [i, line] of lines.entries()) page.text(72, y + i * 14, line);
+        y += (lines.length - 1) * 14;
+        page.text(RIGHT - 8 - widthOf('------------', 12), y, '------------');
+        y += 28;
+    }
+    page.paragraph(y, BODY, { right: RIGHT, leading: 14, justify: true });
+    const found = texts(await convert(page));
+    for (const lines of rows) assert.ok(found.includes(`${lines.join(' ')}→------------`), found.join('\n'));
+});
+
 test('full stops that hang over the edge don\'t move it', async () => {
     const page = new PdfPage();
     for (const y of [100, 220]) setLines(page, { right: 470, y, lines: HANGING, ends: line => /[.,]$/.test(line), over: 2.4 });

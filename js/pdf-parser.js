@@ -6510,8 +6510,9 @@ class PdfParser {
         // then each ends its sentence.
         const isEven = Boolean(ahead) && Math.abs(ahead.y - line.y - pitch) <= 0.7 && Math.abs(ahead.x0 - line.x0) <= SAME_POSITION &&
             (isOpen || this.goesOn(line, ahead) || (!this.isFinished(line, ahead) && line.x1 + this.neededRoom(line, ahead) >= line.right - 1.5));
-        // (A sentence also goes on with a number, "6 Ocak / 2022", unless that starts an item)
-        const goesOnAtNumber = isOpen && /^\d/.test(line.text) && !startsWithMarker(line) && !line.words.some(word => word.tab);
+        // (A sentence also goes on with a number, "6 Ocak / 2022", unless that starts an item or a row under another)
+        const countsOn = Number.parseInt(line.text, 10) === Number.parseInt(group[0].text, 10) + 1;
+        const goesOnAtNumber = isOpen && /^\d/.test(line.text) && !startsWithMarker(line) && !countsOn && ![last, line].some(({ words }) => words.some(word => word.tab));
         // A cell's heading of two lines, which nothing else there shows the distance of
         const isHeading = last.cellLines === 2 && isOpen && !line.isItem && pitch <= size * 2 && this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold';
         return isFull && pitch <= size * MAX_PITCH && (isEven || isHeading || ((goesOn || goesOnAtNumber) && pitch <= size * 2.6));
