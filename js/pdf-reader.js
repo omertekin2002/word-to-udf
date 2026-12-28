@@ -31,6 +31,8 @@ const MAX_CHECK_BOX = 21;
 
 // The most a page's text may slant and still be turned back level, in degrees
 const MAX_PAGE_SKEW = 10;
+// Turned text this close to the page's edge, as a share of the page, is a note along it
+const EDGE_NOTE = 0.1;
 
 // Resolution limits of the pictures written: dots per inch, and pixels on the longer side
 const PICTURE_MAX_DPI = 300;
@@ -1474,6 +1476,29 @@ function commonSkew(chars) {
     return Math.abs(middle) >= 0.1 && Math.abs(middle) <= MAX_PAGE_SKEW && share > 0.7 ? middle : 0;
 }
 
+/**
+ * The way a page's text mostly runs (a scan or a sheet printed sideways): 0, 90, 180 or 270 degrees
+ * clockwise. A line along the page's edge, as signing programs print there, says nothing of it: on a
+ * scan, or under the last words of a letter, it can be most of the letters.
+ */
+function mainTurn(chars, { width, height }) {
+    const counts = new Map();
+    let all = 0;
+    for (const { angle, x0, x1, y } of chars) {
+        // Slanted text (a number printed across a scan) doesn't say which way the page is read, but a
+        // page scanned askew does
+        const isSlanted = Math.abs(angle - Math.round(angle / 90) * 90) > MAX_PAGE_SKEW;
+        const turn = isSlanted ? null : ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
+        // How far across the page its line runs
+        const across = turn === 180 ? y / height : (x0 + x1) / 2 / width;
+        if (turn && (across < EDGE_NOTE || across > 1 - EDGE_NOTE)) continue;
+        counts.set(turn, (counts.get(turn) || 0) + 1);
+        all++;
+    }
+    const [main, count] = [...counts].sort((a, b) => b[1] - a[1])[0] || [0, 0];
+    return main !== null && count > all * 0.7 ? main : 0;
+}
+
 /** The matrix that turns a page back by an angle around its middle */
 function levelingMatrix(skew, { width, height }) {
     const [cos, sin] = [Math.cos(skew * Math.PI / 180), Math.sin(skew * Math.PI / 180)];
@@ -1508,20 +1533,8 @@ async function readPdfPage(library, page, fonts, layers) {
     };
 
     let result = interpret(page.rotate);
-    const quarter = angle => ((Math.round(angle / 90) * 90) % 360 + 360) % 360;
-    // A page whose text mostly runs another way (a scan or a sheet printed sideways) is turned to read it
-    const counts = new Map();
-    for (const { angle } of result.interpreter.chars) {
-        // Slanted text (a number printed across a scan) doesn't say which way the page is read, but a
-        // page scanned askew does
-        const isSlanted = Math.abs(angle - Math.round(angle / 90) * 90) > MAX_PAGE_SKEW;
-        const turn = isSlanted ? null : quarter(angle);
-        counts.set(turn, (counts.get(turn) || 0) + 1);
-    }
-    const [main, count] = [...counts].sort((a, b) => b[1] - a[1])[0] || [0, 0];
-    if (main !== null && main !== 0 && count > result.interpreter.chars.length * 0.7) {
-        result = interpret(((page.rotate - main) % 360 + 360) % 360);
-    }
+    const turn = mainTurn(result.interpreter.chars, result.viewport);
+    if (turn !== 0) result = interpret(((page.rotate - turn) % 360 + 360) % 360);
 
     const skew = commonSkew(result.interpreter.chars);
     if (skew !== 0) result = interpret(result.rotation, skew);
