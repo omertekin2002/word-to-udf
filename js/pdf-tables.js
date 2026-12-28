@@ -1556,8 +1556,10 @@ function underHeading(over, under, top) {
     const [near] = over;
     if (!near || near.isOut || top - near.y > near.size * 2.6) return null;
     const isBold = ({ spans }) => spans.every(isBoldText);
+    // A line by itself in letters of another size is a caption, no name
+    const isCaption = ({ size, spans }) => spans.length === 1 && Math.abs(size - near.size) > 0.3;
     let count = 1;
-    while (count < Math.min(over.length, 4) && !over[count].isOut && over[count - 1].y - over[count].y <= near.size * 1.9 && isBold(over[count]) === isBold(near)) count++;
+    while (count < Math.min(over.length, 4) && !over[count].isOut && !isCaption(over[count]) && over[count - 1].y - over[count].y <= near.size * 1.9 && isBold(over[count]) === isBold(near)) count++;
     for (; count > 0; count--) {
         const heading = over.slice(0, count).reverse();
         const names = heading.findLast(({ spans }) => spans.length > 1);
@@ -1567,7 +1569,7 @@ function underHeading(over, under, top) {
         const columns = joinSpans(spans.filter(span => !isGroup(span)), near.size * 0.3);
         if (columns.length < 2) continue;
         // A title over the table stands over all of it, not in one of its columns
-        const isTitle = ({ size, spans: [first, ...more] }) => more.length === 0 && (size > near.size * 1.1 || isGroup(first) ? names.spans.every(({ from, to }) => from < first.to && to > first.from) : first.to - first.from > (columns[columns.length - 1].to - columns[0].from) * 0.5);
+        const isTitle = ({ spans: [first, ...more] }) => more.length === 0 && (isGroup(first) ? names.spans.every(({ from, to }) => from < first.to && to > first.from) : first.to - first.from > (columns[columns.length - 1].to - columns[0].from) * 0.5);
         if (count > 1 && isTitle(heading[0])) continue;
         // (Up to the heading of the next table)
         const next = under.findIndex((line, i) => i > 0 && areNames([line]) && !isBold(under[i - 1]));
@@ -1601,7 +1603,7 @@ function besideLines(between, over, under, own) {
             at - own[own.length - 1].y < pitch * own.length * 1.3 && groupsOver(byColumn(cutAtColumns(own.map(line => ({ ...line })).reverse(), xs), xs), own.length - 1));
         if (group && !inside.every(isBold)) return group;
         // A title in larger letters is over the table
-        while (row.length > 1 && row[row.length - 1].spans.length === 1 && row[row.length - 1].size > row[row.length - 2].size * 1.1) row.pop();
+        while (row.length > 1 && row[row.length - 1].spans.length === 1 && row[row.length - 1].size > row[0].size + 0.3) row.pop();
         const room = between.map((part, i) => (part.length === 0 ? 0 : isUp ? own[i + 1].at - part[part.length - 1].y : part[0].y - own[i].at));
         if (row.length === 0 || Math.abs(row[0].y - at) > most(room) + 1.5) return [];
         const count = Math.max(filledIn(row, xs), ...row.map(({ spans }) => spans.length));
@@ -1658,7 +1660,10 @@ function rowTable(own, bounds, page, edges) {
     const isAlone = Boolean(named) && (own.length === 1 || named.heading.length === inside.length);
     const found = !isAlone ? besideLines(between, over, under, own) : own.length === 1 ? named : { ...named, heading: [] };
     const { heading } = found;
-    let { rest } = found;
+    // Text from one edge to the other, whatever its spaces, is a paragraph's after the table: a cell has margins
+    const isStretched = ({ spans }) => spans[0].from - x0 <= 1.5 && x1 - spans[spans.length - 1].to <= 1.5;
+    const after = found.rest.findIndex((line, i) => i > 0 && isStretched(line) && found.rest.slice(0, i).every(({ spans }) => spans[0].from - x0 > 3));
+    let rest = after < 0 ? found.rest : found.rest.slice(0, after);
 
     const gridOfParts = () => gridByText([...(heading.length > 0 ? [heading] : []), ...between, ...(rest.length > 0 ? [rest] : [])], edges, x1);
     let grid = gridOfParts();

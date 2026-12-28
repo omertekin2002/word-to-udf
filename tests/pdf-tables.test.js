@@ -1345,3 +1345,20 @@ test('a list with arrows between a heading\'s lines stays a list', async () => {
     target.text(72, 264, 'a)', { size: 11 }).text(91, 264, 'Diğer taraftan belgeler ekte sunulmuştur.', { size: 11 });
     assert.equal(tablesOf(await convert(target)).length, 0);
 });
+
+test('a caption in other letters over a heading, and a stretched line after the last row, stay out of a table', async () => {
+    const target = new PdfPage().line(72, 122, 522, 122);
+    target.text(240, 100, 'Tablo 4. Gizlilik', { size: 11 });
+    writeCells(target, PLACES, [NAMES], 116);
+    writeCells(target, PLACES, DUES, 137);
+    const words = ['Mirasçılar,', '5', 'Ocak', '2019', 'tarihinde', 'örnek', 'belgeyi'];
+    const room = (450 - words.reduce((sum, word) => sum + widthOf(word, 10), 0)) / (words.length - 1);
+    words.reduce((x, word) => {
+        target.text(x, 209, word, { size: 10 });
+        return x + widthOf(word, 10) + room;
+    }, 72);
+    target.text(72, 227, 'elden teslim etmiştir.', { size: 10 });
+    const [table, ...others] = tablesOf(await convert(target));
+    assert.equal(others.length, 0);
+    assert.deepEqual(flat(table), rowsOf([NAMES, ...DUES]));
+});
