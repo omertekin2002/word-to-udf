@@ -2907,6 +2907,8 @@ function settleTextFill(formatting) {
     const { textFill, fillTransparency: transparency } = formatting;
     delete formatting.textFill;
     delete formatting.fillTransparency;
+    // An outline a later layer turned off
+    if (!formatting.w14Outline) delete formatting.outlineColor;
     if (textFill) formatting.color = textFill;
     if (transparency === undefined) return;
     delete formatting.unseen;
@@ -4161,7 +4163,7 @@ function drawingParagraphs(body, formatted = true) {
 }
 
 /**
- * What VML WordArt's letters are drawn in: its shape's fill, where they have no outline or shadow in another color
+ * What VML WordArt's letters are drawn in: its shape's fill, where they have no outline, shadow or depth in another color
  * @param {Element} shape
  * @returns {{color?: string, unfilled?: boolean}} unfilled: nothing of them can be seen; empty for letters of more than
  *   one color, or one that can't be read, which are written in the text's
@@ -4169,7 +4171,7 @@ function drawingParagraphs(body, formatted = true) {
 function wordArtColor(shape) {
     const fill = childElement(shape, 'fill', VML_NS);
     const stroke = childElement(shape, 'stroke', VML_NS);
-    if (vmlBoolean(childElement(shape, 'shadow', VML_NS), 'on')) return {};
+    if (vmlBoolean(childElement(shape, 'shadow', VML_NS), 'on') || vmlBoolean(childElement(shape, 'extrusion', OFFICE_NS), 'on')) return {};
     const shows = (element, name) => {
         const opacity = vmlFixed(element ? element.getAttribute('opacity') : null);
         return vmlSetting(shape, element, name) && !(opacity !== null && 1 - opacity >= UNSEEN_TRANSPARENCY);
@@ -4543,6 +4545,7 @@ const UNSEEN_ITEMS = new WeakSet();
  * Keep the text that can't be seen on what Word draws behind it as it is: its color stays, and a paragraph's shading or
  * text box's fill that isn't written goes behind the letters. Text in no color of its own is black or white, whichever shows.
  * Transparent text (see settleTextFill) takes the color of what is behind it, white on white where that isn't known.
+ * Letters that would be lost but for the outline around them take its color.
  * @param {Array<Object>} items - Parsed items
  * @param {string} written - The fill they are written on, '' for one that isn't known
  * @returns {boolean} Whether any words can't be seen
@@ -4555,6 +4558,11 @@ function hideUnseenText(items, written) {
         const drawn = item.background || (item.backdrop === undefined ? written : item.backdrop);
         if (item.unseen) item.color = drawn || '#FFFFFF';
         else if (!drawn || !blendsIn(item.color, drawn)) continue;
+        else if (item.outlineColor && !blendsIn(item.outlineColor, drawn)) {
+            // Only its outline shows, as of Word's white WordArt letters, and the UDF has none
+            item.color = item.outlineColor;
+            continue;
+        }
         UNSEEN_ITEMS.add(item);
         if (!item.background && !(drawn && written && blendsIn(item.color, written))) item.background = drawn || item.color;
         // Dots or dashes in white only make room
@@ -6755,6 +6763,12 @@ class DocxParser {
         this.layoutFactors = new WeakMap();
         // The parsed tables whose layout is fixed (see widenPictureColumns)
         this.fixedTables = new WeakSet();
+        // The floating tables and text frames, which stand elsewhere than in the flow of the text
+        this.placedApart = new WeakSet();
+        // The shaded paragraphs, each with its color
+        this.shadings = new WeakMap();
+        // Whether a header or footer that isn't written draws something
+        this.unreadBackdrops = false;
         // Whether a column break (w:br w:type="column") starts a new page: in a section with one
         // column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -6857,6 +6871,9 @@ class DocxParser {
             this.paragraphPlaces = new WeakMap();
             this.layoutFactors = new WeakMap();
             this.fixedTables = new WeakSet();
+            this.placedApart = new WeakSet();
+            this.shadings = new WeakMap();
+            this.unreadBackdrops = false;
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -7688,6 +7705,7 @@ class DocxParser {
             for (const part of parts) {
                 if (placed.has(part) || contentOf(part) === written || parsed.has(part.path)) continue;
                 lost = true;
+                if (contentOf(part).replaceAll('\uFFFC#\uFFFC', '').includes('\uFFFC')) this.unreadBackdrops = true;
                 if (part.type === 'first' && kind === 'footer') lostText.push(contents.get(part.path).text);
             }
             if (written !== null && shown.some(part => part.kind === kind && contentOf(part) === '' && this.sections[part.section].reachesPage)) everywhere = true;
@@ -9611,6 +9629,11 @@ class DocxParser {
             props.w14Fill = !solid || props.fillTransparency > 0;
         }
         Object.assign(props, readWord2010Effects(rPr));
+        if (props.w14Outline) {
+            const line = childElement(childElement(rPr, 'textOutline', WORDML_2010_NS), 'solidFill', WORDML_2010_NS);
+            const lineColor = line && this.drawingColor(line, WORDML_2010_NS);
+            props.outlineColor = lineColor ? `#${lineColor}` : '#000000';
+        }
 
         // Highlighting (w:highlight): "none" is null, so it overrides an inherited highlight;
         // a value outside Word's palette is ignored
@@ -11175,6 +11198,7 @@ class DocxParser {
 
         // Small raised text is a superscript; any other is reported with the character spacing. Text over a dark paragraph or text box shading keeps that color.
         if (settleRaisedText(paragraph.runs)) lost.characterSpacing = true;
+        if (shading) this.shadings.set(paragraph, shading);
         markBackdrop(paragraph.runs, shading || this.boxFill);
 
         // Content controls still showing their placeholder text, written as Word shows it (see
@@ -11289,6 +11313,7 @@ class DocxParser {
                     this.reportLostBox(box);
                 }
             }
+            if (frame) this.placedApart.add(paragraph);
             if (frame === 'frame' && !this.pageNumberParagraphs.has(paragraph)) this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
             if (rightToLeft && paragraphText(paragraph).trim() !== '') this.addFinding('rightToLeft', shortExample(paragraphText(paragraph)));
             // Reported once the paragraph's text is known, a join's included (see settleLineHeight), if it is written
@@ -12767,9 +12792,19 @@ class DocxParser {
         const own = shape ? this.shapeFill(shape) : [];
         if (own && own.length === 0) for (const item of items) this.onPictures.add(item);
         if (own) return own;
-        const drawn = Array.from(note.getElementsByTagName('*')).filter(el => el !== shape && !el.contains(shape) && this.isInReadBranch(el) &&
-            (el.localName === 'pic' || GROUP_SHAPE_ELEMENTS.includes(el.localName) || (el.namespaceURI === VML_NS && VML_SHAPE_ELEMENTS.includes(el.localName))));
-        return this.canvasPaints(shape) || drawn.some(el => showsOnPage(this.shapeFill(el))) ? [] : null;
+        return this.canvasPaints(shape) || this.drawsBeside(note, shape) ? [] : null;
+    }
+
+    /**
+     * Whether anything with a fill, or a picture, is drawn in a note or text box beside a shape
+     * @param {Element} holder - The w:footnote, w:endnote or w:txbxContent
+     * @param {Element} shape - One in it
+     * @returns {boolean}
+     */
+    drawsBeside(holder, shape) {
+        return Array.from(holder.getElementsByTagName('*')).some(el => el !== shape && !el.contains(shape) &&
+            (el.localName === 'pic' || GROUP_SHAPE_ELEMENTS.includes(el.localName) || (el.namespaceURI === VML_NS && VML_SHAPE_ELEMENTS.includes(el.localName))) &&
+            this.isInReadBranch(el) && showsOnPage(this.shapeFill(el)));
     }
 
     /**
@@ -13693,7 +13728,7 @@ class DocxParser {
     }
 
     /**
-     * A floating DrawingML drawing, or an inline group, as reportCovers looks at it
+     * A floating DrawingML drawing, or an inline one other than a picture, as reportCovers looks at it
      * @param {Element} drawing - The w:drawing
      * @returns {{front: boolean, behind: boolean, depth: number, members: Array<{element: Element, paint: Object|null, box: Object, text: boolean, picture: boolean}>,
      *   inCell: boolean, size: {width: number, height: number}, wrap: Object|null, at: Function|null}|null} front: it is drawn over the text, which doesn't wrap around it; behind:
@@ -13701,12 +13736,12 @@ class DocxParser {
      *   (see drawingPaint), where it stands in the drawing and whether it has text of its own or is a picture; inCell: a
      *   table cell it is in, not the page, places it; wrap: the space the text keeps to it (above, below and, unless no line
      *   may stand beside it, sides), null when the text runs on under or over it; at: its place on a page (see placeOnPage), and whether that is its
-     *   distance from its paragraph, null for an inline group, whose members can only cover one another. null for an
-     *   inline drawing that is no group
+     *   distance from its paragraph, null for an inline drawing, whose members can only cover one another. null for a
+     *   picture in the line, which is among the paragraph's own (see paragraphLines)
      */
     floatingDrawing(drawing) {
         const anchor = childElement(drawing, 'anchor', WORDML_DRAWING_NS);
-        const holder = anchor || (drawingGroup(drawing) && childElement(drawing, 'inline', WORDML_DRAWING_NS));
+        const holder = anchor || childElement(drawing, 'inline', WORDML_DRAWING_NS);
         const size = extentPoints(holder && childElement(holder, 'extent', WORDML_DRAWING_NS));
         if (!(size.width >= 0 && size.height >= 0)) return null;
         const pictures = Array.from(holder.getElementsByTagName('*')).filter(el => el.localName === 'pic' &&
@@ -13716,7 +13751,10 @@ class DocxParser {
             element: member, box: drawingMemberBox(member, drawing, size), text: this.findTextBoxes(member).some(box => this.textBoxShows(box)),
             picture: member.localName === 'pic'
         }));
-        if (!anchor) return { front: false, behind: false, depth: 0, members, inCell: false, wrap: null, size, at: null };
+        if (!anchor) {
+            if (pictures.length > 0 && !drawingGroup(drawing)) return null;
+            return { front: false, behind: false, depth: 0, members, inCell: false, wrap: null, size, at: null };
+        }
         const vertical = childElement(anchor, 'positionV', WORDML_DRAWING_NS);
         const beside = ['', 'paragraph', 'line'].includes((vertical && vertical.getAttribute('relativeFrom')) || '');
         const behind = liesBehindText(anchor);
@@ -13734,7 +13772,7 @@ class DocxParser {
     }
 
     /**
-     * The same for a floating VML shape, or a VML group (see floatingDrawing)
+     * The same for a VML shape (see floatingDrawing)
      * @param {Element} element - The w:pict or w:object
      * @returns {Object|null}
      */
@@ -13744,7 +13782,7 @@ class DocxParser {
         const outer = shapes.length > 0 ? outermostVmlGroup(shapes[0], element) || shapes[0] : null;
         if (!outer || WATERMARK_SHAPE_IDS.test(outer.getAttribute('id') || '')) return null;
         const floats = isVmlAbsolute(outer, element);
-        if (!floats && outer.localName !== 'group') return null;
+        if (!floats && childElement(outer, 'imagedata', VML_NS)) return null;
         const members = shapes.filter(shape => shape === outer || outer.contains(shape)).map(shape => ({
             element: shape, paint: vmlPaint(shape), box: vmlMemberBox(shape, outer), text: this.findTextBoxes(shape).some(box => this.textBoxShows(box)),
             picture: Boolean(childElement(shape, 'imagedata', VML_NS))
@@ -13948,10 +13986,12 @@ class DocxParser {
     settleBoxText(pageStories) {
         const owners = new Map(this.floating.flatMap(drawing => drawing.members.map((member, index) => [member.element, { drawing, index }])));
         const areas = new Map();
+        // A line as thick as a band is drawn behind a title too
+        const paints = ({ element }) => showsOnPage(this.shapeFill(element)) || lineWeight(element) >= MIN_COVER_HEIGHT;
         // The drawings that paint something, with which of their members do, looked up when first needed
         let painted = null;
         const painters = () => {
-            painted = painted || this.floating.map(drawing => ({ drawing, shows: drawing.members.map(({ element }) => showsOnPage(this.shapeFill(element))) }))
+            painted = painted || this.floating.map(drawing => ({ drawing, shows: drawing.members.map(paints) }))
                 .filter(({ shows }) => shows.length === 0 || shows.includes(true));
             return painted;
         };
@@ -13985,7 +14025,7 @@ class DocxParser {
             const { box } = members[owner.index];
             for (let k = owner.index - 1; k >= 0; k--) {
                 const under = members[k].box;
-                const fill = this.shapeFill(members[k].element);
+                const fill = lineWeight(members[k].element) >= MIN_COVER_HEIGHT ? [] : this.shapeFill(members[k].element);
                 const [across, down] = [covers(box.left, box.width, under.left, under.width), covers(box.top, box.height, under.top, under.height)];
                 if (!fill || !(across > 0 && down > 0)) continue;
                 // One that isn't opaque, or leaves a part of the box to what is under it, is only one of the things behind the text
@@ -13995,9 +14035,13 @@ class DocxParser {
             }
             if (this.canvasPaints(shape)) return [];
         }
-        if (around !== undefined) return around ? [around] : [];
-        // The page's own color isn't written
-        if (this.pageColorShown) return [];
+        if (around !== undefined) {
+            let outer = shape.parentElement;
+            while (outer && !(outer.namespaceURI === WORD_NS && outer.localName === 'txbxContent')) outer = outer.parentElement;
+            return around && !(outer && this.drawsBeside(outer, shape)) ? [around] : [];
+        }
+        // The page's own color isn't written, nor is what another section's or page's header draws
+        if (this.pageColorShown || this.unreadBackdrops) return [];
 
         const own = owner ? owner.drawing : { front: false, behind: false, depth: 0, at: null, paragraph, location };
         // Behind the text, in it, or in front of it
@@ -14029,12 +14073,11 @@ class DocxParser {
             area = areasOf(own)[owner.index];
         } else {
             // In a line of its paragraph
-            const size = own.size || this.textBoxExtent(shape);
-            area = { story, page: place.page, drift: place.drift, flow: place.flow, top: place.top, height: Math.max(place.height || 0, size), left: 0, width: this.page.width };
+            area = { story, page: place.page, drift: place.drift, flow: place.flow, top: place.top, height: Math.max(place.height || 0, own.size ? own.size.height : 0), left: 0, width: this.page.width };
         }
         const columns = story === body && this.sections.some(({ sectPr }) => sectPr && hasColumns(sectPr));
         const near = other => {
-            if (!other) return true;
+            if (!other || (other.apart && other.story === story)) return true;
             if (!columns && !(Math.min(area.left + area.width, other.left + other.width) - Math.max(area.left, other.left) > 0)) return false;
             const touches = (start, end, slack) => Math.min(start + area.height, end + other.height) - Math.max(start, end) > -slack;
             if (other.story === story && area.flow !== null && other.flow !== null) {
@@ -14043,7 +14086,9 @@ class DocxParser {
             // A header is on every page, and a page's number may be one off
             const drift = Math.max(area.drift, other.drift);
             if (other.story === story && Math.abs(area.page - other.page) > (drift > 0 ? 1 : 0)) return false;
-            return touches(area.top, other.top, LAYOUT_SLACK + Math.min(MAX_LAYOUT_DRIFT, drift));
+            // How high one placed by the page itself stands is known
+            const unsure = Math.max(area.flow === null ? 0 : area.drift, other.flow === null ? 0 : other.drift);
+            return touches(area.top, other.top, LAYOUT_SLACK + Math.min(MAX_LAYOUT_DRIFT, unsure));
         };
         // The fill of the cell the box is in is what its text is written on
         const inOwnCell = ({ cell }) => {
@@ -14068,22 +14113,10 @@ class DocxParser {
         // A group in the text is somewhere in its paragraph
         const spot = drawing.at ? this.drawingSpot(drawing, place) : { left: 0, top: place.top, rise: 0 };
         return boxes.map(box => ({
-            story, page: place.page, drift: spot.rise === null ? 0 : place.drift, flow: spot.rise === null ? null : place.flow + spot.rise + (drawing.at ? box.top : 0),
+            story, page: place.page, drift: place.drift, flow: spot.rise === null ? null : place.flow + spot.rise + (drawing.at ? box.top : 0),
             top: spot.top + (drawing.at ? box.top : 0), height: drawing.at ? box.height : Math.max(place.height || 0, drawing.size.height),
             left: drawing.at ? spot.left + box.left : 0, width: drawing.at ? box.width : this.page.width
         }));
-    }
-
-    /**
-     * How high a text box that stands in the text is, in points
-     * @param {Element} shape - Its wps:wsp or VML shape
-     * @returns {number}
-     */
-    textBoxExtent(shape) {
-        if (shape.namespaceURI === VML_NS) return vmlShapeSize(shape).height;
-        let inline = shape.parentElement;
-        while (inline && !(inline.namespaceURI === WORDML_DRAWING_NS && ['inline', 'anchor'].includes(inline.localName))) inline = inline.parentElement;
-        return extentPoints(inline && childElement(inline, 'extent', WORDML_DRAWING_NS)).height || 0;
     }
 
     /**
@@ -14165,7 +14198,7 @@ class DocxParser {
      * @returns {{lines: Array<Object>, places: Map<Object, Object>, fills: Array<Object>, height: number}} lines: those with words or pictures,
      *   each with where its letters are from top to bottom, in the story as if it had one long page (flow) and on its page
      *   (letters), how far off the latter may be (drift), and where it starts and how high it is; places: each paragraph's, and its cell's;
-     *   fills: the shaded cells and paragraphs
+     *   fills: the shaded cells and paragraphs, apart for one that stands elsewhere on the page than laid out here
      */
     storyLayout(blocks, top, tabInterval, column = null) {
         const { page } = this;
@@ -14175,19 +14208,30 @@ class DocxParser {
         const lines = [];
         const places = new Map();
         const fills = [];
-        // The drawings the text keeps clear of, by paragraph, and the room they take from there on
+        // The drawings the text keeps clear of, by paragraph, and the room they take from there on. Those in the line make it higher.
         const wrapped = new Map();
+        const inline = new Map();
         if (!column) {
             for (const drawing of this.floating) {
                 if (drawing.wrap) wrapped.set(drawing.paragraph, [...(wrapped.get(drawing.paragraph) || []), drawing]);
+                if (!drawing.at) inline.set(drawing.paragraph, Math.max(inline.get(drawing.paragraph) || 0, drawing.size.height));
             }
         }
         let taken = [];
-        // Word sets a line that finds no room beside such a drawing below it
+        // Word sets a line that finds no room beside such drawings below the first of them to end
         const clear = (at, height, from, to) => {
-            for (const { page: on, top: start, bottom, left, right } of taken) {
-                if (on !== at.page || at.y + height <= start || at.y >= bottom) continue;
-                if (Math.max(Math.min(to, left) - from, to - Math.max(from, right)) >= MIN_WRAPPED_LINE) continue;
+            for (;;) {
+                const beside = taken.filter(({ page: on, top: start, bottom, left, right }) => on === at.page &&
+                    at.y + height > start && at.y < bottom && left < to && right > from);
+                if (beside.length === 0) return;
+                let room = 0;
+                let x = from;
+                for (const { left, right } of beside) {
+                    room = Math.max(room, Math.min(to, left) - x);
+                    x = Math.max(x, right);
+                }
+                if (Math.max(room, to - x) >= MIN_WRAPPED_LINE) return;
+                const bottom = Math.min(...beside.map(area => area.bottom));
                 at.flow += bottom - at.y;
                 at.y = bottom;
             }
@@ -14201,7 +14245,7 @@ class DocxParser {
             at.y = page.top;
             at.page++;
         };
-        const lay = (block, at, left, width, cell) => {
+        const lay = (block, at, left, width, cell, apart = false) => {
             // The page starts here for certain
             const breakPage = () => {
                 nextPage(at);
@@ -14209,13 +14253,14 @@ class DocxParser {
             };
             if (block.type === 'pageBreak' || block.startsPage) breakPage();
             if (block.type === 'table') {
-                layTable(block, at, left, width, cell);
+                layTable(block, at, left, width, cell, apart || this.placedApart.has(block));
                 return;
             }
             // A text box's text isn't in the lines (see liesOnContent), but in its own story's
             if (block.type !== 'paragraph' || (this.textBoxBlocks.has(block) && !(column && given.has(block)))) return;
             const own = this.ownLayout(block);
             const ownLines = paragraphLines(own, left, width, tabInterval, this.floatingImages);
+            if (inline.has(block) && own.lineRule !== 'exact' && ownLines.every(({ height }) => height < inline.get(block))) ownLines[0].height = inline.get(block);
             const from = left + (own.leftIndent || 0);
             const to = left + width - (own.rightIndent || 0);
             taken = taken.filter(({ page: on }) => on === at.page);
@@ -14225,14 +14270,15 @@ class DocxParser {
             for (const drawing of wrapped.get(block) || []) {
                 const spot = this.drawingSpot(drawing, place);
                 const { sides, above, below } = drawing.wrap;
+                // One in a table cell leaves the cells beside it alone
+                const inCell = cell && drawing.inCell;
                 taken.push({ page: at.page, top: spot.top - above, bottom: spot.top + drawing.size.height + below,
-                    left: sides ? spot.left - sides[0] : -Infinity, right: sides ? spot.left + drawing.size.width + sides[1] : Infinity });
+                    left: sides ? spot.left - sides[0] : inCell ? left : -Infinity, right: sides ? spot.left + drawing.size.width + sides[1] : inCell ? left + width : Infinity });
             }
-            taken.sort((a, b) => a.top - b.top);
-            const box = this.paragraphBoxes.get(block);
-            const shaded = box ? null : own.runs.find(item => item.backdrop);
-            const color = box ? box.shading : shaded && shaded.backdrop;
-            if (color) fills.push({ color, page: at.page, drift: at.drift, flow: at.flow, top: at.y, left, width, height: 0 });
+            taken.sort((a, b) => a.left - b.left);
+            const highlighted = own.runs.find(item => item.background);
+            const color = this.shadings.get(block) || (highlighted && highlighted.background);
+            if (color) fills.push({ color, apart: apart || this.placedApart.has(block), page: at.page, drift: at.drift, flow: at.flow, top: at.y, left, width, height: 0 });
             const fill = color ? fills[fills.length - 1] : null;
             down(at, block.spaceBefore || 0);
             for (const { height, size, spans, pictures, ends } of ownLines) {
@@ -14252,7 +14298,7 @@ class DocxParser {
             place.height = at.flow - place.flow;
             if (fill) fill.height = place.height;
         };
-        const layTable = (table, at, left, width, outer) => {
+        const layTable = (table, at, left, width, outer, apart) => {
             const total = table.columnWidths.reduce((sum, column) => sum + column, 0);
             const scale = total > width * 1.1 ? width / total : 1;
             for (const row of table.rows) {
@@ -14267,9 +14313,9 @@ class DocxParser {
                     const own = { ...start };
                     const room = Math.max(MIN_TEXT_COLUMN, across - 2 * CELL_TEXT_INSET);
                     const edges = { top: start.y, flow: start.flow, outer };
-                    for (const block of cell.blocks || cell.paragraphs) lay(block, own, x + CELL_TEXT_INSET, room, edges);
+                    for (const block of cell.blocks || cell.paragraphs) lay(block, own, x + CELL_TEXT_INSET, room, edges, apart);
                     if (own.flow > end.flow) end = own;
-                    if (cell.bgColor) filled.push({ color: cell.bgColor, cell: edges, page: start.page, drift: start.drift, flow: start.flow, top: start.y, left: x, width: across });
+                    if (cell.bgColor) filled.push({ color: cell.bgColor, apart, cell: edges, page: start.page, drift: start.drift, flow: start.flow, top: start.y, left: x, width: across });
                 }
                 for (const fill of filled) fills.push({ ...fill, height: end.flow - start.flow });
                 Object.assign(at, end);
@@ -14363,8 +14409,10 @@ class DocxParser {
         if (!isInMargin(cover) && stories.some(other => other !== story && other.lines.some(line => onPage(line, rise === null ? 0 : place.drift)))) return true;
 
         // The text of another drawing behind it, or the picture
-        return this.floating.some(other => {
-            if (other === cover || !other.at || !(other.behind || other.depth < cover.depth)) return false;
+        const order = this.floating.indexOf(cover);
+        return this.floating.some((other, i) => {
+            // Of two at the same height the later one is on top
+            if (other === cover || !other.at || !(other.behind || other.depth < cover.depth || (other.depth === cover.depth && i < order))) return false;
             if (!other.members.some(({ text, picture }) => text || (picture && !other.behind))) return false;
             const its = spotOf(other);
             return Boolean(its) && its.place.page === place.page &&
@@ -16280,6 +16328,7 @@ class DocxParser {
         const style = this.resolvedTableStyle(tblPr);
         const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
         if (fixed) this.fixedTables.add(table);
+        if (tblPr && childElement(tblPr, 'tblpPr')) this.placedApart.add(table);
         const preferred = this.preferredWidth(tblPr && childElement(tblPr, 'tblW'));
         const tableWidth = preferred && (preferred.points || preferred.share * this.tableSpace.width);
         const room = tableWidth || this.tableSpace.width;
