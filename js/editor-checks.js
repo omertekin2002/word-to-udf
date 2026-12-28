@@ -48,7 +48,7 @@ function cellTextHeight(cell, width) {
 /** How many rows of the body's tables hold more text than a page has room for */
 function tallRowCount(doc) {
     const [format] = elementsNamed(doc, 'pageFormat');
-    const isLandscape = Boolean(format) && format.getAttribute('paperOrientation') === '2';
+    const isLandscape = Boolean(format) && format.getAttribute('paperOrientation') === '0';
     const margin = name => Number((format && format.getAttribute(name)) || 70.9);
     const room = (isLandscape ? 595 : 842) - margin('topMargin') - margin('bottomMargin');
     return elementsNamed(doc, 'row').filter(row => {
