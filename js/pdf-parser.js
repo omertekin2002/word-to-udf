@@ -417,7 +417,9 @@ function linkTextIsAddress(text, address) {
     const shown = plain(text);
     if (letters.length > shown.length) return false;
     const spaced = value => Array.from(value, letter => letter.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&')).join('\\s*');
-    return new RegExp(`(?<![\\p{L}\\p{N}_@.-])(?:${spaced('www.')}\\s*)?${spaced(letters)}(?!/?[?&=#@._-]*[\\p{L}\\p{N}])`, 'u').test(shown);
+    // Not at the end of another address, nor in its path or query, nor going on as a longer one
+    const [before, after] = ['(?<![\\p{L}\\p{N}_@.-])(?<!\\.[\\p{L}\\p{N}]+/\\S*)', '(?![/?&=#@._:~+%-]*[\\p{L}\\p{N}])'];
+    return new RegExp(`${before}(?:${spaced('www.')}\\s*)?${spaced(letters)}${after}`, 'u').test(shown);
 }
 
 class PdfParser {
@@ -5168,14 +5170,14 @@ class PdfParser {
         if (links.length === 0) return;
         for (const link of links) link.text = '';
         for (const line of [...page.lines, ...page.overlays]) {
-            const middle = line.y - line.size / 3;
-            const near = links.filter(({ boxes }) => boxes.some(box => middle > box.y0 && middle < box.y1));
+            const near = links.filter(({ boxes }) => boxes.some(box => box.y1 > line.y - line.size * 1.5 && box.y0 < line.y + line.size / 2));
             if (near.length === 0) continue;
             const met = new Set();
             for (const word of line.words) {
                 const inWord = new Set();
                 for (const char of word.chars) {
-                    const link = near.find(({ boxes }) => boxes.some(box => isInBox(box, (char.x0 + char.x1) / 2, middle)));
+                    // By its own size: a line can hold a large name and a small address
+                    const link = near.find(({ boxes }) => boxes.some(box => isInBox(box, (char.x0 + char.x1) / 2, char.y - char.size / 3)));
                     if (!link) continue;
                     if (!inWord.has(link)) link.text += met.has(link) ? ' ' : '\n';
                     met.add(link);

@@ -34,7 +34,9 @@ test('a link whose text is its address isn\'t listed', async () => {
         ['https://ornek.org/karar', 'https://www.ornek.org/karar/'],
         ['ornek.org/bir karar', 'https://ornek.org/bir%20karar'],
         ['ornek.org/100%25', 'https://ornek.org/100%25'],
-        ['(ornek.org/karar)', 'http://ornek.org/karar']
+        ['(ornek.org/karar)', 'http://ornek.org/karar'],
+        ['ornek.org/karar: ilgili karar', 'https://ornek.org/karar'],
+        ['Web/E-posta/buro@ornek.av.tr', 'mailto:buro@ornek.av.tr']
     ];
     for (const [text, address] of shown) {
         const page = new PdfPage();
@@ -52,6 +54,10 @@ test('a link whose text is anything else is listed with its address', async () =
         ['ornek.org/karar', 'https://ornek.org/'],
         ['https://baskaornek.org', 'https://ornek.org'],
         ['https://ornek.org.tr', 'https://ornek.org'],
+        ['https://ornek.org:8080', 'https://ornek.org'],
+        ['https://ornek.org/~buro', 'https://ornek.org'],
+        ['https://baska.org/ornek.org', 'https://ornek.org'],
+        ['https://baska.org/ara?adres=https://ornek.org', 'https://ornek.org'],
         ['kurum@ornek.org', 'https://ornek.org'],
         ['bilgi@ornek.av.tr', 'mailto:buro@ornek.av.tr'],
         ['buro@ornek.av.tr', 'mailto:buro@ornek.av.tr?cc=a@ornek.org']
@@ -91,6 +97,15 @@ test('a link on a page turned sideways, or set a little askew, is read where its
         if (i === 12) link(askew, `${left} ${HEIGHT - y - 3} ${left + 60} ${HEIGHT - y + 12}`, 'https://ornek.org');
     }
     assert.deepEqual(await linksOf(askew), [1, [['https://ornek.org', 1]]]);
+});
+
+test('a link is read by the height of its own letters, not of others on their line', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, PLAIN);
+    // A letterhead: the name in large letters, a small address beside it
+    page.text(72, 130, 'AV. AD SOYAD', { size: 26 }).text(300, 130, 'buro@ornek.av.tr', { size: 8 });
+    link(page, `300 ${HEIGHT - 132} ${300 + widthOf('buro@ornek.av.tr', 8)} ${HEIGHT - 122}`, 'mailto:buro@ornek.av.tr');
+    assert.equal(await linksOf(page), null);
 });
 
 test('a page written as a picture shows no address in the text, so its links are listed', async () => {
