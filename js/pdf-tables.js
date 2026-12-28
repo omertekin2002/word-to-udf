@@ -782,14 +782,15 @@ function cutAtRules(lines, rules) {
 
 /**
  * The line drawn between a row of text and the first line of the next, if there is one of some. Where
- * the next row has text beside it, a label of its own, that is parted from the row above too.
+ * both rows have text beside it, labels of their own, those are parted too.
  */
 function drawnBetween(rules, above, first, { x0 }) {
     const own = rules.filter(({ at }) => at > above[above.length - 1].y - 1 && at < first.y);
     if (own.length === 0) return null;
     const [{ at }] = own;
     const from = least(own.map(rule => rule.from));
-    return { at, rules: first.spans.some(span => span.to < from) ? [virtualRule(true, at, x0, from), ...own] : own };
+    const hasLabel = line => line.spans.some(span => span.to < from);
+    return { at, rules: above.some(hasLabel) && hasLabel(first) ? [virtualRule(true, at, x0, from), ...own] : own };
 }
 
 /**

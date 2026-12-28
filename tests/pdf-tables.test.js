@@ -852,6 +852,16 @@ test('a line over the sum of a few columns parts only the sum from the rows over
     assert.equal(edgesOf(table.rows[5].cells[0]), 'b');
 });
 
+test('a label at the middle of the rows it goes for isn\'t cut from the first of them', async () => {
+    const target = page();
+    const rows = [['Grup', 'Kalem', 'Tutar'], ['', 'Nakliye', '1.250,00'], ['Taşınma', 'Depolama', '840,50'], ['', 'Sigorta', '300,00'], ['Onarım', 'Boya', '7.410,00']];
+    rows.forEach((row, i) => row.forEach((text, j) => text && target.text([77, 205, 440][j], 115 + i * 19, text, { size: 11 })));
+    for (const y of [102, 121, 178, 197]) target.line(72, y, 522, y);
+    target.line(200, 140, 522, 140).line(200, 159, 522, 159);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), ['Grup · Kalem · Tutar', 'Taşınma · Nakliye · 1.250,00', '^ · Depolama · 840,50', '^ · Sigorta · 300,00', 'Onarım · Boya · 7.410,00']);
+});
+
 test('rows under one label keep their own where the label or a text goes on in the next line', async () => {
     const xs = [77, 205, 350, 440];
     const target = page();
@@ -925,16 +935,34 @@ test('a label at the middle of its value is written before it, one at its top st
 });
 
 test('numbers and labels under the end of another text stay with their own', async () => {
-    // The rest of the text before can be as full as a value's own lines, at the top of a page above all
-    const before = 'Kira bedelinin ödenmediği banka kayıtlarından da açıkça anlaşılmakta ve';
-    for (const [labels, end] of [[['2.', '3.', '4.'], ''], [['b)', 'c)', 'd)'], ''], [['Vekili', 'Davalı', 'Konu'], ''], [['Vekili', 'Davalı', 'Konu'], '.']]) {
-        const second = new PdfPage().text(150, 72, before.slice(0, end ? -3 : undefined) + end);
-        [[labels[0], 88], [labels[1], 120], [labels[2], 136]].forEach(([label, y]) => second.text(72, y, label));
-        second.text(150, 88, 'Müvekkil bu nedenle takip başlatmak zorunda kalmış, takip ise').text(150, 104, 'itirazla durmuştur.').text(150, 120, 'Görüşmeler sonuçsuz kalmıştır.').text(150, 136, 'Dava açılmıştır.');
-        second.paragraph(170, BODY);
-        const text = outline(await convert([page({ after: 0 }), second])).join(' ');
-        assert.match(text, new RegExp(`${end ? 'anlaşılmakta\\.' : 'anlaşılmakta ve'}.*${labels[0].replace(/[.)]/, '\\$&')}→Müvekkil`), labels[0] + end);
+    const answer = ['Müvekkil bu nedenle takip başlatmak zorunda kalmış, takip ise', 'itirazla durmuştur.'];
+    const write = (target, labels, y, gap) => {
+        [[labels[0], y], [labels[1], y + 32 + gap], [labels[2], y + 48 + 2 * gap]].forEach(([label, at]) => target.text(72, at, label));
+        target.text(150, y, answer[0]).text(150, y + 16, answer[1]).text(150, y + 32 + gap, 'Görüşmeler sonuçsuz kalmıştır.').text(150, y + 48 + 2 * gap, 'Dava açılmıştır.');
+        return target.paragraph(y + 90, BODY);
+    };
+    // The page before ends in the middle of a sentence, whose rest is as full as a value's own lines
+    for (const labels of [['2.', '3.', '4.'], ['b)', 'c)', 'd)'], ['Vekili', 'Davalı', 'Konu']]) {
+        const first = page({ after: 0 });
+        for (let y = 140; y < 740; y += 20) first.text(150, y, 'Kısa satır.');
+        first.text(72, 760, 'Kira').text(150, 760, 'Taraflar arasındaki uyuşmazlık kira bedelinin ödenip ödenmediği,');
+        const second = new PdfPage().text(150, 72, 'Örnek Bankasının kayıtlarından da açıkça anlaşılmakta olup');
+        write(second, labels, 88, 0);
+        assert.ok(outline(await convert([first, second])).some(text => text.startsWith(`${labels[0]}→Müvekkil`)), labels[0]);
     }
+    // A finished sentence over them
+    const intro = page({ after: 0 }).text(150, 120, 'Kira bedelinin ödenmediği banka kayıtlarından anlaşılmaktadır.');
+    write(intro, ['Vekili', 'Davalı', 'Konu'], 136, 0);
+    assert.match(outline(await convert(intro)).join(' '), /anlaşılmaktadır\. Vekili→Müvekkil/);
+    // One that ends inside a value of several lines, or only a short form of a word, is no other text
+    const form = page({ after: 0 });
+    [['Adres', ['Çiçek Örnekoğlu (T.C. Kimlik No: 00000000000), Yeni Örnek Mah.', 'Uzun Sk. No: 12/5 Örnekkent']], ['Konu', ['Kira bedelinin tespiti ve kiralananın tahliyesi istemidir, bu', 'arabuluculuğa da ayrıca ve süresinde başvurulmuş bulunmaktadır.', 'Kiralananın boşaltılması da birlikte ve terditli olarak bugünkü', 'dilekçemizle açıkça istenmiştir ve harcı bugün yatırılmıştır ama', 'makbuzu sonra sunulacaktır.']]]
+        .reduce((y, [label, lines]) => {
+            form.text(72, y + (lines.length - 1) * 7, label);
+            lines.forEach((text, k) => form.text(150, y + k * 14, text));
+            return y + lines.length * 14 + 8;
+        }, 120);
+    assert.deepEqual(outline(await convert(form)).slice(1).map(text => text.split('→')[0]), ['Adres', 'Konu']);
 });
 
 test('labels and quantities at the middle of amounts broken over two lines are written before them', async () => {

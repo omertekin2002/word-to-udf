@@ -3835,10 +3835,10 @@ class PdfParser {
      * Put labels that stand at the middle of a value of several lines before its first line, as forms
      * without lines have them: there they would be read inside the value's sentence. Other labels under
      * or over each other, with their values beside them, tell what is one; where any of them stands at
-     * the first of several lines, they all do. What the page before ends with can go on at a page's top,
-     * so the first lines there may not be the label's.
+     * the first of several lines, they all do.
+     * @param {boolean} isCarriedOn - Whether the first lines can be the rest of the text on the page before
      */
-    raiseLabels(lines, isFirstPage) {
+    raiseLabels(lines, isCarriedOn) {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
         // What stands before each wide gap of a line: "Label   34   1.250,00" has two
         // (Not the number of an item, which always stands at its first line)
@@ -3873,8 +3873,9 @@ class PdfParser {
                 const goesOn = (a, b) => {
                     const above = lines[a];
                     const first = isBeside && b === i ? line.words[beside.label.length] : lines[b].words[0];
-                    // A sentence's end over a label can be the end of another value
-                    if (/[.!?]["”’)]?$/.test(above.text) && !/^\p{Ll}/u.test(first.text)) return false;
+                    // A sentence of one line that ends right over a label can be another text
+                    if (b === i && !(isValue(lines[a - 1]) && yOf(above) - yOf(lines[a - 1]) <= pitch * 1.1) &&
+                        /\p{Ll}{5}[.!?]["”’)]?$/u.test(above.text) && !/^\p{Ll}/u.test(first.text)) return false;
                     return yOf(lines[b]) - yOf(above) <= pitch * 1.1 && above.x1 + above.size * 0.2 + first.x1 - first.x0 > right - 1.5;
                 };
                 if (!isBeside && !goesOn(from, to)) return;
@@ -3891,7 +3892,7 @@ class PdfParser {
                     return gaps.length === 0 || gaps[0] <= line.size * 1.2 || (gaps.length > 1 && gaps[0] < gaps[1] * 1.5);
                 });
                 const isAtTop = Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
-                values.push({ pitch, isAtTop, isRaised: from < i && (from > 0 || isFirstPage) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
+                values.push({ pitch, isAtTop, isRaised: from < i && (from > 0 || !isCarriedOn) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
             // Lines further apart than the closest are values of one line in rows under each other
             const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);
@@ -3908,6 +3909,14 @@ class PdfParser {
         }).filter(Boolean);
     }
 
+    /** Whether the text at a page's end stops in the middle of a sentence, on a line filled to its end */
+    isCutAtEnd(ended) {
+        const { lines, runs } = (ended && !ended.picture && ended.last) || {};
+        if (!lines || !runs) return false;
+        const { left, right } = ended.page.area;
+        return lines[lines.length - 1].x1 > right - (right - left) * 0.15 && !/[.!?:;]["”’)]*\s*$/.test(lines[lines.length - 1].text);
+    }
+
     /**
      * The paragraphs and tables of a region. A table parts the text over it from the text under it,
      * and a label beside it goes before or after it. A paragraph that runs around a table is kept
@@ -3915,7 +3924,7 @@ class PdfParser {
      */
     textAndTables({ lines: all, area }, parsed, page) {
         const middleOf = line => line.y - line.size / 3;
-        const lines = this.raiseLabels(all.filter(line => !line.table && !line.picture), page.number === 1);
+        const lines = this.raiseLabels(all.filter(line => !line.table && !line.picture), this.isCutAtEnd(this.lastPage));
         const blocks = [];
         // The lines from one table's edge to the next, with the room they have beside it
         let from = 0;
