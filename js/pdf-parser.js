@@ -1524,7 +1524,7 @@ class PdfParser {
         this.vocabulary = this.vocabularyOf(written);
         if (await isStopped()) return null;
         this.measureSpaces(written);
-        const { header, footer, pageNumber } = this.takeHeadersAndFooters(written);
+        const { header, footer, pageNumber } = this.takeHeadersAndFooters(written, written.length === pages.length);
         if (await isStopped()) return null;
         this.measureText(written);
         this.markTitles(written);
@@ -2904,10 +2904,11 @@ class PdfParser {
      * (see validNumbers). A line whose other numbers differ, such as a file number, an annex or a
      * hearing's date, is its page's own text.
      * @param {Array<Object>} pages - The pages with text
+     * @param {boolean} [isWhole] - Whether the file has no others, such as scans, which would show them too
      * @returns {{header: Array<Object>, footer: Array<Object>, pageNumber: Object|null}} The repeated lines as
      *   paragraphs, and the formatting of the page number, or null when there is none to write
      */
-    takeHeadersAndFooters(pages) {
+    takeHeadersAndFooters(pages, isWhole = true) {
         const result = { header: [], footer: [], pageNumber: null };
         // The numbers taken out: { page, number } (see pageNumbersIn), for each edge
         const counted = { header: [], footer: [], side: pages.filter(page => page.sideNumber).map(page => ({ page, number: page.sideNumber })) };
@@ -2916,6 +2917,7 @@ class PdfParser {
         // The footers first: whether the text runs on over a header shows in the last lines before it
         for (const edge of ['footer', 'header']) {
             const units = pages.flatMap(page => this.edgeUnits(page, edge));
+            if (isWhole) this.markOutside(units, pages, edge);
             this.validNumbers(units, pages, edge);
             const taken = this.repeatedUnits(units, pages, edge, counted[edge]);
             this.markMargin(units, pages, edge, counted[edge]);
@@ -2976,7 +2978,10 @@ class PdfParser {
         // Ones that start over or don't start at 1, as in a bundle of documents or a part of one, or
         // that many pages have none of, would come out as other numbers
         const all = [...counted.header, ...counted.footer, ...counted.side];
-        const isPlain = entries => entries.length === 0 || new Set(entries.map(({ page }) => page)).size >= pages.length * 0.6;
+        const isPlain = entries => {
+            const having = new Set(entries.map(({ page }) => page));
+            return having.size === 0 || having.size >= pages.length * 0.6 || pages.slice(1).every(page => having.has(page));
+        };
         const isCounting = all.length > 0 && all.every(({ page, number }) => !number.isRoman && number.value === page.number) &&
             isPlain(counted.header) && isPlain(counted.footer) && isPlain(counted.side);
         if (isCounting) {
@@ -3285,6 +3290,7 @@ class PdfParser {
             const { number, size, page, table, y, isSmall } = unit;
             const { value, count, hasWord, isRoman, isListLike, isAlone, label } = number;
             if (count !== null && value > count) return false;
+            if (isAlone && !isRoman && value === page.place && unit.isOutside) return true;
             if (number.isBare) return isProven(unit);
             if (number.isWeak) {
                 // The same text of several words on all pages of the count, and no kind of thing that is numbered
@@ -3353,14 +3359,17 @@ class PdfParser {
             const known = new Set(counting.flat());
             for (const unit of row) {
                 if (known.has(unit)) continue;
-                const { value, count, hasWord, isAlone } = unit.number;
+                const { value, count, hasWord, isAlone, isRoman, gap, label } = unit.number;
                 const isOwn = value === unit.page.place;
                 // One left over among others, as where the numbers start again
                 const isAmong = isAlone && known.size > 1 && counting.some(([other]) => other.number.isAlone && Math.abs(other.size - unit.size) < 0.3 &&
                     Math.abs(other.y - unit.y) <= 1);
                 // On a single page only "1" at the very edge, away from the text, is one
                 const nearEdge = unit.y < unit.page.height * (edge === 'header' ? 0.08 : 0.1);
-                const isSingle = isAlone && isOwn && nearEdge && unit.gap > unit.size && !(count !== null && count < pages.length);
+                const isFit = isOwn && (unit.gap > unit.size || unit.isOutside) && !(count !== null && count < pages.length);
+                // (or beside a name, in a header or footer that nothing repeats: see markOutside)
+                const isBeside = !isRoman && gap > 4 && /\p{L}{2}/u.test(label) && unit.isOutside;
+                const isSingle = isFit && nearEdge && (isAlone || isBeside);
                 const isNamed = hasWord && (count !== null ? row.length > 1 : isOwn) && (unit.isSmall || nearEdge);
                 if (!isAmong && !isSingle && !isNamed) unit.number = null;
             }
@@ -3406,7 +3415,8 @@ class PdfParser {
                 unit.blockGap = isBlock || isOverNumber ? Math.max(unit.gap, next.blockGap) : unit.gap;
             }
         }
-        for (const group of groups) group.isRunning = this.isOnPages(group, pages, byPage, byText);
+        const alone = groups.filter(({ units: own }) => own.length === 1 && own[0].isOutside);
+        for (const group of groups) group.isRunning = alone.includes(group) || this.isOnPages(group, pages, byPage, byText);
         const isRunning = unit => (unit.group ? unit.group.isRunning : unit.number !== null);
 
         // They reach from the edge to a clear space before the text: what repeats below that, such as
@@ -3416,12 +3426,14 @@ class PdfParser {
             return end < 0 ? own : own.slice(0, end);
         };
         const running = edge === 'header' ? this.runningOver(pages, new Map([...byPage].map(([page, own]) => [page, runOf(own)]))) : new Set();
+        for (const group of alone) running.add(group);
         const inside = new Map();
         const keyOf = unit => unit.group || Math.round(unit.y / 6);
         for (const own of byPage.values()) {
             const run = runOf(own);
             // (Notes at the foot of a page stand closer than the text's own lines: there, so much clearer than they)
-            const isClear = ({ gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) ||
+            // (A number that counts the pages all by itself is less in doubt than a text)
+            const isClear = ({ gap, size, isSmall, next, group, number, page: { area } }) => (isSmall && next && next.size > size + 0.6) || (!group && number.isAlone && !number.isRoman && gap > size) ||
                 gap > (isSmall && next && next.size < area.size - 0.7 ? Math.max(size * 0.5, next.size * 0.56) : Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4));
             let last = run.length - 1;
             while (last >= 0 && !isClear(run[last]) && !running.has(run[last].group)) last--;
@@ -3605,6 +3617,51 @@ class PdfParser {
         if (!isApart) return false;
         const parities = sideOf(having);
         return parities.size === 1 && units.length >= pages.filter(page => parities.has(page.number % 2)).length * 0.6;
+    }
+
+    /**
+     * Whether what stands at the edge of a file's only page, or of the second of two where the first shows
+     * none, is a header or footer though nothing repeats it: it lies outside the frame the text's other
+     * margins make, clear of the text, and on two pages beyond where the first one's text begins or ends.
+     * A title or a signature starts at the text's own margin; in doubt it stays in the text.
+     */
+    isOutside({ page, y, size, gap, next, isSmall, table, lines }, pages, edge) {
+        const isTop = edge === 'header';
+        if (pages.length > 2 || page !== pages[pages.length - 1] || !next || table || lines.length === 0) return false;
+        const { area, width, height } = page;
+        const margin = Math.min(area.left, width - area.right);
+        // (A line's own height is over it, towards a footer's text)
+        const reach = isTop ? y : y + size * 0.8;
+        // The first words of a footnote are its mark's
+        if (size > area.size * 1.25 || (!isTop && NOTE_MARK.test(lines[0].text) && /\p{L}{2}/u.test(lines[0].text))) return false;
+        if (pages.length === 1) {
+            // As large as the text, or near to it, it has to be nearer to the paper's edge
+            const [share, room] = !isSmall ? [0.6, 1.5] : gap > size * 2.5 ? [1, 0] : [0.9, 1.2];
+            return reach < Math.min(margin * share, height * 0.09) && gap > size * room && !(isTop && this.weightOf(lines[0]) === 'bold');
+        }
+        const [{ lines: before }] = pages;
+        if (before.length === 0) return false;
+        // What the first page's text goes on with isn't: this page's text may begin further up than that one's
+        const last = before[before.length - 1];
+        const isLower = line => /^\p{Ll}/u.test(line.text);
+        if (isTop && Math.abs(last.size - size) < 0.3 && (isLower(lines[0]) || (!SENTENCE_END.test(last.text) && !isLower(next)))) return false;
+        const start = isTop ? least(before.map(line => line.y - line.size)) : height - most(before.map(line => line.y));
+        if (reach >= start) return false;
+        // Small type can stand close over a text that begins right where the first page's does
+        const startsAlike = isTop && isSmall && Math.abs(next.y - next.size - start) <= SAME_POSITION / 2;
+        // (The first page's last lines can have gone to this one, whose text then ends below that one's)
+        const room = isSmall ? margin + 6 : isTop ? margin : margin * 0.75;
+        return reach < Math.min(room, height * 0.09) && gap > size * (startsAlike ? 0.5 : 0.8);
+    }
+
+    /** Mark the units, from the edge inwards, up to the last one of a header or footer that nothing repeats: see isOutside */
+    markOutside(units, pages, edge) {
+        const own = units.filter(({ page }) => page === pages[pages.length - 1]);
+        const isRule = unit => Boolean(unit) && Boolean(unit.rule);
+        const last = own.findLastIndex((unit, i) => !isRule(unit) && this.isOutside(unit, pages, edge) && own.slice(0, i).every(other => !other.table));
+        // A line between it and the text goes with it
+        const end = last >= 0 && isRule(own[last + 1]) && this.isWideRule(own[last + 1].rule, own[last].page.area) ? last + 1 : last;
+        own.forEach((unit, i) => { unit.isOutside = i <= end; });
     }
 
     /**
@@ -5135,8 +5192,8 @@ class PdfParser {
     }
 
     /**
-     * Whether a line is drawn under a heading of a column, from its first letter on over the column's whole
-     * width: a heading in bold isn't what is written on a blank, and none follows it
+     * Whether a line is drawn under a heading, from its first letter on over the whole width of the text or of
+     * its column: a heading in bold isn't what is written on a blank, and none follows it
      * @param {Array<Object>} lines - The page's lines
      */
     isHeadingRule(stroke, line, lines) {
@@ -5145,12 +5202,16 @@ class PdfParser {
         if (at < 0 || Math.abs(words[0].x0 - stroke.from) > SAME_POSITION || stroke.to < words[words.length - 1].x1 + line.size * 2) return false;
         const depth = (stroke.at - words[0].chars[0].y) / line.size;
         if (depth < 0.1 || depth > 1.2 || !words.every(word => word.chars.every(char => char.bold || char.font.bold)) || /[:.]$/.test(words[words.length - 1].text)) return false;
-        // The text under it fills the same width, and beside it stands other columns' text, not a label
+        // It is as wide as the page's text, or as several lines of a column's
+        const isWide = other => other !== line && other.words.some(word => Math.abs(word.x0 - stroke.from) <= SAME_POSITION) &&
+            other.words.some(word => Math.abs(word.x1 - stroke.to) <= other.size * 2);
+        const isWhole = () => stroke.from <= least(lines.map(({ x0 }) => x0)) + SAME_POSITION && stroke.to >= most(lines.map(({ x1 }) => x1)) - SAME_POSITION;
+        if (lines.filter(isWide).length < 2 && !isWhole()) return false;
+        if (words.length === line.words.length) return true;
+        // Beside one that doesn't take all of its line stands other columns' text, not a label
         const isLabelled = at > 0 && (/:$/.test(line.words[at - 1].text) || words[0].x0 - line.words[at - 1].x1 < line.size * 1.2);
-        const isUnder = next => next.y > stroke.at && next.y - stroke.at < next.size * 6 &&
-            next.words.some(word => Math.abs(word.x0 - stroke.from) <= SAME_POSITION) && next.words.some(word => Math.abs(word.x1 - stroke.to) <= next.size * 2);
         const isBeside = other => other.words.some(word => word.x0 > stroke.to + 6 || word.x1 < stroke.from - 6);
-        return !isLabelled && lines.filter(isUnder).length > 1 && lines.filter(isBeside).length > 1;
+        return !isLabelled && lines.filter(isBeside).length > 1;
     }
 
     /** The baseline of the words over a drawn line: they can stand a little higher than others of the line, as in another column */
@@ -6935,8 +6996,12 @@ class PdfParser {
     sharedSide(group, line, area) {
         const last = group[group.length - 1];
         if (last.isInset || line.isInset || last.inColumn || last.words.some(word => word.tab) || line.words.some(word => word.tab)) return null;
-        // An item's text hanging under its number isn't, though both lines are nearly full
-        if (group.length === 1 && startsWithMarker(last) && Math.abs(last.x0 - area.left) <= SAME_POSITION) return null;
+        // An item's text hanging under its number isn't, though both lines are nearly full, and set in as far as they end early
+        const [{ words: [, text] }] = group;
+        const isHanging = startsWithMarker(group[0]) && Boolean(text) && Math.abs(text.x0 - line.x0) <= SAME_POSITION * 1.5;
+        if (isHanging || (group.length === 1 && startsWithMarker(last) && Math.abs(last.x0 - area.left) <= SAME_POSITION)) return null;
+        // Nor are lines that start level with one before them that ends elsewhere
+        if (group.slice(1).some(other => Math.abs(other.x0 - line.x0) <= SAME_POSITION && Math.abs(other.x1 - line.x1) > SAME_POSITION)) return null;
         // Lines that start level are neither, unless they are as long as each other
         const isLevel = Math.abs(last.x0 - line.x0) <= SAME_POSITION;
         if (isLevel && Math.abs(last.x1 - line.x1) > SAME_POSITION) return null;
