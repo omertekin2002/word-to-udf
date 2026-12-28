@@ -1070,3 +1070,19 @@ test('table lines painted with a pattern are lines, in its color', async () => {
         assert.equal((await tablesWith('1 g 0 0 10 10 re f', isFilled)).length, 0);
     }
 });
+
+test('a numbered list in the column beside another text is no table', async () => {
+    const page = new PdfPage();
+    const items = [0, 1, 2, 3, 4, 5].map(i => prose(`Madde${i}`, 24).split(' '));
+    run(page, prose('Soldaki', 160).split(' '), 90, 600, { left: 72, right: 285, size: 11 });
+    let y = 90;
+    items.forEach((words, i) => {
+        page.text(311, y, `${i + 1})`, { size: 11 });
+        y = run(page, words, y, 700, { left: 332, right: 523, size: 11 });
+    });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.equal(tablesIn(parsed).length, 0);
+    const shown = texts(parsed.elements).join(' ');
+    const words = shown.split(/[\s→]+/);
+    assert.ok(words.lastIndexOf('1)') > words.indexOf('Soldaki') + 150, shown.slice(0, 400));
+});

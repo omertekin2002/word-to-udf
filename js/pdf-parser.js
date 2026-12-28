@@ -5037,6 +5037,8 @@ class PdfParser {
                 regions = [...found, ...(rest.length > 0 ? this.splitColumns(rest, area, page) : [])];
             }
         }
+        // (Only lines that aren't in the page's columns: a numbered list beside a text would look like one)
+        regions = regions.flatMap(region => (region.columns ? [region] : this.withOpenTables(region, page)));
         const { columns } = regions[regions.length - 1];
         const areas = columns && (columns.areas || regions.filter(region => region.columns === columns).map(region => region.area));
         if (columns) this.columns = { page: page.number, of: area, areas };
@@ -5115,15 +5117,6 @@ class PdfParser {
             return halves.flatMap(half => this.splitColumns(half.lines, half.area, page, 1).map(region => ({ ...region, columns: region.columns || columns })));
         }
         if (lines.filter(isText).length < 3 || depth > 2) return whole;
-        const open = depth === 0 ? this.openTable(lines, page) : null;
-        if (open) {
-            const [before, after] = [lines.slice(0, open.from), lines.slice(open.to)];
-            return [
-                ...(before.length > 0 ? this.splitColumns(before, area, page, depth) : []),
-                { lines: [objectOf(open.table, area.size, { table: open.table })], area, columns: null },
-                ...(after.length > 0 ? this.splitColumns(after, area, page, depth) : [])
-            ];
-        }
         const candidates = new Map();
         for (let x = area.left + (area.right - area.left) * 0.12; x < area.right - (area.right - area.left) * 0.12; x += 2) {
             // The longest run of lines the strip isn't crossed in, and with text on both sides. The two
@@ -5309,6 +5302,19 @@ class PdfParser {
         if (fillTables([table], writtenPieces(letters)).size < letters.length) return null;
         for (const stroke of across) if (stroke.rules.some(rule => table.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
         return table;
+    }
+
+    /** A region parted at the tables openTable finds in it, which take the place of their lines */
+    withOpenTables(region, page) {
+        const { lines, area } = region;
+        const open = this.openTable(lines, page);
+        if (!open) return [region];
+        const [before, after] = [lines.slice(0, open.from), lines.slice(open.to)];
+        return [
+            ...(before.length > 0 ? [{ ...region, lines: before }] : []),
+            { lines: [objectOf(open.table, area.size, { table: open.table })], area, columns: null },
+            ...(after.length > 0 ? this.withOpenTables({ ...region, lines: after }, page) : [])
+        ];
     }
 
     /**
@@ -6178,6 +6184,8 @@ class PdfParser {
     startsItem(group, line) {
         // "CEVAP :", a label of its own after a finished sentence
         if (/^\p{Lu}[\p{Lu} .]{2,30}:/u.test(line.text) && SENTENCE_END.test(group[group.length - 1].text)) return true;
+        // A clause that is only its number and a blank to fill in: "6.1........"
+        if (/^\d{1,3}(?:\.\d{1,3})+\.?\s?[._…]{8,}/.test(line.text)) return true;
         if (!line.isItem) return false;
         const [first, last] = [group[0], group[group.length - 1]];
         const { text } = line.words[0];
