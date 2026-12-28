@@ -5673,7 +5673,11 @@ function keepsContent(para) {
         return readChildren(run).some(child => {
             if (child.namespaceURI !== WORD_NS) return isExtendedSymbol(child);
             if (child.localName === 't') return wordText(child).trim() !== '';
-            if (PICTURE_ELEMENTS.includes(child.localName)) return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0;
+            // The text boxes of a drawing are written on their own; a picture grouped with one, or filling it, is not
+            if (PICTURE_ELEMENTS.includes(child.localName)) {
+                return child.getElementsByTagNameNS(WORD_NS, 'txbxContent').length === 0 ||
+                    [...child.getElementsByTagNameNS(DRAWING_NS, 'blip'), ...child.getElementsByTagNameNS(VML_NS, 'imagedata')].some(own);
+            }
             return child.localName === 'ruby' || HIDDEN_CONTENT_ELEMENTS.includes(child.localName);
         });
     });

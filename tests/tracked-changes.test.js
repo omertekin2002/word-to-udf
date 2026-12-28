@@ -19,6 +19,7 @@ const markInserted = `<w:rPr><w:ins w:id="6" ${REV}/></w:rPr>`;
 // A paragraph deleted whole: its mark and its runs
 const deletedParagraph = text => p(del(text), markDeleted);
 const hidden = text => r(text, '<w:vanish/>');
+const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 
 // A table on a 2-column grid with all borders; each row is an array of cells, each cell its inner
 // XML (paragraphs), or { tcPr, content }. trPr, when given, goes in the row's w:trPr.
@@ -437,6 +438,29 @@ test('a deleted numbered paragraph takes no number, however the text box anchore
     // An empty clause nobody deleted keeps its number
     const kept = await convertBody(clauses(p(both, numPr)), { numbering });
     assert.ok(bodyParagraphs(kept.doc, kept.content).at(-1).startsWith('MADDE 3 -'));
+});
+
+test('a picture grouped with a text box goes to the next paragraph when the mark is deleted, as a picture alone does', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="MADDE %1 -"/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+    const media = { 'resim.png': PNG };
+    const content = `<w:txbxContent>${p(r('Kutu'))}</w:txbxContent>`;
+    const picture = '<pic:pic><pic:blipFill><a:blip r:embed="rId_resim"/></pic:blipFill><pic:spPr/></pic:pic>';
+    const groups = {
+        DrawingML: '<w:r><w:drawing><wp:anchor><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">' +
+            `<wpg:wgp xmlns:wpg="http://schemas.microsoft.com/office/word/2010/wordprocessingGroup">${picture}<wps:wsp><wps:txbx>${content}</wps:txbx></wps:wsp></wpg:wgp>` +
+            '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>',
+        VML: '<w:r><w:pict><v:group style="width:72pt;height:72pt" coordsize="100,100"><v:shape style="width:50;height:50"><v:imagedata r:id="rId_resim"/></v:shape>' +
+            `<v:shape style="width:50;height:50"><v:textbox>${content}</v:textbox></v:shape></v:group></w:pict></w:r>`
+    };
+    for (const [name, group] of Object.entries(groups)) {
+        const { doc, content: pool } = await convertBody(
+            p(r('bir'), numPr) + p(del('silinen') + group, numPr + markDeleted) + p(r('iki'), numPr), { numbering, media });
+        assert.equal(doc.querySelectorAll('image').length, 1, name);
+        assert.deepEqual(bodyParagraphs(doc, pool).map(text => text.replace(/\uFFFC/g, '').replace(/\s+/g, ' ').trim()),
+            ['MADDE 1 - bir', 'MADDE 2 - iki', 'Kutu'], name);
+    }
 });
 
 test('a deleted footnote paragraph that anchors a text box leaves no empty line in the note', async () => {
