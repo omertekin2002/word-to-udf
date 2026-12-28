@@ -354,6 +354,13 @@ test('a heading at the top of a page takes what follows it there, a table and a 
     assert.ok(texts(parsed.elements).includes('<break>'), 'room for the heading, not for the text after it');
     const full = await convertPdf(buildPdf([start(755), room]));
     assert.ok(!texts(full.parsed.elements).includes('<break>'));
+    // A heading of the running text only moved with its text where that didn't fit
+    for (const [bottom, hasBreak] of [[690, false], [645, true]]) {
+        const heading = new PdfPage().text(72, 90, 'DELİLLER', { font: 'B' });
+        heading.paragraph(120, prose('Sonraki', 60));
+        const moved = await convertPdf(buildPdf([start(760), start(bottom, 'Devam'), heading]));
+        assert.equal(texts(moved.parsed.elements).includes('<break>'), hasBreak, String(bottom));
+    }
 });
 
 test('the lines of a stamp in a header stay lines, a notice over several lines stays one paragraph', async () => {

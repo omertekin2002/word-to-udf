@@ -189,6 +189,8 @@ const NOTE_MARK = /^(?:\d{1,3}(?!\d)[.)]?|\[\d{1,3}\]|\(\d{1,3}\)|[*†‡]+)/;
 // What a number after it is the number of, rather than the page's: "Fatura No", "TANIK", in small letters.
 // Right before a sign that parts the two ("Örnek belge | 1") only the word for number is
 const NUMBERED_THING = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası|ek|madde|tanık|taksit|nüsha|suret|kopya|parça|senet|fatura|dosya|esas|karar|bölüm|kısım|rev|revizyon|sayı|sıra|cilt|celse|oturum|duruşma|delil|belge|form)\.?)$/u;
+// The heading of an annex: "EK 1", "Ek-2: Tutanak", "EK A"
+const ANNEX = /^\s*(?:EK|Ek)\s*[-–:.]?\s*(?:\d{1,3}|\p{Lu})(?![\p{L}\d])/u;
 const NUMBER_LABEL = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası)\.?)$/u;
 
 /**
@@ -3344,8 +3346,10 @@ class PdfParser {
             // (of a long paragraph its first lines would have, as it can go on over the page)
             const needed = first.type === 'paragraph' && first.lines ? Math.min(first.lines.length, 3) * pitch : first.bottom - first.top;
             const wasShort = room > littleRoom && room > needed + area.size;
-            // A heading moves to the next page only with what comes after it, which need not have fitted
-            const wasHeading = this.isHeading(first, blocks[1], area) && room > needed;
+            // Word moves a heading to the next page with the start of what comes after it. Where both would have
+            // fitted, and before an annex even if only its heading would have, the page was ended on purpose.
+            const wasHeading = this.isHeading(first, blocks[1], area) &&
+                room > (ANNEX.test(first.lines[0].text) ? needed : this.heightWithNext(blocks, area) + area.size);
             if (!previous || previous.picture || wasShort || wasHeading || page.startsWithTitle || previous.page.area.paper !== area.paper) {
                 elements.push({ type: 'pageBreak' });
             }
@@ -3403,6 +3407,18 @@ class PdfParser {
         return lines.map(line => ({
             ...line, x0: place(line.x0), x1: place(line.x1), right: place(line.right), words: line.words.map(word => ({ ...word, x0: place(word.x0), x1: place(word.x1) }))
         }));
+    }
+
+    /** How high the headings a page starts with are with the start of what follows: two lines, a row or a picture */
+    heightWithNext(blocks, area) {
+        let i = 1;
+        while (i < blocks.length - 1 && this.isHeading(blocks[i], blocks[i + 1], area)) i++;
+        const next = blocks[i];
+        // Three lines aren't parted either: one of them would stand alone
+        const lines = next.lines && next.lines.slice(0, next.lines.length === 3 ? 3 : 2);
+        const bottom = next.type === 'table' ? next.top + (next.bottom - next.top) / next.rows.length
+            : lines ? lines[lines.length - 1].y + area.size * 0.25 : next.bottom;
+        return bottom - blocks[0].top;
     }
 
     /** Whether a page starts with a heading: a line or two centered, bold or larger, with text of another kind after it */
