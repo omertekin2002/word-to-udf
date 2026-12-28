@@ -597,6 +597,17 @@ test('a short line that ends past the right margin is right-aligned, not indente
     assert.deepEqual(layoutOf(paragraph), ['right', 0, 0, 0]);
 });
 
+test('lines of a signature that start at one place move together where one ends past the right margin', async () => {
+    const page = new PdfPage();
+    for (const y of [80, 200]) page.paragraph(y, BODY, { right: RIGHT, justify: true });
+    ['Kemal Durukan', 'Örnek Barosu', 'Davacı Vekili ve Kefil'].forEach((line, i) => page.text(420, 320 + i * 18, line));
+    const own = written(await convert(page)).slice(2);
+    assert.equal(own.length, 3);
+    const [indent] = own.map(paragraph => paragraph.leftIndent);
+    assert.deepEqual(own.map(layoutOf), Array(3).fill(['left', indent, 0, 0]));
+    assert.ok(indent > 300 && indent + widthOf('Davacı Vekili ve Kefil', 12) <= RIGHT - 72 + 0.5, String(indent));
+});
+
 test('a hyphen before İLE and İLA in capitals stays', async () => {
     const page = new PdfPage();
     page.text(72, 80, 'DAVALININ ÖDEMEDİĞİ KİRA VE AİDAT BEDELİNİN TÜMÜYLE FAİZİ, ANAPARA-').text(72, 98, 'İLE GECİKME ZAMMI TALEBİMİZİN KABULÜNE KARAR VERİLMESİ İSTENİR, ÜÇ-').text(72, 116, 'İLA BEŞ GÜN İÇİNDE.');
@@ -604,12 +615,12 @@ test('a hyphen before İLE and İLA in capitals stays', async () => {
     assert.ok(all.includes('ANAPARA- İLE') && all.includes('ÜÇ- İLA'), all);
 });
 
-test('a word that ends in a consonant is not split before ile, also where the document splits its words', async () => {
+test('a word of more than three letters is not split before ile, also where the document splits its words', async () => {
     const page = new PdfPage();
-    const ends = [['tasar-', 'ruf'], ['karşı-', 'lık'], ['yarı-', 'yıl'], ['ödeme-', 'nin'], ['ALACAK-', 'İLE'], ['alt-', 'ila']];
+    const ends = [['tasar-', 'ruf'], ['karşı-', 'lık'], ['yarı-', 'yıl'], ['ödeme-', 'nin'], ['ALACAK-', 'İLE'], ['alt-', 'ila'], ['ANAPARA-', 'İLE']];
     ends.forEach(([end, start], i) => page.spread(72, 80 + i * 42, `${i + 1}. maddede davacı tarafın açık beyanı ile dosyaya sunulan ${end}`, { spacing: 0, gap: 3 }).text(72, 98 + i * 42, `${start} yönünden talepler incelendi.`));
     const all = texts(await convert(page)).join(' ');
-    assert.ok(['tasarruf', 'karşılık', 'ALACAK- İLE', 'alt- ila'].every(text => all.includes(text)), all);
+    assert.ok(['tasarruf', 'karşılık', 'ALACAK- İLE', 'alt- ila', 'ANAPARA- İLE'].every(text => all.includes(text)), all);
 });
 
 test('raised letters as large as their line are superscript, a line set higher as a whole isn\'t', async () => {
@@ -617,8 +628,9 @@ test('raised letters as large as their line are superscript, a line set higher a
     const after = widthOf('Taşınmaz 482 m', 12);
     page.text(72, 80, 'Taşınmaz 482 m').text(72 + after, 74.7, '2', { size: 11.8 }).text(72 + after + 9, 80, 'alanlıdır.');
     page.text(72, 110, 'Tutar').text(72 + widthOf('Tutar ', 12), 106.6, '125 TL');
+    page.text(72, 140, 'Bedel').text(72 + widthOf('Bedel', 12) + 1, 136.7, '125');
     const own = written(await convert(page));
-    assert.deepEqual(own.map(paragraph => Array.from(paragraph.runs).filter(run => run.superscript).map(run => run.text)), [['2'], []]);
+    assert.deepEqual(own.map(paragraph => Array.from(paragraph.runs).filter(run => run.superscript).map(run => run.text)), [['2'], [], []]);
 });
 
 test('justified lines whose spaces were hardly changed are justified, ragged ones as long aren\'t', async () => {
@@ -766,6 +778,30 @@ test('labels under each other that are entries of their own aren\'t joined', asy
     const rows = [['Borçlunun açık', ': Kemal Durukan'], ['Adresi', ': Papatya Cad. No 19'], ['Vergi No', ': 1234567890'], ['Konusu', ': Kira alacağı']];
     rows.forEach(([label, value], i) => page.text(72, 80 + i * 14, label).text(150, 80 + i * 14, value));
     assert.equal(texts(await convert(page)).length, 4);
+});
+
+test('a label left empty in a form is not the end of the one above it', async () => {
+    const forms = [
+        [['HACİZ İSTEYEN', ': Kemal Durukan'], ['VEKİLİ'], ['BORÇLU ŞİRKET', ': Örnek Yapı A.Ş.'], ['VEKİLİ', ': Av. Selin Aras'], ['ADRESİ', ': Örnek Mah.']],
+        [['DAVACILAR'], ['KEMAL DURUKAN', ': 1. Sokak'], ['SELİN ARAS', ': 2. Sokak'], ['DAVALILAR'], ['ÖRNEK YAPI', ': 3. Sokak'], ['DENEME GIDA', ': 4. Sokak']]
+    ];
+    for (const rows of forms) {
+        const page = new PdfPage();
+        rows.forEach(([label, value], i) => {
+            page.text(72, 80 + i * 18, label, { font: 'B' });
+            if (value) page.text(165, 80 + i * 18, value);
+        });
+        page.paragraph(230, BODY, { right: RIGHT });
+        assert.deepEqual(texts(await convert(page)).slice(0, -1).map(text => text.replace(/ ?→ ?/, '→')), rows.map(row => row.join('→')));
+    }
+    // One that can't stand by itself is
+    const page = new PdfPage();
+    const rows = [['BORÇLUNUN', ': Örnek Mah. 3'], ['ADRESİ'], ['KONUSU', ': Alacak'], ['TARİHİ', ': 1.2.2024'], ['SAYISI', ': 12']];
+    rows.forEach(([label, value], i) => {
+        page.text(72, 80 + i * 14, label, { font: 'B' });
+        if (value) page.text(140, 80 + i * 14, value);
+    });
+    assert.match(texts(await convert(page))[0], /^BORÇLUNUN ADRESİ ?→: Örnek Mah\. 3$/);
 });
 
 test('rows of a table with lines around its heading are told by a little room between them', async () => {

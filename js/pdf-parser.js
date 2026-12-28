@@ -2792,8 +2792,9 @@ class PdfParser {
         const whole = left + right;
         if (words.has(whole) || (starts.get(whole.slice(0, 3)) || []).some(word => word.length > left.length + 2 && (word.startsWith(whole) || (whole.startsWith(word) && whole.length - word.length <= 5)))) return 'split';
         // "alacaklı-" and "ve borçlu", unless the document splits its words: "çerçe-" and "ve"
-        // Nor is a word split after a consonant with a vowel to follow: "ALACAK-" and "İLE"
-        if (CONJUNCTION.test(start)) return splits && !words.has(left) && !(/[^aeıioöuüâîû]$/.test(left) && /^i/.test(right)) ? 'split' : 'part';
+        // Nor is a word split after a consonant with a vowel to follow: "ALACAK-" and "İLE"; and only
+        // short ones ("fa-ile") have two vowels there, so not "ANAPARA-" and "İLE" either
+        if (CONJUNCTION.test(start)) return splits && !words.has(left) && !(/^i/.test(right) && (left.length > 3 || /[^aeıioöuüâîû]$/.test(left))) ? 'split' : 'part';
         const isWord = text => (words.has(text) && text.length > 2) || SHORT_WORDS.has(text);
         // A surname of two words: "ÖRNEKOĞLU-DENEMECİ"
         if ((isWord(left) && isWord(right)) || /.o[gğ]lu$/.test(left)) return 'part';
@@ -4286,8 +4287,9 @@ class PdfParser {
         for (const { x, start } of forms.filter((own, i) => forms.findIndex(other => isNear(other.x, own.x) && isNear(other.start, own.start)) === i)) {
             // Each line's label and value in this form: either can be missing
             const parts = lines.map(line => {
+                if (joined.has(line)) return null;
                 if (isNear(line.x0, start)) return { label: [], value: line.words };
-                if (!isNear(line.x0, x) || joined.has(line)) return null;
+                if (!isNear(line.x0, x)) return null;
                 const at = line.words.findIndex((word, i) => i > 0 && isNear(word.x0, start) && word.x0 - line.words[i - 1].x1 > line.size * 0.5);
                 const label = at < 0 ? line.words : line.words.slice(0, at);
                 return label.length > 5 || label[label.length - 1].x1 > start - 1 ? null : { label, value: at < 0 ? [] : line.words.slice(at) };
@@ -4315,9 +4317,15 @@ class PdfParser {
             const entries = near.filter(({ step }) => step >= pitch * 1.1);
             const tight = near.filter(own => !entries.includes(own));
             const isSpaced = entries.length > 1 && tight.every(({ step }) => step <= pitch * 1.05) && tight.every(goesOn);
-            // (it stands before that label's end, on its line or between the two)
-            const isEnd = ({ i, above }) => hasColons && parts[i].value.length === 0 && isColon(parts[i - 1].value) && (i === above + 1 || (i === above + 2 && parts[above].value.length === 0));
-            const ends = tight.filter(own => own.step <= lines[own.i].size * 1.8 && goesOn(own) && (isSpaced || isEnd(own)));
+            // (it stands between the two, or on the first one's line: then a label left empty, as "VEKİLİ" under
+            // a party or a heading over the next ones, looks the same, and only the words tell)
+            const textOf = i => parts[i].label.map(word => word.text).join(' ');
+            const isPhrase = ({ i, above }) => /^\p{Ll}/u.test(textOf(i)) || (/[ıiuü]n$/.test(textOf(above).toLocaleLowerCase('tr')) && /[ıiuü]$/.test(textOf(i).toLocaleLowerCase('tr')));
+            const isEnd = own => hasColons && parts[own.i].value.length === 0 && isColon(parts[own.i - 1].value) &&
+                (own.i === own.above + 1 ? isPhrase(own) : own.i === own.above + 2 && parts[own.above].value.length === 0);
+            // Nor is an empty label another's end if the form has it again
+            const isEntry = own => parts[own.i].value.length === 0 && parts[own.above].value.length > 0 && !isPhrase(own) && labels.some(i => i !== own.i && textOf(i) === textOf(own.i));
+            const ends = tight.filter(own => own.step <= lines[own.i].size * 1.8 && goesOn(own) && (isSpaced ? !isEntry(own) : isEnd(own)));
             for (const { above: from } of ends.filter(({ above }) => !ends.some(({ i }) => i === above))) {
                 let to = from;
                 for (const { i, above } of ends) if (above === to) to = i;
@@ -5909,6 +5917,7 @@ class PdfParser {
             paragraph.firstLineIndent = usual;
             paragraph.leftIndent = 0;
         });
+        this.movePastBlocks(paragraphs, area);
         // Next to a right-aligned paragraph, lines that all end at the edge and start in places of their
         // own are right-aligned too, though the first starts further in, as an indented one would
         const isRight = other => other && other.alignment === 'right';
@@ -5918,6 +5927,27 @@ class PdfParser {
             }
         });
         return paragraphs;
+    }
+
+    /**
+     * Lines under each other that start at one place in the right part, as a signature's do, where one ends
+     * past the right edge: they move to the left together, as each would lose its place under the others alone
+     */
+    movePastBlocks(paragraphs, area) {
+        const from = area.left + (area.right - area.left) * 0.3;
+        const startOf = ({ lines: [line] }) => line.x0;
+        const isLoose = ({ lines, alignment }) => (alignment === 'left' || alignment === 'right') && startOf({ lines }) > from &&
+            lines.every(line => !line.isInset && !line.words.some(word => word.tab) && Math.abs(line.x0 - lines[0].x0) <= SAME_POSITION);
+        for (let i = 0, end; i < paragraphs.length; i = end) {
+            end = i + 1;
+            if (!isLoose(paragraphs[i])) continue;
+            while (end < paragraphs.length && isLoose(paragraphs[end]) && Math.abs(startOf(paragraphs[end]) - startOf(paragraphs[i])) <= SAME_POSITION) end++;
+            const block = paragraphs.slice(i, end);
+            const lines = block.flatMap(paragraph => paragraph.lines);
+            const past = most(lines.map(line => line.x1)) - area.right;
+            if (lines.length < 2 || past <= SAME_POSITION) continue;
+            for (const paragraph of block) Object.assign(paragraph, { alignment: 'left', leftIndent: Math.max(0, Math.floor(startOf(paragraphs[i]) - area.left - past)), firstLineIndent: 0 });
+        }
     }
 
     /** Whether several lines, none of them stretched, end at the right edge and start in different places away from the left one */
@@ -6040,6 +6070,10 @@ class PdfParser {
         if (!isSplit && !goesOn && this.endsParagraph(group, line, area, ahead)) return false;
         if (this.startsItem(group, line)) return false;
 
+        // Lines that start at one place in the right half are a signature's, a name and what the person is, though
+        // the next word had no room; as lines of their own they look the same if they aren't
+        if (!goesOn && !isSplit && !last.isInset && !first.inColumn && !this.isStretched(last) && /^\p{Lu}/u.test(line.text) && !last.words.some(word => word.tab) &&
+            last.x0 > area.left + (area.right - area.left) * 0.55 && Math.abs(line.x0 - last.x0) <= SAME_POSITION) return false;
         if (group.length > 1) return Math.abs(line.x0 - group[1].x0) <= SAME_POSITION * 1.5;
         // Where paragraphs start further in than their other lines, a line that does so starts one
         if (line.startsIn && !goesOn && !isSplit && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
@@ -6622,7 +6656,9 @@ class PdfParser {
         const isSmall = char => char.size < line.size * 0.85;
         const isRaised = char => isSmall(char) && !char.font.symbol && line.y - char.y > line.size * 0.15;
         // Hardly smaller, as HTML's are, or not at all: only a few, raised high right after a letter
-        const isHigh = char => /[\p{L}\p{N}*†‡()+-]/u.test(char.text) && !char.font.symbol && char.size <= line.size * 1.02 && line.y - char.y > line.size * 0.25;
+        // (One as large has to stand higher: a value typed into a form can be a little off its line)
+        const isHigh = char => /[\p{L}\p{N}*†‡()+-]/u.test(char.text) && !char.font.symbol && char.size <= line.size * 1.02 &&
+            line.y - char.y > line.size * (char.size < line.size * 0.95 ? 0.25 : 0.35);
         const raised = new Set();
         for (let from = 0, to; from < line.words.length; from = to) {
             to = from + 1;
