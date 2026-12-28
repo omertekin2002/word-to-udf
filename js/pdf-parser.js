@@ -7642,7 +7642,10 @@ class PdfParser {
         for (const own of reaches.values()) own.isShown = own.turns.every(([last, line]) => last.x1 + this.neededRoom(last, line) >= own.x1);
         for (const cell of cells) {
             const { x1, turns, isShown } = reaches.get(columnOf(cell));
-            if (isShown && turns.filter(([last]) => last.words.length > 3).length > (cell.borders.right ? 1 : 0)) cell.reach = x1;
+            const sentences = turns.filter(([last]) => last.words.length > 3).length;
+            // (With no edge drawn, entries that each begin with a capital go on in small letters)
+            const isBegun = turns.length > 0 && turns.every(([last]) => last.words.length > 1 && /^\p{Lu}/u.test(last.text));
+            if (isShown && (cell.borders.right ? sentences > 1 : sentences > 0 || isBegun)) cell.reach = x1;
         }
         for (const cell of cells) cell.blocks = this.cellBlocks(cell, page);
         this.alignCells(cells);
