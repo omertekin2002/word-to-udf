@@ -7090,9 +7090,10 @@ class PdfParser {
     sharedSide(group, line, area) {
         const last = group[group.length - 1];
         if (last.isInset || line.isInset || last.inColumn || last.words.some(word => word.tab) || line.words.some(word => word.tab)) return null;
-        // An item's text hanging under its number isn't, though both lines are nearly full, and set in as far as they end early
+        // An item's text hanging under its number isn't, though both lines are nearly full, and set in as far as they end early.
+        // (After a sentence's end the next line may as well be a paragraph of its own)
         const [{ words: [, text] }] = group;
-        const isHanging = startsWithMarker(group[0]) && Boolean(text) && Math.abs(text.x0 - line.x0) <= SAME_POSITION * 1.5;
+        const isHanging = startsWithMarker(group[0]) && Boolean(text) && Math.abs(text.x0 - line.x0) <= SAME_POSITION * 1.5 && !this.isFinished(last, line);
         if (isHanging || (group.length === 1 && startsWithMarker(last) && Math.abs(last.x0 - area.left) <= SAME_POSITION)) return null;
         // Nor are lines that start level with one before them that ends elsewhere
         if (group.slice(1).some(other => Math.abs(other.x0 - line.x0) <= SAME_POSITION && Math.abs(other.x1 - line.x1) > SAME_POSITION)) return null;
