@@ -1748,7 +1748,8 @@ function splitByText(table, page) {
     cutFullCells(parts.flat());
     const grid = gridByText(parts, inside.map(({ at }) => at), table.x1);
     if (grid.xs.length === 0 || grid.xs.length >= MAX_TABLE_COLUMNS) return null;
-    if (across.length === 2 && !isPlainGrid(grid, parts.flat())) return null;
+    // (Columns of prose in a frame are cells beside each other, however little else their rows show)
+    if (across.length === 2 && !isPlainGrid(grid, parts.flat()) && !areProse(parts.flat(), grid.xs, 0.6)) return null;
     const result = tableOfText(across, grid, [down[0], down[down.length - 1]], page);
     for (const rule of table.rules) result.rules.add(rule);
     return result;

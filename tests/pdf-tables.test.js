@@ -1362,3 +1362,16 @@ test('a caption in other letters over a heading, and a stretched line after the 
     assert.equal(others.length, 0);
     assert.deepEqual(flat(table), rowsOf([NAMES, ...DUES]));
 });
+
+test('two columns of text in a frame without a line between them are cells beside each other', async () => {
+    const target = new PdfPage();
+    const words = Array.from({ length: 30 }, (_, i) => `${BODY.split(' ')[i % 12].toLowerCase()} örnek${i}`).join(' ');
+    const ends = [[77, 280, 'Sol'], [302, 510, 'Sağ']].map(([left, right, side]) => {
+        const y = target.paragraph(90, `${side}bir ${words} ${side}iki.`, { left, right, size: 11, leading: 14 });
+        return target.paragraph(y + 3, `${side}üç ${words} ${side}dört.`, { left, right, size: 11, leading: 14 });
+    });
+    down(across(target, [76, Math.max(...ends)]), [72, 522], [76, Math.max(...ends)]);
+    const [table] = tablesOf(await convert(target));
+    const cells = flat(table).map(row => row.split(' · '));
+    assert.ok(cells.every(row => row.length === 2 && !row[0].includes('Sağ') && !row[1].includes('Sol')), JSON.stringify(cells));
+});
