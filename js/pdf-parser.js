@@ -1143,6 +1143,7 @@ class PdfParser {
 
         const written = pages.filter(page => !page.picture && !page.lost);
         this.noteRulePage = undefined; // See isNoteRule
+        this.takeSideNumbers(written);
         for (const page of written) {
             if (await isStopped()) return null;
             this.keepLightText(page);
@@ -2115,9 +2116,11 @@ class PdfParser {
     takeHeadersAndFooters(pages) {
         const result = { header: [], footer: [], pageNumber: null };
         // The numbers taken out: { page, number } (see pageNumbersIn), for each edge
-        const counted = { header: [], footer: [] };
+        const counted = { header: [], footer: [], side: pages.filter(page => page.sideNumber).map(page => ({ page, number: page.sideNumber })) };
         this.measureText(pages);
-        for (const edge of ['header', 'footer']) {
+        const named = { header: [], footer: [] };
+        // The footers first: whether the text runs on over a header shows in the last lines before it
+        for (const edge of ['footer', 'header']) {
             const units = pages.flatMap(page => this.edgeUnits(page, edge));
             this.validNumbers(units, pages, edge);
             const taken = this.repeatedUnits(units, pages, edge, counted[edge]);
@@ -2125,8 +2128,8 @@ class PdfParser {
             if (taken.length === 0) continue;
 
             taken.sort((a, b) => a.y - b.y);
-            const named = taken.filter(({ isRule }) => !isRule);
-            for (const { line } of named.length > 0 ? named : taken) this.addFinding('pdfHeadersFooters', line.text);
+            const lines = taken.filter(({ isRule }) => !isRule);
+            named[edge] = (lines.length > 0 ? lines : taken).map(({ line }) => line.text);
             // Placed by the text area of the pages it heads
             this.measureText(pages);
             const area = { ...pages[0].area, justified: false };
@@ -2140,19 +2143,29 @@ class PdfParser {
                 if (last && last.isPlain && isPlain) last.lines.push(line);
                 else stretches.push({ isPlain, lines: [line] });
             }
-            for (const { lines } of stretches) result[edge].push(...this.paragraphs(lines, area, pages[0]));
+            for (const { lines: own } of stretches) result[edge].push(...this.paragraphs(own, area, pages[0]));
         }
+        for (const text of [...named.header, ...named.footer]) this.addFinding('pdfHeadersFooters', text);
         this.measureText(pages);
         // The same picture at the same place on most pages (a letterhead) belongs to them all. Different
         // ones there, such as each page's signature, are the pages' own.
         for (const edge of ['header', 'footer']) {
-            for (const picture of pages.length > 1 ? pages[pages.length - 1].pictures : []) {
+            const tried = [];
+            for (const picture of pages.length > 1 ? pages.flatMap(page => page.pictures) : []) {
                 const inZone = edge === 'header' ? picture.y1 < pages[0].height * 0.25 : picture.y0 > pages[0].height * 0.8;
-                const same = pages.map(page => page.pictures.find(other => isSamePicture(other, picture) && Math.abs(other.x0 - picture.x0) <= SAME_POSITION &&
-                    Math.abs(other.y0 - picture.y0) <= SAME_POSITION && Math.abs(boxWidth(other) - boxWidth(picture)) <= SAME_POSITION));
-                if (!inZone || same.filter(Boolean).length < Math.max(2, pages.length * 0.6)) continue;
+                const isLevel = other => Math.abs(other.x0 - picture.x0) <= SAME_POSITION && Math.abs(other.y0 - picture.y0) <= SAME_POSITION &&
+                    Math.abs(boxWidth(other) - boxWidth(picture)) <= SAME_POSITION && isSamePicture(other, picture);
+                if (!inZone || tried.some(isLevel)) continue;
+                tried.push(picture);
+                const same = pages.map(page => page.pictures.find(isLevel));
+                const having = pages.filter((page, i) => same[i]);
+                // Or on the odd or on the even pages, as text can be: two of them can also share a stamp
+                const parities = new Set(having.map(({ number }) => number % 2));
+                const isOnSide = parities.size === 1 && having.length > 2 && having.length >= pages.filter(({ number }) => parities.has(number % 2)).length * 0.6;
+                if (having.length < Math.max(2, pages.length * 0.6) && !isOnSide) continue;
                 pages.forEach((page, i) => {
                     if (same[i]) page.pictures = page.pictures.filter(other => other !== same[i]);
+                    else this.addFinding('pdfVaryingHeaders', '', page.number);
                 });
                 const width = pages[0].width;
                 const paragraph = this.pictureParagraph([picture], { left: DEFAULT_PDF_MARGIN, right: width - DEFAULT_PDF_MARGIN });
@@ -2162,19 +2175,53 @@ class PdfParser {
         }
         // Ones that start over or don't start at 1, as in a bundle of documents or a part of one, or
         // that many pages have none of, would come out as other numbers
-        const all = [...counted.header, ...counted.footer];
+        const all = [...counted.header, ...counted.footer, ...counted.side];
         const isPlain = entries => entries.length === 0 || new Set(entries.map(({ page }) => page)).size >= pages.length * 0.6;
         const isCounting = all.length > 0 && all.every(({ page, number }) => !number.isRoman && number.value === page.number) &&
-            isPlain(counted.header) && isPlain(counted.footer);
+            isPlain(counted.header) && isPlain(counted.footer) && isPlain(counted.side);
         if (isCounting) {
             // The footer's number, which is where the UDF has it, else the header's
-            const [{ page, number }] = counted.footer.length > 0 ? counted.footer : counted.header;
+            const [{ page, number }] = [counted.footer, counted.header, counted.side].find(own => own.length > 0);
             const word = [...number.words].find(({ text }) => /\d/.test(text));
             result.pageNumber = this.formatOf(word.chars.find(char => /\d/.test(char.text)) || word.chars[0], number.line, new Set());
             this.addFinding('pdfPageNumberWritten', number.line.text, page.number);
         }
         for (const { page, number } of isCounting ? [] : all) this.addFinding('pdfPageNumbers', number.line.text, page.number);
         return result;
+    }
+
+    /**
+     * Take the page numbers in the margin beside the text, where Word has some, off the pages before
+     * they join the line they are level with, and the short line at them: a number alone on its side
+     * of all other text, at the same height on the pages and going up with them. Sets sideNumber.
+     */
+    takeSideNumbers(pages) {
+        const found = [];
+        for (const page of pages) {
+            const pieces = textPieces(page.chars.filter(char => char.text !== ' '));
+            const [left, right] = [Math.min(...pieces.map(piece => piece.x0)), Math.max(...pieces.map(piece => piece.x1))];
+            // A number alone at the right or left end
+            for (const isLeft of [true, false]) {
+                const outer = pieces.reduce((a, b) => (a && (isLeft ? a.x0 <= b.x0 : a.x1 >= b.x1) ? a : b), null);
+                const text = outer ? outer.chars.map(char => char.text).join('') : '';
+                if (!/^\d{1,4}$/.test(text) || pieces.length < 4) continue;
+                const edge = isLeft ? Math.min(...pieces.filter(piece => piece !== outer).map(piece => piece.x0)) : Math.max(...pieces.filter(piece => piece !== outer).map(piece => piece.x1));
+                if (isLeft ? edge - outer.x1 < 4 : outer.x0 - edge < 4) continue;
+                found.push({ page, isLeft, edge, chars: outer.chars, offset: Number(text) - page.number, y: outer.y1, margin: isLeft ? left : page.width - right });
+            }
+        }
+        // On facing pages the margins change sides
+        const isAlike = (a, b) => a.offset === b.offset && Math.abs(a.y - b.y) <= 6 && Math.abs(a.margin - b.margin) <= 8;
+        for (const own of found) {
+            const count = new Set(found.filter(other => isAlike(own, other)).map(({ page }) => page)).size;
+            if (count < Math.max(2, pages.length * 0.4) || own.page.sideNumber) continue;
+            const { page, isLeft, edge, chars } = own;
+            const [line] = this.buildLines(chars.map(char => ({ ...char })));
+            [page.sideNumber] = this.pageNumbersIn({ lines: [line], table: null });
+            page.chars = page.chars.filter(char => !chars.includes(char));
+            const near = growBox({ x0: line.x0, x1: line.x1, y0: line.y - line.size, y1: line.y }, line.size * 3);
+            page.rules = page.rules.filter(rule => !((isLeft ? ruleBox(rule).x1 < edge : ruleBox(rule).x0 > edge) && rule.to - rule.from < 100 && boxesTouch(ruleBox(rule), near)));
+        }
     }
 
     /**
@@ -2437,34 +2484,26 @@ class PdfParser {
             const end = own.findIndex(unit => !isRunning(unit));
             return end < 0 ? own : own.slice(0, end);
         };
-        // What stands in the middle of a sentence that runs over the page is certain, however close
-        const cutting = new Set();
-        if (edge === 'header') {
-            pages.slice(1).forEach((page, i) => {
-                const run = runOf(byPage.get(page));
-                const before = pages[i].lines[pages[i].lines.length - 1];
-                const isCut = run.length > 0 && page.number === pages[i].number + 1 && before && /[\p{L},]$/u.test(before.text) &&
-                    before.x1 > page.area.right - before.size * 4 && run[run.length - 1].next && /^\p{Ll}/u.test(run[run.length - 1].next.text);
-                if (isCut) for (const { group } of run) if (group) cutting.add(group);
-            });
-        }
+        const running = edge === 'header' ? this.runningOver(pages, new Map([...byPage].map(([page, own]) => [page, runOf(own)]))) : new Set();
         const inside = new Map();
+        const keyOf = unit => unit.group || Math.round(unit.y / 6);
         for (const own of byPage.values()) {
             const run = runOf(own);
             // (Notes at the foot of a page stand closer than the text's own lines: there, so much clearer than they)
             const isClear = ({ gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) ||
                 gap > (isSmall && next && next.size < area.size - 0.7 ? Math.max(size * 0.5, next.size * 0.56) : Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4));
             let last = run.length - 1;
-            while (last >= 0 && !isClear(run[last]) && !cutting.has(run[last].group)) last--;
+            while (last >= 0 && !isClear(run[last]) && !running.has(run[last].group)) last--;
             // The line between them and the text goes with them
             while (last >= 0 && run[last + 1] && run[last + 1].rule) last++;
             run.forEach((unit, i) => {
-                const key = unit.group || unit;
+                const key = keyOf(unit);
                 if (!inside.has(key)) inside.set(key, []);
                 inside.get(key).push(i <= last);
                 unit.isInRun = i <= last;
             });
         }
+        // Once most pages show it, it goes from all: on one of them the text can end close to it
         const agrees = key => {
             const votes = inside.get(key) || [];
             return votes.filter(Boolean).length >= votes.length * 0.5 && votes.some(Boolean);
@@ -2472,14 +2511,14 @@ class PdfParser {
         // Pages that are all alike, such as copies of a form, would have nothing left
         const isLeft = own => own.some(unit => !unit.isInRun) || own.length === 0 || own[0].page.lines.length > sum(own.map(({ lines }) => lines.length)) || own[0].page.pictures.length > 0;
         if (pages.length > 1 && units.some(unit => unit.group && unit.group.isRunning) && ![...byPage.values()].some(isLeft)) {
-            for (const unit of units) unit.isInRun = unit.isInRun && !unit.group;
+            for (const unit of units) if (unit.group) inside.delete(unit.group);
         }
 
         const taken = [];
         const gone = new Set();
         for (const own of byPage.values()) {
             for (const unit of own) {
-                if (!unit.isInRun || !agrees(unit.group || unit)) break;
+                if (!isRunning(unit) || !agrees(keyOf(unit))) break;
                 gone.add(unit);
             }
         }
@@ -2516,6 +2555,34 @@ class PdfParser {
             }
         }
         return this.levelTexts(taken);
+    }
+
+    /**
+     * The groups of units (see repeatedUnits) at the top of the pages that the text runs on over, which
+     * makes them a header however close it stands: a tall letterhead pushes the text down. They cut a
+     * sentence, or on every page follow a full one that ends in running text. The petitions of
+     * one client, which begin alike too, start after a signature or a page that ended early.
+     * @param {Map<Object, Array<Object>>} runs - The repeated units of each page, from its edge inwards
+     * @returns {Set<Object>}
+     */
+    runningOver(pages, runs) {
+        const found = new Set();
+        const bottom = most(pages.map(({ lines }) => most(lines.map(line => line.y), 0)));
+        const followed = pages.slice(1).map((page, i) => {
+            const run = runs.get(page);
+            const { next } = run[run.length - 1] || {};
+            const before = pages[i].lines[pages[i].lines.length - 1];
+            if (run.length === 0 || page.number !== pages[i].number + 1 || !before || !next) return { run, isFull: false };
+            const { left, right, size, pitchOf } = page.area;
+            const isCut = /[\p{L},]$/u.test(before.text) && before.x1 > right - before.size * 4 && /^\p{Ll}/u.test(next.text);
+            const isFull = bottom - before.y <= pitchOf(size) * 3 && before.y > page.height * 0.75;
+            const isText = before.words.length > 2 && (before.x1 - before.x0 > (right - left) * 0.6 || (/[.:;]$/.test(before.text) && before.x0 - left < size * 4));
+            return { run, isCut, isFull, isText, next: next.text };
+        });
+        const isAll = pages.length > 2 && followed.every(({ isFull }) => isFull) && followed.filter(({ isText }) => isText).length >= followed.length * 0.6 &&
+            new Set(followed.map(({ next }) => next)).size === followed.length;
+        for (const { run, isCut } of followed) if (isAll || isCut) for (const { group } of run) if (group) found.add(group);
+        return found;
     }
 
     /** The texts of odd and even pages that stand level and clear of each other go on one line */

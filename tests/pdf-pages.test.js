@@ -144,3 +144,83 @@ test('page numbers named in capitals or by "numarası" are page numbers', async 
         assert.equal(texts(parsed.elements).length, 1, form(1));
     }
 });
+
+test('a letterhead that pushes the text down is a header, though it stands right against it', async () => {
+    const lines = ['ÖRNEK HUKUK BÜROSU', 'Örnek Sok. No: 4', 'Tel: 000 000'];
+    const heads = page => lines.forEach((line, i) => page.centered(46 + i * 14, line));
+    // Its pages end with paragraphs, or in the middle of one
+    const whole = await convertPdf(buildPdf([1, 2, 3].map(i => {
+        const page = new PdfPage();
+        heads(page);
+        for (let k = 0, y = 88; k < (i === 3 ? 2 : 13); k++) y = page.paragraph(y, prose(`Paragraf${i}${k}`, 32), { leading: 14, justify: true }) + 6;
+        return page;
+    })));
+    assert.equal(texts(whole.parsed.header).join(' '), lines.join(' '));
+    assert.ok(!texts(whole.parsed.elements).some(text => /Örnek Sok/.test(text)));
+    const cut = await convertPdf(buildPdf(runningPages(2, heads, { top: 88, bottom: 770, leading: 14, length: 800 })));
+    assert.equal(texts(cut.parsed.header).join(' '), lines.join(' '));
+    assert.equal(texts(cut.parsed.elements).length, 1);
+});
+
+test('the petitions of one client in a file, which begin alike, keep their beginnings', async () => {
+    const pages = [1, 2, 3].map(i => {
+        const page = new PdfPage().centered(60, 'ÖRNEK MAHKEMESİNE').text(72, 74, 'DAVACI : Ad Soyad');
+        page.paragraph(88, `KONU : ${prose(`Dilekçe${i}`, 300)}`, { leading: 14 });
+        return page.right(500, 700, 'Davacı Vekili').right(500, 714, 'Av. Ad Soyad');
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(parsed.header, null);
+    assert.equal(texts(parsed.elements).filter(text => /MAHKEMESİNE/.test(text)).length, 3);
+});
+
+test('a footer goes from a page whose text ends close to it, too', async () => {
+    const lines = ['Örnek Hukuk Bürosu', 'Örnek Sok. No: 4', 'Tel: 000 000'];
+    const pages = [768, 744, 744, 400].map((bottom, i) => {
+        const page = new PdfPage();
+        run(page, prose(`Metin${i}`, 900).split(' '), 88 + (bottom - 88) % 16, bottom);
+        lines.forEach((line, k) => page.centered(784 + k * 14, line));
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(texts(parsed.footer).join(' '), lines.join(' '));
+    assert.ok(!texts(parsed.elements).some(text => /Örnek Sok/.test(text)));
+});
+
+test('a page number in the margin beside the text doesn\'t cut the line level with it', async () => {
+    for (const place of [() => 552, i => (i % 2 ? 36 : 552)]) {
+        const { parsed } = await convertPdf(buildPdf(runningPages(4, (page, i) => {
+            page.text(place(i), 420, String(i + 1), { size: 9 }).line(place(i) - 4, 425, place(i) + 20, 425);
+        }, { length: 1700 })));
+        const [text, ...more] = texts(parsed.elements);
+        assert.deepEqual(more, []);
+        assert.ok(!/\d|_/.test(text));
+        assert.ok(parsed.pageNumber);
+        assert.ok(!codes(parsed).includes('pdfDrawings'));
+    }
+});
+
+test('numbers in the margin that don\'t count the pages stay', async () => {
+    const paragraphs = await convertPdf(buildPdf(runningPages(3, (page, i) => {
+        for (const k of [0, 1, 2]) page.text(40, 154 + k * 160, String(i * 3 + k + 1), { size: 9 });
+    })));
+    for (let n = 1; n <= 9; n++) assert.ok(paragraphs.content.includes(String(n)));
+    const single = await convertPdf(buildPdf(runningPages(1, page => page.text(552, 420, '1', { size: 9 }))));
+    assert.ok(single.content.includes('1'));
+});
+
+test('a letterhead\'s picture missing from a page, or on every other page, is the header\'s', async () => {
+    const draw = has => convertPdf(buildPdf([0, 1, 2, 3, 4, 5].map(i => {
+        const page = new PdfPage();
+        if (has(i)) page.image(72, 30, 152, 60);
+        page.paragraph(100, prose(`Metin${i}`));
+        return page;
+    })));
+    for (const has of [i => i < 5, i => i % 2 === 0, i => i % 2 === 1]) {
+        const { parsed } = await draw(has);
+        assert.deepEqual(texts(parsed.header), ['[image]']);
+        assert.ok(!texts(parsed.elements).includes('[image]'));
+        assert.ok(codes(parsed).includes('pdfVaryingHeaders'));
+    }
+    const { parsed } = await draw(i => i === 1 || i === 3);
+    assert.equal(parsed.header, null);
+});
