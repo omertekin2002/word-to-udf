@@ -1420,3 +1420,19 @@ test('a line back at the margin right under a first line without room for its wo
     const parsed = await convert(page);
     assert.ok(texts(parsed)[0].includes('aldı. "Puantaj'), texts(parsed).join(' / '));
 });
+
+test('the last word of an item back at the margin is no label of the items around it', async () => {
+    const page = new PdfPage();
+    const size = 10;
+    const item = (y, text) => page.text(118, y, text, { size, wordSpacing: (523 - 118 - widthOf(text, size)) / (text.split(' ').length - 1) });
+    let y = 80;
+    for (const [mark, next] of [['(3)', '(4)'], ['b)', 'c)'], ['e)', 'f)']]) {
+        item(y, `${mark} Taraflar arasındaki yazışmalarda örnek idare belge asıllarını faiziyle birlikte bugün geri`);
+        page.text(57, y + 16.5, 'almıştır.', { size });
+        page.text(118, y + 33, `${next} Deneme tanığı bedeli her ayın ilk haftasında kabul etmiştir.`, { size });
+        y += 49.5;
+    }
+    page.paragraph(y, prose('Birinci', 40), { left: 57, justify: true, size, leading: 16.5 });
+    const parsed = await convert(page);
+    assert.equal(texts(parsed).filter(text => text.endsWith('bugün geri almıştır.')).length, 3, texts(parsed).join(' / '));
+});

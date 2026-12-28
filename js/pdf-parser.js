@@ -4758,13 +4758,15 @@ class PdfParser {
         const found = [];
         for (const { x, start } of starts.filter((own, i) => starts.findIndex(other => isNear(other.x, own.x) && isNear(other.start, own.start)) === i)) {
             const isValue = line => line && isNear(line.x0, start);
-            const isAlone = line => isNear(line.x0, x) && line.x1 < start - line.size && line.words.length <= 5;
+            // (The last words of a sentence, back at the margin between two items set in, are no label)
+            const isEnding = (line, above) => Boolean(above) && /^\p{Ll}/u.test(line.text) && /[.!?…]["”’)]*$/.test(line.text) && !SENTENCE_END.test(above.text);
+            const isAlone = (line, above) => isNear(line.x0, x) && line.x1 < start - line.size && line.words.length <= 5 && !isEnding(line, above);
             const right = most(lines.filter((line, i) => isValue(line) || labelled[i].some(other => !other.isBetween && isNear(other.start, start))).map(line => line.x1));
             const values = [];
             lines.forEach((line, i) => {
                 const beside = labelled[i].find(other => !other.isBetween && isNear(other.x, x) && isNear(other.start, start));
                 const isBeside = Boolean(beside);
-                if (!isBeside && !isAlone(line)) return;
+                if (!isBeside && !isAlone(line, lines[i - 1])) return;
                 // (A bullet stands at its item's first line)
                 if (isBeside && beside.label.length === 1 && BULLET.test(beside.label[0].text)) return;
                 // The value's lines, one step apart
