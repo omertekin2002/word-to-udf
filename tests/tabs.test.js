@@ -328,17 +328,48 @@ test('a paragraph whose own stop is at or past the text width gets no default st
         p(run('At') + TAB_RUN + run('x'), tabs(tab('right', 9072))) + p(run('Past') + TAB_RUN + run('x'), tabs(tab('left', 9300))),
         { settings: settingsWith(708), sectPr: A4_25CM });
 
-    // 9072 twips = 453.6 pt, the text width itself; 9300 = 465 pt, past it
-    assert.equal(tabSetOf(doc, content, 'At'), '453.6:2:0');
+    // 9072 twips = 453.6 pt, the text width itself, written just before it; 9300 = 465 pt, past it
+    assert.equal(tabSetOf(doc, content, 'At'), '452.5:2:0');
     assert.equal(tabSetOf(doc, content, 'Past'), '465.0:0:0');
 });
 
-test('a default stop exactly at the text width is written', async () => {
+test('a stop at the right edge of the text is written just before it, so that what ends there fits on the line', async () => {
+    // The text is 453.58 pt wide, a hair less than 9072 twips, and an editor may drop the fraction
+    const { doc, content } = await convertBody(
+        p(run('Kenar') + TAB_RUN + run('x'), tabs(tab('left', 2000), tab('right', 9072))) +
+        p(run('Az önce') + TAB_RUN + run('x'), tabs(tab('decimal', 9050))) +
+        p(run('Girintili') + TAB_RUN + run('x'), `<w:ind w:right="720"/>${tabs(tab('right', 8352))}`) +
+        p(run('Önce') + TAB_RUN + run('x'), tabs(tab('right', 9000))) +
+        p(run('Taşan') + TAB_RUN + run('x'), tabs(tab('right', 9360))) +
+        p(run('Yakın') + TAB_RUN + run('x'), tabs(tab('left', 9052), tab('right', 9072))),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+
+    assert.equal(tabSetOf(doc, content, 'Kenar'), '100.0:0:0,452.5:2:0');
+    assert.equal(tabSetOf(doc, content, 'Az önce'), '452.5:3:0');
+    assert.equal(tabSetOf(doc, content, 'Girintili'), '416.5:2:0');
+    // Farther from the edge on either side they stay, and so does one with another stop just before it
+    assert.equal(tabSetOf(doc, content, 'Önce'), '450.0:2:0');
+    assert.equal(tabSetOf(doc, content, 'Taşan'), '468.0:2:0');
+    assert.equal(tabSetOf(doc, content, 'Yakın'), '452.6:0:0,453.6:2:0');
+});
+
+test('in a table cell the edge is the cell\'s, also with default stops past it', async () => {
+    const cell = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>' +
+        `<w:tc>${p(run('İmza') + '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>', tabs(tab('left', 3784)))}</w:tc>` +
+        `<w:tc>${p(run('Tutar') + TAB_RUN + run('x'), tabs(tab('right', 3784)))}</w:tc></w:tr></w:tbl>`;
+    const { doc, content } = await convertBody(cell + p(run('Son')), { settings: settingsWith(708), sectPr: A4_25CM });
+
+    // 4000 twips less the cell's side margins are 189.2 pt
+    assert.match(tabSetOf(doc, content, 'İmza'), /^188\.5:0:0,/);
+    assert.match(tabSetOf(doc, content, 'Tutar'), /^188\.5:2:0,/);
+});
+
+test('a default stop exactly at the text width is written, just before it', async () => {
     // 595.3 - 2 × 81.65 = 432.0 pt of text, 12 × 36
     const sectPr = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1633" w:bottom="1417" w:left="1633"/>';
     const { doc, content } = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(720), sectPr });
 
-    assert.equal(tabSetOf(doc, content, 'Ad'), defaultStops(36, 1, 12));
+    assert.equal(tabSetOf(doc, content, 'Ad'), `${defaultStops(36, 1, 11)},431.5:0:0`);
 });
 
 test('a default stop just past a paragraph\'s own stop is written: only the implied hanging stop absorbs one', async () => {

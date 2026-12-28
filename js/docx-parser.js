@@ -88,6 +88,9 @@ const TOGGLE_PROPERTIES = ['bold', 'italic', 'boldCs', 'italicCs', 'strike', 'hi
 const REPORTED_RUN_PROPERTIES = ['letterSpacing', 'baselineShift', 'textScale', 'fitText', 'characterBorder', 'emphasisMark',
     ...TEXT_EFFECT_PROPERTIES, ...Object.values(WORD_2010_EFFECTS), 'w14Fill'];
 
+// From how transparent a text fill (w14:textFill) is, as a share, its letters can't be made out
+const UNSEEN_TRANSPARENCY = 0.9;
+
 // The indents a parsed paragraph has: points to a tenth, and the exact twips clampMarginIndents reads
 const INDENT_PROPERTIES = ['leftIndent', 'rightIndent', 'firstLineIndent', 'leftIndentTwips', 'firstLineIndentTwips'];
 
@@ -116,6 +119,9 @@ const DEFAULT_IMAGE_SIZE = 100;
 
 // Run children that show a character without a w:t
 const SHOWN_WITHOUT_TEXT = ['sym', 'noBreakHyphen', 'footnoteReference', 'endnoteReference'];
+
+// Text that shows nothing to read: white space and the characters without a width
+const BLANK_TEXT = /^[\s\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F]*$/;
 
 // Graphics of a w:drawing that hold several shapes and pictures: a group (wpg:wgp, Insert › Shapes
 // then Group) and a drawing canvas (wpc:wpc, Insert › Shapes › New Drawing Canvas)
@@ -876,6 +882,10 @@ const DRAWN_FIELDS = ['EQ', 'SYMBOL'];
 const SILENT_FIELDS = ['XE', 'TC', 'TA', 'RD', 'SET', 'ASK', 'ADVANCE', 'PRIVATE', 'PRINT', 'DATA', 'COMPARE', 'IF', 'HYPERLINK',
     'BIDIOUTLINE', 'FORMTEXT', 'FORMCHECKBOX', 'FORMDROPDOWN', 'MACROBUTTON', 'GOTOBUTTON', 'EMBED', 'SHAPE', 'ADDIN'];
 
+// Fields that only give a bookmark a value: Word stores it as their result but never shows it, only
+// the REF fields that name the bookmark do
+const UNSHOWN_RESULT_FIELDS = ['SET', 'ASK'];
+
 // Fields that show the number of a page or section, or how many there are, which differ from page to
 // page: in a header or footer, written once for every page, their results are left out (see dropPageFields)
 const PAGE_FIELDS = ['PAGE', 'NUMPAGES', 'SECTIONPAGES', 'SECTION'];
@@ -952,6 +962,10 @@ const MAX_BOX_HEIGHT = 400;
 // The narrowest indent, in points, that is left out of a paragraph's box as a table column of its own;
 // a smaller one stays inside the box
 const MIN_BOX_INDENT = 18;
+
+// The font size of the empty paragraph that keeps a space beside such a table where no paragraph of the
+// document can hold it (see boxSpacer): small, as its own line is part of the space
+const SPACER_SIZE = 2;
 
 // Drop cap styles (w:framePr w:dropCap, ST_DropCap, ECMA-376 Part 1, 17.18.20) that make a paragraph a
 // drop cap: its letter shown large at the start of the paragraph after it. A frame with any other
@@ -2790,7 +2804,7 @@ function effectNumber(element, name) {
 function readWord2010Effects(rPr) {
     const child = (element, name) => childElement(element, name, WORDML_2010_NS);
     const draws = {
-        textOutline: el => el.children.length > 0 && !child(el, 'noFill'),
+        textOutline: el => el.children.length > 0 && fillTransparency(el) < UNSEEN_TRANSPARENCY,
         // A fully transparent shadow or one scaled to nothing isn't seen
         shadow: el => effectNumber(el, 'sx') !== 0 && effectNumber(el, 'sy') !== 0 &&
             !Array.from(el.getElementsByTagNameNS(WORDML_2010_NS, 'alpha')).some(alpha => effectNumber(alpha, 'val') >= 100000),
@@ -2805,6 +2819,42 @@ function readWord2010Effects(rPr) {
         if (element) props[key] = draws[name](element);
     }
     return props;
+}
+
+/**
+ * How transparent a Word 2010 text fill or outline (w14:textFill, w14:textOutline) is at its least transparent
+ * @param {Element} element
+ * @returns {number} 0 (opaque) to 1: no fill at all, or colors with a w14:alpha of 100000
+ */
+function fillTransparency(element) {
+    if (childElement(element, 'noFill', WORDML_2010_NS)) return 1;
+    // Unlike DrawingML's, this alpha is the transparency, not the opacity
+    const shares = ['srgbClr', 'sysClr', 'schemeClr'].flatMap(name => Array.from(element.getElementsByTagNameNS(WORDML_2010_NS, name)))
+        .map(color => {
+            const alpha = childElement(color, 'alpha', WORDML_2010_NS);
+            return alpha ? Math.min(1, Math.max(0, effectNumber(alpha, 'val') / 100000)) : 0;
+        });
+    return shares.length > 0 ? Math.min(...shares) : 0;
+}
+
+/**
+ * Settle the text fill of merged run properties (see readRunProperties) into the text's color. Letters
+ * too transparent to make out, with no outline drawn around them, are unseen: they get the color of what
+ * is behind them once that is known (see hideUnseenText), and white until then.
+ * @param {Object} formatting - Changed in place
+ */
+function settleTextFill(formatting) {
+    const { textFill, fillTransparency: transparency } = formatting;
+    delete formatting.textFill;
+    delete formatting.fillTransparency;
+    if (textFill) formatting.color = textFill;
+    if (transparency === undefined) return;
+    delete formatting.unseen;
+    if (transparency < UNSEEN_TRANSPARENCY || formatting.w14Outline || formatting.outline) return;
+    formatting.color = '#FFFFFF';
+    formatting.unseen = true;
+    // Reported as unseen, not as an effect, whose note would quote it
+    formatting.w14Fill = false;
 }
 
 /**
@@ -3032,7 +3082,8 @@ function hasPageColor(root) {
  * instruction (see inFieldInstruction) adds nothing. The text of a text box anchored in the run is
  * part of it: Word hides what is anchored in hidden text too.
  * @param {Element} run - The w:r element
- * @returns {{shows: boolean, text: string}}
+ * @returns {{shows: boolean, readable: boolean, text: string}} readable: whether that is more than blanks,
+ *   tabs and breaks, which nobody misses when they are left out
  */
 function hiddenRunContent(run) {
     // Content in a field's instruction wouldn't show either (see inFieldInstruction)
@@ -3044,10 +3095,11 @@ function hiddenRunContent(run) {
     const text = named('t').map(wordText).join('') +
         fields.map(field => field.value || '').join('') +
         children.filter(child => child.localName !== 'rPr').map(drawnText).join('');
-    const shows = text !== '' || fields.length > 0 || children.some(child =>
-        HIDDEN_CONTENT_ELEMENTS.includes(child.localName) || isExtendedSymbol(child) ||
+    const readable = !BLANK_TEXT.test(text) || fields.length > 0 || children.some(child =>
+        SHOWN_WITHOUT_TEXT.includes(child.localName) || PICTURE_ELEMENTS.includes(child.localName) || isExtendedSymbol(child) ||
         (child.localName !== 'rPr' && PICTURE_ELEMENTS.some(name => child.getElementsByTagNameNS(WORD_NS, name).length > 0)));
-    return { shows, text };
+    const shows = readable || text !== '' || children.some(child => HIDDEN_CONTENT_ELEMENTS.includes(child.localName));
+    return { shows, readable, text };
 }
 
 /**
@@ -3266,13 +3318,14 @@ const FIELD_INSTRUCTION_CONTENT = new WeakMap();
  * result, as in { IF { MERGEFIELD Cinsiyet } = "E" "{ REF Bay }" "{ REF Bayan }" } or
  * { = { PAGE } - 1 }, so it isn't written, and the fields begun there aren't reported. Content in a
  * field's result (after its separate), the results of fields nested there included, isn't in an
- * instruction. Only fields that end count: a field whose end never comes (a damaged file) leaves
+ * instruction, except in a SET or ASK field, complex or simple, which shows nothing (see
+ * UNSHOWN_RESULT_FIELDS): all of it is. Only fields that end count: a field whose end never comes (a damaged file) leaves
  * out nothing of its own instruction, so it can't swallow the rest of the part; a field nested in
  * it that ends still leaves out its own instruction. A text box is a story of its own, whose
  * fields can't end the fields around it; one anchored in an instruction is part of it. Field
  * characters that don't count (see
  * fieldCharCounts) are skipped. A run's content in other namespaces (mc:AlternateContent around a
- * picture) is in an instruction as the run's Word content is.
+ * picture) is in an instruction as the run's Word content is, and so is an equation (m:oMath).
  * @param {Element} element - An element of a parsed part
  * @returns {boolean}
  */
@@ -3317,8 +3370,21 @@ function fieldInstructionContent(doc) {
         return !field ? null : field.inResult ? field.outer : field;
     };
     // Each element met in an instruction, with the innermost field of its story whose instruction
-    // it is in, and those its text box is anchored in
+    // it is in, whether it is in that field's result, and those its text box is anchored in
     const met = [];
+    const isSeparated = field => Boolean(field && field.separated);
+    // The simple fields whose result isn't shown
+    const unshown = [];
+    // The complex fields that ended, with their story's paragraphs
+    const endedFields = [];
+    // A SET or ASK field in a field that never ends may have taken that field's end for its own missing
+    // one (a damaged file), and what is between them is that field's result: it hides only its instruction, and
+    // its result is hidden only by an instruction it stands in itself. Fields end innermost first, so one of
+    // those around it never ends when the outermost doesn't.
+    const hides = (field, inResult) => {
+        while (field && inResult && field.outermost && !field.outermost.ended) [field, inResult] = [field.outer, field.inOuterResult];
+        return Boolean(field && field.ended);
+    };
     for (const el of doc.getElementsByTagName('*')) {
         while (stories.length > 1 && !stories[stories.length - 1].element.contains(el)) stories.pop();
         const story = stories[stories.length - 1];
@@ -3330,27 +3396,43 @@ function fieldInstructionContent(doc) {
         }
         if (name === 'p') story.paragraphs.push(el);
         const inRun = Boolean(runHolding(el));
-        if (!(inRun || name === 'fldSimple') || name === 'rPr' || name === 'instrText' || name === 'delInstrText') continue;
+        const isMath = el.namespaceURI === MATH_NS && el.localName === 'oMath';
+        if (!(inRun || isMath || name === 'fldSimple') || name === 'rPr' || name === 'delInstrText') continue;
+        const field = story.open[story.open.length - 1];
+        if (name === 'instrText') {
+            if (field && !field.separated && fieldCharCounts(el)) field.code += el.textContent || '';
+            continue;
+        }
         const instruction = instructionField(story);
-        if (instruction || story.anchors.length > 0) met.push([el, instruction, story.anchors]);
+        if (instruction || story.anchors.length > 0) met.push([el, instruction, isSeparated(instruction), story.anchors]);
+        if (name === 'fldSimple' && UNSHOWN_RESULT_FIELDS.includes(fieldCode(el.getAttribute('w:instr') || ''))) unshown.push(el);
         if (name !== 'fldChar' || !fieldCharCounts(el)) continue;
         const type = el.getAttribute('w:fldCharType');
-        const field = story.open[story.open.length - 1];
         if (type === 'begin') {
             // A field begun in another's instruction is part of it (see met above)
-            story.open.push({ inResult: false, ended: false, outer: instruction, from: story.paragraphs.length - 1, to: -1 });
+            story.open.push({ code: '', separated: false, inResult: false, ended: false, outer: instruction, inOuterResult: isSeparated(instruction),
+                outermost: story.open[0], from: story.paragraphs.length - 1, to: -1 });
         } else if (type === 'separate' && field) {
-            field.inResult = true;
+            // A second separate belongs to a field around this one, whose own end is missing (a
+            // damaged file): what follows is that field's result
+            field.inResult = field.separated || !UNSHOWN_RESULT_FIELDS.includes(fieldCode(field.code));
+            field.separated = true;
             field.to = story.paragraphs.length - 1;
         } else if (type === 'end' && field) {
             story.open.pop().ended = true;
+            field.last = story.paragraphs.length - 1;
             // The marks of a field nested in an instruction are the outer field's
-            if (field.outer) continue;
-            const to = field.inResult ? field.to : story.paragraphs.length - 1;
-            marks.push(...story.paragraphs.slice(Math.max(field.from, 0), to));
+            if (!field.outer) endedFields.push([field, story.paragraphs]);
         }
     }
-    return new Set([...marks, ...met.filter(([, field, anchors]) => (field && field.ended) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
+    for (const [field, paragraphs] of endedFields) {
+        const to = field.inResult || (field.separated && !hides(field, true)) ? field.to : field.last;
+        marks.push(...paragraphs.slice(Math.max(field.from, 0), to));
+    }
+    const content = new Set([...marks, ...met.filter(([, field, inResult, anchors]) =>
+        hides(field, inResult) || anchors.some(anchor => anchor.ended)).map(([el]) => el)]);
+    for (const field of unshown) for (const el of field.getElementsByTagName('*')) content.add(el);
+    return content;
 }
 
 /**
@@ -4332,6 +4414,7 @@ function blendsIn(color, background) {
 /**
  * Keep the text that can't be seen on what Word draws behind it as it is: its color stays, and a paragraph's shading or
  * text box's fill that isn't written goes behind the letters. Text in no color of its own is black or white, whichever shows.
+ * Transparent text (see settleTextFill) takes the color of what is behind it, white on white where that isn't known.
  * @param {Array<Object>} items - Parsed items
  * @param {string} written - The fill they are written on, '' for one that isn't known
  * @returns {boolean} Whether any words can't be seen
@@ -4339,10 +4422,12 @@ function blendsIn(color, background) {
 function hideUnseenText(items, written) {
     let found = false;
     for (const item of items) {
-        if (item.type !== 'text' || !item.color || item.text.trim() === '') continue;
+        // Blanks matter only where a line under them, as transparent as the text, would show
+        if (item.type !== 'text' || !item.color || (item.text.trim() === '' && !item.unseen)) continue;
         const drawn = item.background || (item.backdrop === undefined ? written : item.backdrop);
-        if (!drawn || !blendsIn(item.color, drawn)) continue;
-        if (!item.background && !(written && blendsIn(item.color, written))) item.background = drawn;
+        if (item.unseen) item.color = drawn || '#FFFFFF';
+        else if (!drawn || !blendsIn(item.color, drawn)) continue;
+        if (!item.background && !(drawn && written && blendsIn(item.color, written))) item.background = drawn || item.color;
         // Dots or dashes in white only make room
         if (HAS_WORDS.test(item.text)) found = true;
     }
@@ -5763,17 +5848,6 @@ function nextBlockIndex(children, from) {
 }
 
 /**
- * The block just before a paragraph in its container, past range markup such as bookmarks
- * @param {Element} para - The w:p element
- * @returns {Element|null}
- */
-function blockBefore(para) {
-    let block = para.previousElementSibling;
-    while (block && JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) block = block.previousElementSibling;
-    return block;
-}
-
-/**
  * Whether Accept All removes this row and its contents (w:trPr/w:del)
  */
 function tableRowDeleted(trPr) {
@@ -5799,6 +5873,22 @@ function nothingLeft(items) {
  */
 function showsNothing(items) {
     return items.every(item => item.type === 'text' && item.text === '');
+}
+
+/**
+ * Whether a written paragraph has a line that can be seen, and so could break in another place: text, a
+ * picture or another object, a list marker, or a line drawn by blanks or tabs
+ * @param {Array<Object>} items - Its items (see parseRun)
+ * @param {{tabStops?: Array<Object>, numbering?: Object}} layout - Its tab stops and its list numbering
+ * @returns {boolean}
+ */
+function showsLines(items, { tabStops = [], numbering }) {
+    if (numbering && listMarkerShown(numbering)) return true;
+    return items.some(item => {
+        if (item.type === 'text') return item.text.trim() !== '' || Boolean(item.text && (item.underline || item.strike || item.background));
+        if (item.type === 'tab') return isDrawnTab(item) || tabStops.some(({ leader }) => leader !== 0);
+        return item.type !== 'break' && item.type !== 'pageBreak';
+    });
 }
 
 /**
@@ -8040,7 +8130,7 @@ class DocxParser {
      *   double-struck text (doubleStrikethrough), with a styled underline (underlineStyles, see
      *   hasStyledUnderline), with bordered text (characterBorders), with a text effect or emphasis
      *   mark (textEffects, see hasTextEffects), with a border (paragraphBorders, see hasParagraphBorder), with shading
-     *   (paragraphShading, see hasParagraphShading), for each content control showing its placeholder
+     *   (paragraphShading, see shadingShows), for each content control showing its placeholder
      *   text (placeholderText, see placeholderTexts),
      *   for each link whose address its text doesn't show (hyperlinks, see unshownLinkAddresses), for
      *   each text box that shows something of its own (textBoxes: its text is written inline, as
@@ -8160,6 +8250,7 @@ class DocxParser {
             };
             const readRun = run => {
                 if (run.namespaceURI === MATH_NS) {
+                    if (inFieldInstruction(run)) return;
                     // Its hidden runs add their text to hidden
                     const edges = {};
                     const math = this.equationText(run, style.run, hidden, [], edges).replaceAll('\n', ' ');
@@ -8187,11 +8278,9 @@ class DocxParser {
                 // Its text boxes' paragraphs are read on their own, as the note's paragraphs
                 textBoxes.push(...this.findTextBoxes(run));
                 if (formatting.hidden) {
-                    const { shows, text: hiddenText } = hiddenRunContent(run);
-                    if (shows) {
-                        hidden.found = true;
-                        hidden.text += hiddenText;
-                    }
+                    const { readable, text: hiddenText } = hiddenRunContent(run);
+                    if (readable) hidden.found = true;
+                    hidden.text += hiddenText;
                     // A phonetic guide's base text runs show or hide by their own formatting
                     for (const child of children) {
                         if (child.localName === 'ruby' && !inFieldInstruction(child)) readRubyBase(child);
@@ -8275,7 +8364,7 @@ class DocxParser {
             if (this.hasParagraphBorder(style.paragraph, own)) {
                 findings.push(['paragraphBorders', shortExample(text.slice(start).trim())]);
             }
-            if (this.hasParagraphShading(style.paragraph, own)) {
+            if (this.shadingShows(this.paragraphShading(style.paragraph, own), this.noteFillAround(para, note))) {
                 findings.push(['paragraphShading', shortExample(text.slice(start).trim())]);
             }
             // A paragraph whose mark is hidden is joined to the next one, as parseNoteParagraphs
@@ -8415,11 +8504,11 @@ class DocxParser {
                 const positional = items.some(item => item.type === 'tab' && item.positional);
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
-                if (marginIndents) layoutFindings.push(['marginIndents', example()]);
+                if (marginIndents && showsLines(items, { ...layout, numbering })) layoutFindings.push(['marginIndents', example()]);
                 if (rightToLeft && example()) layoutFindings.push(['rightToLeft', example()]);
                 if (items.some(isDrawnTab)) layoutFindings.push(['underlinedTabs', example()]);
                 // Between two paragraphs of the note the larger space counts, as in the body (see collapseSpacing)
-                const above = this.htmlAutoSpacing && last && blockBefore(para) === last.para ? last.layout.spaceAfter : 0;
+                const above = this.htmlAutoSpacing && last && this.nextBlockParagraph(last.para) === para ? last.layout.spaceAfter : 0;
                 if (above && layout.spaceBefore) layout.spaceBefore = spaceOver(layout.spaceBefore, above);
                 last = { para, layout };
                 paragraphs.push(numbering ? { items, layout, numbering, place } : { items, layout });
@@ -9217,13 +9306,15 @@ class DocxParser {
         if (colorVal !== undefined) props.color = colorVal;
 
         // Word 2010's text fill (w14:textFill), drawn over w:color: a plain color becomes the text's;
-        // a gradient, or no fill at all, is reported as an effect. A theme color that can't be read leaves w:color.
+        // a gradient, no fill at all or a partly transparent one is reported as an effect, and one too
+        // transparent to see is kept unseen (see settleTextFill). A theme color that can't be read leaves w:color.
         const textFill = childElement(rPr, 'textFill', WORDML_2010_NS);
         if (textFill) {
             const solid = childElement(textFill, 'solidFill', WORDML_2010_NS);
             const fillColor = solid && this.drawingColor(solid, WORDML_2010_NS);
             props.textFill = fillColor ? `#${fillColor}` : null;
-            props.w14Fill = !solid;
+            props.fillTransparency = fillTransparency(textFill);
+            props.w14Fill = !solid || props.fillTransparency > 0;
         }
         Object.assign(props, readWord2010Effects(rPr));
 
@@ -9403,7 +9494,7 @@ class DocxParser {
         }
 
         // Paragraph shading (w:shd, see shadingColor), which the UDF can't draw: the documented
-        // <paragraph> has no background color. It is only reported (see hasParagraphShading).
+        // <paragraph> has no background color. It is only reported (see shadingShows).
         const shading = shadingColor(childElement(pPr, 'shd'));
         if (shading !== undefined) props.shading = shading;
 
@@ -10043,12 +10134,14 @@ class DocxParser {
      * @param {Object} paragraph - The parsed paragraph as written
      */
     reportMarginIndents(paragraph) {
-        const location = this.marginIndentNotes.get(paragraph);
-        if (!location) return;
+        const note = this.marginIndentNotes.get(paragraph);
+        if (!note) return;
         this.marginIndentNotes.delete(paragraph);
+        // An empty line reaches nowhere, unless its borders or shading are drawn there or a page number is on it
+        if (!note.boxed && !this.pageNumberParagraphs.has(paragraph) && !showsLines(paragraph.runs, paragraph)) return;
         // In a header's or footer's table, written as lines, it only reaches into the cell's own margin
         if (this.tablesAsLines && this.tableDepth > 0) return;
-        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
+        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), note.location);
     }
 
     /**
@@ -10824,7 +10917,7 @@ class DocxParser {
             // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
             // or a hidden mark before it join it to a paragraph whose layout is written (see reportMarginIndents)
             if (inMargin && !this.inDiscardedCell) {
-                this.marginIndentNotes.set(paragraph, copyLocation(this.location));
+                this.marginIndentNotes.set(paragraph, { location: copyLocation(this.location), boxed: Object.values(edges).some(Boolean) || this.shadingShows(shading) });
             }
         }
 
@@ -10895,11 +10988,11 @@ class DocxParser {
     markerRun(markElement, styleRun, definition) {
         const levelRun = definition ? definition.run : {};
         const mark = this.parseRunFormatting(markElement, styleRun);
-        const { hidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, shading, highlight, textFill, ...item } =
+        const { hidden, caps, smallCaps, lang, vertAlign, doubleStrike, underlineStyle, hAnsiFontFamily, shading, highlight, ...item } =
             { ...mark, ...levelRun };
-        for (const key of [...REPORTED_RUN_PROPERTIES, ...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete item[key];
         // Word 2010's text fill is drawn over the color (see readRunProperties)
-        if (textFill) item.color = textFill;
+        settleTextFill(item);
+        for (const key of [...REPORTED_RUN_PROPERTIES, ...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete item[key];
         if (highlight || shading) item.background = highlight || shading;
         if (!item.color) delete item.color;
         if (doubleStrike) item.strike = true;
@@ -10978,7 +11071,8 @@ class DocxParser {
                 const { numbering, place, items, layout } = paragraph;
                 if (!numbering) continue;
                 const marker = this.countListItem(numbering, place, counts);
-                paragraph.marker = this.placeTextMarker(layout, marker, place);
+                // A level that shows nothing still counts and sets the layout, but has no marker to write
+                paragraph.marker = this.placeTextMarker(layout, marker, place) || [];
                 const text = paragraphText({ runs: items });
                 if (marker.lost) this.noteFindings[type][id].push(['listMarkers', shortExample(text)]);
                 else if (marker.text) this.noteFindings[type][id].push(['listNumbersAsText', shortExample(`${marker.text} ${text}`)]);
@@ -12015,15 +12109,16 @@ class DocxParser {
     }
 
     /**
-     * Whether a paragraph's shading can be seen where the paragraph being parsed stands: white, as text
+     * Whether a paragraph's shading can be seen where it stands: white, as text
      * pasted from web pages has it, shows only over a text box's or cell's own fill or a page color
      * @param {string|null|undefined} shading - '#RRGGBB', or nothing without one
+     * @param {string|null} [behind] - The fill it stands on, null for the page: that of the paragraph being parsed
      * @returns {boolean}
      */
-    shadingShows(shading) {
+    shadingShows(shading, behind = this.backgroundFill) {
         if (!shading) return false;
         const isWhite = color => color.toUpperCase() === '#FFFFFF';
-        return !isWhite(shading) || (this.backgroundFill ? !isWhite(this.backgroundFill) : this.pageColorShown);
+        return !isWhite(shading) || (behind ? !isWhite(behind) : this.pageColorShown);
     }
 
     /**
@@ -12040,8 +12135,9 @@ class DocxParser {
      * and a fill: each run of such paragraphs becomes one table with a row per paragraph, so that a long
      * one can run over pages. Consecutive paragraphs with the same borders and indents share one box,
      * as Word draws them (ECMA-376 Part 1, 17.3.1.24): its top edge is the first one's, its bottom
-     * edge the last one's, with the between line, if any, in between. Run once the paragraphs' spaces
-     * are settled. A run next to a table of the document stays as it is, as the two would touch, and
+     * edge the last one's, with the between line, if any, in between. Different boxes with a space
+     * between them are tables of their own, as the space would else fill or widen one of them. Run once
+     * the paragraphs' spaces are settled. A run next to a table of the document stays as it is, as the two would touch, and
      * so does a paragraph a cell can't hold as the body does (see boxFits); they are reported as before.
      * @param {Array<Object>} elements - The body's paragraphs, tables and page breaks
      * @returns {Array<Object>} The elements to write
@@ -12067,8 +12163,9 @@ class DocxParser {
                 append(written, run);
                 continue;
             }
-            this.spaceAroundBox(previous, run, next);
-            written.push(this.boxTable(run));
+            append(written, this.spaceBeforeBox(previous, run[0]));
+            this.spaceAfterBox(run[run.length - 1], next);
+            append(written, this.boxTables(run));
             // A document can't end in a table: Word always has a paragraph after one
             if (i + 1 >= end) written.push({ type: 'paragraph', alignment: 'left', runs: [], markRun: { ...run[run.length - 1].markRun } });
         }
@@ -12101,25 +12198,97 @@ class DocxParser {
     }
 
     /**
-     * Move the space before and after a run of boxed paragraphs out of its box, where Word leaves it, to
-     * the paragraphs around it; with no paragraph there, it stays in the box
+     * Move the space before a run of boxed paragraphs out of its box, where Word leaves it: to the
+     * paragraph before it, or on a new page, which has none, to an empty one
      * @param {Object|undefined} previous - The element written before the run
-     * @param {Array<Object>} run - The paragraphs
+     * @param {Object} first - The run's first paragraph
+     * @returns {Array<Object>} The empty paragraph to write before the box, if any
+     */
+    spaceBeforeBox(previous, first) {
+        const space = first.spaceBefore || 0;
+        delete first.spaceBefore;
+        const endsPage = paragraph => paragraph.runs.length > 0 && paragraph.runs[paragraph.runs.length - 1].type === 'pageBreak';
+        if (!previous || previous.type !== 'paragraph' || endsPage(previous)) return this.boxSpacer(space);
+        if (space) previous.spaceAfter = Math.round(((previous.spaceAfter || 0) + space) * 10) / 10;
+        return [];
+    }
+
+    /**
+     * Move the space after a run of boxed paragraphs out of its box, to the paragraph after it. At the
+     * end of a page or of the document it shows nothing, and is left out.
+     * @param {Object} last - The run's last paragraph
      * @param {Object|undefined} next - The element after it
      */
-    spaceAroundBox(previous, run, next) {
-        const add = (space, more) => Math.round(((space || 0) + more) * 10) / 10;
-        const endsPage = paragraph => paragraph.runs.length > 0 && paragraph.runs[paragraph.runs.length - 1].type === 'pageBreak';
-        const first = run[0];
-        const last = run[run.length - 1];
-        if (first.spaceBefore && previous && previous.type === 'paragraph' && !endsPage(previous)) {
-            previous.spaceAfter = add(previous.spaceAfter, first.spaceBefore);
-            delete first.spaceBefore;
+    spaceAfterBox(last, next) {
+        const space = last.spaceAfter || 0;
+        delete last.spaceAfter;
+        if (space && next && next.type === 'paragraph' && !(next.runs[0] && next.runs[0].type === 'pageBreak')) {
+            next.spaceBefore = Math.round(((next.spaceBefore || 0) + space) * 10) / 10;
         }
-        if (last.spaceAfter && next && next.type === 'paragraph' && !(next.runs[0] && next.runs[0].type === 'pageBreak')) {
-            next.spaceBefore = add(next.spaceBefore, last.spaceAfter);
-            delete last.spaceAfter;
+    }
+
+    /**
+     * An empty paragraph as high as a space beside a box, its small line included
+     * @param {number} space - In points
+     * @returns {Array<Object>} None for a space no higher than that line
+     */
+    boxSpacer(space) {
+        const line = SPACER_SIZE * USUAL_SINGLE_LINE_SHARE;
+        if (space <= line) return [];
+        return [{ type: 'paragraph', alignment: 'left', runs: [], spaceAfter: Math.round((space - line) * 10) / 10, markRun: { fontFamily: 'Times New Roman', fontSize: SPACER_SIZE } }];
+    }
+
+    /**
+     * The tables that draw a run of boxed paragraphs, parted where two different boxes have a space
+     * between them (see writeParagraphBoxes), with the empty paragraphs that keep those spaces
+     * @param {Array<Object>} run - The paragraphs
+     * @returns {Array<Object>}
+     */
+    boxTables(run) {
+        const keys = this.boxKeys(run);
+        const written = [];
+        let from = 0;
+        for (let i = 1; i <= run.length; i++) {
+            let spacer = [];
+            if (i < run.length) {
+                const [above, below] = [run[i - 1], run[i]];
+                const { edges, shading } = this.paragraphBoxes.get(above);
+                // Shading alone makes one area of paragraphs only where its color is the same
+                const same = keys[i] === keys[i - 1] &&
+                    (Object.values(edges).some(Boolean) || shading === this.paragraphBoxes.get(below).shading);
+                if (same) continue;
+                spacer = this.boxSpacer((above.spaceAfter || 0) + (below.spaceBefore || 0));
+                delete above.spaceAfter;
+                delete below.spaceBefore;
+                // With hardly any space between them, they stay rows of one table
+                if (spacer.length === 0) continue;
+            }
+            written.push(this.boxTable(run.slice(from, i)), ...spacer);
+            from = i;
         }
+        return written;
+    }
+
+    /**
+     * How far a boxed paragraph's box is from the text's left and right edges, in points: it starts at
+     * the first line where that hangs to the left of the others
+     * @param {Object} paragraph
+     * @returns {Array<number>}
+     */
+    boxSides({ leftIndent, rightIndent, firstLineIndent }) {
+        return [Math.max(0, (leftIndent || 0) + Math.min(0, firstLineIndent || 0)), rightIndent || 0];
+    }
+
+    /**
+     * What Word goes by to draw paragraphs in one box: their borders and indents
+     * @param {Array<Object>} run - The paragraphs
+     * @returns {Array<string>} The same for two that share one
+     */
+    boxKeys(run) {
+        return run.map(paragraph => {
+            const { edges } = this.paragraphBoxes.get(paragraph);
+            return JSON.stringify([PARAGRAPH_BORDER_EDGES.map(edge => edges[edge] || null), this.boxSides(paragraph)]);
+        });
     }
 
     /**
@@ -12131,11 +12300,8 @@ class DocxParser {
      */
     boxTable(run) {
         const boxes = run.map(paragraph => this.paragraphBoxes.get(paragraph));
-        // The box starts at the first line where that hangs to the left of the others
-        const sides = run.map(paragraph => [
-            Math.max(0, (paragraph.leftIndent || 0) + Math.min(0, paragraph.firstLineIndent || 0)), paragraph.rightIndent || 0
-        ]);
-        const keys = boxes.map((box, i) => JSON.stringify([PARAGRAPH_BORDER_EDGES.map(edge => box.edges[edge] || null), sides[i]]));
+        const sides = run.map(paragraph => this.boxSides(paragraph));
+        const keys = this.boxKeys(run);
         // Tab stops count from the text's left edge, so a paragraph with a tab keeps its indent in the box
         const tabbed = run.some(paragraph => paragraph.runs.some(item => item.type === 'tab'));
         const [left, right] = sides[0].map((side, k) =>
@@ -12174,21 +12340,13 @@ class DocxParser {
     }
 
     /**
-     * Whether a paragraph is shaded (w:shd in w:pPr), which the UDF gives only cells: the nearest of the
-     * paragraph's own w:pPr, the paragraph style chain, the table style (in a cell) and the document
-     * defaults that sets a shading draws a color (see shadingColor), so a later w:val="nil" or "auto"
+     * The color a paragraph's shading (w:shd in w:pPr) draws, which the UDF gives only cells: the nearest of
+     * the paragraph's own w:pPr, the paragraph style chain, the table style (in a cell) and the document
+     * defaults that sets a shading decides (see shadingColor), so a later w:val="nil" or "auto"
      * fill clears an inherited one
      * @param {Object} styleParagraph - The paragraph style's paragraph properties (see resolveStyle)
      * @param {Object} own - The paragraph's own properties (see readParagraphProperties)
      * @param {Object} [table] - The table style's paragraph properties (see tableParagraphLayer)
-     * @returns {boolean}
-     */
-    hasParagraphShading(styleParagraph, own, table = {}) {
-        return Boolean(this.paragraphShading(styleParagraph, own, table));
-    }
-
-    /**
-     * The color a paragraph's shading draws, resolved as hasParagraphShading's parameters say
      * @returns {string|null|undefined} '#RRGGBB', or nothing for a paragraph without shading
      */
     paragraphShading(styleParagraph, own, table = {}) {
@@ -12206,6 +12364,35 @@ class DocxParser {
             if (el.namespaceURI === WORD_NS && el.localName === 'txbxContent') return this.textBoxFill(el);
         }
         return undefined;
+    }
+
+    /**
+     * The fill a paragraph of a footnote or endnote stands on in Word: that of the nearest cell or text box
+     * around it in the note that has one. A note's table isn't laid out, so which conditional formats of its
+     * style apply isn't known: any that fills a cell with a color other than white counts.
+     * @param {Element} para - The w:p element
+     * @param {Element} note - The w:footnote or w:endnote element
+     * @returns {string|null} '#RRGGBB', or null for the page
+     */
+    noteFillAround(para, note) {
+        for (let el = para.parentElement; el && el !== note; el = el.parentElement) {
+            if (el.namespaceURI !== WORD_NS) continue;
+            let fill = null;
+            if (el.localName === 'txbxContent') {
+                fill = this.textBoxFill(el);
+            } else if (el.localName === 'tc') {
+                const tcPr = childElement(el, 'tcPr');
+                fill = cellFill(tcPr && childElement(tcPr, 'shd'));
+                if (fill === undefined) {
+                    const table = this.noteTable(el, note);
+                    const style = table && this.resolvedTableStyle(childElement(table, 'tblPr'));
+                    const fills = style ? [style.cellFill, ...Object.values(style.conditional).map(format => format.cellFill)].filter(Boolean) : [];
+                    fill = fills.find(color => color.toUpperCase() !== '#FFFFFF') || fills[0];
+                }
+            }
+            if (fill) return fill;
+        }
+        return null;
     }
 
     /**
@@ -12245,7 +12432,8 @@ class DocxParser {
      * @param {Element} run - The run element
      * @param {Object} [paragraphRun] - Run properties from the paragraph's style (see resolveStyle)
      * @param {{found: boolean, text: string}} [hidden] - Set when the run is hidden (w:vanish) and
-     *   holds content: found becomes true and the run's text is appended to text
+     *   holds content: its text is appended to text, and found becomes true when it is more than blanks
+     *   (see hiddenRunContent)
      * @param {{doubleStrike: boolean, underlineStyle: boolean, characterSpacing: boolean,
      *   characterBorder: boolean, textEffects: boolean}} [lost] - Formatting the UDF can't keep, set
      *   when the run shows text other than whitespace (see recordLostFormatting): doubleStrike becomes
@@ -12265,7 +12453,7 @@ class DocxParser {
      */
     parseRun(run, paragraphRun = {}, hidden = null, lost = null, inRuby = false) {
         if (!inRuby && isInWordElement(run, null, 'rubyBase')) return [];
-        if (run.namespaceURI === MATH_NS) return this.parseEquation(run, paragraphRun, hidden, lost);
+        if (run.namespaceURI === MATH_NS) return inFieldInstruction(run) ? [] : this.parseEquation(run, paragraphRun, hidden, lost);
         const items = [];
         // The items of a phonetic guide's base text runs, parsed where the guide stands
         const rubyItems = ruby => {
@@ -12299,9 +12487,9 @@ class DocxParser {
         }
 
         if (isHidden) {
-            const { shows, text } = hiddenRunContent(run);
-            if (hidden && shows) {
-                hidden.found = true;
+            const { readable, text } = hiddenRunContent(run);
+            if (hidden) {
+                if (readable) hidden.found = true;
                 hidden.text += text;
             }
             // A phonetic guide's base text runs show or hide by their own formatting
@@ -12569,7 +12757,7 @@ class DocxParser {
         // Word ends an equation with the line break before the next one, which starts a line anyway
         const text = this.mathText(oMath, { paragraphRun, hidden: hiddenRuns, visible, drawings }).replace(/\uFDD1+$/, '');
         if (hiddenRuns.found && hidden) {
-            hidden.found = true;
+            if (!BLANK_TEXT.test(hiddenRuns.text)) hidden.found = true;
             hidden.text += hiddenRuns.text;
         }
         edges.starts = /^[\uFFFE\uFFFF]*\uFFFE/.test(text);
@@ -12887,8 +13075,7 @@ class DocxParser {
             }
         }
         for (const key of [...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete formatting[key];
-        if (formatting.textFill) formatting.color = formatting.textFill;
-        delete formatting.textFill;
+        settleTextFill(formatting);
         if (!formatting.color) delete formatting.color;
         // Word draws highlighting over shading, so the highlight wins; each resolves on its own first
         const background = formatting.highlight || formatting.shading;
@@ -14203,15 +14390,15 @@ class DocxParser {
                 return false;
             }
             let text = '';
-            let shows = false;
+            let readable = false;
             for (const run of this.paragraphRuns(para)) {
                 const content = hiddenRunContent(run);
                 if (!content.shows) continue;
                 if (!this.parseRunFormatting(run, style.run).hidden) return false;
-                shows = true;
+                if (content.readable) readable = true;
                 text += content.text;
             }
-            if (shows) found.push({ cell, text });
+            if (readable) found.push({ cell, text });
             return true;
         };
         const blocksHidden = (container, cell) => this.contentChildren(container).every(child => {
