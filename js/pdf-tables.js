@@ -711,6 +711,35 @@ function centeredRows(lines, [start]) {
 }
 
 /**
+ * Whether every line has a text of its own in each column but the first, where a name stands only beside
+ * the first line it is for, such as a party beside its evidence and what became of each
+ */
+function isFilledList(lines, xs) {
+    const columnOf = span => xs.filter(x => span.from >= x - 1).length;
+    if (xs.length < 2 || lines.length < 3 || columnOf(lines[0].spans[0]) > 0) return false;
+    return !carriedOn(lines, xs).includes(true) && lines.every(({ spans }) => new Set(spans.map(columnOf).filter(column => column > 0)).size === xs.length &&
+        !spans.some(({ words }) => /^\p{Ll}/u.test(words[0].text)));
+}
+
+/**
+ * The rows of a form in two columns: bold labels, each beside the first line of its value or of a blank one
+ * @returns {?Array<Array<Object>>}
+ */
+function labelRows(lines, xs) {
+    const [start] = xs;
+    const heads = lines.flatMap((line, i) => (line.spans[0].from < start ? [i] : []));
+    if (xs.length > 1 || heads.length < 3 || heads[0] !== 0) return null;
+    const spans = lines.flatMap(line => line.spans);
+    const isBold = ({ words }) => words.every(({ chars }) => chars.every(char => char.bold));
+    if (!spans.every(span => isBold(span) === span.from < start)) return null;
+    const valueOf = i => lines[i].spans.find(({ from }) => from >= start);
+    // Labels a little too long for one line to hold two of them can as well be the lines of one
+    const carried = heads.filter(i => i > 0 && lines[i - 1].spans[0].from < start && carriesOn(lines[i], lines[i - 1], start));
+    const isOwn = i => /^[\p{Lu}\d(]/u.test(lines[i].spans[0].words[0].text) && !(valueOf(i) && /^\p{Ll}/u.test(valueOf(i).words[0].text));
+    return heads.every(isOwn) && carried.every(valueOf) && carried.length <= heads.length / 2 ? heads.map((from, k) => lines.slice(from, heads[k + 1])) : null;
+}
+
+/**
  * The rows some lines of text between two lines of a table are, or null if they can as well be the
  * lines of one: each row has text in the first column and another, and no prose is cut
  * @param {boolean} [isRuled] - Whether lines part the columns: then a row of single lines can have nothing in the first
@@ -723,6 +752,7 @@ function tableRows(lines, xs, isRuled = false) {
     const steps = lines.slice(1).map((line, i) => line.y - lines[i].y);
     const isEven = most(steps) <= least(steps) * 1.25;
     const isSingle = isRuled && begins.length === lines.length && lines.filter(({ spans }) => spans[0].from < xs[0]).length > 2;
+    if (isFilledList(lines, xs)) return lines.map(line => [line]);
     if (begins.length < 3 || !begins.every((i, k) => lines[i].spans.length > 1 && (lines[i].spans[0].from < xs[0] || k === begins.length - 1 || (isSingle && k > 0)))) return null;
     // Where most of them can as well carry on the row above, they are the lines of a paragraph in each cell
     const carried = carriedOn(lines, xs);
@@ -1217,7 +1247,8 @@ function addTextRows(table, page) {
         // (The wide spaces of justified text part no columns, as the lines tell where these are)
         const lines = isClosed ? joinCells(cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs), xs.slice(1, -1)) : [];
         if (lines.length < 3 || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
-        const rows = areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true);
+        // (Labels, each of a row of its own, can fill their column as prose does)
+        const rows = (areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true)) || proseRows(lines, xs.slice(1, -1)) || labelRows(lines, xs.slice(1, -1));
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
         const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;
         if (rows && rows.filter(isShort).length < rows.length * 0.75) return [];
@@ -2160,7 +2191,7 @@ function findPageTables(page) {
         const fills = cellFills(page, letters);
         tables = tables.map(table => {
             const shaded = splitByFills(table, fills);
-            if (holdsTable(shaded)) return partRows(shaded, page);
+            if (holdsTable(table)) return partRows(shaded, page);
             return (shaded.xs.length === 2 && splitByText(shaded, page)) || partRows(addTextRows(shaded, page), page);
         });
         const isFree = box => !tables.some(table => boxesTouch(table, box, -1));
