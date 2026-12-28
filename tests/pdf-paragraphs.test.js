@@ -1057,3 +1057,15 @@ test('the letter of a case number at the start of a line is no item, though a li
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.includes('2025/585 E. sayılı')), all.join('|'));
 });
+
+test('an item in uneven lines, the first of which reaches the edge of a justified text, stays one paragraph', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, prose('Taraflar', 60), { justify: true });
+    const first = 'Kiracı bedelin tamamını süresinde ödemiş olup makbuzlar dosyadadır ve';
+    // Its spaces are the font's own, and it ends where the justified lines do
+    const x = 523.3 - widthOf(first, 12);
+    page.text(x - 20, 234, '2.').text(x, 234, first).text(x, 252, filled(x, 495, 3, { last: 'gerekmektedir.' })).text(x, 270, 'Mahkemece verilen karar kesindir.');
+    page.paragraph(288, prose('Kiracı', 60), { justify: true });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('2.') && text.endsWith('kesindir.')), all.join('|'));
+});

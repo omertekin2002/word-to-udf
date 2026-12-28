@@ -7064,7 +7064,10 @@ class PdfParser {
             // (nor where paragraphs have space between them, and here is none; one in another color is another)
             const colorAt = ({ words }, at) => words.at(at).chars.at(at).color;
             const isClose = Boolean(last.pitchInside) && line.y - last.y <= last.pitchInside + 0.7 && String(colorAt(last, -1)) === String(colorAt(line, 0));
-            if (area.justified && !isClose && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
+            // (nor under an item's text set in uneven lines, one of which reached the edge, as far down as those are)
+            const isUnderItem = group.length > 1 && startsWithMarker(group[0]) && line.x0 > group[0].x0 + SAME_POSITION && Math.abs(line.x0 - group[1].x0) <= 0.6 &&
+                line.y > last.y && line.y - last.y <= last.y - group[group.length - 2].y + 0.7;
+            if (area.justified && !isClose && !isUnderItem && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
         }
         // A heading in bold, not a sentence in bold that happens to begin or end with a line
         const isHeading = own => !SENTENCE_END.test(own.text) || own.text.endsWith(':');
