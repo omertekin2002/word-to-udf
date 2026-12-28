@@ -918,3 +918,18 @@ test('Turkish letters that Word names by their glyphs\' order get their own name
         assert.ok(!result.codes.includes('pdfTurkishLetters'));
     }
 });
+
+test('a font embedded in part twice has its own name, without either tag', async () => {
+    const familyOf = async name => {
+        const { font, objects } = compositeFont(mapOf(REPLY), { widths: narrowSpace });
+        const result = await convert(new PdfPage().codes(72, 100, numbersOf(REPLY)), { fonts: { C: font.replaceAll('/Ornek ', `/${name} `) }, objects });
+        const run = runWith(result, 'Davalı');
+        return [run.fontFamily, Boolean(run.bold)];
+    };
+    for (const tag of ['ABCDEF+', 'ABCDEF+BCDEEE+', 'ABCDEF+BCDEEE#E5#BC#AB']) {
+        assert.deepEqual(await familyOf(`${tag}TimesNewRomanPSMT`), ['Times New Roman', false], tag);
+        assert.deepEqual(await familyOf(`${tag}Arial-BoldMT`), ['Arial', true], tag);
+    }
+    // Capitals without a plus sign are a name
+    assert.equal((await familyOf('ORNEKX'))[0], 'ORNEKX');
+});

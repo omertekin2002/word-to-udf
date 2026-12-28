@@ -394,7 +394,7 @@ function readFontStyle(data) {
                 for (let k = 0; k < length; k += wide ? 2 : 1) {
                     name += String.fromCharCode(wide ? view.getUint16(offset + k) : view.getUint8(offset + k));
                 }
-                style.family = name.trim() || null;
+                style.family = name.trim().replace(SUBSET_TAG, '') || null;
             }
         }
     } catch (error) {
@@ -402,6 +402,11 @@ function readFontStyle(data) {
     }
     return style;
 }
+
+// The tag before the name of a font of which only some letters are embedded. There are two where a PDF
+// program did so to another's file, and Firefox writes a CJK letter for the second one's plus sign, here
+// also with its bytes read as Latin-1
+const SUBSET_TAG = /^(?:[A-Z]{6}(?:\+|\uFF0B|\u5F2B|\u00E5\u00BC\u00AB))+/;
 
 /**
  * The font text is written in: its family as the UYAP editor would know it, and its style
@@ -413,7 +418,7 @@ function readFontStyle(data) {
  *   STAND_IN_WIDTHS.
  */
 function describePdfFont(font) {
-    const name = String((font && font.name) || '').replace(/^[A-Z]{6}\+/, '').replace(/#20/g, ' ');
+    const name = String((font && font.name) || '').replace(SUBSET_TAG, '').replace(/#20/g, ' ');
     const result = { name, family: 'Times New Roman', known: true, usual: false, bold: false, italic: false, symbol: null, standsIn: false };
     const styled = value => ({
         bold: /bold|black|heavy|demi(?!light)|,b/i.test(value) || /[-,](?:bd|bdit|b|bi)$/i.test(value),
