@@ -69,6 +69,44 @@ test('a bar with nothing under it is written too', async () => {
     assert.ok(!codes.includes('pdfCoveredText'));
 });
 
+test('names blacked out one under another are bars in their lines; bars from an axis are a chart', async () => {
+    const parties = [['Kiraya veren', 95], ['Kiracı', 140], ['Kefil', 70], ['Tanık', 118]];
+    const draw = (page, color = '0 0 0') => parties.forEach(([name, width], i) => page.text(72, 200 + i * 20, name).fill(160, 190 + i * 20, 160 + width, 203 + i * 20, color));
+    for (const color of ['0 0 0', '0.3 0.3 0.3']) {
+        const page = letterPage();
+        draw(page, color);
+        const { parsed, drawn } = await convert(page);
+        assert.equal(drawn.length, 0);
+        for (const [name] of parties) assert.ok(texts(parsed.elements).some(text => new RegExp(`^${name}[ →]?█{5,}$`).test(text)), texts(parsed.elements).join('\n'));
+    }
+    const chart = letterPage().line(160, 180, 160, 270);
+    draw(chart);
+    const { drawn, content } = await convert(chart);
+    assert.equal(drawn.length, 1);
+    assert.ok(!content.includes('█'));
+});
+
+test('a table shaded cell by cell takes little longer than one with colorless cells', async () => {
+    const table = isShaded => {
+        const page = new PdfPage();
+        const [xs, ys] = [Array.from({ length: 21 }, (_, i) => 40 + i * 25), Array.from({ length: 41 }, (_, i) => 40 + i * 18)];
+        const rows = ys.slice(1).map((y, i) => xs.slice(1).map((x, j) => `${i % 10}${j % 10}7`));
+        for (let i = 0; isShaded && i < rows.length; i++) for (let j = 0; j < rows[i].length; j++) page.fill(xs[j], ys[i], xs[j + 1], ys[i + 1], '0.9 0.9 0.8');
+        return buildPdf([page.table(xs, ys, rows, { size: 7 })]);
+    };
+    const took = async pdf => {
+        const started = process.cpuUsage();
+        assert.equal((await convertPdf(pdf)).parsed.elements.filter(({ type }) => type === 'table').length, 1);
+        const { user, system } = process.cpuUsage(started);
+        return (user + system) / 1000;
+    };
+    const [shaded, plain] = [table(true), table(false)];
+    await took(plain);
+    const usual = await took(plain);
+    const own = await took(shaded);
+    assert.ok(own < usual * 5 + 1000, `${Math.round(own)} ms, ${Math.round(usual)} without colors`);
+});
+
 test('a value painted white and typed again is written once, as the page shows it', async () => {
     const page = letterPage();
     page.text(72, 200, 'Sözleşme bedeli').text(165, 200, '10.000 TL').fill(163, 189, 222, 204, '1 1 1').text(165, 200, '25.000 TL').text(230, 200, 'olarak belirlendi');

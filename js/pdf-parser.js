@@ -1257,7 +1257,12 @@ class PdfParser {
         const charts = [];
         for (const [base, length] of [[bar => bar.y1, boxHeight], [bar => bar.x0, boxWidth]]) {
             for (const position of clusterPositions(bars.map(base), 1)) {
-                const group = bars.filter(bar => Math.abs(base(bar) - position) <= 1);
+                let group = bars.filter(bar => Math.abs(base(bar) - position) <= 1);
+                // Names blacked out in a list of parties start at one place and differ in length too: without
+                // an axis there, bars as high as the words beside them are written in their lines
+                const hasAxis = () => page.rules.some(rule => !rule.horizontal && Math.abs(rule.at - position) <= 3 &&
+                    rule.from <= least(group.map(bar => bar.y1)) && rule.to >= most(group.map(bar => bar.y0)));
+                if (length === boxWidth && group.length > 2 && !hasAxis()) group = group.filter(bar => !this.isBar(page, bar));
                 if (group.length < 3 || new Set(group.map(bar => Math.round(length(bar) / 2))).size < 3) continue;
                 const box = group.reduce(unionBoxes);
                 const isAxis = rule => boxesTouch(rule, chart, 3) &&
@@ -1292,17 +1297,18 @@ class PdfParser {
         // Nothing is left under a bar where the text was taken out of the file. Outlined in its own
         // color, it would look like a table's cell, but it stands in a line of text, away from all lines.
         for (const fill of page.rules.length > 0 ? page.fills : []) {
-            if (fill.isClear || bars.includes(fill) || boxWidth(fill) < boxHeight(fill) * 1.2) continue;
+            if (fill.isClear || brightness(fill.color) > DARK_BAR || bars.includes(fill) || boxWidth(fill) < boxHeight(fill) * 1.2) continue;
             const near = page.rules.filter(rule => boxesTouch(ruleBox(rule), growBox(fill, 2)));
             const isOwn = near.length > 3 && near.every(rule => rule.color === fill.color && isOutlineOf(rule, fill));
+            if (!isOwn) continue;
             // (Its own label, or that of the bar next to it, isn't the line's text)
             const beside = { ...page, chars: page.chars.filter(char => !page.fills.some(other => other.color === fill.color && isInBox(other, (char.x0 + char.x1) / 2, char.y - char.size / 3))) };
             // (A label as large as the text, with no words before it on the line, is a dark heading's)
-            const label = isOwn ? lettersInBox(page, fill).filter(char => char.text !== ' ') : [];
+            const label = lettersInBox(page, fill);
             const word = label.length > 0 && this.letterBeside(beside, fill);
             if (word && most(label.map(char => char.size)) > word.size * 0.85 &&
                 !beside.chars.some(char => char.text !== ' ' && Math.abs(char.y - word.y) < 1 && char.x1 <= fill.x0 + 1)) continue;
-            if (isOwn && this.isBar(beside, fill) && !page.fills.some(other => other !== fill && other.color !== fill.color && boxesTouch(other, fill, 1))) bars.push(fill);
+            if (this.isBar(beside, fill) && !page.fills.some(other => other !== fill && other.color !== fill.color && boxesTouch(other, fill, 1))) bars.push(fill);
         }
         page.bars = new Set(bars.map(({ order }) => order));
         const isOutline = rule => bars.some(bar => isOutlineOf(rule, bar));
