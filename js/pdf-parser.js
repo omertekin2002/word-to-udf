@@ -3657,11 +3657,37 @@ class PdfParser {
         return reach < Math.min(room, height * 0.09) && gap > size * (startsAlike ? 0.5 : 0.8);
     }
 
+    /** Whether a unit has the number of its page, alone or after a word for page */
+    hasOwnNumber({ numbers, page }) {
+        return numbers.some(({ value, isAlone, hasWord, isRoman }) => value === page.place && !isRoman && (isAlone || hasWord));
+    }
+
+    /**
+     * Whether the outermost line of a page stands nearer to the paper's edge than text usually begins or ends:
+     * a margin of 1.5 cm (42.5 points), or for type as large as the text at the top 1.27 cm (36), Word's narrow
+     * one. The side margins don't tell: many a page of text has a smaller one at its top, and there its first
+     * line, though a short paragraph, isn't a header.
+     */
+    standsAtEdge(unit, pages, edge) {
+        if (!unit) return false;
+        const { page, y, size, gap, next, isSmall } = unit;
+        const isTop = edge === 'header';
+        const [{ lines: before }] = pages;
+        const isNear = limit => (isTop ? y - size * 0.8 : y - size * 0.2) < limit;
+        // The second page's text begins under it where the first one's does
+        const startsAlike = isTop && pages.length > 1 && before.length > 0 && Boolean(next) && Math.abs(next.y - next.size - least(before.map(line => line.y - line.size))) <= SAME_POSITION;
+        if (isSmall) return isNear(42) || (startsAlike && gap > size * 2);
+        // What is as large as the text and as far from it as its own paragraphs are from each other may be one of them
+        const isAsText = pages.flatMap(({ lines }) => lines.slice(1).filter((line, i) => Math.abs(line.y - lines[i].y - line.size * 0.8 - gap) < 1)).length > 2;
+        return !isAsText && isNear(isTop && !startsAlike ? 34 : 42);
+    }
+
     /** Mark the units, from the edge inwards, up to the last one of a header or footer that nothing repeats: see isOutside */
     markOutside(units, pages, edge) {
         const own = units.filter(({ page }) => page === pages[pages.length - 1]);
         const isRule = unit => Boolean(unit) && Boolean(unit.rule);
-        const last = own.findLastIndex((unit, i) => !isRule(unit) && this.isOutside(unit, pages, edge) && own.slice(0, i).every(other => !other.table));
+        const isNearEdge = this.standsAtEdge(own.find(unit => !isRule(unit)), pages, edge);
+        const last = own.findLastIndex((unit, i) => !isRule(unit) && (isNearEdge || this.hasOwnNumber(unit)) && this.isOutside(unit, pages, edge) && own.slice(0, i).every(other => !other.table));
         // A line between it and the text goes with it
         const end = last >= 0 && isRule(own[last + 1]) && this.isWideRule(own[last + 1].rule, own[last].page.area) ? last + 1 : last;
         own.forEach((unit, i) => { unit.isOutside = i <= end; });

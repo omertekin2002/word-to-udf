@@ -114,6 +114,58 @@ test('the first page of two keeps what only it shows, and the second a heading a
     assert.equal(texts(parsed.elements)[0], 'Örnek Hukuk Bürosu');
 });
 
+test('the first line of a page whose top margin is narrower than its side margins is no header', async () => {
+    const isKept = async (pages, first, what) => {
+        const { parsed } = await convertPdf(buildPdf(pages));
+        assert.equal(parsed.header, null, what);
+        assert.ok(texts(parsed.elements).includes(first), what);
+        assert.ok(!codes(parsed).includes('pdfHeadersFooters'), what);
+    };
+    // The first page's title comes after an empty line or some space, the second begins with a short paragraph
+    for (const [y, left] of [[47, 85], [54, 85], [67, 71]]) {
+        for (const line of ['DELİLLER', 'Gereğini saygıyla arz ederim.', '5. Belgeler dosyadadır.']) {
+            for (const space of [28, 34, 52]) {
+                const [first, second] = [new PdfPage(), new PdfPage()];
+                let at = y + 26;
+                for (const name of ['Bir', 'İki', 'Üç', 'Dört']) at = run(first, prose(name, 90).split(' '), at, 760, { left, right: 595 - left }) + 12;
+                run(second, prose('Devam', 80).split(' '), y + space, 760, { left, right: 595 - left });
+                await isKept([first, second.text(left, y, line)], line, `${y} ${left} ${line} ${space}`);
+            }
+        }
+    }
+    // Small type that the text follows as closely as a quotation
+    const words = prose('Başlangıç', 600).split(' ');
+    const pages = [new PdfPage(), new PdfPage().text(72, 62, 'Örnek alıntı küçük harfle.', { size: 9.5 })];
+    for (const page of pages) run(page, words, 86, 760);
+    await isKept(pages, 'Örnek alıntı küçük harfle.', 'small');
+    // A date or a mark in small type at the top of a petition
+    for (const [y, left] of [[52, 71], [65, 71], [65, 85]]) {
+        const page = new PdfPage().right(595 - left, y, 'Tarih: 01.02.2024', { size: 9 }).centered(y + 45, 'SULH HUKUK MAHKEMESİNE', { font: 'B' });
+        run(page, prose('Başlangıç', 150).split(' '), y + 80, 760, { left, right: 595 - left });
+        await isKept([page], 'Tarih: 01.02.2024', `${y} ${left}`);
+    }
+});
+
+test('a header of two lines at the usual place is one on a single page, and on the second of two', async () => {
+    const header = page => page.text(72, 44, 'Örnek Hukuk Bürosu', { size: 9 }).text(72, 55, 'Örnek Cad. No: 5', { size: 9 });
+    const single = header(new PdfPage());
+    run(single, prose('Başlangıç', 150).split(' '), 86, 760);
+    const words = prose('Başlangıç', 600).split(' ');
+    const [first, second] = [new PdfPage(), header(new PdfPage())];
+    run(first, words, 86, 760);
+    run(second, words, 86, 760);
+    // Very small type, a little further from the edge than any other
+    const low = new PdfPage();
+    run(low, prose('Başlangıç', 150).split(' '), 110, 700);
+    const { parsed: address } = await convertPdf(buildPdf([low.text(72, 801.7, 'Örnek Cad. No: 5', { size: 7.5 })]));
+    assert.deepEqual(texts(address.footer), ['Örnek Cad. No: 5']);
+    for (const pages of [[single], [first, second]]) {
+        const { parsed } = await convertPdf(buildPdf(pages));
+        assert.equal(texts(parsed.header).join(' '), 'Örnek Hukuk Bürosu Örnek Cad. No: 5');
+        assert.equal(texts(parsed.elements).length, 1);
+    }
+});
+
 test('the rest of a paragraph on a second page that begins further up than the first is no header', async () => {
     for (const rest of ['sözleşmenin tarafları arasında kurulan bu ilişki uyarınca tüm bedelin en geç ay sonunda ödenmesi gerekir.',
         'Örnek Şirketi, Örnek Limited Şirketi, Örnek Anonim Şirketi ve bunların kurduğu Örnek Ortaklığı arasında imzalanmıştır.', 'Örnek Ortaklığı arasında.']) {
