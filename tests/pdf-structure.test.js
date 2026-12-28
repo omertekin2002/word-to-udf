@@ -214,6 +214,19 @@ test('digits in columns of their own are not one number, those typed letter by l
     assert.deepEqual(texts(await convert(page)), ['Kimlik No:→10000000146', 'Vergi No:→1234567890']);
 });
 
+test('a list item whose spaces are stretched nearly as wide as the gap after its number has its tab', async () => {
+    const items = ['Balkondaki sızıntı nedeniyle alt kattaki dairenin tavanı', 'Kiracı aidatları teslimden beri ödememiş, uyarılar da', 'Yönetim kurulu bu nedenle icra takibi başlatmış, borçlu'];
+    const page = new PdfPage();
+    items.forEach((item, i) => {
+        const y = 80 + i * 40;
+        // Spaces of 7.3 points, a gap of 9
+        page.text(72, y, `${i + 1}.`).text(93, y, item, { wordSpacing: 4.3 });
+        justified(page, 93, y + 14, 'zarar görmüş, bunun üzerine belirlenen bedel ödenmemiştir.', { right: 93 + widthOf(item, 12) + 4.3 * (item.split(' ').length - 1) });
+    });
+    const found = texts(await convert(page));
+    assert.deepEqual(found.map(text => text.slice(0, 4)), items.map((item, i) => `${i + 1}.→${item[0]}`));
+});
+
 // ---- Where a paragraph ends ----------------------------------------------------------------------
 
 test('a line ending in an abbreviation goes on with the number after it', async () => {

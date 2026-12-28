@@ -1414,10 +1414,13 @@ class PdfParser {
             const alone = letters.filter(isDigit);
             for (const [i, char] of letters.entries()) {
                 if (i === 0 || !isTight || gaps[i - 1] <= size * 0.09 || char.show === letters[i - 1].show) continue;
-                // (A letter or an accent from another font is drawn on its own within a word, a little apart)
-                if (![char, letters[i - 1]].some(({ text }) => /\d/.test(text))) continue;
-                // A gap as wide as a space is one, unless it follows a number
-                if (gaps[i - 1] > size * 0.25 && !/\d/.test(letters[i - 1].text)) continue;
+                // Beside a number or after a list item's mark: a letter or an accent from another font is
+                // drawn on its own within a word too, a little apart
+                const isAfterMark = i < 8 && LIST_MARKER.test(letters.slice(0, i).map(({ text }) => text).join(''));
+                const isAfterNumber = /\d/.test(letters[i - 1].text);
+                if (!isAfterMark && !isAfterNumber && !/\d/.test(char.text)) continue;
+                // A gap as wide as a space is one, unless it follows either
+                if (gaps[i - 1] > size * 0.25 && !isAfterMark && !isAfterNumber) continue;
                 // (Words with a space before them start under each other by chance)
                 if (!(char.spacesBefore > 0) && !spaces.some(space => space.x0 > letters[i - 1].x0 && space.x0 < char.x0)) found.push({ char, x: char.x0, kind: 'text', y: char.y });
             }
