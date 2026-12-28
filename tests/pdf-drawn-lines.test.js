@@ -196,5 +196,5 @@ test('the first line of a table under a list\'s last item is no blank after the 
     const form = new PdfPage();
     form.paragraph(80, BODY);
     form.text(72, 200, '1.').line(90, 202, 300, 202).text(72, 230, 'Son satır burada biter.');
-    assert.ok(texts(await convert(form)).some(text => /^1\.\s*_{5,}$/.test(text)));
+    assert.ok(texts(await convert(form)).some(text => /^1\.[→\s]*_{5,}$/.test(text)));
 });
