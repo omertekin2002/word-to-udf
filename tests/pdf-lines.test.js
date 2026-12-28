@@ -69,6 +69,52 @@ test('a paragraph left of a list\'s markers ends the last item, however full its
     assert.match(found[2], /^Hukuki nedenler:/);
 });
 
+test('definitions that go on at the margin with a capital letter stay whole, also at the end of a page', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true });
+    const items = [['a) Ofis: Hayali Üniversitesinin Örnek Ofisini,'], ['b) Koordinatörlük: Hayali Üniversitesinin Örnek Teknoloji ve Araştırma Ofisi', 'Koordinatörlüğünü,'],
+        ['c) Yürütme Kurulu: Hayali Üniversitesinin Örnek Ofisine bağlı olan Yürütme', 'Kurulunu,']];
+    let y = 190;
+    for (const lines of items) for (const [i, line] of lines.entries()) {
+        if (i === 0 && lines.length > 1) justified(page, 107, y, line);
+        else page.text(i === 0 ? 107 : 72, y, line);
+        y += 14;
+    }
+    const found = texts(await convert(page));
+    for (const lines of items) assert.ok(found.includes(lines.join(' ')), found.join('\n'));
+});
+
+test('an item goes on at the margin after a line that ends with the number of an article', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(90, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true });
+    const lines = ['a) Yönetmeliğin ilgili bendi uyarınca üyeler, bu yönergenin 4.', 'Maddesi uyarınca hazırladıkları çalışmayı kurula sunar.'];
+    justified(page, 107, y, lines[0]);
+    page.text(72, y + 14, lines[1]);
+    page.paragraph(y + 28, 'b) Kurul, çalışmayı bir ay içinde inceler.', { left: 107, right: RIGHT, leading: 14 });
+    assert.ok(texts(await convert(page)).includes(lines.join(' ')));
+});
+
+test('a text in another color under a finished sentence that nearly fills its line is a paragraph of its own', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    for (const end of ['açılmıştır.', 'kapatılmıştır.', 'uzatılmıştır.']) y = page.paragraph(y, `Yönetim kurulu bu nedenle icra takibi başlatmış, borçlu ise takibe süresi içinde itiraz etmiş ve dosya ${end}`, { right: RIGHT, leading: 14, justify: true }) + 8;
+    // (Its first line reaches the edge with ordinary spaces)
+    page.text(75, y, 'Başvurucular, bedeli ödenmeden taşınmazlarının el değiştirmesinden ve ardından');
+    page.text(72, y + 14, 'idare mahkemesine yeterince hızlı biçimde ulaşamadıklarından yakınmaktadır.');
+    page.text(72, y + 28, 'Başvuru, süresinde yapılmadığından kabul edilemez bulunmuştur.', { color: '0 0.4 0.7' });
+    const found = texts(await convert(page));
+    assert.ok(found.includes('Başvuru, süresinde yapılmadığından kabul edilemez bulunmuştur.'), found.join('\n'));
+});
+
+test('a line that begins with a number, an empty line below another, starts a paragraph', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, `${BODY} ${BODY}`, { right: RIGHT, leading: 14, justify: true });
+    justified(page, 72, 200, 'Defterlerin zamanında ve eksiksiz olarak tutulması ve saklanması,');
+    page.paragraph(229, '1136 sayılı Kanun gereğince ivedilikle karar verilmesi zorunluluğuna uyulması ve kararın ilgililere bildirilmesi.', { right: RIGHT, leading: 14, justify: true });
+    const found = texts(await convert(page));
+    assert.ok(found.some(text => text.startsWith('1136 sayılı')), found.join('\n'));
+});
+
 test('an item as far from the right edge as its number is from the left isn\'t centered', async () => {
     const page = new PdfPage();
     let y = page.paragraph(80, BODY, { left: 76, right: 518, leading: 18 }) + 6;

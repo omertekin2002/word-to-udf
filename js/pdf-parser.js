@@ -3747,8 +3747,11 @@ class PdfParser {
         const long = lines.filter(line => line.words.length > 1 && line.x1 - line.x0 > widest * 0.6);
         const { value, weight } = heaviestGroup(long.map(line => [line.x1, 1]), 0.4);
         if (weight < 4 || weight < long.length * 0.4) return;
+        const isHanging = line => /[.,:;!?'"’”»)\]\u00ad\u2010–—-]$/.test(line.text);
+        // Where words end out there as well, that is another edge
+        if (long.filter(line => line.x1 > value + 0.7 && !isHanging(line)).length > long.length * 0.1) return;
         for (const line of long) {
-            if (line.x1 <= value + 0.7 || line.x1 > value + line.size * 0.45 || !/[.,:;!?'"’”»)\]\u00ad\u2010–—-]$/.test(line.text)) continue;
+            if (line.x1 <= value + 0.7 || line.x1 > value + line.size * 0.45 || !isHanging(line)) continue;
             line.x1 = value;
             line.words[line.words.length - 1].x1 = value;
         }
@@ -6213,7 +6216,8 @@ class PdfParser {
      * goes on from another item's. Also tells the lines that start where a paragraph's indented first
      * line does: `startsIn`, and `isIndentedAlike` where several do. `isListed`: another item of the list
      * starts at the same place and isn't in the middle. `isEntry`: another item's text goes on further in, or
-     * stops without a full stop before the next item, so a line further out isn't this one's.
+     * stops without a full stop before the next item, so a line further out isn't this one's unless
+     * the list goes on right after it: `isFollowed`.
      */
     markItems(lines, area) {
         const marked = lines.filter(line => {
@@ -6238,7 +6242,18 @@ class PdfParser {
             line.isFirst = Boolean(orders[i]) && !isOrdinal && orders[i].values.some(value => value === 1 || value === 0 || value === -1);
             line.isListed = line.inSequence && !this.isMiddle(line, area) || marked.some(other => other !== line && isAt(other) && !this.isMiddle(other, area));
         });
+        // Whether the list's next item stands at most a few lines below, at the same place
+        for (const [i, line] of marked.entries()) {
+            line.isFollowed = marked.slice(i + 1).some((other, k) => Math.abs(other.x0 - line.x0) <= SAME_POSITION && lines.indexOf(other) - lines.indexOf(line) <= 4 &&
+                (isNextMarker(orders[i], orders[i + 1 + k]) || (BULLET.test(line.words[0].text) && other.words[0].text === line.words[0].text)));
+        }
+        // Where such an item goes on further out, those at the end of a page or of the list do as well
+        const goingOut = marked.filter(line => {
+            const below = lines[lines.indexOf(line) + 1];
+            return line.isFollowed && !below.isItem && below.x0 < line.x0 - SAME_POSITION && !SENTENCE_END.test(line.text) && line.x1 + this.neededRoom(line, below) >= line.right - 1.5;
+        });
         for (const line of marked) {
+            line.isFollowed ||= goingOut.some(other => Math.abs(other.x0 - line.x0) <= SAME_POSITION);
             line.isEntry = marked.some(other => {
                 const below = lines[lines.indexOf(other) + 1];
                 if (!below || Math.abs(other.x0 - line.x0) > SAME_POSITION) return false;
@@ -6456,8 +6471,11 @@ class PdfParser {
             last.x0 > area.left + (area.right - area.left) * 0.55 && Math.abs(line.x0 - last.x0) <= SAME_POSITION) return false;
         if (group.length > 1) return Math.abs(line.x0 - group[1].x0) <= SAME_POSITION * 1.5;
         // A text further out than an item's marker isn't its own, unless paragraphs here start further in than they go on
+        // (A line between an item that isn't finished and the next of the list is its own, "Teknoloji Transfer Ofisi /
+        // Koordinatörlüğünü,", and a number ends no sentence: "yönergenin 4. / Maddesi")
         const isFurtherOut = first.isItem && line.x0 < first.x0 - SAME_POSITION;
-        if (isFurtherOut && !acrossPages && !goesOn && !isSplit && !first.startsIn && (first.isEntry || /[.!?…]["”’')\]]*$/.test(last.text))) return false;
+        const isEnded = /[.!?…]["”’')\]]*$/.test(last.text) ? !/(?:^|\s)\d{1,3}\.$/.test(last.text) : first.isEntry && !first.isFollowed;
+        if (isFurtherOut && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one
         if (line.startsIn && !goesOn && !isSplit && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
         if (line.x0 <= first.x0 + SAME_POSITION) {
@@ -6513,10 +6531,10 @@ class PdfParser {
         // (A sentence also goes on with a number, "6 Ocak / 2022", unless that starts an item or a row under another)
         const countsOn = Number.parseInt(line.text, 10) === Number.parseInt(group[0].text, 10) + 1;
         const hasColumns = [last, line].some(({ words }) => words.some(word => word.tab));
-        const goesOnAtNumber = isOpen && !hasColumns && /^\d/.test(line.text) && !startsWithMarker(line) && !countsOn;
+        const goesOnAtNumber = isOpen && !hasColumns && pitch <= size * 1.9 && /^\d/.test(line.text) && !startsWithMarker(line) && !countsOn;
         // A cell's heading of two lines, which nothing else there shows the distance of
         const isHeading = last.cellLines === 2 && isOpen && !hasColumns && !line.isItem && pitch <= size * 2 && this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold';
-        return isFull && pitch <= size * MAX_PITCH && (isEven || isHeading || ((goesOn || goesOnAtNumber) && pitch <= size * 2.6));
+        return isFull && pitch <= size * MAX_PITCH && (isEven || isHeading || goesOnAtNumber || (goesOn && pitch <= size * 2.6));
     }
 
     /**
@@ -6619,8 +6637,9 @@ class PdfParser {
             if ((area.justified && flush.length > 1) || flush.some(other => this.isStretched(other)) || last.isFlushBlock) return true;
             // One line that reaches the edge can do so by chance, but hardly right before a finished sentence
             const isFinished = flush.length > 0 && this.isFinished(last, line) && !/^\p{Ll}/u.test(line.text);
-            // (nor where paragraphs have space between them, and here is none)
-            const isClose = Boolean(last.pitchInside) && line.y - last.y <= last.pitchInside + 0.7;
+            // (nor where paragraphs have space between them, and here is none; one in another color is another)
+            const colorAt = ({ words }, at) => words.at(at).chars.at(at).color;
+            const isClose = Boolean(last.pitchInside) && line.y - last.y <= last.pitchInside + 0.7 && String(colorAt(last, -1)) === String(colorAt(line, 0));
             if (area.justified && !isClose && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
         }
         // A heading in bold, not a sentence in bold that happens to begin or end with a line
