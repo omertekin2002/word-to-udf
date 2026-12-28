@@ -875,3 +875,15 @@ test('a label at the middle of its value is written before it, one at its top st
         assert.deepEqual(outline(await convert(target)).slice(1, -1), expected, isMiddle ? 'middle' : 'top');
     }
 });
+
+test('labels and quantities at the middle of amounts broken over two lines are written before them', async () => {
+    const rows = [['Kalem', 'Adet', ['Tutar']], ['Nakliye', '34', ['2.765.587,6', '0 TL']], ['Boya', '21', ['3.151.661,0', '2 TL']], ['Tesisat', '8', ['570,61 TL']], ['Sigorta', '5', ['2.968.841,1', '8 TL']]];
+    const target = page({ after: 320 });
+    rows.forEach(([label, count, value], i) => {
+        const y = 118 + i * 32;
+        target.text(77, y, label, { size: 11 }).text(200, y, count, { size: 11 });
+        value.forEach((text, k) => target.text(240, y + (k - (value.length - 1) / 2) * 12.6, text, { size: 11 }));
+    });
+    const lines = outline(await convert(target)).slice(1, -1).filter(text => /\p{L}/u.test(text));
+    assert.deepEqual(lines, rows.map(([label, count, value]) => `${label}→${count}→${value.join('')}`));
+});

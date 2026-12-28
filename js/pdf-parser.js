@@ -2189,8 +2189,8 @@ class PdfParser {
      */
     isBrokenValue(end, start, line) {
         const isWhole = text => /^(?:\d{1,2}([./])\d{1,2}\1(?:\d{2}|(?:19|20)\d{2})|\d{1,3}(?:\.\d{3})*,\d{2})$/.test(text);
-        return Boolean(line.cellWidth) && line.words.length === 1 && /\d$/.test(end) && /^\d{1,3}$/.test(start) &&
-            line.x1 - line.x0 + line.size * 0.5 > line.cellWidth - 11 && isWhole(end + start) && !isWhole(end);
+        const isFull = line.isFullValue || (Boolean(line.cellWidth) && line.words.length === 1 && line.x1 - line.x0 + line.size * 0.5 > line.cellWidth - 11);
+        return isFull && /\d$/.test(end) && /^\d{1,3}$/.test(start) && isWhole(end + start) && !isWhole(end);
     }
 
     /** Whether a hyphen at the end of a line can have split a word: letters of one case around it */
@@ -3649,43 +3649,52 @@ class PdfParser {
      */
     raiseLabels(lines) {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
-        const labelled = lines.map(line => {
-            const at = line.words.findIndex((word, i) => i > 0 && word.x0 - line.words[i - 1].x1 > line.size * 1.2);
-            return at > 0 && at <= 5 ? { label: line.words.slice(0, at), x: line.x0, start: line.words[at].x0 } : null;
+        // What stands before each wide gap of a line: "Label   34   1.250,00" has two
+        const labelled = lines.map(line => line.words.flatMap((word, i) => (i > 0 && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
+            ? [{ label: line.words.slice(0, i), x: line.x0, start: word.x0 }] : [])));
+        // (a label alone between two lines of its value stands before them, too)
+        lines.forEach((line, i) => {
+            const [above, below] = [lines[i - 1], lines[i + 1]];
+            if (above && below && isNear(above.x0, below.x0) && line.x1 < above.x0 - line.size) labelled[i].push({ label: line.words, x: line.x0, start: above.x0, isBetween: true });
         });
-        const starts = labelled.filter(own => own && labelled.filter(other => other && isNear(other.x, own.x) && isNear(other.start, own.start)).length > 1);
+        const starts = labelled.flat().filter((own, i, all) => all.filter(other => isNear(other.x, own.x) && isNear(other.start, own.start)).length > 1);
         const found = [];
         for (const { x, start } of starts.filter((own, i) => starts.findIndex(other => isNear(other.x, own.x) && isNear(other.start, own.start)) === i)) {
             const isValue = line => line && isNear(line.x0, start);
             const isAlone = line => isNear(line.x0, x) && line.x1 < start - line.size && line.words.length <= 5;
-            const right = most(lines.filter((line, i) => isValue(line) || (labelled[i] && isNear(labelled[i].start, start))).map(line => line.x1));
-            const own = [];
-            let isAtTop = false;
+            const right = most(lines.filter((line, i) => isValue(line) || labelled[i].some(other => !other.isBetween && isNear(other.start, start))).map(line => line.x1));
+            const values = [];
             lines.forEach((line, i) => {
-                const isBeside = labelled[i] && isNear(labelled[i].x, x) && isNear(labelled[i].start, start);
+                const beside = labelled[i].find(other => !other.isBetween && isNear(other.x, x) && isNear(other.start, start));
+                const isBeside = Boolean(beside);
                 if (!isBeside && !isAlone(line)) return;
                 // The value's lines, one step apart
                 const near = isBeside ? [line] : [lines[i - 1], lines[i + 1]].filter(isValue);
                 if (near.length === 0 || (!isBeside && near.length < 2)) return;
                 let [from, to] = isBeside ? [i, i] : [i - 1, i + 1];
-                const steps = [[lines[i - 1], line], [line, lines[i + 1]]].filter(pair => pair.every(Boolean) && pair.some(isValue)).map(([a, b]) => b.y - a.y);
+                // Half a line over or under its label the value is on the label's line all the same
+                const labelY = isBeside ? this.partOf(line, beside.label).y : line.y;
+                const yOf = own => (isBeside && own === line ? this.partOf(line, line.words.slice(beside.label.length)).y : own.y);
+                const steps = [[lines[i - 1], line], [line, lines[i + 1]]].filter(pair => pair.every(Boolean) && pair.some(isValue)).map(([a, b]) => yOf(b) - yOf(a));
                 const pitch = isBeside ? least(steps) : near[1].y - near[0].y;
                 // Each line but the last is full: the text goes on beside the label
                 const goesOn = (a, b) => {
                     const above = lines[a];
-                    const first = isBeside && b === i ? line.words[labelled[i].label.length] : lines[b].words[0];
-                    return lines[b].y - above.y <= pitch * 1.1 && above.x1 + above.size * 0.2 + first.x1 - first.x0 > right - 1.5;
+                    const first = isBeside && b === i ? line.words[beside.label.length] : lines[b].words[0];
+                    return yOf(lines[b]) - yOf(above) <= pitch * 1.1 && above.x1 + above.size * 0.2 + first.x1 - first.x0 > right - 1.5;
                 };
                 if (!isBeside && !goesOn(from, to)) return;
                 while (isValue(lines[from - 1]) && goesOn(from - 1, from)) from--;
                 while (isValue(lines[to + 1]) && goesOn(to, to + 1)) to++;
                 if (from === to) return;
-                if (from === i) isAtTop = true;
                 const value = lines.slice(from, to + 1).filter(other => other !== line || isBeside);
-                const isMiddle = Math.abs((value[0].y + value[value.length - 1].y) / 2 - (isBeside ? this.partOf(line, labelled[i].label) : line).y) <= pitch * 0.15;
-                if (from < i && isMiddle) own.push({ line, first: lines[from], value: value.slice(1), label: isBeside ? labelled[i].label : line.words, rest: isBeside ? line.words.slice(labelled[i].label.length) : [] });
+                const isMiddle = Math.abs((yOf(value[0]) + yOf(value[value.length - 1])) / 2 - labelY) <= pitch * 0.15;
+                const isAtTop = Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
+                values.push({ pitch, isAtTop, isRaised: from < i && isMiddle, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
-            if (!isAtTop) found.push(...own);
+            // Lines further apart than the closest are values of one line in rows under each other
+            const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);
+            if (!own.some(value => value.isAtTop)) found.push(...own.filter(value => value.isRaised));
         }
         if (found.length === 0) return lines;
         return lines.map(line => {
@@ -3694,7 +3703,7 @@ class PdfParser {
             if (!raised) return found.some(({ value }) => value.includes(line)) ? { ...line, isWrapped: true } : line;
             const label = raised.label.map(word => ({ ...word, chars: word.chars.map(char => ({ ...char, y: line.y })) }));
             const [first, ...rest] = line.words;
-            return { ...line, ...this.lineOf([...label, { ...first, gap: first.x0 - label[label.length - 1].x1 }, ...rest], line.y, line.size) };
+            return { ...line, ...this.lineOf([...label, { ...first, gap: first.x0 - label[label.length - 1].x1 }, ...rest], line.y, line.size), isFullValue: line.words.length === 1 };
         }).filter(Boolean);
     }
 
