@@ -1494,7 +1494,7 @@ class PdfPageInterpreter {
         const isClose = bbox[2] - bbox[0] >= Math.abs(xStep) * 0.99 && bbox[3] - bbox[1] >= Math.abs(yStep) * 0.99;
         const share = count / (steps * steps) * Math.min(1, (bbox[2] - bbox[0]) / Math.abs(xStep)) * Math.min(1, (bbox[3] - bbox[1]) / Math.abs(yStep));
         const found = { isWhole: isClose && !hasPictures && count === steps * steps, color: colors.size === 1 ? [...colors][0] : null, share,
-            isEmpty: [cell.covers, cell.unclear, cell.rules, cell.dots, cell.drawings].every(items => items.length === 0) };
+            isEmpty: [cell.covers, cell.unclear, cell.rules, cell.dots, cell.drawings, cell.chars].every(items => items.length === 0) };
         known.set(key, found);
         return found;
     }
@@ -1509,6 +1509,23 @@ class PdfPageInterpreter {
         if (!tile) return '#808080';
         const { color: own, isEmpty } = this.tile(isStroke);
         return isEmpty ? null : own || '#000000';
+    }
+
+    /**
+     * What letters are filled with now, or outlined with
+     * @returns {{color: ?string, isWhole: boolean, shading: ?Object, shown: number, share: number}} color: null where it
+     *   isn't known or there are several; isWhole: it is all they are painted with, without the gaps of a
+     *   pattern; shading: the gradient, see addCover; shown: their opacity, 0 for a pattern that draws
+     *   nothing; share: how much of them is painted
+     */
+    ink(isStroke = false) {
+        const [color, tile] = isStroke ? [this.state.stroke, this.state.strokeTile] : [this.state.fill, this.state.tile];
+        const shown = this.opacity(isStroke);
+        if (color !== null) return { color, isWhole: true, shading: null, shown, share: 1 };
+        if (!tile) return { color: null, isWhole: true, shading: isStroke ? null : this.state.shading, shown, share: 1 };
+        const pattern = this.tile(isStroke);
+        const isKnown = pattern.isWhole || pattern.share > 0;
+        return { color: pattern.color, isWhole: pattern.isWhole, shading: null, shown: pattern.isEmpty ? 0 : shown, share: isKnown ? pattern.share : 1 };
     }
 
     /** Whether what is painted now in a color hides what is under it by itself */
@@ -1802,17 +1819,24 @@ class PdfPageInterpreter {
         // Letters slanted by the matrix rather than by the font
         const slant = Math.abs(text[0] * text[2] + text[1] * text[3]) /
             ((Math.hypot(text[0], text[1]) * Math.hypot(text[2], text[3])) || 1);
-        // Outlined only, or outlined around white: the outline is what is seen
+        // Outlined only, or outlined around white or around next to nothing: the outline is what is seen
         const isOutline = state.mode === 1 || state.mode === 5;
+        const isBoth = state.mode === 2 || state.mode === 6;
         const isWhite = color => color !== null && brightness(color) > 250;
-        const usesStroke = isOutline || ((state.mode === 2 || state.mode === 6) && isWhite(state.fill));
-        const solid = usesStroke ? state.stroke : state.fill;
+        const [filled, stroked] = [this.ink(), this.ink(true)];
+        const isHollow = isBoth && filled.shown < 0.5 && stroked.shown > filled.shown;
+        const usesStroke = isOutline || isHollow || (isBoth && isWhite(state.fill));
+        const { color: ink, isWhole, shading } = usesStroke ? stroked : filled;
+        const solid = isWhole ? ink : null;
         const alpha = this.opacity(usesStroke);
         const isMask = this.hiddenDepth > 0;
-        const hidden = !(this.visible || (isMask && this.contentStack.every(Boolean))) || this.opacity(isOutline) === 0;
+        const hidden = !(this.visible || (isMask && this.contentStack.every(Boolean))) || (this.opacity(isOutline) === 0 && !(isBoth && stroked.shown > 0));
         const invisible = state.mode === 3 || state.mode === 7;
+        // Painted with a pattern that draws nothing, or little
+        const isUnpainted = !isMask && (usesStroke ? stroked : filled).shown === 0 && alpha > 0;
+        const isSparse = !isMask && !isWhole && (usesStroke ? stroked : filled).share < 0.2;
         // Filled and outlined: how word processors draw bold in a font without one
-        const outlined = state.mode === 2 && state.lineWidth > 0;
+        const outlined = state.mode === 2 && state.lineWidth > 0 && !isHollow;
         if (font.failed && glyphs.length === 0 && !hidden && !invisible && !isMask) this.missing++;
 
         const scale = Math.hypot(text[0], text[1]) * Math.abs(hScale);
@@ -1887,6 +1911,8 @@ class PdfPageInterpreter {
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
                 color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid, modes: [state.blend, state.group.blend].filter(mode => mode !== 'source-over'),
+                // Only a hint of its color, to tell whether it shows: a pattern with gaps, a gradient
+                ...(solid === null && (ink || shading) ? { hint: { color: ink, shading } } : {}),
                 ...(isGuessed ? { isGuessed } : {}), isOutline: usesStroke, alpha, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
@@ -1899,11 +1925,11 @@ class PdfPageInterpreter {
                 if (state.mode === 7) clipped.push(char);
             } else {
                 const shown = masks.map(mask => shownThroughMask(mask, { x0: char.x0, x1: char.x1, y0: middle[1] - size / 6, y1: middle[1] + size / 6 }));
-                if (shown.includes(0)) {
+                if (shown.includes(0) || isUnpainted) {
                     if (string !== ' ') this.masked.push(char);
                     continue;
                 }
-                if (shown.includes(null) && string !== ' ') this.faded++;
+                if ((shown.includes(null) || isSparse) && string !== ' ') this.faded++;
                 if (isCut) char.place = place;
                 this.chars.push(char);
                 if (string !== ' ' && this.scope) this.drawnIn.add(this.scope);
@@ -2366,13 +2392,16 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
     const repaired = markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
-    await readShadings(page, interpreter.covers);
+    await readShadings(page, [...interpreter.covers, ...new Set(interpreter.chars.map(({ hint }) => hint).filter(Boolean))]);
     const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));
     const lost = [...interpreter.images.filter(isLost), ...interpreter.absent];
     interpreter.images = interpreter.images.filter(image => !lost.includes(image) && !isTransparent(image));
     interpreter.unclear.push(...lost);
     interpreter.covers = interpreter.covers.filter(({ image }) => !image || !lost.includes(image));
+    const hinted = interpreter.chars.filter(char => char.hint && takeHint(char));
     const hidden = takeHiddenLetters(interpreter);
+    // Light letters keep their color, as white text has it; others are written in the editor's
+    for (const char of hinted) if (brightness(char.solid) > 200) char.color = blendColor(char.solid, Math.max(char.alpha, MIN_TEXT_OPACITY)); else char.solid = null;
     const isWritten = writtenPlaces(interpreter.chars);
     const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
     // (One or two letters are those a cell's background runs over)
@@ -2422,6 +2451,19 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         skew,
         annotations
     };
+}
+
+/**
+ * Give a letter painted with a gradient or a pattern the color it has all over, if it is one
+ * @returns {boolean} Whether it has
+ */
+function takeHint(char) {
+    const { color, colorAt } = char.hint;
+    const points = [...char.body, ...pointsAcross(char, letterWidth(char) * 0.4, 5)];
+    const colors = color ? [color] : colorAt ? points.map(([x, y]) => colorAt(x, y)) : [null];
+    if (!colors.every(own => own && isSameColor(own, colors[0]))) return false;
+    char.solid = colors[Math.floor(colors.length / 2)];
+    return true;
 }
 
 /** Give each area painted with a gradient its colors: colorAt, see gradientColors, and all of them */
