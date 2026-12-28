@@ -75,6 +75,9 @@ const DEFAULT_PDF_MARGIN = 70.9;
 const MIN_PDF_MARGIN = 20;
 const MAX_PDF_VERTICAL_MARGIN = 113.4;
 
+/** A sum of money or a share, not a date or a number of a file */
+const SUM_OF_MONEY = /^[-+(]?(?:[₺$€%]\s?)?\d{1,3}(?:[.\s]?\d{3})*(?:,\d{1,4}\)?(?:\s?(?:TL|TRY|USD|EUR|[₺$€%]))?|\)?\s?(?:TL|TRY|USD|EUR|[₺$€%]))$/;
+
 // How close two positions are to count as the same, in points
 const SAME_POSITION = 2;
 // How far from the left margin a table may start, and how tall its rows may be, before its place or
@@ -83,6 +86,10 @@ const MOVED_TABLE = 9;
 const TALL_ROW = 28.35;
 // The most a row's height counts for, in points (about 7 cm)
 const MOST_ROW_HEIGHT = 200;
+// The most text, in letters and in points, that a box is written with in one row, and a paragraph in a box at
+// all: the editor may not break a row across pages, and this is about half a page (as for a Word box)
+const MOST_BOX_TEXT = 1500;
+const MOST_BOX_HEIGHT = 400;
 // Letters and digits a scanned page may still show (a stamp, a page number) before it counts as text
 const MAX_SCAN_LETTERS = 60;
 // The share of a large picture that has to be writing of its own for the page to be a scan
@@ -429,6 +436,7 @@ class PdfParser {
         this.pictureBytes = 0;
         this.contentLost = null;
         this.frame = null; // The last frame around a page: see tablesOf
+        this.openBox = null; // The last box a page's end cut: see tablesOf
         this.columns = null; // Those of the last page set in columns: see splitColumns
         this.messages.length = 0;
         const signed = this.hasSignature(bytes);
@@ -1167,6 +1175,7 @@ class PdfParser {
         if (await isStopped()) return null;
         this.measureText(written);
         this.markTitles(written);
+        this.written = this.writtenPage(pages);
 
         const elements = [];
         const notes = [];
@@ -1181,12 +1190,13 @@ class PdfParser {
         }
         for (const page of this.blankSheets) if (page.isBlank) this.addFinding('pdfBlankPages', '', page.number);
         this.appendNotes(elements, notes);
+        const parted = this.partTallBoxes(elements);
 
         this.reportFonts(written);
         const pageSetup = this.pageSetup(pages, header, footer);
         const finish = list => list.map(element => this.finishElement(element, pageSetup));
         const document = {
-            elements: finish(elements),
+            elements: finish(parted),
             header: header.length > 0 ? finish(header) : null,
             footer: footer.length > 0 ? finish(footer) : null,
             pageNumber,
@@ -2696,8 +2706,13 @@ class PdfParser {
                 for (const rule of frame.rules) rule.used = true;
             }
             for (let i = 0; i < left; i++) this.addFinding('pdfTables', '', page.number);
+            // A box over several pages has only its sides on those in the middle
+            const goesOn = frames.length === 0 && this.openBox && this.openBox.page === page.number - 1 && withOpenBox(page, this.openBox.table, tables);
+            if (goesOn) page.tables = goesOn;
+            const last = page.tables[page.tables.length - 1];
+            if (last && isBox(last) && isOpenAt(last, false)) this.openBox = { page: page.number, table: last };
         }
-        return tables;
+        return page.tables;
     }
 
     /** Whether a line is level with one of the page's tables */
@@ -2971,33 +2986,42 @@ class PdfParser {
     }
 
     /**
+     * The one page the document gets: turned as most are, with the margins most have
+     * @returns {Object} area and bottomMargin: null where no page has text
+     */
+    writtenPage(pages) {
+        const landscape = pages.filter(page => page.width > page.height).length > pages.length / 2;
+        const measured = pages.filter(page => (page.width > page.height) === landscape && page.area);
+        const [width, height] = landscape ? [A4_POINTS[1], A4_POINTS[0]] : A4_POINTS;
+        if (measured.length === 0) return { landscape, width, height, measured, area: null, bottomMargin: null };
+        const areas = [...new Set(measured.map(page => page.area))];
+        const area = areas.reduce((a, b) => (measured.filter(page => page.area === b).length > measured.filter(page => page.area === a).length ? b : a));
+        const bottomMargin = Math.min(measured.length > 1 ? MAX_PDF_VERTICAL_MARGIN : DEFAULT_PDF_MARGIN, height - area.pageBottom);
+        return { landscape, width, height, measured, area, bottomMargin };
+    }
+
+    /**
      * The page setup written: UDF has only A4, so another size keeps its text width where it fits
      * @returns {Object} See DocxParser.parsePageSetup
      */
     pageSetup(pages, header, footer) {
-        const landscape = pages.filter(page => page.width > page.height).length > pages.length / 2;
-        const main = pages.filter(page => (page.width > page.height) === landscape);
-        const [width, height] = landscape ? [A4_POINTS[1], A4_POINTS[0]] : A4_POINTS;
+        const { landscape, width, height, measured, area, bottomMargin } = this.writtenPage(pages);
         for (const page of pages) {
             const isA4 = Math.abs(page.width - width) <= 6 && Math.abs(page.height - height) <= 6;
             if (!isA4) this.addFinding('pdfPageSetup', `${Math.round(page.width * 25.4 / 72)} × ${Math.round(page.height * 25.4 / 72)} mm`, page.number);
         }
 
-        const measured = main.filter(page => page.area);
         const margin = value => Math.round(Math.max(MIN_PDF_MARGIN, value) * 10) / 10;
         if (measured.length === 0) {
             // Pictures of pages only: as large as the paper lets them be
             return { leftMargin: MIN_PDF_MARGIN, rightMargin: MIN_PDF_MARGIN, topMargin: MIN_PDF_MARGIN, bottomMargin: MIN_PDF_MARGIN, landscape };
         }
-        // The margins most pages have
-        const areas = [...new Set(measured.map(page => page.area))];
-        const area = areas.reduce((a, b) => (measured.filter(page => page.area === b).length > measured.filter(page => page.area === a).length ? b : a));
         const leftMargin = margin(Math.min(area.left, width * 0.4));
         const setup = {
             leftMargin,
             rightMargin: margin(width - leftMargin - (area.right - area.left)),
             topMargin: margin(area.writtenTop),
-            bottomMargin: margin(Math.min(measured.length > 1 ? MAX_PDF_VERTICAL_MARGIN : DEFAULT_PDF_MARGIN, height - area.pageBottom)),
+            bottomMargin: margin(bottomMargin),
             landscape
         };
         if (header.length > 0) setup.headerOffset = margin(Math.min(setup.topMargin / 2, 35.4));
@@ -3092,6 +3116,7 @@ class PdfParser {
         }
 
         area.tight = this.missingHeight(all, page);
+        if (area.tight === 0) this.fitGap(all, below, page);
         const added = joined ? [...blocks.slice(isRunOn ? 1 : 0), ...below] : all;
         let before = isRunOn ? blocks[0] : null;
         let end = isRunOn ? blocks[0] : last;
@@ -3199,6 +3224,26 @@ class PdfParser {
     }
 
     /**
+     * Make the widest gap of a page that ends early no wider than the page written has room for, less
+     * a line: an address at its foot can stand in the margin, and would go to a page of its own.
+     * @param {Array<Object>} below - Those of the blocks that stand in the margin
+     */
+    fitGap(blocks, below, page) {
+        const { area, height, bottomMargin } = this.written;
+        const last = blocks[blocks.length - 1];
+        if (!area || blocks.length < 2 || page.area.paper !== area.paper || !last.lines) return;
+        const gapOf = i => blocks[i].top - blocks[i - 1].bottom;
+        const widest = blocks.map((block, i) => i).slice(1).reduce((a, b) => (gapOf(b) >= gapOf(a) ? b : a));
+        const { size, y } = last.lines[last.lines.length - 1];
+        const pitch = page.area.pitchOf(page.area.size);
+        const isBelow = below.includes(blocks[widest]);
+        if (!isBelow && gapOf(widest) < page.height * 0.12) return;
+        const end = y + size * (SINGLE_LINE * (last.lineSpacing || 1) - 0.9);
+        const over = end - page.area.writtenTop + size * SINGLE_LINE - (height - area.writtenTop - Math.max(MIN_PDF_MARGIN, bottomMargin));
+        if (over > 0) blocks[widest].lessSpace = Math.min(over, gapOf(widest) - (isBelow ? size * 0.5 : pitch * 2));
+    }
+
+    /**
      * Keep the empty space above a block: as empty lines where whole lines fit it, as petitions
      * are typed, else as space above the paragraph
      */
@@ -3214,6 +3259,7 @@ class PdfParser {
             const less = Math.min(extra, area.tight);
             [extra, area.tight] = [extra - less, area.tight - less];
         }
+        if (block.lessSpace > 0) extra -= block.lessSpace;
         if (extra < 1) return;
         const lines = Math.round(extra / pitch);
         if (lines >= 1 && lines <= MAX_EMPTY_LINES && Math.abs(extra - lines * pitch) <= Math.max(0.8, pitch * 0.08 * Math.sqrt(lines))) {
@@ -5044,7 +5090,7 @@ class PdfParser {
             rows.push({ type: 'row', cells: parsed, xs, height: Math.min(MOST_ROW_HEIGHT, Math.round(level.get(heights[row]) * 10) / 10) });
         }
         return {
-            type: 'table', rows, xs, top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs),
+            type: 'table', rows, xs, top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
             isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
             // Rows with no line between them: then a page's end without one says nothing
             hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
@@ -5161,12 +5207,14 @@ class PdfParser {
      */
     alignColumns(cells) {
         const columns = new Map();
+        const cellOf = new Map();
         for (const cell of cells) {
             for (const paragraph of cell.blocks) {
                 if (!paragraph.lines || paragraph.lines.length > 1 || paragraph.tabStops || paragraph.alignment === 'justify') continue;
                 const key = `${cell.column} ${cell.right}`;
                 if (!columns.has(key)) columns.set(key, []);
                 columns.get(key).push(paragraph);
+                cellOf.set(paragraph, cell);
             }
         }
         const align = (paragraph, alignment) => {
@@ -5178,6 +5226,17 @@ class PdfParser {
             const group = place => heaviestGroup(lines.map(line => [place(line), 1]), 1.2);
             const [starts, ends, middles] = [group(line => line.x0), group(line => line.x1), group(line => (line.x0 + line.x1) / 2)];
             const isAt = (value, best) => Math.abs(value - best.value) <= 1.2;
+            // Amounts all as wide start level too: those that end at the cell's margin and start further from it
+            const amounts = paragraphs.filter(paragraph => {
+                const [line] = paragraph.lines;
+                const { x0, x1 } = cellOf.get(paragraph);
+                return paragraph.alignment === 'left' && SUM_OF_MONEY.test(line.text) && isAt(line.x0, starts) && isAt(line.x1, ends) &&
+                    x1 - line.x1 <= 7 && line.x0 - x0 >= x1 - line.x1 + 3;
+            });
+            if (amounts.length > 1 && amounts.length >= lines.length * 0.6) {
+                for (const paragraph of amounts) align(paragraph, 'right');
+                continue;
+            }
             for (const [best, place, alignment] of [[ends, line => line.x1, 'right'], [middles, line => (line.x0 + line.x1) / 2, 'center']]) {
                 const own = paragraphs.filter(({ lines: [line] }) => isAt(place(line), best));
                 const from = own.map(({ lines: [line] }) => line.x0);
@@ -5408,6 +5467,61 @@ class PdfParser {
                 }
             }
         }
+    }
+
+    /**
+     * Write a box around more text than half a page with a row for each paragraph and no line between
+     * them, so that it can go on over a page even if the editor keeps a row whole. A paragraph that is
+     * as long by itself is written without the box.
+     */
+    partTallBoxes(elements) {
+        const lettersOf = block => (block.type === 'table' ? sum(block.rows.map(row => this.rowText(row).length)) : sum(block.runs.map(run => (run.text || '').length)));
+        const heightOf = block => {
+            if (block.type === 'table') return block.bottom - block.top;
+            const pictures = most(block.runs.filter(run => run.type === 'image').map(run => run.height), 0);
+            return (block.spaceBefore || 0) + pictures + sum((block.lines || []).map(line => line.size * SINGLE_LINE * (block.lineSpacing || 1)));
+        };
+        const isTall = blocks => sum(blocks.map(lettersOf)) > MOST_BOX_TEXT || sum(blocks.map(heightOf)) > MOST_BOX_HEIGHT;
+        return elements.flatMap(element => {
+            if (element.type !== 'table' || element.xs.length !== 2) return [element];
+            const isLong = ({ header, cells: [cell] }) => !header && isTall(cell.blocks);
+            if (!element.rows.some(isLong)) return [element];
+            const parts = [];
+            let rows = [];
+            const close = () => {
+                if (rows.length > 0) parts.push({ ...element, rows });
+                rows = [];
+            };
+            for (const row of element.rows) {
+                if (!isLong(row)) {
+                    rows.push(row);
+                    continue;
+                }
+                const [cell] = row.cells;
+                const { height, ...own } = row;
+                // What stays in the box, from one paragraph too long for it to the next
+                let run = [];
+                const closeRun = () => {
+                    run.forEach((block, i) => rows.push({
+                        ...own, cells: [{ ...cell, vAlign: 'top', blocks: [block], borders: { ...cell.borders, ...(i > 0 ? { top: null } : {}), ...(i < run.length - 1 ? { bottom: null } : {}) } }]
+                    }));
+                    run = [];
+                };
+                for (const block of cell.blocks) {
+                    if (block.type === 'table' || !isTall([block])) {
+                        run.push(block);
+                        continue;
+                    }
+                    closeRun();
+                    close();
+                    parts.push(block);
+                    this.addFinding('pdfDrawings', block.runs.map(({ text }) => text || '').join(''), element.page);
+                }
+                closeRun();
+            }
+            close();
+            return parts;
+        });
     }
 
     // ---- Pictures and the finished document ----------------------------------------------------

@@ -109,6 +109,20 @@ Each observation is one record: the sample id, the converter revision (the value
 - `full-width` — the table reaches the right margin: `columnSpans` is read only as shares. The `tableWidth` note stays, and its message in both languages and the README's "Table width" item say for certain that the table is stretched across the page. Whether to keep the width and place of narrow tables with empty borderless columns on either side is for a plan turn to decide.
 - `inconclusive` — any other width: change nothing, record it.
 
+### `tall-row`
+
+**Soru:** Bir sayfadan uzun bir tablo satırı (`<row>`) sonraki sayfada sürüyor mu? **Kontrol:** `tallRows`. **İstisna:** yok.
+
+- `breaks` — 60. satır ikinci sayfada: uzun satır sayfaya bölünüyor. `tallRows` kontrolünü kaldırın. Uzun çerçeveli metnin her paragrafa bir satırla yazılması (`js/docx-parser.js` içinde `MAX_BOX_TEXT` ve `MAX_BOX_HEIGHT`, `js/pdf-parser.js` içinde `partTallBoxes`) artık gerekmez; kaldırılıp kaldırılmayacağını bir plan turu kararlaştırır.
+- `cut` — satırlar ilk sayfanın sonunda kesiliyor ya da tablo hiç görünmüyor: metin kayboluyor. `tallRows` kontrolü kalır ve iki dildeki iletisi bunu kesin olarak söyler; bir sayfadan uzun hücrelerin birkaç satıra nasıl bölüneceğini bir plan turu kararlaştırır.
+- `inconclusive` — başka bir şey görünüyor: hiçbir şeyi değiştirmeyin, yalnızca kaydedin.
+
+**Question:** Does a table row (`<row>`) longer than a page go on over the next page? **Check:** `tallRows`. **Exception:** none.
+
+- `breaks` — line 60 on the second page: a long row is broken over pages. Retire the `tallRows` check. Writing long bordered text with a row for each paragraph (`MAX_BOX_TEXT` and `MAX_BOX_HEIGHT` in `js/docx-parser.js`, `partTallBoxes` in `js/pdf-parser.js`) is then no longer needed; whether to remove it is for a plan turn to decide.
+- `cut` — lines cut off at the end of the first page, or no table at all: text is lost. The `tallRows` check stays, and its message in both languages says so for certain; how to part cells longer than a page into several rows is for a plan turn to decide.
+- `inconclusive` — anything else: change nothing, record it.
+
 ### `utf16-offsets`
 
 **Soru:** Biçim konumları (`startOffset`, `length`) UTF-16 birimiyle mi sayılıyor? **Kontrol:** `astralCharacters`. **İstisna:** yok.

@@ -384,6 +384,27 @@ function meetingRules(rules) {
 
 // ---- Tables ruled in part, or only shaded ----------------------------------------------------
 
+const columnEdges = new WeakMap(); // See isColumnGap
+
+/**
+ * Whether a space hardly wider than one between words parts two columns, as where the text of a cell
+ * fills it: two other lines near have a wide space that starts or ends there, or one just like it
+ * that isn't the space after an item's number
+ */
+function isColumnGap(lines, line, from, to) {
+    if (!columnEdges.has(lines)) {
+        const edges = [];
+        for (const { words, size, y } of lines) {
+            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.55) edges.push({ y, from: words[i].x1, to: word.x0, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: /^(?:[\p{L}\p{N}]{1,3}[.):-]+|\P{L}?)$/u.test(words[i].text) }); });
+        }
+        columnEdges.set(lines, edges);
+    }
+    const near = columnEdges.get(lines).filter(edge => Math.abs(edge.y - line.y) > line.size * 0.5 && Math.abs(edge.y - line.y) < line.size * 20);
+    const isAt = (a, b) => Math.abs(a - b) <= 1.5;
+    return near.filter(edge => edge.isWide && isAt(edge.to, to)).length > 1 || near.filter(edge => edge.isWide && isAt(edge.from, from)).length > 1 ||
+        near.filter(edge => !edge.isMarker && isAt(edge.from, from) && isAt(edge.to, to)).length > 1;
+}
+
 /**
  * The stretches of a line in a table that text fills: words no further apart than words are
  * @param {Array<Object>} lines - The page's lines
@@ -400,7 +421,8 @@ function textSpans(lines, box) {
             const middle = (word.x0 + word.x1) / 2;
             if (middle <= box.x0 - 1 || middle >= box.x1 + 1) continue;
             const last = spans[spans.length - 1];
-            if (last && word.x0 - last.to < line.size * 0.9) {
+            const gap = last ? word.x0 - last.to : 0;
+            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.55 && isColumnGap(lines, line, last.to, word.x0))) {
                 last.to = Math.max(last.to, word.x1);
                 last.words.push(word);
             } else {
@@ -433,7 +455,7 @@ function joinSpans(spans, gap) {
 function textColumns(rows) {
     const filled = rows.filter(lines => lines.length > 0);
     const size = median(filled.flatMap(lines => lines.map(line => line.size)));
-    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.9);
+    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.55);
     const spans = rows.map(spansOf);
     const parted = spans.filter(own => own.length > 1);
     if (parted.length < 2 || parted.length < filled.length * 0.6) return null;
@@ -994,6 +1016,23 @@ function nestTables(tables) {
 }
 
 /**
+ * The box from the page before where it goes on over a whole page: only its two sides are drawn there
+ * @param {Object} box - A table of one cell with no line at its foot
+ * @param {Array<Object>} tables - The page's tables; those in the box are put into it
+ * @returns {?Array<Object>} The page's tables with it, or null where it doesn't go on
+ */
+function withOpenBox(page, box, tables) {
+    const sides = [box.x0, box.x1].map(x => page.rules.filter(rule => !rule.horizontal && Math.abs(rule.at - x) <= RULE_JOIN));
+    if (sides.some(own => own.length === 0)) return null;
+    const table = gridOf(sides.flat(), page, new LetterRows(page.chars));
+    if (!table || !isBox(table) || boxHeight(table) < page.height * 0.5) return null;
+    // The end of the box has a line of its own, and is found by that
+    const isOwn = other => sides.flat().some(rule => other.rules.has(rule)) || (Math.abs(other.x0 - table.x0) <= RULE_JOIN && Math.abs(other.x1 - table.x1) <= RULE_JOIN);
+    if (tables.some(other => isOwn(other) || (!isWithin(other, growBox(table, 1)) && boxesTouch(other, table)))) return null;
+    return nestTables([...tables, table]).tables.sort((a, b) => a.y0 - b.y0 || a.x0 - b.x0);
+}
+
+/**
  * Put tables standing side by side into one row, with an empty column between them: one table
  * where their rows are level, else a table in each cell. Tables in columns of text aren't.
  */
@@ -1294,6 +1333,17 @@ function measureCells(cells) {
     const narrow = value => Math.min(5.4, Math.max(value, 1.5));
     measure('left', 'column', (cell, smallest) => narrow(Math.min(smallest, Math.max(0, slack.right(cell)))));
     measure('right', 'right', (cell, smallest) => narrow(Math.min(smallest, Math.max(0, slack.left(cell)))));
+    // Texts of one width in the middle of a narrow column, such as numbers, share a space that is no margin
+    const columns = new Map();
+    for (const cell of filled) {
+        const key = `${cell.column} ${cell.right}`;
+        if (!columns.has(key)) columns.set(key, []);
+        columns.get(key).push(cell);
+    }
+    for (const own of columns.values()) {
+        const isMiddle = cell => cell.lines.length === 1 && Math.abs(slack.left(cell) - slack.right(cell)) <= 1.5 && slack.left(cell) > 5.4 + 2.6;
+        if (own.length > 1 && own.every(isMiddle)) for (const cell of own) Object.assign(cell, { insetLeft: 5.4, insetRight: 5.4 });
+    }
 }
 
 /**

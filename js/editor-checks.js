@@ -11,7 +11,7 @@
  */
 
 // The most checks a result lists
-const MAX_EDITOR_CHECKS = 10;
+const MAX_EDITOR_CHECKS = 11;
 
 /** Elements named `name` anywhere in the document */
 const elementsNamed = (doc, name) => Array.from(doc.getElementsByTagName(name));
@@ -30,6 +30,37 @@ function isPlaceholderCell(cell) {
     if (children.length !== 1 || children[0].tagName !== 'paragraph') return false;
     const runs = Array.from(children[0].children);
     return runs.length === 1 && runs[0].tagName === 'content' && runs[0].getAttribute('length') === '0';
+}
+
+/**
+ * About how high a cell's text is, in points: its letters take half their size in width on average.
+ * A table in the cell counts by its text.
+ */
+function cellTextHeight(cell, width) {
+    return elementsNamed(cell, 'paragraph').reduce((height, paragraph) => {
+        const runs = elementsNamed(paragraph, 'content');
+        const size = Math.max(...runs.map(run => Number(run.getAttribute('size')) || 12), 0) || 12;
+        const letters = runs.reduce((sum, run) => sum + Number(run.getAttribute('length')), 0);
+        return height + Math.max(1, Math.ceil(letters * size * 0.45 / width)) * size * 1.15;
+    }, 0);
+}
+
+/** How many rows of the body's tables hold more text than a page has room for */
+function tallRowCount(doc) {
+    const [format] = elementsNamed(doc, 'pageFormat');
+    const isLandscape = Boolean(format) && format.getAttribute('paperOrientation') === '2';
+    const margin = name => Number((format && format.getAttribute(name)) || 70.9);
+    const room = (isLandscape ? 595 : 842) - margin('topMargin') - margin('bottomMargin');
+    return elementsNamed(doc, 'row').filter(row => {
+        const spans = (row.parentNode.getAttribute('columnSpans') || '').split(',').map(Number);
+        let at = 0;
+        return Array.from(row.children).some(cell => {
+            const count = Number(cell.getAttribute('colspan')) || 1;
+            const width = spans.slice(at, at + count).reduce((sum, span) => sum + span, 0);
+            at += count;
+            return width > 0 && cellTextHeight(cell, width) > room;
+        });
+    }).length;
 }
 
 /** Characters outside the Basic Multilingual Plane (each two UTF-16 units) in the text */
@@ -74,6 +105,13 @@ const EDITOR_CHECKS = [
         covers: [],
         counted: true,
         count: doc => elementsNamed(doc, 'table').length
+    },
+    {
+        // Whether the editor breaks a row over pages, or cuts off what doesn't fit on one
+        id: 'tallRows',
+        covers: [],
+        counted: true,
+        count: tallRowCount
     },
     {
         id: 'tableMergesBorders',

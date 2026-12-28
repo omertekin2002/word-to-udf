@@ -20,7 +20,7 @@ const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
-const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'table-width', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
+const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'table-width', 'tall-row', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
     'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'page-background', 'list-numbering', 'list-level-indent',
     'tabs-justified', 'page-number'];
 // The samples whose .udf is the generator's output with the kit's own edit
@@ -131,6 +131,17 @@ test('table-width: a 240 pt wide table between reference marks at 240 pt, less t
         [['| ← 240 pt (başvuru / reference)', '240.0'], ['| ← 240 pt (başvuru / reference)', '240.0']]);
     // One mark right above the table, one right below it
     assert.deepEqual([table.previousElementSibling, table.nextElementSibling], marks.map(({ el }) => el));
+});
+
+test('tall-row: a table of one row and one cell with 60 numbered lines, more than a page holds', () => {
+    const { doc, content } = parse(samples['tall-row'].xml);
+    const [row, ...more] = doc.querySelectorAll('elements > table > row');
+    assert.equal(more.length, 0);
+    assert.equal(row.children.length, 1);
+    const lines = [...row.querySelectorAll('paragraph')].map(paragraph => textOf(paragraph.querySelector('content'), content));
+    assert.equal(lines.length, 60);
+    assert.deepEqual([lines[0], lines[59]], ['1. satır / line 1', '60. satır / line 60']);
+    assert.ok(editorChecks(samples['tall-row'].xml).some(({ id }) => id === 'tallRows'));
 });
 
 test('utf16-offsets: a non-BMP character before a bold run that covers exactly the bold word in UTF-16 units', () => {

@@ -12,7 +12,7 @@ const { petitions } = require('./fixtures/petitions');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
 
 const { editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS } = loadConverter();
-const ORDER = ['headerFooter', 'pageBackground', 'hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders',
+const ORDER = ['headerFooter', 'pageBackground', 'hangingIndent', 'tabStops', 'tableLayout', 'tallRows', 'tableMergesBorders',
     'automaticLists', 'dashNumbering', 'superscriptStrike', 'astralCharacters'];
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
@@ -48,7 +48,7 @@ const ids = checks => checks.map(([id]) => id);
 
 test('the checks are listed in a fixed order, each with its own message key', () => {
     assert.deepEqual(Array.from(EDITOR_CHECKS, check => check.id), ORDER);
-    assert.equal(MAX_EDITOR_CHECKS, 10);
+    assert.equal(MAX_EDITOR_CHECKS, 11);
     assert.ok(EDITOR_CHECKS.length <= MAX_EDITOR_CHECKS);
 });
 
@@ -97,6 +97,16 @@ test('a table asks for a check of its layout, counted by table; a repeated heade
     const { doc, checks } = await convertBody(table(row(cell('Başlık') + cell('Tutar'), '<w:tblHeader/>') + row(cell('A') + cell('1'))));
     assert.equal(doc.querySelectorAll('row[rowType="headerRow"]').length, 1);
     assert.deepEqual(checks.map(check => check.id), ['tableLayout']);
+});
+
+test('a row with more text than a page asks for a check that it goes on over the next one', async () => {
+    const long = Array.from({ length: 12 }, () => 'Uzun hücre metni. '.repeat(20));
+    const tall = `<w:tc>${long.map(text => p(r(text))).join('')}</w:tc>`;
+    const short = `<w:tc>${long.slice(0, 2).map(text => p(r(text))).join('')}</w:tc>`;
+    assert.deepEqual(await checksOf(table(row(cell('A') + tall) + row(cell('B') + cell('C')))), [['tableLayout', null], ['tallRows', null]]);
+    assert.deepEqual(await checksOf(table(row(cell('A') + tall) + row(cell('B') + tall))), [['tableLayout', null], ['tallRows', 2]]);
+    // The same text over several rows
+    assert.deepEqual(await checksOf(table(row(cell('A') + short) + row(cell('B') + short))), [['tableLayout', null]]);
 });
 
 test('merged cells and cell borders ask for a check, whichever writes them', async () => {
@@ -165,7 +175,7 @@ test('a document with every construct gets every check once, in the fixed order'
     options.parts[0].rels = { rIdPage: 'media/page.png' };
     options.files = { 'word/media/page.png': Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) };
     const body = p(r('Emoji 🙂')) + numbered('Birinci') + p(r('DAVACI'), '<w:ind w:left="1440" w:hanging="720"/>') +
-        p(r('eski', '<w:strike/>')) +
+        p(r('eski', '<w:strike/>')) + table(row(`<w:tc>${p(r('Satır')).repeat(60)}</w:tc>`), { columns: 1 }) +
         table(row(cell('Birleşik', '<w:gridSpan w:val="2"/>')) + row(cell('A') + cell('B'))) +
         p(r('Ad') + TAB + r('Ali'), '<w:tabs><w:tab w:val="left" w:pos="2268"/></w:tabs>');
     const checks = await checksOf(body, options);
@@ -175,12 +185,12 @@ test('a document with every construct gets every check once, in the fixed order'
 
 test('the list is capped, even if more checks are ever added', () => {
     const context = loadConverter();
-    // Checks that are always found, more than the cap, after the ten real ones (which this XML doesn't need)
-    for (let i = 0; i < 11; i++) context.EDITOR_CHECKS.push({ id: `extra${i}`, covers: [], counted: false, count: () => 1 });
+    // Checks that are always found, more than the cap, after the eleven real ones (which this XML doesn't need)
+    for (let i = 0; i < 12; i++) context.EDITOR_CHECKS.push({ id: `extra${i}`, covers: [], counted: false, count: () => 1 });
     const xml = '<template format_id="1.8"><content><![CDATA[x]]></content><elements resolver="hvl-default"/></template>';
     const checks = context.editorChecks(xml);
-    assert.equal(checks.length, 10);
-    assert.deepEqual(Array.from(checks, check => check.id), Array.from({ length: 10 }, (_, i) => `extra${i}`));
+    assert.equal(checks.length, 11);
+    assert.deepEqual(Array.from(checks, check => check.id), Array.from({ length: 11 }, (_, i) => `extra${i}`));
 });
 
 test('XML that is missing or does not parse needs no check', () => {

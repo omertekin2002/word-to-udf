@@ -410,3 +410,97 @@ test('a bullet painted in one step with a table\'s lines leaves them', async () 
     assert.match(texts(parsed.elements)[0], /^▪→Tek madde$/);
     assert.deepEqual(rowsIn(tablesIn(parsed)), ['Kalem | Tutar', 'Aidat | 450,00']);
 });
+
+test('a table with lines only across parts the columns of a cell that fills its own', async () => {
+    const rows = [['Gün', 'Harcama', 'Sorumlu', 'Bedel'], ['04.09.2023', 'Belgelerin çevrilmesi için yapılan toplam harcama', 'Kâtip', '3.410,00'], ['09.09.2023', 'Fotokopi', 'Vekil', '185,50'],
+        ['21.09.2023', 'Haciz yerine gidiş geliş ile taşıma', 'Asıl', '6.075,00'], ['02.10.2023', 'İlan', 'Vekil', '990,00']];
+    for (const size of [10, 11, 12, 14]) for (const gap of [10.5, 10.8, 12]) {
+        const widths = rows[0].map((_, i) => Math.max(...rows.map(row => widthOf(row[i], size))));
+        const xs = widths.reduce((all, width) => [...all, all[all.length - 1] + width + gap], [60]);
+        const page = new PdfPage().text(60, 80, 'Harcamalar aşağıdadır.');
+        rows.forEach((row, r) => row.forEach((cell, i) => page.text(xs[i], 114 + r * size * 1.8, cell, { size })));
+        for (let r = 0; r <= rows.length; r++) page.line(55, 114 - size * 1.3 + r * size * 1.8, xs[4], 114 - size * 1.3 + r * size * 1.8);
+        const { parsed } = await convertPdf(buildPdf([page]));
+        assert.deepEqual(rowsIn(tablesIn(parsed)), rows.map(row => row.join(' | ')), `${size} ${gap}`);
+    }
+});
+
+test('an address at the foot of a page that ends early leaves it one page', async () => {
+    // How high what is written on each page is, by the lines' own heights
+    const { parsed } = await convertPdf(buildPdf([1, 2, 3].map(i => {
+        const page = new PdfPage();
+        run(page, prose(`Metin${i}`, 900).split(' '), 90, i === 2 ? 330 : 754, { leading: 16 });
+        if (i === 2) page.centered(800, 'Örnek Sok. No: 4 Tel: 000 000', { size: 10 });
+        return page;
+    })));
+    const foot = Array.from(parsed.elements).find(element => element.runs && /^Örnek Sok/.test(textOf(element)));
+    const room = 841.89 - parsed.pageSetup.topMargin - parsed.pageSetup.bottomMargin;
+    const above = 330 + 4 - 90 + 12;
+    assert.ok(foot.spaceBefore > 100);
+    assert.ok(above + foot.spaceBefore + 11.5 <= room, `${above} + ${foot.spaceBefore} in ${room}`);
+});
+
+/** A ruled table of cells with the text of each at the place the function gives, rows 20 pt apart */
+function ruledTable(xs, rows, place, { size = 12, y = 100 } = {}) {
+    const page = new PdfPage();
+    for (let r = 0; r <= rows.length; r++) page.line(xs[0], y + r * 20, xs[xs.length - 1], y + r * 20);
+    for (const x of xs) page.line(x, y, x, y + rows.length * 20);
+    rows.forEach((row, r) => row.forEach((cell, i) => page.text(place(i, widthOf(cell, size), xs), y + 14 + r * 20, cell, { size })));
+    return page;
+}
+
+/** The alignments of each column of the first table, from the top down */
+const alignmentsIn = parsed => {
+    const [table] = tablesIn(parsed);
+    return Array.from(table.rows[0].cells, (_, i) => table.rows.map(row => row.cells[i].paragraphs[0].alignment || 'left').join(' '));
+};
+
+test('numbers in the middle of a narrow column are centered', async () => {
+    const rows = [['1', 'Dilekçe'], ['2', 'Vekaletname örneği'], ['3', 'Tanık listesi'], ['4', 'Makbuz']];
+    const { parsed } = await convertPdf(buildPdf([ruledTable([71, 106, 400], rows, (i, width, xs) => (i === 0 ? (xs[0] + xs[1] - width) / 2 : xs[i] + 5.4))]));
+    assert.deepEqual(alignmentsIn(parsed), ['center center center center', 'left left left left']);
+});
+
+test('amounts all as wide that end at the margin of their cells are right-aligned, dates are not', async () => {
+    const rows = [['48.769,36 TL', '01.02.2024'], ['31.418,76 TL', '04.05.2024'], ['25.598,72 TL', '07.08.2024']];
+    const { parsed } = await convertPdf(buildPdf([ruledTable([71, 160, 230], rows, (i, width, xs) => xs[i + 1] - 5.4 - width)]));
+    assert.deepEqual(alignmentsIn(parsed), ['right right right', 'left left left']);
+});
+
+/** The rows of all tables in order, each as its number of paragraphs and which of its top and bottom lines it has */
+const boxRows = parsed => tablesIn(parsed).flatMap(table => Array.from(table.rows, ({ cells: [cell] }) =>
+    `${cell.paragraphs.length}${cell.borders.top ? ' top' : ''}${cell.borders.bottom ? ' bottom' : ''}`));
+
+/** A page with paragraphs of its own in a box, whose lines at the top and the foot can be left out */
+function boxedPage(names, count, { top = true, bottom = true, y = 90, foot = null } = {}) {
+    const page = new PdfPage();
+    for (const name of names) y = run(page, prose(name, count).split(' '), y, 2000, { left: 80, right: 515 }) + 8;
+    const end = foot || y;
+    if (top) page.line(72, 74, 523, 74);
+    if (bottom) page.line(72, end, 523, end);
+    for (const x of [72, 523]) page.line(x, top ? 74 : 40, x, bottom ? end : 800);
+    return page;
+}
+
+test('a box around more text than half a page has a row for each paragraph, a short one stays one row', async () => {
+    const convertPages = async pages => (await convertPdf(buildPdf(pages))).parsed;
+    const long = await convertPages([boxedPage(['Bir', 'İki', 'Üç', 'Dört'], 110)]);
+    assert.deepEqual(boxRows(long), ['1 top', '1', '1', '1 bottom']);
+    assert.deepEqual(rowsIn(tablesIn(long)).map(text => text.split(' ')[0]), ['Bir', 'İki', 'Üç', 'Dört']);
+    assert.deepEqual(boxRows(await convertPages([boxedPage(['Bir', 'İki'], 30)])), ['2 top bottom']);
+});
+
+test('a box over three pages, with only its sides on the middle one, is one box', async () => {
+    const { parsed } = await convertPdf(buildPdf([boxedPage(['Bir', 'İki', 'Üç', 'Dört'], 118, { bottom: false }),
+        boxedPage(['Beş', 'Altı', 'Yedi', 'Sekiz'], 118, { top: false, bottom: false }), boxedPage(['Dokuz', 'On'], 60, { top: false })]));
+    assert.equal(tablesIn(parsed).length, 1);
+    assert.deepEqual(boxRows(parsed), ['1 top', ...Array(7).fill('1'), '2 bottom']);
+    assert.deepEqual(rowsIn(tablesIn(parsed)).map(text => text.split(' ')[0]), ['Bir', 'İki', 'Üç', 'Dört', 'Beş', 'Altı', 'Yedi', 'Sekiz', 'Dokuz']);
+});
+
+test('a paragraph too long for a row is written without its box, in its place, and noted', async () => {
+    const { parsed } = await convertPdf(buildPdf([boxedPage(['Bir'], 50), boxedPage(['İki'], 330), boxedPage(['Üç'], 50)]));
+    const order = texts(parsed.elements).filter(text => text !== '<break>');
+    assert.deepEqual(order.map(text => text.split(' ')[0]), ['[Bir', 'İki', '[Üç']);
+    assert.ok(codes(parsed).includes('pdfDrawings'));
+});

@@ -63,13 +63,14 @@ const tableBorders = val => `<w:tblBorders>${EDGES.map(edge => `<w:${edge} w:val
 const cellBorders = edges => `<w:tcBorders>${Object.entries(edges)
     .map(([edge, val]) => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:tcBorders>`;
 /**
- * A table: its properties, grid column widths in twips, and rows, each { trPr, cells: [[text, tcPr]] }
+ * A table: its properties, grid column widths in twips, and rows, each { trPr, cells: [[text, tcPr]] },
+ * the text of a cell of several paragraphs as an array
  */
 const table = ({ tblPr = '', grid, rows }) => '<w:tbl>' +
     (tblPr ? `<w:tblPr>${tblPr}</w:tblPr>` : '') +
     `<w:tblGrid>${grid.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>` +
     rows.map(({ trPr = '', cells }) => `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}` +
-        cells.map(([text, tcPr = '']) => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(text ? r(text) : '')}</w:tc>`).join('') +
+        cells.map(([text, tcPr = '']) => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${[text].flat().map(line => p(line ? r(line) : '')).join('')}</w:tc>`).join('') +
         '</w:tr>').join('') +
     '</w:tbl>';
 /** An inline picture of the given size in points */
@@ -263,6 +264,24 @@ const SAMPLES = [
                 rows: [{ cells: [['Sol / left: 120 pt'], ['Sağ / right: 120 pt']] }]
             }) + mark;
         }
+    },
+    {
+        id: 'tall-row',
+        title: {
+            tr: 'Bir sayfadan uzun bir tablo satırı sonraki sayfada sürüyor mu?',
+            en: 'Does a table row longer than a page go on over the next page?'
+        },
+        lookFor: {
+            tr: 'Aşağıdaki tablonun tek hücresinde 1\'den 60\'a kadar numaralı satırlar var. 60. satır ikinci sayfada görünmeli. ' +
+                'Öyleyse uzun satır sayfaya bölünüyor. Satırlar sayfanın sonunda kesiliyorsa bölünmüyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The only cell of the table below holds lines numbered from 1 to 60. Line 60 should show on the second page. ' +
+                'Then a long row is broken over pages. Lines cut off at the end of the page: it is not. Anything else: inconclusive.'
+        },
+        body: () => table({
+            tblPr: tableBorders('single'),
+            grid: [twips(440)],
+            rows: [{ cells: [[Array.from({ length: 60 }, (_, i) => `${i + 1}. satır / line ${i + 1}`)]] }]
+        })
     },
     {
         id: 'utf16-offsets',
