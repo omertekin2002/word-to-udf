@@ -1412,7 +1412,8 @@ class PdfParser {
                     for (const side of beside ? sides : []) if (boxWidth(side) > beside.size * 0.5) place(side, fill.color, beside);
                     continue;
                 }
-                if (fill.isClear || fill.isCell || isPart(fill) || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill) ||
+                // (One over less of a cell than colors it would show nowhere if it weren't written)
+                if (fill.isClear || fill.isCell || isPart(fill) || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill, SHADED_SHARE) ||
                     page.pictures.some(picture => boxArea(intersectBoxes(picture, fill)) > boxArea(fill) * 0.5)) continue;
                 place(fill, fill.color, this.letterBeside(page, fill));
             }

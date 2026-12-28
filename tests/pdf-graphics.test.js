@@ -149,6 +149,16 @@ test('names blacked out one under another are bars in their lines; bars from an 
     assert.ok(!content.includes('█'));
 });
 
+test('a bar in a cell shows whatever part of the cell it covers, as blocks or as its color', async () => {
+    for (const width of [40, 80, 100, 120, 130, 140, 150, 158]) {
+        const page = letterPage().table([72, 232, 392], [180, 200, 220, 240], [['', 'Birinci pay'], ['', 'İkinci pay'], ['', 'Üçüncü pay']]);
+        page.fill(73, 203, 73 + width, 217, '0 0 0');
+        const { parsed, content } = await convert(page);
+        const [table] = parsed.elements.filter(({ type }) => type === 'table');
+        assert.ok(content.includes('█') || table.rows[1].cells[0].bgColor, `${width} pt wide`);
+    }
+});
+
 test('a table shaded cell by cell takes little longer than one with colorless cells', async () => {
     const table = isShaded => {
         const page = new PdfPage();

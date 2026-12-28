@@ -2029,6 +2029,9 @@ function fillTables(tables, pieces) {
 /** Whether an area painted white over a filled one is what shows at a point */
 const isWhitened = (fill, x, y, whites) => whites.some(white => white.order > fill.order && isInBox(white, x, y));
 
+// How much of a cell one filled area has to cover to be the cell's color
+const SHADED_SHARE = 0.7;
+
 /**
  * Color the cells that a filled area covers, or several of one color together, as shading painted
  * line by line is
@@ -2044,7 +2047,7 @@ function shadeCells(tables, { fills, whites }, letters) {
             const reaches = box => [box.x0 <= cell.x0 + 3.5, box.x1 >= cell.x1 - 3.5, box.y0 <= cell.y0 + 3.5, box.y1 >= cell.y1 - 3.5].filter(Boolean).length > 2;
             let color = null;
             for (const fill of near) {
-                if (boxArea(intersectBoxes(fill, cell)) > boxArea(cell) * 0.7 && (reaches(fill) || !isHighlight(fill, letters))) {
+                if (boxArea(intersectBoxes(fill, cell)) > boxArea(cell) * SHADED_SHARE && (reaches(fill) || !isHighlight(fill, letters))) {
                     color = fill.color;
                     used.add(fill);
                     continue;

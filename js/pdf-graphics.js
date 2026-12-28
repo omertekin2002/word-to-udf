@@ -974,14 +974,17 @@ function joinShading(page) {
     page.fills = [...page.fills.filter(fill => !used.has(fill)), ...[...used.values()].filter(Boolean)].sort((a, b) => a.order - b.order);
 }
 
-/** Whether a dark filled area is the shading of one of the squares of a table's grid, or more */
-function isCellShading(tables, fill) {
+/**
+ * Whether a dark filled area is the shading of one of the squares of a table's grid, or more
+ * @param {number} [share] - How much of the square it has to cover
+ */
+function isCellShading(tables, fill, share = 0.5) {
     const [x, y] = boxCenter(fill);
     return tables.some(({ xs, ys }) => {
         const [column, row] = [xs.findIndex((at, i) => x >= at && x <= xs[i + 1]), ys.findIndex((at, i) => y >= at && y <= ys[i + 1])];
         if (column < 0 || row < 0) return false;
         const cell = { x0: xs[column], x1: xs[column + 1], y0: ys[row], y1: ys[row + 1] };
-        return boxArea(intersectBoxes(cell, fill)) > boxArea(cell) * 0.5;
+        return boxArea(intersectBoxes(cell, fill)) > boxArea(cell) * share;
     });
 }
 
