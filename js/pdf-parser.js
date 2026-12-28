@@ -160,12 +160,13 @@ const MAX_PITCH = 3.7;
 // "Dönem:", "Karar No :", at the start of a line
 const LABEL = /^\p{Lu}[\p{L}.]*(?: [\p{L}.()]+){0,3} ?:/u;
 // An address, and the parts of one that look like a label where it wraps before them
-const ADDRESS = /(?:^|\s)(?:mah|cad|sok|sk|cd|bulv|blv|apt|site)(?:\.|\p{L}*)(?=\s)|\sno ?:/iu;
-const ADDRESS_LABEL = /^(?:no|daire|kat|blok|apt|d|k|(?:iç |dış )?kapı(?: no)?)\.? ?:/iu;
+const ADDRESS = /(?:^|\s)(?:mah|cad|sok|sk|cd|bulv|blv|apt|s[iİ]te)(?:\.|\p{L}*)(?=\s)|\sno ?:/iu;
+const ADDRESS_LABEL = /^(?:no|daire|kat|blok|apt|d|k|(?:[iİ]ç |d[ıI]ş )?kap[ıI](?: no)?)\.? ?:/iu;
 // A hyphen that ends a word at the end of a line, right after a letter, a digit or a bracket
 const LINE_HYPHEN = /[\p{L}\p{N})][-\u2010]$/u;
 // Words that join two others
-const CONJUNCTION = /^(?:ve|veya|ya|ile|ila)$/i;
+// (Without the Turkish locale a pattern doesn't take İ for i)
+const CONJUNCTION = /^(?:ve|veya|ya|[iİ]l[ea])$/i;
 // Turkish endings, one after the other, as the end of a split word is made of
 const WORD_ENDINGS = /^(?:l[ae]r|l[ıiuü][kğ]|s[ıiuü]z|[ns]?[ıiuü]n|[ns][ıiuü]|[nyd]?[dt][ae]n?|[dt][ıiuü][rğk]?|m[ae]k?|m[ıiuü][şz]?|c[ıiuü]|ç[ıiuü]|y[ae]|y[ıiuü]|y?l[ae]|n[ae]|[ae]|[ıiuü]|[ıiuü]?[nm]|k|r)+$/;
 // Words that stand in Turkish compounds written with a hyphen, and short words that can
@@ -1974,7 +1975,8 @@ class PdfParser {
         for (const char of sorted) {
             const twin = letters.slice(-3).find(other => {
                 const reach = other.show === char.show ? size * 0.03 : Math.max(size * 0.03, Math.min(size * 0.12, (other.x1 - other.x0) * 0.4));
-                return other.text === char.text && Math.abs(other.x0 - char.x0) < reach && Math.abs(other.y - char.y) < size * 0.12;
+                // (A text's own full stop over one of the dots it is written on isn't drawn twice)
+                return other.text === char.text && Boolean(other.filler) === Boolean(char.filler) && Math.abs(other.x0 - char.x0) < reach && Math.abs(other.y - char.y) < size * 0.12;
             });
             if (!twin) {
                 letters.push(char);
@@ -2075,19 +2077,45 @@ class PdfParser {
         return { letters: chars.filter(char => !isAccent(char) || alone.has(char)), marks };
     }
 
-    /** Take out the dots and underscores that text was written over; the underscores underline it */
+    /**
+     * Take out the dots and underscores that text was written over, those between its words too, where
+     * a dot would read as a full stop; the underscores underline it
+     */
     fillBlanks(letters) {
-        if (!letters.some(char => char.filler)) return letters;
+        const fillers = letters.filter(char => char.filler);
+        if (fillers.length === 0) return letters;
         const text = letters.filter(char => !char.filler);
+        const middleOf = char => (char.x0 + char.x1) / 2;
+        const isOver = (char, filler) => char.x0 <= middleOf(filler) && char.x1 >= middleOf(filler);
+        // Texts written on a blank: from the first letter over it to the last, words and all
+        const values = [];
         let at = 0;
-        return letters.filter(char => {
-            if (!char.filler) return true;
-            const middle = (char.x0 + char.x1) / 2;
-            while (at < text.length && text[at].x1 < middle) at++;
-            if (at === text.length || text[at].x0 > middle) return true;
-            if (char.text === '_') text[at].underline = true;
-            return false;
+        text.forEach((char, i) => {
+            while (at < fillers.length && middleOf(fillers[at]) < char.x0) at++;
+            if (at === fillers.length || !isOver(char, fillers[at])) return;
+            const last = values[values.length - 1];
+            // (Words no further apart than words are, where the blank isn't seen for more than a dot or two)
+            const isNext = last && text.slice(last.to + 1, i + 1).every((next, k) => next.x0 - text[last.to + k].x1 <= char.size * 0.45);
+            if (isNext) last.to = i;
+            else values.push({ from: i, to: i });
         });
+        // A narrow letter or word at either end can stand between two of the blank's
+        const [start, end] = [least(fillers.map(filler => filler.x0)), most(fillers.map(filler => filler.x1))];
+        const isTouching = i => {
+            if (!text[i - 1] || !text[i]) return false;
+            const [from, to] = [text[i - 1].x1, text[i].x0];
+            return to - from < text[i].size * 0.15 || (to - from <= text[i].size * 0.45 && fillers.some(filler => filler.x0 < to && filler.x1 > from));
+        };
+        for (const value of values) {
+            while (isTouching(value.from) && text[value.from - 1].x0 > start) value.from--;
+            while (isTouching(value.to + 1) && text[value.to + 1].x1 < end) value.to++;
+        }
+        const isIn = (filler, { from, to }) => middleOf(filler) >= text[from].x0 && middleOf(filler) <= text[to].x1;
+        const gone = new Set(fillers.filter(filler => values.some(value => isIn(filler, value))));
+        for (const value of values) {
+            if ([...gone].some(filler => filler.text === '_' && isIn(filler, value))) for (const char of text.slice(value.from, value.to + 1)) char.underline = true;
+        }
+        return letters.filter(char => !gone.has(char));
     }
 
     /**
@@ -3487,13 +3515,16 @@ class PdfParser {
     /**
      * What a line says of the edge its text wraps at, going by the line under it: words set apart to
      * reach it are at it; a sentence that goes on left less room than its next word needs
+     * @param {?number} [mirrored] - The sum of the area's edges, where it is known
      * @returns {?{from: number, to: number, isFlush: boolean}} The edge is from `from` to below `to`
      */
-    edgeAt(line, below) {
+    edgeAt(line, below, mirrored = null) {
         const isAlike = other => Math.abs(line.x0 - other.x0) <= 0.6 && Math.abs(line.x1 - other.x1) <= 1;
         // A stretched line with no room for the next word isn't a paragraph's last, whatever that word is
         const isWrapped = () => Math.abs(line.x0 - below.x0) <= 0.6 && Math.abs(line.size - below.size) <= 0.3 && below.x1 < line.x1 - SAME_POSITION &&
             below.y > line.y && below.y - line.y <= line.size * 2.1 && !LIST_MARKER.test(below.words[0].text) && !this.isLooseEnd(line, below);
+        // (or by so little that only a line that ends as far from the right as the next starts from the left shows it)
+        if (below && mirrored !== null && Math.abs(line.x1 - (mirrored - below.x0)) <= 0.5 && this.isFitted(line, below) && this.goesOn(line, below)) return { from: line.x1, to: line.x1 + SAME_POSITION, isFlush: true };
         if (this.isStretched(line) && below && (this.goesOn(line, below) || isAlike(below) || isWrapped())) return { from: line.x1, to: line.x1 + SAME_POSITION, isFlush: true };
         if (!below || Math.abs(line.size - below.size) > 1 || below.y <= line.y || below.y - line.y > line.size * MAX_PITCH) return null;
         if (!this.goesOn(line, below) || line.words.length < 2) return null;
@@ -3533,10 +3564,29 @@ class PdfParser {
         return median(gaps) > this.naturalSpace(line) * 1.06;
     }
 
+    /**
+     * Whether a line's spaces were made to fit its width, however little: wider or, as TeX does it too,
+     * narrower than its font's, and most of them alike
+     * @param {Object} [last] - The paragraph's last line, whose spaces aren't
+     */
+    isFitted(line, last = null) {
+        const excess = own => own.words.slice(1).map(({ gap, chars: [{ font }] }) => gap / own.size - ((this.spaces && this.spaces.get(font.id)) || NaN));
+        const own = excess(line);
+        if (own.length < 4 || own.some(Number.isNaN)) return false;
+        const usual = median(own);
+        // Letters set apart have wider spaces on every line
+        const isAlike = last && last.words.length > 2 && Math.abs(median(excess(last)) - usual) < 0.006;
+        return !isAlike && Math.abs(usual) >= 0.006 && usual < 0.35 && own.filter(value => Math.abs(value - usual) <= 0.004).length >= own.length / 2;
+    }
+
     /** The width of a space in a line's font as the document sets it, stretched lines aside, in points */
     naturalSpace(line) {
-        const known = this.spaces && this.spaces.get(line.words[0].chars[0].font.id);
-        return line.size * (known || 0.27);
+        return line.size * (this.ownSpace(line) || 0.27);
+    }
+
+    /** The space of a line's font as a share of its size, as far as the document shows it: see measureSpaces */
+    ownSpace(line) {
+        return this.spaces && this.spaces.get(line.words[0].chars[0].font.id);
     }
 
     /** Find the space of each font of the document, as a share of its size: see naturalSpace */
@@ -3612,7 +3662,8 @@ class PdfParser {
         } else if (edge.count >= 2 && edge.count >= edges.length * 0.6 && edge.from - left > width * 0.35 &&
             lines.filter(line => line.x1 > edge.to).length <= Math.max(1, lines.length * 0.1)) {
             // Anywhere up to where the next words would have fitted; equal margins are the likeliest
-            const reached = most(lines.map(line => line.x1).filter(x => x < edge.to), edge.from);
+            // (How wide a space is wasn't always read exactly, so a line can end a little further out)
+            const reached = most(lines.map(line => line.x1).filter(x => x < edge.to + 1), edge.from);
             const agreeing = edges.filter(({ from, to }) => from <= mirrored + 1 && mirrored < to).length;
             right = (mirrored >= reached - 1 && mirrored < edge.to) || (mirrored >= reached && agreeing >= edge.count * 0.8) ? mirrored : reached;
             isSure = true;
@@ -3682,18 +3733,26 @@ class PdfParser {
             };
             const main = areaOf(group, group);
             for (const page of group) page.area = main;
-            if (group.length > 1) this.measureMargins(group, main, areaOf);
+            if (group.length > 1) this.measureMargins(group, main, areaOf, linesOf);
         }
     }
 
     /**
      * Give pages set with other margins than most (files joined into one, margins that change sides
      * for binding) an area of their own. Both margins have to differ: text further in on one side is
-     * indented.
+     * indented. So is a page of little but a list, whose items start further in than another of its
+     * lines, which stands where lines of the other pages do.
+     * @param {function(Object): Array<Object>} linesOf - A page's lines that show its margins
      */
-    measureMargins(group, main, areaOf) {
+    measureMargins(group, main, areaOf, linesOf) {
+        const starts = group.map(page => linesOf(page).map(line => line.x0));
+        const isAt = (own, x) => own.filter(other => Math.abs(other - x) <= 1).length;
+        const isSetIn = ({ page, area }) => area.left > main.left + 4 && linesOf(page).every(line => line.x1 <= main.right + 3) &&
+            linesOf(page).some(({ x0 }) => x0 < area.left - 4 && x0 >= main.left - SAME_POSITION &&
+                (Math.abs(x0 - main.left) <= SAME_POSITION || starts.some((own, i) => group[i] !== page && isAt(own, x0) > 1)));
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
-            .filter(({ page, area }) => area.isSure && page.lines.length >= 5);
+            .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }));
+        if (own.length === 0) return;
         const differs = (a, b) => Math.abs(a.left - b.left) > 4 && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
         const sets = [];
         for (const { page, area } of own) {
@@ -3867,7 +3926,7 @@ class PdfParser {
             const nextRow = first.type === 'table' ? (first.bottom - first.top) / first.rows.length * 1.5 : 0;
             const startsAtTop = first.top - area.top <= littleRoom;
             const runsOn = startsAtTop && room <= Math.max(littleRoom, nextRow);
-            const next = previous.page.area.paper === area.paper && startsAtTop && room <= littleRoom ? this.joinedOver(last, first, page) : null;
+            const next = previous.page.area.paper === area.paper && startsAtTop && room <= littleRoom ? this.joinedOver(last, first, page, blocks[1]) : null;
             if (last.type === 'table' && first.type === 'table' && runsOn && this.joinTables(last, first, page)) {
                 blocks.shift();
                 joined = true;
@@ -3913,8 +3972,11 @@ class PdfParser {
         this.lastPage = { page, last: end, bottom: most(blocks.map(block => block.bottom), end.bottom || 0), picture: false };
     }
 
-    /** The paragraph that runs on from the end of a page to the start of the next, or null where none does */
-    joinedOver(last, first, page) {
+    /**
+     * The paragraph that runs on from the end of a page to the start of the next, or null where none does
+     * @param {Object} [next] - What follows on the new page
+     */
+    joinedOver(last, first, page, next = null) {
         if (last.type !== 'paragraph' || first.type !== 'paragraph' || !last.lines || !first.lines) return null;
         const area = last.area || page.area;
         const isColumn = Boolean(first.area) && first.area !== page.area;
@@ -3929,6 +3991,9 @@ class PdfParser {
         const isSentence = /[.:;!?]["”)]*$/.test(end.text) && /^["“(]*[\p{Lu}\d]/u.test(first.lines[0].text);
         const isFull = last.lines.length > 2 && last.lines.every(line => Math.abs(line.x1 - area.right) <= 1.5);
         if (isColumn && isSentence && !isFull) return null;
+        // Nor does a finished sentence go on in a heading, however full its line is
+        const isAlike = last.alignment === 'center' || last.lines.every(line => this.weightOf(line) === 'bold');
+        if (isSentence && !isAlike && this.isHeading(first, next, first.area || page.area)) return null;
         // One line that starts far in, such as a signature on the right, isn't the start of a running text
         if (last.lines.length === 1 && end.x0 - area.left > (area.right - area.left) * 0.25) return null;
         const lines = this.movedInto(first.lines, first.area || page.area, area);
@@ -4191,7 +4256,7 @@ class PdfParser {
             const before = regions[i - 1];
             if (before && region.columns && before.columns === region.columns && last && parts.length > 0 &&
                 last.bottom > region.columns.bottom - area.pitchOf(area.size) * 1.6 && parts[0].top < region.columns.top + area.size) {
-                const joined = this.joinedOver(last, parts[0], page);
+                const joined = this.joinedOver(last, parts[0], page, parts[1]);
                 if (joined) {
                     blocks[blocks.length - 1] = { ...joined, top: last.top };
                     parts.shift();
@@ -4608,12 +4673,42 @@ class PdfParser {
         const isAtEdge = x => line.words.some(word => x > word.x0 - margin && x < word.x1 + margin);
         const isOnSpace = x => page.chars.some(char => char.text === ' ' && Math.abs(char.y - line.y) < line.size * 0.3 && x >= char.x0 - 1 && x <= char.x1 + 1);
         const isEnd = x => isAtEdge(x) || isOnSpace(x);
-        if (stroke.to < line.x0 || stroke.from > line.x1) return false;
+        if (stroke.to < line.x0 || stroke.from > line.x1 || this.isBorder(stroke, line, page) || this.isHeadingRule(stroke, line, page.lines)) return false;
         // One from the start of a word on can go a little past the last one, as under a space or a tab
         const isStart = line.words.some(word => Math.abs(word.x0 - stroke.from) < line.size * 0.15);
         const isPast = isStart && stroke.to > line.x1 && stroke.to < line.x1 + line.size * 2;
         if (depth < 0.45 && isEnd(stroke.from) && (isEnd(stroke.to) || isPast)) return true;
         return this.isFilledIn(stroke, line) && line.words.some(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+    }
+
+    /**
+     * Whether a line drawn under a line of text is the border of its paragraph: it runs over the whole width
+     * of the text, further below than an underline, and mostly under the gap between texts at both ends
+     */
+    isBorder(stroke, line, page) {
+        const { left, right } = page.area || {};
+        const isWide = left !== undefined && stroke.from <= left + SAME_POSITION && stroke.to >= right - SAME_POSITION;
+        return isWide && stroke.at - line.y > line.size * 0.25 && line.words.some(word => word.gap > line.size * 3) &&
+            sum(line.words.map(word => word.x1 - word.x0)) < (stroke.to - stroke.from) * 0.6;
+    }
+
+    /**
+     * Whether a line is drawn under a heading of a column, from its first letter on over the column's whole
+     * width: a heading in bold isn't what is written on a blank, and none follows it
+     * @param {Array<Object>} lines - The page's lines
+     */
+    isHeadingRule(stroke, line, lines) {
+        const words = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+        const at = line.words.indexOf(words[0]);
+        if (at < 0 || Math.abs(words[0].x0 - stroke.from) > SAME_POSITION || stroke.to < words[words.length - 1].x1 + line.size * 2) return false;
+        const depth = (stroke.at - words[0].chars[0].y) / line.size;
+        if (depth < 0.1 || depth > 1.2 || !words.every(word => word.chars.every(char => char.bold || char.font.bold)) || /[:.]$/.test(words[words.length - 1].text)) return false;
+        // The text under it fills the same width, and beside it stands other columns' text, not a label
+        const isLabelled = at > 0 && (/:$/.test(line.words[at - 1].text) || words[0].x0 - line.words[at - 1].x1 < line.size * 1.2);
+        const isUnder = next => next.y > stroke.at && next.y - stroke.at < next.size * 6 &&
+            next.words.some(word => Math.abs(word.x0 - stroke.from) <= SAME_POSITION) && next.words.some(word => Math.abs(word.x1 - stroke.to) <= next.size * 2);
+        const isBeside = other => other.words.some(word => word.x0 > stroke.to + 6 || word.x1 < stroke.from - 6);
+        return !isLabelled && lines.filter(isUnder).length > 1 && lines.filter(isBeside).length > 1;
     }
 
     /** Whether a line drawn under a line of text starts after a label: a blank to fill in */
@@ -4645,7 +4740,7 @@ class PdfParser {
         const alone = [];
         const strikes = this.strikesOf(strokes, lines);
         for (const [i, stroke] of strokes.entries()) {
-            if (strikes.has(stroke) || this.isNoteRule(stroke, lines, size, page)) continue;
+            if (strikes.has(stroke) || this.isNoteRule(stroke, lines, size, page) || lines.some(line => this.isHeadingRule(stroke, line, lines))) continue;
             // The second line of a double one
             const isTwin = strokes.slice(0, i).some(other => stroke.at - other.at < 4 && Math.abs(other.from - stroke.from) < 3 && Math.abs(other.to - stroke.to) < 3);
             const line = lines.filter(({ y, size: own }) => stroke.at > y - own * 0.2 && stroke.at < y + own * 0.9)
@@ -5306,8 +5401,14 @@ class PdfParser {
         const last = [left, right].map(lines => lines[lines.length - 1]);
         const isObject = line => Boolean(line.table || line.picture);
         const tail = [];
+        let further = -1; // The first line that starts further out than all beside the other column did
         for (const line of run.slice(from)) {
             const side = sideOf(line);
+            // Where those were a list's, set in, the column's own edge shows only below them
+            if (!isObject(line) && side === 0 && count >= 5 && line.x0 < edges[0] - 3 && line.x0 >= area.left - 3 && line.x1 <= Math.min(ends[0] + line.size * 2, edges[1] - line.size)) {
+                edges[0] = line.x0;
+                if (further < 0) further = tail.length;
+            }
             const step = line.y - last[side].y;
             const isAtEdge = Math.abs(line.x0 - edges[side]) <= (isObject(line) ? 12 : SAME_POSITION);
             if (line.x0 < edges[side] - (isObject(line) ? 12 : 3) || (count < 5 && (isAtEdge ? line.y - run[from + tail.length - 1].y >= line.size * 3 : step >= line.size * 1.8))) break;
@@ -5323,7 +5424,7 @@ class PdfParser {
         const isAtFoot = tail.length > 3 && apart < 0 && run.length === from + tail.length && tail[tail.length - 1].line.y > Math.max(area.bottom - area.size * 3, page.height * 0.8);
         if (isAtFoot) return tail.length;
         const lastFull = tail.map(({ isFull }) => isFull).lastIndexOf(true);
-        const cut = tail.findIndex(({ isApart }, i) => isApart && i > lastFull);
+        const cut = tail.findIndex(({ isApart }, i) => i > lastFull && (isApart || i === further));
         return cut < 0 ? tail.length : cut;
     }
 
@@ -5408,7 +5509,8 @@ class PdfParser {
      * where they are tied together: by a non-breaking space, or as "5. maddesi" and "Av. Ad" are
      */
     neededRoom(last, line, withTied = false) {
-        const space = Math.min(last.usualGap || last.size * 0.25, last.size * 0.4);
+        const own = (last.words && this.ownSpace(last)) || 0.25;
+        const space = Math.min(last.usualGap || last.size * own, last.size * Math.max(own, 0.4));
         let end = 0;
         while (end + 1 < line.words.length && end < 4 && (line.words[end + 1].isTied || (withTied && TIED_WORD.test(line.words[end].text)))) end++;
         return space + line.words[end].x1 - line.words[0].x0;
@@ -5426,7 +5528,7 @@ class PdfParser {
         let block = null;
         lines.forEach((line, i) => {
             const below = lines[i + 1];
-            const edge = this.edgeAt(line, below);
+            const edge = this.edgeAt(line, below, area.left + area.right);
             if (!edge) return;
             const start = below ? below.x0 : line.x0;
             const isOwn = edge.from > area.right + SAME_POSITION || edge.to < area.right - 1.5;
@@ -5602,9 +5704,11 @@ class PdfParser {
                 const isAfterLabel = previous === ':' || previous.endsWith(':') || word.text.startsWith(':');
                 // Typed spaces that fill the gap stay spaces, unless they put the text under other text
                 const isTyped = word.spaces > 1 && word.spacesWidth > word.gap * 0.8 && (!isLinedUp || word.chars[0].ruled);
-                word.tab = Boolean(word.hasLeader) || (word.gap > Math.max(line.size * 1.6, line.usualGap * 2.5) && !isTyped) ||
+                // (The space after a number that only wrapped to the start of its line is stretched like the others)
+                const isLikeOthers = isAfterMarker && line.isStretched && line.words.length > 3 && !isLinedUp && Math.abs(word.gap - median(line.words.slice(2).map(other => other.gap))) <= line.size * 0.03;
+                word.tab = Boolean(word.hasLeader) || (word.gap > Math.max(line.size * 1.6, line.usualGap * 2.5) && !isTyped && !isLikeOthers) ||
                     (word.gap > line.size * 0.55 && isLinedUp && (isAfterLabel || word.gap > line.usualGap * 1.8)) ||
-                    (isAfterMarker && word.gap > Math.max(line.size * 0.45, line.usualGap * 1.3)) ||
+                    (isAfterMarker && !isLikeOthers && word.gap > Math.max(line.size * 0.45, line.usualGap * 1.3)) ||
                     (Boolean(word.chars[0].startsColumn) && word.gap > line.size * (word.chars[0].startsColumn === 'labelled' ? 0.8 : 0.55) && isLinedUp);
             });
         }
@@ -5650,7 +5754,7 @@ class PdfParser {
      * Tell the lines that start a list item, `isItem`, from those that wrapped before a number: "12.
      * Hukuk Dairesi", "5. maddesi". An item has a bullet, a tab after its number, or a number that
      * goes on from another item's. Also tells the lines that start where a paragraph's indented first
-     * line does: `startsIn`.
+     * line does: `startsIn`, and `isIndentedAlike` where several do.
      */
     markItems(lines) {
         const marked = lines.filter(line => {
@@ -5660,7 +5764,10 @@ class PdfParser {
             return line.isItem;
         });
         const indents = lines.slice(0, -1).filter((line, i) => line.x0 - lines[i + 1].x0 > 8 && this.goesOn(line, lines[i + 1])).map(line => line.x0);
-        for (const line of lines) line.startsIn = indents.some(x => Math.abs(x - line.x0) <= 1);
+        for (const line of lines) {
+            const count = indents.filter(x => Math.abs(x - line.x0) <= 1).length;
+            Object.assign(line, { startsIn: count > 0, isIndentedAlike: count > 2 });
+        }
         const orders = marked.map(line => markerOrder(line.words[0].text));
         marked.forEach((line, i) => {
             const { text } = line.words[0];
@@ -5926,6 +6033,11 @@ class PdfParser {
         if (isLevel && Math.abs(last.x1 - line.x1) > SAME_POSITION) return null;
         const isSet = other => this.isStretched(other) && Math.abs(other.x1 - other.right) <= SAME_POSITION;
         if (isSet(last)) return null;
+        // An indented first line can end as far from the edge as it starts, and the next one nearly fill the width:
+        // then the text goes back to the margin where the next word had no room, or others are indented alike
+        const isIndented = group.length === 1 && last.x0 > area.left + 8 && line.x0 <= area.left + SAME_POSITION && !this.isOneHeading(last, line) &&
+            (last.isIndentedAlike || this.goesOn(last, line)) && last.x1 + this.neededRoom(last, line) >= area.right - 1.5;
+        if (isIndented) return null;
         const isWithin = other => other.x0 > area.left + SAME_POSITION || other.x1 > area.right - SAME_POSITION;
         const width = area.right - area.left;
         if (isLevel ? this.isCenteredIn(last, area) && this.isCenteredIn(line, area)
@@ -6081,16 +6193,22 @@ class PdfParser {
         const isLevel = lines.some(line => line.isLevel) || (lines.length > 1 && lines.slice(1, -1).some(line => this.isStretched(line)));
         // Of a centered paragraph's lines, one can fill the width
         const isNumbered = LIST_MARKER.test(first.words[0].text) && Math.abs(first.x0 - left) <= SAME_POSITION;
-        const isCentered = !hasTabs && !isInset && !first.inColumn && !isNumbered && !(isLevel && !block) && lines.some(line => this.isCenteredIn(line, block || area)) &&
+        // A paragraph of one line that is indented like the others, and ends as far from the edge by chance
+        const isIndented = !block && lines.length === 1 && first.isIndentedAlike && width > 0 && first.x1 - first.x0 > width * 0.6 &&
+            SENTENCE_END.test(first.text) && this.weightOf(first) !== 'bold' && !this.isUpper(first);
+        const isCentered = !hasTabs && !isInset && !first.inColumn && !isNumbered && !(isLevel && !block) && !isIndented && lines.some(line => this.isCenteredIn(line, block || area)) &&
             lines.every(line => this.isMiddle(line, block || area));
         const isRight = !hasTabs && !isInset && !isCentered && lines.every(line => Math.abs(line.x1 - right) <= SAME_POSITION) &&
             lines.every(line => line.x0 > left + (lines.length > 1 ? SAME_POSITION : width * 0.3)) && (lines.length === 1 || !lines.some(line => this.isStretched(line))) &&
             (lines.length === 1 || lines.every(line => line.x0 > left + width * 0.3) || lines.slice(1).some(line => line.x0 > first.x0 + SAME_POSITION));
+        // One in the right part that ends past the edge would have no room for its words where it starts
+        const isPast = !hasTabs && !isInset && !block && lines.length === 1 && first.x1 > right + SAME_POSITION && first.x0 > left + width * 0.3;
         const rest = lines.slice(1);
         // Two lines alone can end level, or one be the document's longest, without being justified
         const isNearlyFlush = line => isFlush(line) || (lines.length > 3 && this.isStretched(line) && line.x1 < edgeOf(line) && edgeOf(line) - line.x1 <= line.size * 0.6);
         const isJustified = lines.length > 1 && lines.slice(0, -1).every(isNearlyFlush) &&
-            (area.justified || lines.length > 3 || lines.slice(0, -1).some(line => this.isStretched(line)));
+            (area.justified || lines.length > 3 || lines.slice(0, -1).some(line => this.isStretched(line)) ||
+                lines.slice(0, -1).every(line => this.isFitted(line, last) && Math.abs(line.x1 - edgeOf(line)) <= 0.5));
         const isWideSingle = lines.length === 1 && !hasTabs && area.justified && first.x0 < left + width * 0.2 && first.x1 - first.x0 > width * 0.5;
 
         if (isCentered) {
@@ -6099,7 +6217,7 @@ class PdfParser {
                 paragraph.leftIndent = Math.max(0, Math.round(left - area.left));
                 paragraph.rightIndent = Math.max(0, Math.round(area.right - right));
             }
-        } else if (isRight) {
+        } else if (isRight || isPast) {
             paragraph.alignment = 'right';
         } else {
             paragraph.alignment = isJustified || isWideSingle ? 'justify' : 'left';
@@ -6402,8 +6520,8 @@ class PdfParser {
     raisedLetters(line) {
         const isSmall = char => char.size < line.size * 0.85;
         const isRaised = char => isSmall(char) && !char.font.symbol && line.y - char.y > line.size * 0.15;
-        // Hardly smaller, as HTML's are: only a few, raised high right after a letter
-        const isHigh = char => /[\p{L}\p{N}*†‡()+-]/u.test(char.text) && !char.font.symbol && char.size < line.size * 0.95 && line.y - char.y > line.size * 0.25;
+        // Hardly smaller, as HTML's are, or not at all: only a few, raised high right after a letter
+        const isHigh = char => /[\p{L}\p{N}*†‡()+-]/u.test(char.text) && !char.font.symbol && char.size <= line.size * 1.02 && line.y - char.y > line.size * 0.25;
         const raised = new Set();
         for (let from = 0, to; from < line.words.length; from = to) {
             to = from + 1;
@@ -6417,7 +6535,9 @@ class PdfParser {
                     while (end < chars.length && isHigh(chars[end])) end++;
                     const before = chars[start - 1];
                     const isAfterLetter = before && before.size > line.size * 0.95 && Math.abs(before.y - line.y) < line.size * 0.1 && chars[start].x0 - before.x1 < line.size * 0.15;
-                    if (isAfterLetter && end - start <= 3) for (const char of chars.slice(start, end)) raised.add(char);
+                    // (All the rest of a line set higher is another text's)
+                    const isBack = end === chars.length || Math.abs(chars[end].y - line.y) < line.size * 0.1;
+                    if (isAfterLetter && isBack && end - start <= 3) for (const char of chars.slice(start, end)) raised.add(char);
                     continue;
                 }
                 while (end < chars.length && isRaised(chars[end])) end++;
