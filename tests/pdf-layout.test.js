@@ -122,6 +122,17 @@ test('a header with the page number that the first page lacks is one, however cl
     assert.deepEqual(texts(parsed.header), ['Genel Hükümler', 'Örnek Mahallesi, Deneme Sokak No: 1']);
 });
 
+test('two lines repeated at the very top of both pages are the header, with the text right under them', async () => {
+    const pages = [0, 1].map(i => {
+        const page = new PdfPage().text(50, 35.3, 'Ref: 534-92', { size: 11 }).right(545, 35.3, 'Örnek Enerji A.Ş.', { size: 11 }).centered(47.9, 'Örnek Mahallesi, Deneme Sokak No: 1', { size: 11 });
+        for (let k = 0; k < 28; k++) page.text(50, 60 + k * 24.5, `Madde ${i * 28 + k + 1} hakkında örnek belgeler incelenmiş ve taraflara bildirilmiştir.`, { size: 10 });
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.deepEqual(texts(parsed.elements).filter(text => /Ref|Mahallesi/.test(text)), []);
+    assert.deepEqual(texts(parsed.header), ['Ref: 534-92→Örnek Enerji A.Ş.', 'Örnek Mahallesi, Deneme Sokak No: 1']);
+});
+
 test('the changing names of chapters in the margin don\'t cut the text that runs over the page', async () => {
     const names = ['Giriş', 'Olaylar', 'Sonuç'];
     const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => page.text(72, 45, names[i], { size: 9 }).right(523, 45, String(i + 1), { size: 9 }))));

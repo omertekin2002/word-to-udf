@@ -569,3 +569,12 @@ test('a border of which half is clipped away is as thick as what shows', async (
     const [table] = (await convert(page)).elements.filter(({ type }) => type === 'table');
     assert.deepEqual(Array.from(table.rows[0].cells, ({ borders }) => borders.top.size), [8, 8]);
 });
+
+test('rows without lines between them stay rows over a total that has nothing at the left', async () => {
+    const page = new PdfPage();
+    page.text(98, 100, 'Tarih', { size: 9 }).text(226, 100, 'Açıklama', { size: 9 }).text(361, 100, 'Belge No', { size: 9 }).text(458, 100, 'Tutar', { size: 9 }).line(70, 115, 524, 115);
+    const rows = [['05.10.2019', 'Örnek bakım - sicil gazetesi', 'C-4929', '34.999,02 TL'], ['11.08.2023', 'Baskı ve cilt - tapu kaydı', 'F-6620', '13.165,12 TL'], ['24.11.2025', 'Aidat borcu', 'B-5007', '20.314,85 TL'], ['21.10.2019', 'Kira alacağı - mesaj dökümü', 'A-6840', '1.539.356,60 TL'], ['25.04.2022', 'Tedavi gideri', 'F-4006', '440.195,81 TL'], ['17.10.2025', 'Tedavi gideri - vergi levhası', 'C-4400', '330,69 TL'], ['08.09.2023', 'Kira alacağı - keşif tutanağı', 'A-2885', '674,99 TL'], ['', '', ' TOPLAM', '32.981,46 TL']];
+    rows.forEach((cells, i) => cells.forEach((text, k) => text && page.text(k === 3 ? 494 - widthOf(text, 9) : [76, 153, 366][k], 131 + i * 30, text.trim(), { size: 9 })));
+    const parsed = await convert(page);
+    assert.ok(texts(parsed.elements).some(text => /05\.10\.2019.*C-4929.*34\.999,02/.test(text)), texts(parsed.elements).join(' / '));
+});

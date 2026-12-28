@@ -3489,10 +3489,12 @@ class PdfParser {
             const run = runOf(own);
             // (Notes at the foot of a page stand closer than the text's own lines: there, so much clearer than they)
             // (What repeats in the outer half of the margin at the top is no text's beginning, however close that is)
-            const isClear = ({ y, group, gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) || (edge === 'header' && Boolean(group) && y < area.left * 0.5) ||
+            const isClear = ({ y, group, gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) || (edge === 'header' && Boolean(group) && y - size * 0.75 < area.left * 0.55) ||
                 gap > (isSmall && next && next.size < area.size - 0.7 ? Math.max(size * 0.5, next.size * 0.56) : Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4));
+            // (The lines right under such a one, repeated with it, are its own)
+            const isWithin = i => i >= 0 && Boolean(run[i].group) && (isClear(run[i]) || (isWithin(i - 1) && run[i].y - run[i - 1].y < run[i].size * 1.3 && run[i].group.units.length === run[i - 1].group.units.length));
             let last = run.length - 1;
-            while (last >= 0 && !isClear(run[last]) && !running.has(run[last].group)) last--;
+            while (last >= 0 && !isClear(run[last]) && !running.has(run[last].group) && !(edge === 'header' && isWithin(last))) last--;
             // The line between them and the text goes with them
             while (last >= 0 && run[last + 1] && run[last + 1].rule) last++;
             run.forEach((unit, i) => {
@@ -6326,7 +6328,10 @@ class PdfParser {
      * lines do. Text all in capitals doesn't show it: there the lines of the sides may not run on, breaking
      * where the next word had no room or ending at one edge. Numbers, dates and amounts are always rows.
      */
-    areRows(sides, areas) {
+    areRows(halves, areas) {
+        // (A total under them, on one side only, is no row to judge the others by)
+        const isTotal = (line, other) => line.words.length > 1 && line.y > other[other.length - 1].y + line.size && /\d(?:\s*(?:TL|TRY|[₺$€]))?$/.test(line.text) && line.words.some(word => word.gap > line.size * 1.2);
+        const sides = halves.map((half, i) => (half.length > 3 && isTotal(half[half.length - 1], halves[1 - i]) ? half.slice(0, -1) : half));
         const [first, second] = sides;
         const level = first.filter(line => second.some(({ y }) => Math.abs(y - line.y) <= 1)).length;
         // (A total under them can have no number, or a date none beside it)
@@ -7015,11 +7020,13 @@ class PdfParser {
         if (side) return true;
         // A sentence going on under a tab's column, whose own width may end a little before the text's
         const column = last.words.findLast(word => word.tab);
+        // (nor does a row's last cell, far to the right, go on back at the left in a new sentence)
+        if (column && !goesOn && !isSplit && column.x0 > area.left + (area.right - area.left) * 0.6 && line.x0 < column.x0 - last.size * 4 && !this.isStretched(last) && /^["“(]?(?:\p{Lu}|[%\d])/u.test(line.text)) return false;
         const goesOnInColumn = Boolean(column) && Math.abs(column.x0 - line.x0) <= SAME_POSITION &&
             ((goesOn && last.x1 + needed >= right - (right - column.x0) * 0.15) || (line.isInset && !SENTENCE_END.test(last.text) && last.x1 + needed >= line.right - 1.5));
         if (!isSplit && !isFull && !goesOnInColumn) return false;
-        // A heading in the middle that nearly fills the width, over a line at the margin
-        if (!isSplit && !goesOn && line.x0 < last.x0 - 1 && (this.fillsMiddle(last, area) || (group.length === 1 && this.isMiddle(last, area) && this.isOneHeading(last, line) && (this.isUpper(last) || this.isUpper(line))))) return false;
+        // A heading in the middle that nearly fills the width, over a line at the margin (none ends with a comma)
+        if (!isSplit && !goesOn && !/,$/.test(last.text) && line.x0 < last.x0 - 1 && (this.fillsMiddle(last, area) || (group.length === 1 && this.isMiddle(last, area) && this.isOneHeading(last, line) && (this.isUpper(last) || this.isUpper(line))))) return false;
         if (!isSplit && !goesOn && this.endsParagraph(group, line, area, ahead)) return false;
         if (this.startsItem(group, line)) return false;
 
@@ -7037,7 +7044,9 @@ class PdfParser {
         if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && (this.isStretched(last) || Math.abs(last.x1 - area.right) <= 0.1))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one, but in a
         // quotation, all of which stands there (nor does it under one just as far in, stretched to the edge)
-        const isUnderFull = this.isStretched(last) && last.right - last.x1 <= 1 && Math.abs(line.x0 - last.x0) <= 0.6;
+        // (nor does an amount or a date for which a line that stops in the middle of a sentence had no room)
+        const isNumberOf = /[\p{Ll},]$/u.test(last.text) && /^\d/.test(line.text) && !line.isItem;
+        const isUnderFull = isNumberOf || this.isStretched(last) && last.right - last.x1 <= 1 && Math.abs(line.x0 - last.x0) <= 0.6;
         if (line.startsIn && !isUnderFull && !isInside && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
         if (line.x0 <= first.x0 + SAME_POSITION) {
             // Under an item that ends a sentence, where the others like it hang, this isn't its second line
@@ -7237,8 +7246,9 @@ class PdfParser {
             const isUnderItem = group.length > 1 && (startsWithMarker(group[0]) || group[0].words.some(word => word.tab && Math.abs(word.x0 - line.x0) <= SAME_POSITION * 3)) && line.x0 > group[0].x0 + SAME_POSITION && Math.abs(line.x0 - group[1].x0) <= 0.6 &&
                 line.y > last.y && line.y - last.y <= last.y - group[group.length - 2].y + 0.7;
             // (nor back at the margin under a first line set in as the others are, as far down as sentences go on)
-            const isBack = group.length === 1 && Boolean(last.isIndentedAlike) && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
-                (last.pitches || []).filter(other => Math.abs(other - (line.y - last.y)) <= 0.3).length > 1;
+            const isBack = group.length === 1 && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
+                ((Boolean(last.isIndentedAlike) && (last.pitches || []).filter(other => Math.abs(other - (line.y - last.y)) <= 0.3).length > 1) ||
+                    (Boolean(last.startsIn) && !line.startsIn && line.y - last.y <= last.size * 1.2));
             if (area.justified && !isClose && !isUnderItem && !isBack && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
         }
         // A heading in bold, not a sentence in bold that happens to begin or end with a line

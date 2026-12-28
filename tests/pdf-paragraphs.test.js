@@ -1376,3 +1376,47 @@ test('an item\'s second paragraph keeps its lines where the first of them ends a
     const { parsed } = await convertPdf(buildPdf([target]));
     assert.ok(texts(parsed).some(text => text.includes('getirmiştir. Bunun üzerine')), texts(parsed).join(' / '));
 });
+
+test('a sentence goes on with a number the line before had no room for', async () => {
+    const size = 11;
+    const fits = (x, text, end) => { assert.ok(x + widthOf(text, size) < end && x + widthOf(text, size) > end - 60, `${x + widthOf(text, size)}`); return [x, text]; };
+    const page = new PdfPage();
+    // Under a first line set in as far as it stops short of the margin, as a heading in the middle is
+    const comma = 'Örnek alanda deneme kişisi hisse devrini tek taraflı olarak askıya almış, ayrıca bugün,';
+    const inset = (451 - widthOf(comma, size)) / 2;
+    lines(page, 80, 13, [[72 + inset, comma], fits(72, '18.2.2025 günü örnek firma arsa payı düzeltmesini gerekli özeni göstererek kayda geç', 523), [72, 'geçirmiştir.']], { size });
+    const parsed = await convert(page);
+    assert.ok(texts(parsed).some(text => text.includes('bugün, 18.2.2025 günü')), texts(parsed).join(' / '));
+});
+
+test('a row\'s last cell at the right doesn\'t go on in the paragraph under the table', async () => {
+    const page = new PdfPage();
+    const size = 11;
+    const rows = [[['Örnek belgenin aslı bugün dosyaya sunulmuş ve deneme heyetine', 'kargo ile gönderilmiştir.'], 'Kısmen'], [['Örnek başvuru sahibi ile encümen arasında bir bedel üzerinden', 'anlaşma sağlanmış, ancak açıklama getirilmemiştir.'], 'Hayır'], [['Deneme heyeti yangın merdiveninin kilidini karşılık almaksızın', 'belgelendirmiştir.'], 'Evet'], [['Site sakinleri gümrük beyannamesini kargo ile teslim etmiştir.'], 'Kısmen']];
+    let y = 231;
+    page.line(85, y - 15, 524, y - 15);
+    rows.forEach(([text, answer], i) => {
+        page.fill(85, y - 15, 120, y - 15 + text.length * 13.2 + 10, '0.85 0.89 0.95');
+        page.text(100, y, String(i + 1), { size }).text(474, y, answer, { size });
+        text.forEach((line, k) => page.text(127, y + k * 13.2, line, { size }));
+        y += text.length * 13.2 + 10;
+    });
+    page.line(85, y - 15, 524, y - 15);
+    let above = 40;
+    for (const start of ['Birinci', 'İkinci']) above = page.paragraph(above, prose(start, 12), { left: 85, justify: true, right: 524, leading: 28.8 });
+    page.text(103, y + 4.4, '%76 oranındaki pay için kefil kapıdaki uyarı levhasını gerekli özeni göstererek');
+    page.paragraph(y + 33, prose('Yılın', 40), { left: 85, justify: true, right: 524, leading: 28.8 });
+    const parsed = await convert(page);
+    assert.ok(!texts(parsed).some(text => /Kısmen.*%76/.test(text)), texts(parsed).join(' / '));
+});
+
+test('a line back at the margin right under a first line without room for its word goes on with it', async () => {
+    const page = new PdfPage();
+    const first = 'Örnek yönetim deneme müellifinin imzasını ilgili birimin dışında aldı.';
+    lines(page, 80, 13.8, [[107, first], [72, '"Puantajkayıtlarınınsureti" başlıklı belgeye göre yeni bir tarih belirlenmemiştir.']]);
+    assert.ok(107 + widthOf(first, 12) > 440 && 107 + widthOf(first, 12) < 515);
+    let y = 125;
+    for (const start of ['Birinci', 'İkinci']) y = page.paragraph(y, prose(start, 40), { justify: true, right: 523, leading: 13.8, indent: 35 });
+    const parsed = await convert(page);
+    assert.ok(texts(parsed)[0].includes('aldı. "Puantaj'), texts(parsed).join(' / '));
+});
