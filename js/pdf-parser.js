@@ -365,6 +365,9 @@ function objectOf({ x0, y0, x1, y1 }, size, more) {
     return { x0, x1, y: (y0 + y1) / 2, y0, y1, size, words: [{ x0, x1, gap: 0, text: '', chars: [] }], text: '', ...more };
 }
 
+/** How wide an underscore is in a font, as a share of its size */
+const underscoreWidth = ({ family }) => (/^(?:Times|Calibri|Cambria|Garamond)/.test(family) ? 0.5 : 0.556);
+
 /** A size or position rounded to half a point */
 const halfPoint = value => Math.round(value * 2) / 2;
 
@@ -1841,6 +1844,8 @@ class PdfParser {
             const i = isDrawnIn ? to : at;
             if (i >= letters.length) continue;
             const [previous, next] = isDrawnIn ? [letters[from], letters[to]] : [letters[i - 1], letters[i]];
+            // (Right after a letter, one can begin under its end: a font's wrong width)
+            if ((!isDrawnIn || space.x0 < previous.x0 + (previous.x1 - previous.x0) * 0.3) && this.isUnderLetters(space, letters.slice(Math.max(0, i - 3), i + 3))) continue;
             if (!isDrawnIn && (space.x0 < previous.x0 - 0.01 || (previous.x1 > previous.x0 && space.x0 <= previous.x0 + (previous.x1 - previous.x0) * 0.3))) continue;
             const gap = next.x0 - previous.x1;
             const room = gap - Math.min(Math.max(0, previous.tracking), previous.tracking + space.tracking, overlap);
@@ -1855,6 +1860,14 @@ class PdfParser {
             if (!last || space.x0 - last.x0 > (space.x1 - space.x0) * 0.85) found[i - 1].push(space);
         }
         return found.map(own => ({ count: own.length, width: sum(own.map(space => space.x1 - space.x0)), isTied: own.some(space => space.isTied) }));
+    }
+
+    /**
+     * Whether a space stands on letters rather than between them, as those LibreOffice draws over an
+     * underlined text once more for its line
+     */
+    isUnderLetters({ x0, x1 }, letters) {
+        return x1 > x0 && sum(letters.filter(char => !char.filler).map(char => Math.max(0, Math.min(char.x1, x1) - Math.max(char.x0, x0)))) > (x1 - x0) * 0.75;
     }
 
     /**
@@ -3767,8 +3780,10 @@ class PdfParser {
 
     /** Whether a line is a table's though it isn't joined to it: one of a double border, or one over several columns */
     isTableLine({ at, from, to }, page) {
+        // One that starts and ends within a cell is a blank or an underline in it, however near the cell's edge
+        const isAtColumn = xs => xs.some(x => Math.abs(x - from) <= 4 || Math.abs(x - to) <= 4 || (x > from && x < to));
         return this.tablesOf(page).some(({ x0, x1, y0, y1, xs, ys }) => from < x1 + 4 && to > x0 - 4 && at > y0 - 4 && at < y1 + 4 &&
-            (ys.some(y => Math.abs(y - at) <= 4) || xs.some(x => x > from + 4 && x < to - 4)));
+            ((isAtColumn(xs) && ys.some(y => Math.abs(y - at) <= 4)) || xs.some(x => x > from + 4 && x < to - 4)));
     }
 
     /**
@@ -3859,7 +3874,8 @@ class PdfParser {
                 const width = piece.to - piece.from;
                 // Between two words of an underlined text, or typed as spaces: see styleWords
                 const spaces = page.chars.filter(char => char.text === ' ' && Math.abs(char.y - line.y) < line.size * 0.3 && char.x0 > piece.from - 1 && char.x1 < piece.to + 1);
-                const next = line.words.some(word => word.x0 >= piece.to - line.size);
+                const following = line.words.find(word => word.x0 >= piece.to - line.size);
+                const next = Boolean(following) && !this.isRuledApart(page, line, { x1: piece.from + 2 }, following);
                 const isTyped = next && sum(spaces.map(char => char.x1 - char.x0)) > width * 0.6;
                 if (width < Math.max(12, line.size * 1.2) || (piece.before && piece.after) || isTyped) continue;
                 blanks.push(this.blankLetter(page, stroke, piece, { y: line.y, size: line.size, font: line.words[0].chars[0].font }, next && !piece.before && !piece.after));
@@ -3874,7 +3890,7 @@ class PdfParser {
     /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are as wide */
     blankLetter(page, stroke, { from, to }, { y, size, font }, isBetween = false) {
         const isDotted = isBetween && stroke.isDotted;
-        const width = (isDotted ? 0.25 : /^(?:Times|Calibri|Cambria|Garamond)/.test(font.family) ? 0.5 : 0.556) * size;
+        const width = (isDotted ? 0.25 : underscoreWidth(font)) * size;
         const color = isPrintedBlack(stroke.color) ? null : stroke.color;
         return markLetter(page, {
             text: (isDotted ? '.' : '_').repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
@@ -3984,15 +4000,22 @@ class PdfParser {
                 stroke.thickness <= Math.max(2.5, line.size * 0.3) && this.isUnderline(stroke, line, page));
             const fills = areas.filter(fill => fill.y0 < line.y - line.size * 0.4 && fill.y1 > line.y - line.size * 0.2 &&
                 (boxHeight(fill) < line.size * 2.2 || boxes.has(fill)));
-            if (near.length === 0 && under.length === 0 && fills.length === 0) continue;
+            const level = strokes.filter(stroke => stroke.at > line.y - line.size * 0.05 && stroke.at < line.y + line.size * 0.45);
+            if (near.length === 0 && under.length === 0 && level.length === 0 && fills.length === 0) continue;
             line.words.forEach((word, i) => {
                 // A line under a wide gap alone is a blank to fill in
                 const from = i > 0 ? line.words[i - 1].x1 : word.x0;
                 if (word.x0 - from <= line.size) return;
-                const own = strokes.filter(stroke => stroke.at > line.y - line.size * 0.05 && stroke.at < line.y + line.size * 0.45 &&
-                    stroke.from < word.x0 && stroke.to > from && (under.includes(stroke) || (stroke.from >= from - line.size * 0.5 && stroke.to <= word.x0 + line.size * 0.5)));
-                word.ruled = sum(own.map(stroke => Math.min(stroke.to, word.x0) - Math.max(stroke.from, from))) > (word.x0 - from) * 0.6;
-                if (word.ruled) for (const stroke of own) stroke.used = true;
+                const own = level.filter(stroke => stroke.from < word.x0 && stroke.to > from &&
+                    (under.includes(stroke) || (stroke.from >= from - line.size * 0.5 && stroke.to <= word.x0 + line.size * 0.5)));
+                // Kept on the letter, which goes to the lines of a table's cell
+                const [letter] = word.chars;
+                letter.ruled = sum(own.map(stroke => Math.min(stroke.to, word.x0) - Math.max(stroke.from, from))) > (word.x0 - from) * 0.6;
+                // Written before the tab, if one stands in the gap: see runsOf
+                const [start, end] = [Math.max(from, least(own.map(stroke => stroke.from))), Math.min(word.x0 - line.size * 0.5, most(own.map(stroke => stroke.to)))];
+                const isInGap = own.every(stroke => stroke.from >= from - line.size * 0.5 && stroke.to <= word.x0 + line.size * 0.5);
+                if (isInGap && end - start >= Math.max(12, line.size * 1.2)) letter.blank = { from: start, to: end };
+                if (letter.ruled || letter.blank) for (const stroke of own) stroke.used = true;
             });
             for (const word of line.words) {
                 // The line under a tick is its box's
@@ -4523,7 +4546,7 @@ class PdfParser {
                 const isLinedUp = starts.filter(x => Math.abs(x - word.x0) <= 1).length > 1;
                 const isAfterLabel = previous === ':' || previous.endsWith(':') || word.text.startsWith(':');
                 // Typed spaces that fill the gap stay spaces, unless they put the text under other text
-                const isTyped = word.spaces > 1 && word.spacesWidth > word.gap * 0.8 && (!isLinedUp || word.ruled);
+                const isTyped = word.spaces > 1 && word.spacesWidth > word.gap * 0.8 && (!isLinedUp || word.chars[0].ruled);
                 word.tab = Boolean(word.hasLeader) || (word.gap > Math.max(line.size * 1.6, line.usualGap * 2.5) && !isTyped) ||
                     (word.gap > line.size * 0.55 && isLinedUp && (isAfterLabel || word.gap > line.usualGap * 1.8)) ||
                     (isAfterMarker && word.gap > Math.max(line.size * 0.45, line.usualGap * 1.3));
@@ -5102,6 +5125,7 @@ class PdfParser {
             const raised = this.raisedLetters(line);
             line.words.forEach((word, i) => {
                 if (i > 0 && word.tab) {
+                    if (word.chars[0].blank && !word.hasLeader) push(this.blankBefore(word, line), this.plain(format));
                     // A tab has the font and size of the text before it, which set the height of its line
                     const { fontFamily, fontSize } = runs.findLast(run => run.type === 'text') || this.formatOf(word.chars[0], line, raised);
                     runs.push({ type: 'tab', fontFamily, fontSize });
@@ -5113,7 +5137,7 @@ class PdfParser {
                         // A space is underlined or struck only when the words on both sides are
                         const next = this.formatOf(word.chars[0], line, raised);
                         const between = format.key === next.key ? format : this.plain(next);
-                        if (i > 0 && word.ruled) push(' '.repeat(this.spacesBefore(word, line)), this.underlined(between));
+                        if (i > 0 && (word.chars[0].ruled || word.chars[0].blank)) push(' '.repeat(this.spacesBefore(word, line)), this.underlined(between));
                         else push(' '.repeat(i > 0 ? this.spacesBefore(word, line) : 1), between);
                     } else if (!hyphen) {
                         const run = runs[runs.length - 1];
@@ -5132,6 +5156,13 @@ class PdfParser {
         });
         return runs.filter(run => run.type !== 'text' || run.text !== '').map(({ key, ...run }) => (
             run.type === 'text' ? { ...run, text: run.text.normalize('NFC') } : run));
+    }
+
+    /** The underscores for a blank drawn before the tab a word stands at, a little short of it, and its space from the text */
+    blankBefore({ chars: [{ font, blank: { from, to } }] }, line) {
+        const text = '_'.repeat(Math.max(2, Math.floor((to - from) / (underscoreWidth(font) * line.size))));
+        const before = most(line.words.filter(word => word.x1 <= from + 0.01).map(word => word.x1), from);
+        return from - before > line.size * 0.1 ? ` ${text}` : text;
     }
 
     /** How many spaces part a word from the one before it: blanks and spread-out names have more than one */
