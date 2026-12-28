@@ -147,6 +147,8 @@ const LIST_MARKER = /^(?:[-–—•●○▪■□◆◦➢➤✓✔☐☑☒*�
 const AMOUNT = /^\(?\d{1,3}(?:\.\d{3})+\.?$/;
 // The bullets among the list markers: signs that begin nothing but an item. A dash can also stand in a sentence
 const BULLET = /^[•●○▪■□◆◦➢➤✓✔☐☑☒*·⋅❖]$/;
+// After a number, the date it begins
+const MONTH = /^(?:Ocak|Şubat|Mart|Nisan|Mayıs|Haziran|Temmuz|Ağustos|Eylül|Ekim|Kasım|Aralık)(?!\p{L})/u;
 // Words that keep the next one on their line: a number, an initial, a title or "m."
 const TIED_WORD = /^\(?(?:\d+(?:[.,]\d+)*[.)]?|\p{Lu}\.|(?:Av|Dr|Prof|Doç|No|Nr|md|m|s|sy|c|bkz|vb)\.)$/iu;
 // The end of a sentence, or of a label or a clause that stands on a line of its own
@@ -409,6 +411,11 @@ function usualSpacing(spacing) {
 
 /** A size or position rounded to half a point */
 const halfPoint = value => Math.round(value * 2) / 2;
+
+/** Whether a line starts with a list marker; `isNumbered`: with a number alone, see markNumbers */
+function startsWithMarker({ words, isNumbered = false }) {
+    return isNumbered || LIST_MARKER.test(words[0].text);
+}
 
 /** A list marker's kind and its place in its list, or null for one without an order (a bullet, a dash) */
 function markerOrder(text) {
@@ -2225,7 +2232,18 @@ class PdfParser {
             let to = from;
             while (to < gaps.length && gaps[to] <= size * 1.5) to++;
             const isNumber = letters.slice(from, to + 1).every(char => /^\d$/.test(char.text));
-            for (const threshold of this.gapsOfText(gaps.slice(from, to), between.slice(from, to), size, isNumber)) thresholds.push(threshold);
+            const own = this.gapsOfText(gaps.slice(from, to), between.slice(from, to), size, isNumber);
+            // Where some spaces are drawn and others only left out, and nothing is between them and the letters'
+            // own gaps, the narrowest left out are a little under the usual width. Not around a single letter, as in
+            // letters set apart, nor between digits or before dots.
+            const isBare = i => between[from + i].count === 0 && gaps[from + i] > size * 0.06;
+            const bare = own.map((_, i) => i).filter(isBare);
+            const isTight = between.slice(from, to).some(({ count }) => count > 0) && bare.length > 3 && bare.every((at, k) => k === 0 || at - bare[k - 1] > 1) && bare.every(i => gaps[from + i] >= size * 0.16) &&
+                bare.filter(i => gaps[from + i] > size * 0.18).length > 1;
+            own.forEach((threshold, i) => {
+                const isPart = /^\d$/.test(letters[from + i].text) && /^\d$/.test(letters[from + i + 1].text) || /^[.…\p{M}]/u.test(letters[from + i + 1].text);
+                thresholds.push(isTight && !isPart ? Math.min(threshold, size * 0.16) : threshold);
+            });
             if (to < gaps.length) thresholds.push(size * 0.18);
             from = to;
         }
@@ -2442,7 +2460,8 @@ class PdfParser {
             const step = least(run.slice(1).map((part, i) => part.y - run[i].y));
             let block = [start];
             for (const part of [...run.slice(1), null]) {
-                if (part && part.y - block[block.length - 1].y <= step * 1.12 + 0.5) {
+                // (A colon starts the value of another row)
+                if (part && part.y - block[block.length - 1].y <= step * 1.12 + 0.5 && part.chars[0].text[0] !== ':') {
                     block.push(part);
                     continue;
                 }
@@ -3661,7 +3680,7 @@ class PdfParser {
 
     /** Whether a line's words are set apart evenly, wider than its font's own space, as justifying does */
     isStretched(line) {
-        const words = line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1);
+        const words = line.words.slice(startsWithMarker(line) ? 2 : 1);
         if (words.length < 2) return false;
         const gaps = words.map(word => word.gap);
         const [smallest, next] = [...gaps].sort((a, b) => a - b);
@@ -3697,9 +3716,10 @@ class PdfParser {
         return this.spaces && this.spaces.get(line.words[0].chars[0].font.id);
     }
 
-    /** Find the space of each font of the document, as a share of its size: see naturalSpace */
+    /** Find the space of each font of the document, as a share of its size (see naturalSpace), and whether any are drawn */
     measureSpaces(pages) {
         const fonts = new Map();
+        this.drawsSpaces = pages.some(page => page.lines.some(line => line.words.some(word => word.spaces > 0)));
         for (const line of pages.flatMap(page => page.lines)) {
             const { id } = line.words[0].chars[0].font;
             const words = line.words.slice(1).filter(word => word.spaces <= 1 && word.gap < line.size);
@@ -3716,6 +3736,22 @@ class PdfParser {
             const isSet = gaps.length >= 5 && median(gaps) < narrow * 1.04;
             return [id, drawn.length > 0 ? Math.max(median(drawn), isSet ? narrow : 0) : (gaps.length >= 5 ? Math.min(narrow, 0.33) : 0)];
         }));
+    }
+
+    /**
+     * Take in the full stops, commas and hyphens that some programs let hang a little over the edge the
+     * other lines of a justified text end at: these lines end there, too
+     */
+    takeInHanging(lines) {
+        const widest = most(lines.map(line => line.x1 - line.x0));
+        const long = lines.filter(line => line.words.length > 1 && line.x1 - line.x0 > widest * 0.6);
+        const { value, weight } = heaviestGroup(long.map(line => [line.x1, 1]), 0.4);
+        if (weight < 4 || weight < long.length * 0.4) return;
+        for (const line of long) {
+            if (line.x1 <= value + 0.7 || line.x1 > value + line.size * 0.45 || !/[.,:;!?'"’”»)\]\u00ad\u2010–—-]$/.test(line.text)) continue;
+            line.x1 = value;
+            line.words[line.words.length - 1].x1 = value;
+        }
     }
 
     /** Whether lines are justified to an edge: enough of them end there, and not by chance, with ordinary spaces */
@@ -3748,7 +3784,10 @@ class PdfParser {
         for (const x0 of new Set(before.map(line => line.x0))) {
             const own = before.filter(line => line.x0 >= x0 && line.x0 <= x0 + SAME_POSITION);
             const isHanging = own.every(line => LIST_MARKER.test(line.words[0].text)) && own.length < starts.weight * 0.2;
-            if (own.length < fewest || isHanging || (!own.some(line => LIST_MARKER.test(line.words[0].text)) && own.every(isCentered) && most(own.map(line => line.x1)) - least(own.map(line => line.x1)) > 1)) continue;
+            // (One is enough where all others start with a list's marker or hang under it)
+            const isOverList = own.length === 1 && !own.some(startsWithMarker) && !own.every(isCentered) &&
+                lines.every(line => own.includes(line) || startsWithMarker(line) || line.x0 > left + SAME_POSITION);
+            if ((own.length < fewest && !isOverList) || isHanging || (!own.some(line => LIST_MARKER.test(line.words[0].text)) && own.every(isCentered) && most(own.map(line => line.x1)) - least(own.map(line => line.x1)) > 1)) continue;
             left = heaviestGroup(own.map(line => [line.x0, 1]), SAME_POSITION).value;
             break;
         }
@@ -3766,7 +3805,9 @@ class PdfParser {
         if (justified) {
             const flush = edges.filter(({ isFlush }) => isFlush);
             const outer = clusterPositions(flush.map(({ from }) => from), 0.7).filter(at => flush.filter(({ from }) => Math.abs(from - at) <= 1).length >= 3);
-            right = [ends.value, ...outer.filter(at => at > ends.value)].find(isRare) || furthest;
+            // (Words too long for their lines run out of a text whose other lines all end level)
+            const isLevel = long.filter(line => Math.abs(line.x1 - ends.value) <= 1.5).length >= long.length * 0.6 && !outer.some(at => at > ends.value + 1.5);
+            right = [ends.value, ...outer.filter(at => at > ends.value)].find(isRare) || (isLevel ? ends.value : furthest);
         } else if (edge.count >= 2 && edge.count >= edges.length * 0.6 && edge.from - left > width * 0.35 &&
             lines.filter(line => line.x1 > edge.to).length <= Math.max(1, lines.length * 0.1)) {
             // Anywhere up to where the next words would have fitted; equal margins are the likeliest
@@ -3820,6 +3861,7 @@ class PdfParser {
         for (const group of groups.values()) {
             // The text in tables has the cells' margins, not the page's: it counts only when there is no other
             const outside = new Map(group.map(page => [page, page.lines.filter(line => !line.margin && !this.isInTable(page, line))]));
+            for (const own of outside.values()) this.takeInHanging(own);
             const all = group.flatMap(page => page.lines);
             // What is left in the margins doesn't show where the text area is
             const hasBody = all.some(line => !line.margin);
@@ -3841,7 +3883,26 @@ class PdfParser {
             };
             const main = areaOf(group, group);
             for (const page of group) page.area = main;
-            if (group.length > 1) this.measureMargins(group, main, areaOf, linesOf);
+            if (group.length > 1) {
+                this.measureMargins(group, main, areaOf, linesOf);
+                this.shiftMargins(group, linesOf);
+            }
+        }
+    }
+
+    /**
+     * Move the area of a page whose margins changed sides for binding, but which has too few lines to
+     * show them by itself: its text starts, and its full lines end, as far from those of the other pages
+     */
+    shiftMargins(group, linesOf) {
+        for (const page of group) {
+            const lines = linesOf(page);
+            const { left, right, justified, size } = page.area;
+            if (!justified || lines.length < 3) continue;
+            const shift = least(lines.map(line => line.x0)) - left;
+            const full = lines.filter(line => line.x1 - line.x0 > (right - left) * 0.9 && Math.abs(line.x1 - right - shift) <= SAME_POSITION * 1.5);
+            if (Math.abs(shift) < 12 || full.length < 2 || lines.some(line => line.x1 > right + shift + size * 0.5)) continue;
+            page.area = { ...page.area, left: left + shift, right: right + shift, middle: null };
         }
     }
 
@@ -4392,7 +4453,10 @@ class PdfParser {
                 if (joined.has(line)) return null;
                 if (isNear(line.x0, start)) return { label: [], value: line.words };
                 if (!isNear(line.x0, x)) return null;
-                const at = line.words.findIndex((word, i) => i > 0 && isNear(word.x0, start) && word.x0 - line.words[i - 1].x1 > line.size * 0.5);
+                // (In running text a word can stand there by chance: before a value the gap is wide, or the line's widest by far)
+                const gaps = line.words.map((word, i) => (i > 0 ? word.x0 - line.words[i - 1].x1 : 0));
+                const isApart = i => isWide(line, i) || gaps.every((gap, k) => k === 0 || k === i || gap < gaps[i] * 0.75);
+                const at = line.words.findIndex((word, i) => i > 0 && isNear(word.x0, start) && gaps[i] > line.size * 0.5 && isApart(i));
                 const label = at < 0 ? line.words : line.words.slice(0, at);
                 return label.length > 5 || label[label.length - 1].x1 > start - 1 ? null : { label, value: at < 0 ? [] : line.words.slice(at) };
             });
@@ -4881,7 +4945,7 @@ class PdfParser {
         const isStart = line.words.some(word => Math.abs(word.x0 - stroke.from) < line.size * 0.15);
         const isPast = isStart && stroke.to > line.x1 && stroke.to < line.x1 + line.size * 2;
         if (depth < 0.45 && isEnd(stroke.from) && (isEnd(stroke.to) || isPast)) return true;
-        return this.isFilledIn(stroke, line) && line.words.some(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+        return this.isFilledIn(stroke, line, page.lines) && line.words.some(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
     }
 
     /**
@@ -4914,8 +4978,27 @@ class PdfParser {
         return !isLabelled && lines.filter(isUnder).length > 1 && lines.filter(isBeside).length > 1;
     }
 
+    /** The baseline of the words over a drawn line: they can stand a little higher than others of the line, as in another column */
+    baseOver({ from, to }, line) {
+        const over = line.words.filter(word => word.x1 > from + 1 && word.x0 < to - 1);
+        return over.length > 0 ? Math.min(line.y, most(over.map(word => most(word.chars.map(char => char.y))))) : line.y;
+    }
+
+    /**
+     * Whether a line drawn close under a heading is the first of the rows under it, a table without other
+     * lines: they start and end within it, two of them with a text at the same place after a wide gap
+     */
+    isTopOfRows({ at, from, to }, line, lines) {
+        if (/[:._…]$/.test(line.text) || to < line.x1 + line.size * 4 || this.weightOf(line) !== 'bold') return false;
+        const rows = lines.filter(own => own.y > at + 1 && own.y < at + own.size * 8).slice(0, 4);
+        if (rows.length < 2 || rows[0].y > at + rows[0].size * 2.5 || !rows.every(own => own.x0 > from - SAME_POSITION && own.x1 < to + SAME_POSITION) || rows[0].x0 > from + 12) return false;
+        const starts = rows.map(own => own.words.filter((word, i) => i > 0 && word.x0 - own.words[i - 1].x1 > own.size * 1.2).map(word => word.x0));
+        return starts.some((own, i) => own.some(x => starts.some((other, k) => k > i && other.some(place => Math.abs(place - x) <= 1.5))));
+    }
+
     /** Whether a line drawn under a line of text starts after a label: a blank to fill in */
-    isFilledIn(stroke, line) {
+    isFilledIn(stroke, line, lines) {
+        if (this.isTopOfRows(stroke, line, lines)) return false;
         const before = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4);
         const depth = (stroke.at - line.y) / line.size;
         return before.length > 0 && depth > -0.2 && depth < 0.9;
@@ -4974,16 +5057,17 @@ class PdfParser {
             if (strikes.has(stroke) || this.isNoteRule(stroke, lines, size, page) || lines.some(line => this.isHeadingRule(stroke, line, lines))) continue;
             // The second line of a double one
             const isTwin = strokes.slice(0, i).some(other => stroke.at - other.at < 4 && Math.abs(other.from - stroke.from) < 3 && Math.abs(other.to - stroke.to) < 3);
-            const line = lines.filter(({ y, size: own }) => stroke.at > y - own * 0.2 && stroke.at < y + own * 0.9)
+            const line = lines.filter(own => stroke.at > this.baseOver(stroke, own) - own.size * 0.2 && stroke.at < own.y + own.size * 0.9)
                 .sort((a, b) => Math.abs(a.y - stroke.at) - Math.abs(b.y - stroke.at))[0];
             if (!line) {
                 if (isTwin) stroke.used = true;
                 else alone.push(stroke);
                 continue;
             }
+            if (this.isTopOfRows(stroke, line, lines)) continue;
             const isLevel = stroke.at < line.y + line.size * 0.45;
             const over = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
-            if (isTwin || !(this.isFilledIn(stroke, line) || (isLevel && over.length === 0))) continue;
+            if (isTwin || !(this.isFilledIn(stroke, line, lines) || (isLevel && over.length === 0))) continue;
             let from = stroke.from;
             const pieces = [];
             for (const word of [...over, null]) {
@@ -5140,6 +5224,13 @@ class PdfParser {
     reportStrokes(page) {
         const left = [...this.strokesOf(page), ...page.boxStrokes].filter(stroke => !stroke.used && !stroke.rules.some(rule => rule.used) &&
             stroke.to - stroke.from >= 20 && !this.isTableLine(stroke, page));
+        // A line down beside text, as beside a passage that was changed; one between columns has text on both sides
+        const isBeside = rule => {
+            const level = page.lines.filter(line => line.y > rule.from && line.y - line.size * 0.7 < rule.to);
+            return level.some(line => Math.min(Math.abs(line.x0 - rule.at), Math.abs(line.x1 - rule.at)) <= 30) && !level.some(line => line.x0 < rule.at && line.x1 > rule.at) && !(level.some(line => line.x1 <= rule.at) && level.some(line => line.x0 >= rule.at));
+        };
+        left.push(...page.rules.filter(rule => !rule.horizontal && !rule.used && rule.to - rule.from >= 12 && rule.to - rule.from < page.height * 0.6 &&
+            !this.tablesOf(page).some(table => rule.at > table.x0 - 3 && rule.at < table.x1 + 3 && rule.to > table.y0 && rule.from < table.y1) && isBeside(rule)));
         const places = left.map(({ at, from, to }) => [at, from, to].map(value => Math.round(value / 2)).join(' '));
         if (places.some(place => !this.reportedStrokes.has(place))) this.addFinding('pdfDrawings', '', page.number);
         for (const place of places) this.reportedStrokes.add(place);
@@ -5174,12 +5265,7 @@ class PdfParser {
         const areas = [...colors].sort((a, b) => b.order - a.order);
         for (const line of lines) {
             const near = loose.filter(rule => rule.at > line.y - line.size && rule.at < line.y);
-            // The words over a stroke can stand a little higher than others of the line, as in another column
-            const baseOver = ({ from, to }) => {
-                const over = line.words.filter(word => word.x1 > from + 1 && word.x0 < to - 1);
-                return over.length > 0 ? Math.min(line.y, most(over.map(word => most(word.chars.map(char => char.y))))) : line.y;
-            };
-            const under = strokes.filter(stroke => stroke.at > baseOver(stroke) - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
+            const under = strokes.filter(stroke => stroke.at > this.baseOver(stroke, line) - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
                 stroke.thickness <= Math.max(2.5, line.size * 0.3) && this.isUnderline(stroke, line, page));
             const fills = areas.filter(fill => fill.y0 < line.y - line.size * 0.4 && fill.y1 > line.y - line.size * 0.2 &&
                 (boxHeight(fill) < line.size * 2.2 || boxes.has(fill)));
@@ -5373,6 +5459,7 @@ class PdfParser {
         }
         if (lines.filter(isText).length < 3 || depth > 2) return whole;
         const candidates = new Map();
+        const isTopOf = ({ x0, x1 }, x) => x0 >= x - 1 || x1 <= x + 1;
         for (let x = area.left + (area.right - area.left) * 0.12; x < area.right - (area.right - area.left) * 0.12; x += 2) {
             // The longest run of lines the strip isn't crossed in, and with text on both sides. The two
             // sides' lines needn't be level: columns can be set a few points apart
@@ -5392,6 +5479,13 @@ class PdfParser {
                 // (but not under a line that has the same text's lines above beside a label)
                 const [first, above] = [run[start], lines[lines.indexOf(run[start]) - 1]];
                 if (above && isText(above) && first.y - above.y < first.size * 1.8 && above.words.slice(1).some(word => Math.abs(word.x0 - first.x0) <= SAME_POSITION)) start = run.indexOf(shared[0]);
+                // A table at the top of one column belongs to it, with the lines level with it in the other
+                const tables = run.slice(0, start + 1).filter(line => line.table && line.table.y1 > run[start].y - run[start].size * 4);
+                if (tables.length === 1 && isTopOf(tables[0], x)) {
+                    const at = run.findIndex(line => line === tables[0] || (isText(line) && line.y > tables[0].table.y0));
+                    const under = run.slice(at, start).filter(isText);
+                    if (under.length > 1 && under.every(line => (tables[0].x0 >= x ? line.x1 <= x : line.x0 >= x))) start = at;
+                }
                 const key = `${lines.indexOf(run[start])} ${count}`;
                 const end = run.indexOf(shared[shared.length - 1]) + 1 + this.columnTail(run, run.indexOf(shared[shared.length - 1]) + 1, x, count, area, page);
                 // Another strip beside this one can be clear of more lines
@@ -5416,6 +5510,7 @@ class PdfParser {
             const sides = [side(word => word.x0 < x), side(word => word.x0 >= x)];
             const areas = sides.map(half => {
                 const text = half.filter(isText);
+                this.takeInHanging(text);
                 const right = most(text.map(line => line.x1));
                 return { ...area, middle: null, left: least(text.map(line => line.x0)), right, justified: area.justified || this.isJustifiedAt(right, text) };
             });
@@ -5802,7 +5897,7 @@ class PdfParser {
 
     /** Whether a sentence plainly goes on from one line to the next: it doesn't end, and small letters follow */
     goesOn(above, below) {
-        if (TYPED_RULE.test(above.text) || (LIST_MARKER.test(below.words[0].text) && below.words.length > 1)) return false;
+        if (TYPED_RULE.test(above.text) || (startsWithMarker(below) && below.words.length > 1)) return false;
         return (!this.isFinished(above, below) && /^["“”'‘(]?\p{Ll}/u.test(below.text)) || !this.lineBreak(above.words[above.words.length - 1], below.words[0], above).space;
     }
 
@@ -5969,33 +6064,37 @@ class PdfParser {
      * up with other lines' (the names after "DAVACI :" and "VEKİLİ :")
      */
     markTabs(lines, area) {
+        this.markNumbers(lines);
         this.measureBlocks(lines, area);
         this.takeLeaders(lines, area);
         const wide = [];
-        const hasSpaces = lines.some(line => line.words.some(word => word.spaces > 0));
         lines.forEach((line, at) => {
             const gaps = line.words.slice(1).map(word => word.gap);
             // Without the gap after a list marker, which is often wider
-            const between = LIST_MARKER.test(line.words[0].text) ? gaps.slice(1) : gaps;
+            const between = startsWithMarker(line) ? gaps.slice(1) : gaps;
             line.usualGap = median(between.filter(gap => gap < line.size * 1.2)) || line.size * 0.25;
             const isAtEdge = Math.abs(line.x1 - line.right) <= SAME_POSITION;
             // A justified line of few words stretches its spaces, all alike. Between two words it does so
             // where the next word didn't fit, though the space between them was wide.
             const below = lines[at + 1];
-            const isPair = between.length === 1 && area.justified && below && !line.hasLeader && line.words[line.words.length - 2].x0 - line.x0 < line.size * 4 + between[0] &&
+            const isPair = between.length === 1 && (area.justified || line.isInset) && below && !line.hasLeader && line.words[line.words.length - 2].x0 - line.x0 < line.size * 4 + between[0] &&
                 (this.goesOn(line, below) || below.words[0].x1 - below.words[0].x0 > (line.right - line.x0) * 0.4) &&
                 line.x1 - between[0] + line.size * 0.25 + this.neededRoom({ size: line.size }, below, true) > line.right;
-            line.isStretched = isAtEdge && !line.hasLeader && ((between.length > 1 && least(between) > most(between) * 0.6) || Boolean(isPair));
+            // (Some programs stretch the space after a sentence more than the others)
+            const isAfterSentence = i => /\p{Ll}[.!?]$/u.test(line.words[line.words.length - between.length - 1 + i].text) && between[i] < line.size * 1.3;
+            const plain = between.filter((gap, i) => !isAfterSentence(i));
+            const even = plain.length > 3 && area.justified ? plain : between;
+            line.isStretched = isAtEdge && !line.hasLeader && ((between.length > 1 && least(between) > most(even) * 0.6) || Boolean(isPair));
             line.isFlush = area.justified && isAtEdge;
             // Ended by a line break, which stretches however few words there are over the whole width
             line.isForced = line.isStretched && between.length > 1 && least(between) > line.size * 1.6;
             // Names and headings spread evenly over the width have no spaces between them that could stretch
-            const isSpread = hasSpaces && line.words.every((word, i) => /^[\p{Lu}\d]/u.test(word.text) && (i === 0 || word.spaces === 0));
+            const isSpread = this.drawsSpaces && line.words.every((word, i) => /^[\p{Lu}\d]/u.test(word.text) && (i === 0 || word.spaces === 0));
             if (line.isForced && isSpread) line.isForced = line.isStretched = false;
         });
         this.markForced(lines);
         lines.forEach(line => {
-            const between = line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1);
+            const between = line.words.slice(startsWithMarker(line) ? 2 : 1);
             line.words.slice(1).forEach((word, i) => {
                 const isInText = line.isStretched && !(i === 0 && between.length < line.words.length - 1);
                 if (!isInText && word.gap > line.size * 0.55) wide.push(word.x0);
@@ -6007,7 +6106,7 @@ class PdfParser {
                 // (Of a column, a line's first word can have been marked in the whole line)
                 word.tab = false;
                 const previous = i > 0 ? line.words[i - 1].text : '';
-                const isAfterMarker = i === 1 && LIST_MARKER.test(previous);
+                const isAfterMarker = i === 1 && startsWithMarker(line);
                 if (i === 0 || (line.isStretched && !isAfterMarker)) return;
                 const isLinedUp = starts.filter(x => Math.abs(x - word.x0) <= 1).length > 1;
                 const isAfterLabel = previous === ':' || previous.endsWith(':') || word.text.startsWith(':');
@@ -6021,6 +6120,15 @@ class PdfParser {
                     (Boolean(word.chars[0].startsColumn) && word.gap > line.size * (word.chars[0].startsColumn === 'labelled' ? 0.8 : 0.55) && isLinedUp);
             });
         }
+        // Beside a label, the first line of a justified text in a column of its own is as wide as the lines under it
+        lines.forEach((line, i) => {
+            const below = lines[i + 1];
+            const at = below && below.isInset ? line.words.findIndex(word => word.tab && Math.abs(word.x0 - below.x0) <= 1) : -1;
+            if (at < 0 || Math.abs(line.x1 - below.right) > SAME_POSITION) return;
+            const gaps = line.words.slice(at + 1).map(word => word.gap);
+            const isFull = line.x1 - sum(gaps.map(gap => gap - line.size * 0.25)) + this.neededRoom({ size: line.size }, below, true) > below.right;
+            if (gaps.length > 0 && isFull && least(gaps) > most(gaps) * 0.6) for (const word of line.words.slice(at + 1)) word.tab = false;
+        });
         // Rows end with a value, set level with those of other rows near them
         const values = lines.map(line => {
             const at = line.words.findLastIndex(word => word.tab);
@@ -6038,6 +6146,19 @@ class PdfParser {
             line.isTabled = own.length > 1 && lines.some((other, k) => k !== i && Math.abs(k - i) <= 12 && tabsOf(other).length === own.length &&
                 tabsOf(other).every((word, n) => Math.abs(word.x0 - own[n].x0) <= SAME_POSITION));
         });
+        // or in the middle of its column, as signatures do under the parties' names
+        const middlesOf = line => line.words.reduce((parts, word, i) => {
+            if (i === 0 || word.tab) parts.push([word.x0, word.x1]);
+            else parts[parts.length - 1][1] = word.x1;
+            return parts;
+        }, []).map(([from, to]) => (from + to) / 2);
+        lines.forEach((line, i) => {
+            const own = tabsOf(line).length > 1 ? middlesOf(line) : [];
+            line.isCenteredRow = own.length > 2 && [lines[i - 1], lines[i + 1]].some(other => {
+                const middles = other ? middlesOf(other) : [];
+                return middles.length === own.length && middles.every((x, k) => Math.abs(x - own[k]) <= SAME_POSITION);
+            });
+        });
         // A line that starts where text after a tab does belongs to that column, wherever its middle is
         const columns = lines.flatMap(line => line.words.filter(word => word.tab).map(word => word.x0));
         for (const [i, line] of lines.entries()) {
@@ -6046,7 +6167,27 @@ class PdfParser {
                 Math.abs(other.x0 - line.x0) > SAME_POSITION && !other.words.some(word => word.tab) && other.margin === line.margin);
             line.inColumn = !isInMiddle && columns.some(x => Math.abs(x - line.x0) <= 1);
         }
-        this.markItems(lines);
+        this.markItems(lines, area);
+        this.markHanging(lines);
+    }
+
+    /**
+     * Tell the lines that start with a list's number without a full stop, "1 Konut", from those that wrapped
+     * before a number: `isNumbered`. The numbers count from 1 at one place, each before a capital, and as
+     * there are only two, the text of the items hangs under itself.
+     */
+    markNumbers(lines) {
+        const isCandidate = ({ words }) => words.length > 1 && /^[1-9]\d?$/.test(words[0].text) && /^["“(]?\p{Lu}/u.test(words[1].text) && !MONTH.test(words[1].text);
+        const numbered = lines.map((line, i) => ({ line, i })).filter(({ line }) => isCandidate(line));
+        for (const first of numbered.filter(({ line }) => line.words[0].text === '1')) {
+            const run = [first];
+            for (const own of numbered) {
+                const { line } = run[run.length - 1];
+                if (own.i > run[run.length - 1].i && Math.abs(own.line.x0 - line.x0) <= SAME_POSITION && Number(own.line.words[0].text) === Number(line.words[0].text) + 1) run.push(own);
+            }
+            const isHanging = ({ line, i }) => Boolean(lines[i + 1]) && lines[i + 1].x0 > line.x0 + SAME_POSITION && Math.abs(lines[i + 1].x0 - line.words[1].x0) <= SAME_POSITION * 1.5;
+            if (run.length > 2 || (run.length === 2 && run.some(isHanging))) for (const { line } of run) line.isNumbered = true;
+        }
     }
 
     /**
@@ -6070,12 +6211,14 @@ class PdfParser {
      * Tell the lines that start a list item, `isItem`, from those that wrapped before a number: "12.
      * Hukuk Dairesi", "5. maddesi". An item has a bullet, a tab after its number, or a number that
      * goes on from another item's. Also tells the lines that start where a paragraph's indented first
-     * line does: `startsIn`, and `isIndentedAlike` where several do.
+     * line does: `startsIn`, and `isIndentedAlike` where several do. `isListed`: another item of the list
+     * starts at the same place and isn't in the middle. `isEntry`: another item's text goes on further in, or
+     * stops without a full stop before the next item, so a line further out isn't this one's.
      */
-    markItems(lines) {
+    markItems(lines, area) {
         const marked = lines.filter(line => {
             const [first, second] = line.words;
-            line.isItem = Boolean(second) && LIST_MARKER.test(first.text) && !AMOUNT.test(first.text);
+            line.isItem = Boolean(second) && startsWithMarker(line) && !AMOUNT.test(first.text);
             line.hasTab = line.isItem && Boolean(second.tab);
             return line.isItem;
         });
@@ -6093,7 +6236,36 @@ class PdfParser {
             line.inSequence = !isOrdinal && (marked.some((other, k) => k < i && isAt(other) && isNextMarker(orders[k], orders[i])) ||
                 marked.some((other, k) => k > i && isAt(other) && isNextMarker(orders[i], orders[k])));
             line.isFirst = Boolean(orders[i]) && !isOrdinal && orders[i].values.some(value => value === 1 || value === 0 || value === -1);
+            line.isListed = line.inSequence && !this.isMiddle(line, area) || marked.some(other => other !== line && isAt(other) && !this.isMiddle(other, area));
         });
+        for (const line of marked) {
+            line.isEntry = marked.some(other => {
+                const below = lines[lines.indexOf(other) + 1];
+                if (!below || Math.abs(other.x0 - line.x0) > SAME_POSITION) return false;
+                return below.isItem ? Math.abs(below.x0 - line.x0) <= SAME_POSITION && !SENTENCE_END.test(other.text) : below.x0 > other.x0 + SAME_POSITION && this.goesOn(other, below);
+            });
+        }
+    }
+
+    /**
+     * Find the texts whose first line starts further out than their second, without a marker, as the
+     * entries of a bibliography do. One alone looks like a line over another text; `hangsAlike` where
+     * several full lines go on, in the middle of a sentence, on a line set in as far. Where all paragraphs
+     * that surely end, with a line that had ample room, have space after them, `pitchInside` is the
+     * distance between the lines of one.
+     */
+    markHanging(lines) {
+        const isNear = (a, b) => Math.abs(a - b) <= 1;
+        const pairs = lines.slice(0, -1).map((line, i) => [line, lines[i + 1]]).filter(([line, below]) => below.y > line.y && below.y - line.y < line.size * MAX_PITCH);
+        const isFull = (line, below) => line.x1 + this.neededRoom(line, below) >= line.right - 1.5;
+        const hanging = pairs.filter(([line, below]) => below.x0 - line.x0 > 8 && below.x0 - line.x0 < 100 && !startsWithMarker(line) && !startsWithMarker(below) &&
+            !line.words.some(word => word.tab) && !SENTENCE_END.test(line.text) && isFull(line, below));
+        for (const [line, below] of pairs) below.hangsAlike = hanging.filter(([first, next]) => isNear(first.x0, line.x0) && isNear(next.x0, below.x0)).length > 1;
+        const ends = pairs.filter(([line, below]) => Math.abs(line.size - below.size) <= 0.6 && !line.words.some(word => word.tab) && line.x1 + this.neededRoom(line, below) < line.right - line.size * 2);
+        const wrapped = pairs.filter(([line, below]) => this.goesOn(line, below) && isFull(line, below)).map(([line, below]) => below.y - line.y);
+        const isSpaced = ([line, below]) => below.y - line.y > median(wrapped) + 1.5;
+        const isSpacedApart = wrapped.length > 0 && pairs.filter(isSpaced).length > 1 && ends.every(isSpaced);
+        for (const line of lines) line.pitchInside = isSpacedApart ? median(wrapped) : null;
     }
 
     /**
@@ -6274,6 +6446,7 @@ class PdfParser {
         if (!isSplit && !isFull && !goesOnInColumn) return false;
         // A heading in the middle that nearly fills the width, over a line at the margin
         if (!isSplit && !goesOn && line.x0 < last.x0 - 1 && (this.fillsMiddle(last, area) || (group.length === 1 && this.isMiddle(last, area) && this.isOneHeading(last, line) && (this.isUpper(last) || this.isUpper(line))))) return false;
+        if (!isSplit && !goesOn && group.length === 1 && this.isTitleOver(last, line, area)) return false;
         if (!isSplit && !goesOn && this.endsParagraph(group, line, area, ahead)) return false;
         if (this.startsItem(group, line)) return false;
 
@@ -6282,12 +6455,15 @@ class PdfParser {
         if (!goesOn && !isSplit && !last.isInset && !first.inColumn && !this.isStretched(last) && /^\p{Lu}/u.test(line.text) && !last.words.some(word => word.tab) &&
             last.x0 > area.left + (area.right - area.left) * 0.55 && Math.abs(line.x0 - last.x0) <= SAME_POSITION) return false;
         if (group.length > 1) return Math.abs(line.x0 - group[1].x0) <= SAME_POSITION * 1.5;
+        // A text further out than an item's marker isn't its own, unless paragraphs here start further in than they go on
+        const isFurtherOut = first.isItem && line.x0 < first.x0 - SAME_POSITION;
+        if (isFurtherOut && !acrossPages && !goesOn && !isSplit && !first.startsIn && (first.isEntry || /[.!?…]["”’')\]]*$/.test(last.text))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one
         if (line.startsIn && !goesOn && !isSplit && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
         if (line.x0 <= first.x0 + SAME_POSITION) {
             // Level, or the first line is indented; one at the right edge is a date or a name, unless it goes on
-            const isAtRight = first.x0 > area.left + (right - area.left) * 0.3 && first.x0 - line.x0 > SAME_POSITION && !first.inColumn;
-            return !isAtRight || goesOn || isSplit || this.isStretched(first);
+            const isAtRight = first.x0 > area.left + (area.right - area.left) * 0.3 && first.x0 - line.x0 > SAME_POSITION;
+            return !isAtRight || goesOn || isSplit || (this.isStretched(first) && !first.inColumn);
         }
         return this.hangsUnder(first, line, ahead, goesOn || isSplit);
     }
@@ -6298,12 +6474,16 @@ class PdfParser {
      */
     hangsUnder(first, line, ahead, goesOn) {
         const [marker, text] = first.words;
-        const isMarked = Boolean(text) && LIST_MARKER.test(marker.text);
+        const isMarked = Boolean(text) && startsWithMarker(first);
         if (first.words.some((word, i) => i > 0 && Math.abs(word.x0 - line.x0) <= SAME_POSITION * 1.5 && (word.tab || (i === 1 && isMarked) || (first.words[i - 1].text === ':' && first.words[i - 1].tab)))) return true;
         // A quotation, or centered text, under a full line has another edge or start
         if (line.isInset !== first.isInset || Math.abs((line.right || 0) - (first.right || 0)) > SAME_POSITION) return false;
         if (goesOn) return true;
         const hasNext = Boolean(ahead) && Math.abs(ahead.x0 - line.x0) <= SAME_POSITION && ahead.y - line.y < line.size * MAX_PITCH;
+        // As other entries of the list do, or alone between two lines at the margin, where no heading or quotation is
+        const isBack = Boolean(ahead) && Math.abs(ahead.x0 - first.x0) <= 1 && ahead.y - line.y < line.size * MAX_PITCH && !SENTENCE_END.test(first.text) &&
+            this.weightOf(first) !== 'bold' && !this.isUpper(first) && !/^["“”'‘(]/.test(line.text) && line.x0 - first.x0 < 100;
+        if (!line.startsIn && !first.words.some(word => word.tab) && (line.hangsAlike || (isBack && !startsWithMarker(line)))) return true;
         // A number wider than the indent: "MADDE 12 -" and a tab
         const isNumbered = first.words.slice(1, 5).some((word, i) => word.tab && word.x0 >= line.x0 - SAME_POSITION && /[\d.)–-]$/.test(first.words[i].text));
         return isNumbered || (hasNext && !SENTENCE_END.test(first.text));
@@ -6326,9 +6506,15 @@ class PdfParser {
         }
         const usual = Math.max(area.pitchOf(size), size * SINGLE_LINE);
         if (pitch <= usual + slack(usual)) return true;
-        // Lines further apart than the document's usual ones, evenly
-        const isEven = Boolean(ahead) && Math.abs(ahead.y - line.y - pitch) <= 0.7 && Math.abs(ahead.x0 - line.x0) <= SAME_POSITION;
-        return isFull && pitch <= size * MAX_PITCH && (isEven || (goesOn && pitch <= size * 2.6));
+        // Lines further apart than the document's usual ones, evenly. Paragraphs of one line can stand so, too:
+        // then each ends its sentence.
+        const isEven = Boolean(ahead) && Math.abs(ahead.y - line.y - pitch) <= 0.7 && Math.abs(ahead.x0 - line.x0) <= SAME_POSITION &&
+            (isOpen || this.goesOn(line, ahead) || (!this.isFinished(line, ahead) && line.x1 + this.neededRoom(line, ahead) >= line.right - 1.5));
+        // (A sentence also goes on with a number, "6 Ocak / 2022", unless that starts an item)
+        const goesOnAtNumber = isOpen && /^\d/.test(line.text) && !startsWithMarker(line) && !line.words.some(word => word.tab);
+        // A cell's heading of two lines, which nothing else there shows the distance of
+        const isHeading = last.cellLines === 2 && isOpen && !line.isItem && pitch <= size * 2 && this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold';
+        return isFull && pitch <= size * MAX_PITCH && (isEven || isHeading || ((goesOn || goesOnAtNumber) && pitch <= size * 2.6));
     }
 
     /**
@@ -6337,7 +6523,7 @@ class PdfParser {
      */
     endsRow(last, line, first) {
         if (last.hasLeader || (LEADS_TO_NUMBER.test(last.text) && !/^\p{Ll}/u.test(line.text))) return true;
-        const tabs = ({ words }) => words.filter((word, i) => word.tab && !(i === 1 && LIST_MARKER.test(words[0].text)));
+        const tabs = ({ words, isNumbered }) => words.filter((word, i) => word.tab && !(i === 1 && startsWithMarker({ words, isNumbered })));
         const own = tabs(last);
         if (own.length === 0) return false;
         const column = own[own.length - 1];
@@ -6345,6 +6531,8 @@ class PdfParser {
         const next = tabs(line);
         // One at an earlier column, where other rows have the last one too, goes on with that one's text
         if (last.isTabled && line.x0 > last.x0 + SAME_POSITION && line.x1 < column.x0 && last.words.some(word => word.tab && word !== column && Math.abs(word.x0 - line.x0) <= SAME_POSITION)) return true;
+        // Names under each other in columns, over a text at the margin
+        if ((last.isCenteredRow || (last.isTabled && own.length > 1)) && next.length === 0 && line.x0 < last.x0 - SAME_POSITION && !/^\p{Ll}/u.test(line.text)) return true;
         // Several columns in both, in a line that had room for more: a heading needn't stand where its values do
         if (own.length > 1 && next.length > 1 && last.x1 < last.right - last.size * 2) return true;
         // A heading in bold over a row that leaves a cell empty or fills it with several lines
@@ -6360,7 +6548,9 @@ class PdfParser {
         // The last cell of a borderless table ends a little before the edge, one with a sum of money by its margin
         const isSum = SUM_OF_MONEY.test(last.words.slice(at).map(({ text }) => text).join(' '));
         const isAtEdge = last.right - last.x1 <= (isSum ? last.size : column.gap > last.size * 4 ? last.size * 0.6 : SAME_POSITION);
-        if (isAtEdge && column.x0 > start + (last.right - start) * 0.5) return true;
+        // (but not a justified line of a sentence that goes on at the margin)
+        const isSentence = last.isFlush && Math.abs(last.size - line.size) < 0.3 && next.length === 0 && line.x0 <= first.x0 + SAME_POSITION && /^\p{Ll}/u.test(line.text) && last.words.length - at > 2 && !last.isTabled && !SENTENCE_END.test(last.text);
+        if (isAtEdge && column.x0 > start + (last.right - start) * 0.5 && !isSentence) return true;
         // Amounts of another length start elsewhere, but end level
         return isAtStart && next.length > 0 && (Math.abs(line.x1 - last.x1) <= SAME_POSITION ||
             next.some(word => own.some(other => Math.abs(other.x0 - word.x0) <= SAME_POSITION)));
@@ -6371,7 +6561,7 @@ class PdfParser {
         const last = group[group.length - 1];
         if (last.isInset || line.isInset || last.inColumn || last.words.some(word => word.tab) || line.words.some(word => word.tab)) return null;
         // An item's text hanging under its number isn't, though both lines are nearly full
-        if (group.length === 1 && LIST_MARKER.test(last.words[0].text) && Math.abs(last.x0 - area.left) <= SAME_POSITION) return null;
+        if (group.length === 1 && startsWithMarker(last) && Math.abs(last.x0 - area.left) <= SAME_POSITION) return null;
         // Lines that start level are neither, unless they are as long as each other
         const isLevel = Math.abs(last.x0 - line.x0) <= SAME_POSITION;
         if (isLevel && Math.abs(last.x1 - line.x1) > SAME_POSITION) return null;
@@ -6389,7 +6579,7 @@ class PdfParser {
         // Lines ending level that start in different places. The first of them can fill the width.
         const isSetRight = other => Math.abs(other.x1 - area.right) <= SAME_POSITION && !this.isStretched(other);
         const differ = (one, other) => Math.abs(one.x0 - other.x0) > SAME_POSITION;
-        if (!isSetRight(last) || !isSetRight(line) || LIST_MARKER.test(group[0].words[0].text)) return null;
+        if (!isSetRight(last) || !isSetRight(line) || startsWithMarker(group[0])) return null;
         if (isLevel) return last.x0 > area.left + width * 0.6 ? 'right' : null;
         const isKnown = group.length > 1 && group.slice(1).every((other, i) => differ(other, group[i]) && isSetRight(other) && isSetRight(group[i]));
         return isKnown || Math.min(last.x0, line.x0) > area.left + SAME_POSITION ? 'right' : null;
@@ -6407,7 +6597,8 @@ class PdfParser {
         // A line to fill in up to the edge, over another one or over a heading
         const [blank] = /(?:[._…·‥]\s?){8,}$/.exec(last.text) || [];
         if (blank && !goesOnAsBlank && (isOtherWeight || line.isItem || LABEL.test(line.text) || /:\s*$/.test(last.text.slice(0, -blank.length)))) return true;
-        if (last.words.some(word => word.tab)) return false;
+        // (The tab after an item's number says nothing about its text)
+        if (last.words.some((word, i) => word.tab && !(i === 1 && group.length === 1 && startsWithMarker(last)))) return false;
         // A blank of dots goes on over the line's end
         if (goesOnAsBlank) return false;
         const flush = group.slice(0, -1).filter(other => Math.abs(other.x1 - other.right) <= SAME_POSITION);
@@ -6423,7 +6614,9 @@ class PdfParser {
             if ((area.justified && flush.length > 1) || flush.some(other => this.isStretched(other)) || last.isFlushBlock) return true;
             // One line that reaches the edge can do so by chance, but hardly right before a finished sentence
             const isFinished = flush.length > 0 && this.isFinished(last, line) && !/^\p{Ll}/u.test(line.text);
-            if (area.justified && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
+            // (nor where paragraphs have space between them, and here is none)
+            const isClose = Boolean(last.pitchInside) && line.y - last.y <= last.pitchInside + 0.7;
+            if (area.justified && !isClose && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
         }
         // A heading in bold, not a sentence in bold that happens to begin or end with a line
         const isHeading = own => !SENTENCE_END.test(own.text) || own.text.endsWith(':');
@@ -6472,6 +6665,18 @@ class PdfParser {
         return (this.isUpper(last) && this.isUpper(line)) || (this.weightOf(last) === 'bold' && this.weightOf(line) === 'bold');
     }
 
+    /**
+     * Whether a line is complete by its place alone: a heading in the middle, in bold or capitals, over a
+     * text at the margin that is neither or starts with a label, or a line at the right edge over one in the middle
+     */
+    isTitleOver(last, line, area) {
+        if (Math.abs(last.x1 - area.right) <= SAME_POSITION && last.x0 > area.left + (area.right - area.left) * 0.3 && !last.words.some(word => word.tab) &&
+            line.x0 > area.left + SAME_POSITION && this.isCenteredIn(line, area)) return true;
+        const isTitle = own => this.weightOf(own) === 'bold' || this.isUpper(own);
+        return this.isCenteredIn(last, area) && !this.isStretched(last) && !SENTENCE_END.test(last.text) && !startsWithMarker(last) &&
+            line.x0 <= area.left + SAME_POSITION && isTitle(last) && (!isTitle(line) || LABEL.test(line.text));
+    }
+
     /** Whether a line was stretched to the edge though the next word had ample room on it: a line break */
     isLooseEnd(last, line) {
         if (!last.isForced && !this.isStretched(last)) return false;
@@ -6494,7 +6699,7 @@ class PdfParser {
         const [first, last] = [group[0], group[group.length - 1]];
         const { text } = line.words[0];
         if (line.hasTab || BULLET.test(text)) return true;
-        const startsAlike = first.words.length > 1 && LIST_MARKER.test(first.words[0].text);
+        const startsAlike = first.words.length > 1 && startsWithMarker(first);
         if (!/[\p{L}\d]/u.test(text)) return (startsAlike && first.words[0].text === text) || Math.abs(line.x0 - last.x0) > SAME_POSITION;
         // Level with the paragraph's wrapped lines, which hang under the text after its own marker
         const hangs = group.length > 1 && Math.abs(group[1].x0 - first.x0) > SAME_POSITION && Math.abs(line.x0 - group[1].x0) <= SAME_POSITION;
@@ -6540,7 +6745,7 @@ class PdfParser {
         const isFlush = line => Math.abs(line.x1 - edgeOf(line)) <= SAME_POSITION;
         const isLevel = lines.some(line => line.isLevel) || (lines.length > 1 && lines.slice(1, -1).some(line => this.isStretched(line)));
         // Of a centered paragraph's lines, one can fill the width
-        const isNumbered = LIST_MARKER.test(first.words[0].text) && Math.abs(first.x0 - left) <= SAME_POSITION;
+        const isNumbered = startsWithMarker(first) && (Math.abs(first.x0 - left) <= SAME_POSITION || Boolean(first.isListed));
         // A paragraph of one line that is indented like the others, and ends as far from the edge by chance
         const isIndented = !block && lines.length === 1 && first.isIndentedAlike && width > 0 && first.x1 - first.x0 > width * 0.6 &&
             SENTENCE_END.test(first.text) && this.weightOf(first) !== 'bold' && !this.isUpper(first);
@@ -6555,7 +6760,9 @@ class PdfParser {
             !(area.isRunning && page.lines.some(line => line !== first && line.margin === first.margin && Math.abs(line.x0 - first.x0) <= 1 && Math.abs(line.x1 - first.x1) > SAME_POSITION));
         const rest = lines.slice(1);
         // Two lines alone can end level, or one be the document's longest, without being justified
-        const isNearlyFlush = line => isFlush(line) || (lines.length > 3 && this.isStretched(line) && line.x1 < edgeOf(line) && edgeOf(line) - line.x1 <= line.size * 0.6);
+        // (in a justified text, a line with too long a word runs out)
+        const isOverrun = line => area.justified && line.x1 > edgeOf(line) && line.x1 < edgeOf(line) + line.size * 4 && lines.slice(0, -1).filter(isFlush).length >= (lines.length - 1) * 0.5;
+        const isNearlyFlush = line => isFlush(line) || isOverrun(line) || (lines.length > 3 && this.isStretched(line) && line.x1 < edgeOf(line) && edgeOf(line) - line.x1 <= line.size * 0.6);
         const isJustified = lines.length > 1 && lines.slice(0, -1).every(isNearlyFlush) &&
             (area.justified || lines.length > 3 || lines.slice(0, -1).some(line => this.isStretched(line)) ||
                 lines.slice(0, -1).every(line => this.isFitted(line, last) && Math.abs(line.x1 - edgeOf(line)) <= 0.5));
@@ -6583,13 +6790,15 @@ class PdfParser {
         if (hasTabs) {
             // Exactly the stops its text was at, so nothing depends on the editor's own
             const stops = new Map();
-            for (const line of lines) {
+            for (const [at, line] of lines.entries()) {
                 line.words.forEach((word, i) => {
                     if (!word.tab) return;
                     const next = line.words.slice(i + 1).findIndex(other => other.tab);
                     const end = line.words[next < 0 ? line.words.length - 1 : i + next].x1;
                     const isPast = area.isRunning && end > area.right && word.gap > end - area.right + line.size;
-                    const atRight = (isPast || Math.abs(end - area.right) <= SAME_POSITION * 1.5) && next < 0 && word.x0 > area.left + (area.right - area.left) * 0.5;
+                    // (Where the text goes on at the margin, its last words only fill the line)
+                    const isCarriedOn = lines.length > 1 && at < lines.length - 1 && line.isFlush && lines[at + 1].x0 <= first.x0 + SAME_POSITION && /^\p{Ll}/u.test(lines[at + 1].text);
+                    const atRight = !isCarriedOn && (isPast || Math.abs(end - area.right) <= SAME_POSITION * 1.5) && next < 0 && word.x0 > area.left + (area.right - area.left) * 0.5;
                     const position = Math.round(((atRight ? area.right : word.x0) - area.left) * 10) / 10;
                     if (position > 0) stops.set(position, { position, alignment: atRight ? 2 : 0, leader: word.hasLeader ? 1 : 0 });
                 });
@@ -6842,7 +7051,8 @@ class PdfParser {
             line.words.some(other => other.chars.length > 1);
         const isStretched = line.isStretched || line.isFlush || isPadded;
         // A blank to fill in stands out even there
-        const others = line.words.filter(other => other !== word).map(other => other.spaces || 0);
+        const isBlank = other => other.spaces > 5 && other.gap > line.size * 2 && (other.chars[0].ruled || other.chars[0].blank);
+        const others = line.words.filter(other => other !== word && !isBlank(other)).map(other => other.spaces || 0);
         if (isStretched && !(word.spaces > 5 && word.spaces > most(others) * 2 && word.gap > line.size * 2)) return 1;
         if (word.spaces > 0) return Math.min(word.spaces, MAX_SPACES);
         // Without space characters the gap tells
@@ -7096,7 +7306,7 @@ class PdfParser {
             else if (above > 8 && above > below * 2.5) cell.vAlign = 'bottom';
         }
 
-        for (const line of lines) line.cellWidth = cell.x1 - cell.x0;
+        for (const line of lines) Object.assign(line, { cellWidth: cell.x1 - cell.x0, cellLines: lines.length });
         this.markTabs(lines, area);
         const blocks = [];
         // A picture or a table parts the text over it from the text under it
