@@ -353,6 +353,17 @@ test('a stop at the right edge of the text is written just before it, so that wh
     assert.equal(tabSetOf(doc, content, 'Yakın'), '452.6:0:0,453.6:2:0');
 });
 
+test('in a table cell the edge is the cell\'s, also with default stops past it', async () => {
+    const cell = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>' +
+        `<w:tc>${p(run('İmza') + '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>', tabs(tab('left', 3784)))}</w:tc>` +
+        `<w:tc>${p(run('Tutar') + TAB_RUN + run('x'), tabs(tab('right', 3784)))}</w:tc></w:tr></w:tbl>`;
+    const { doc, content } = await convertBody(cell + p(run('Son')), { settings: settingsWith(708), sectPr: A4_25CM });
+
+    // 4000 twips less the cell's side margins are 189.2 pt
+    assert.match(tabSetOf(doc, content, 'İmza'), /^188\.5:0:0,/);
+    assert.match(tabSetOf(doc, content, 'Tutar'), /^188\.5:2:0,/);
+});
+
 test('a default stop exactly at the text width is written, just before it', async () => {
     // 595.3 - 2 × 81.65 = 432.0 pt of text, 12 × 36
     const sectPr = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1633" w:bottom="1417" w:left="1633"/>';

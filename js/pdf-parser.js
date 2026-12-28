@@ -3872,18 +3872,28 @@ class PdfParser {
     }
 
     /**
-     * How wide an underscore, or a dot, of a blank is at most: the editor may draw each letter a whole
-     * number of points wide (see editorWidth)
+     * How wide a letter that draws a blank, an underscore, a dot or an underlined space, is at most: the
+     * editor may draw each letter a whole number of points wide (see editorWidth)
+     * @returns {?number} null for a font whose letters aren't known
      */
-    blankWidth(text, family, size) {
-        const width = text === '.' ? 0.25 : /^(?:Times|Calibri|Cambria|Garamond)/.test(family) ? 0.5 : 0.556;
-        return Math.max(width * size, Math.round(width * halfPoint(size)));
+    blankWidth(text, { font, size, bold }) {
+        const item = { text, fontFamily: font.family, fontSize: halfPoint(size), bold };
+        const { letters, known } = fontWidths(item);
+        return known ? Math.max(letters.get(text) * item.fontSize, wholePointWidth(item)) : null;
+    }
+
+    /** How wide an underscore, or a dot, of a blank is at most, in any font */
+    underscoreWidth(text, char) {
+        const known = this.blankWidth(text, char);
+        if (known !== null) return known;
+        const width = text === '.' ? 0.25 : /^(?:Cambria|Garamond)/.test(char.font.family) ? 0.5 : 0.556;
+        return Math.max(width * char.size, Math.round(width * halfPoint(char.size)));
     }
 
     /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are surely no wider */
     blankLetter(page, stroke, { from, to }, { y, size, font }, isBetween = false) {
         const letter = isBetween && stroke.isDotted ? '.' : '_';
-        const width = this.blankWidth(letter, font.family, size);
+        const width = this.underscoreWidth(letter, { font, size });
         const color = isPrintedBlack(stroke.color) ? null : stroke.color;
         return markLetter(page, {
             text: letter.repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
@@ -3933,7 +3943,8 @@ class PdfParser {
 
     /**
      * Cut the blanks that go on past the text's right edge, or as far as there once the editor has drawn
-     * the text before them, where they would wrap
+     * the text before them, where they would wrap. One that would keep less than half its length goes on
+     * the next line rather than nearly disappear.
      */
     fitBlanks(lines, area) {
         for (const line of lines) {
@@ -3943,8 +3954,8 @@ class PdfParser {
             if (!blank.isBlank || blank.x0 >= right - line.size) continue;
             if (blank.x1 <= right) {
                 const room = area.left + Math.floor(area.right - area.left) - 0.5 - Math.max(blank.x0, this.writtenEnd(line));
-                const count = Math.max(2, Math.floor(room / this.blankWidth(blank.text[0], blank.font.family, blank.size)));
-                if (count >= blank.text.length) continue;
+                const count = Math.max(2, Math.floor(room / this.underscoreWidth(blank.text[0], blank)));
+                if (count >= blank.text.length || count < blank.text.length / 2) continue;
                 // It stays as wide as it is drawn for all that goes by its place
                 word.chars = [...word.chars.slice(0, -1), { ...blank, text: blank.text.slice(0, count) }];
                 word.text = word.chars.map(char => char.text).join('');
@@ -5193,8 +5204,10 @@ class PdfParser {
     blankSpaces(word, line) {
         const spaces = this.spacesBefore(word, line);
         if (spaces <= 5) return spaces;
-        const width = word.gap / spaces;
-        return Math.max(5, Math.floor(word.gap / Math.max(width, Math.round(width)) + 0.1));
+        // In a font whose space isn't known, the gap tells how wide it is
+        const average = word.gap / spaces;
+        const width = this.blankWidth(' ', word.chars[0]) ?? Math.max(average, Math.round(average));
+        return Math.min(spaces, Math.max(5, Math.floor(word.gap / width + 0.1)));
     }
 
     /**

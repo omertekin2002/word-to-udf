@@ -488,6 +488,28 @@ test('a blank takes no more room than it has in an editor that draws letters who
     }
 });
 
+test('a blank is as long as its font\'s letters allow, and isn\'t cut to a stub at the right margin', async () => {
+    const withText = page => {
+        page.paragraph(200, prose('Birinci', 60), { justify: true, right: 523 });
+        return page;
+    };
+    const blank = (parsed, start) => textOf(find(parsed, start)).match(/_{2,}| {6,}/)[0].length;
+    // A Calibri underscore is 5.48 pt wide at 11 pt and its space 2.49, which round down, so both stay as many as Word's
+    const calibri = '<< /Type /Font /Subtype /TrueType /BaseFont /Calibri /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 255 ' +
+        `/Widths [226 ${Array(223).fill(500).join(' ')}] >>`;
+    const page = new PdfPage().text(72, 100, 'Tarih:', { font: 'C', size: 11 }).line(108, 102, 300, 102);
+    page.text(72, 130, `Teslim:${' '.repeat(44)}Saat`, { font: 'C', size: 11 }).line(110.5, 132, 110.5 + 44 * 2.486, 132);
+    const { parsed } = await convertPdf(buildPdf([withText(page)], { fonts: { C: calibri } }));
+    assert.equal(blank(parsed, 'Tarih'), Math.floor(192 / 5.478 + 0.1));
+    assert.equal(blank(parsed, 'Teslim'), 44);
+
+    // The label's letters are far wider in the editor than drawn here, so only a stub would fit after them
+    const label = 'ANKARA ASLİYE HUKUK MAHKEMESİ HÂKİMLİĞİ DOSYA NUMARASI';
+    const from = 72 + widthOf(label, 11) + 3;
+    const full = await convert(withText(new PdfPage().text(72, 130, label, { size: 11 }).line(from, 132, 523, 132)));
+    assert.equal(blank(full, 'ANKARA'), Math.floor((523 - from) / 6 + 0.1));
+});
+
 test('a line drawn away from the text is a line of its own; one with no room of its own is reported', async () => {
     const page = new PdfPage();
     let y = page.paragraph(80, prose('Birinci', 30), { justify: true, right: 523 });

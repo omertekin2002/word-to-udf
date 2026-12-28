@@ -324,8 +324,8 @@ function wholePointWidth(item) {
  * A paragraph's stops with the one at the right edge of its lines just before that edge. The width is a
  * fraction of a point, and positions are written to a tenth, so a stop at the margin can be written
  * a hair past the last place the line has, or past it once the editor drops that fraction, and the text
- * that ends there would wrap. Stops farther past the margin stay, as Word lets text end there, and so does a
- * left stop with others after it: no text ends at it.
+ * that ends there would wrap, and so would a tab that ends a line there, as a blank's does. Stops farther past
+ * the margin stay, as Word lets text end there.
  * @param {Array<{position: number, alignment: number, leader: number}>} stops - In position order
  * @param {number} width - The width of the lines, in points, their right indent included
  * @param {number} rightIndent
@@ -333,8 +333,7 @@ function wholePointWidth(item) {
  */
 function stopsBeforeEdge(stops, width, rightIndent) {
     const edge = width - rightIndent;
-    const last = stops.findLastIndex(({ position, alignment }, i) => position >= edge - EDGE_STOP.before && position <= edge + EDGE_STOP.past &&
-        (alignment !== 0 || i === stops.length - 1));
+    const last = stops.findLastIndex(({ position }) => position >= edge - EDGE_STOP.before && position <= edge + EDGE_STOP.past);
     if (last < 0) return stops;
     const position = Math.floor((Math.floor(width) - rightIndent - EDGE_STOP.room) * 10) / 10;
     if (stops[last].position <= position || position <= (last > 0 ? stops[last - 1].position : 0)) return stops;
