@@ -172,3 +172,14 @@ test('a last page whose margins changed sides for binding has them of its own', 
     assert.equal(textOf(paragraph), last);
     assert.deepEqual([paragraph.leftIndent || 0, paragraph.rightIndent || 0], [0, 0]);
 });
+
+test('the lines around the names of a table\'s columns are no blank after the sentence over them', async () => {
+    const page = new PdfPage();
+    page.text(57, 700, 'Bunun üzerine, 3 Nisan 2012 günü taraflar tutanağı örneği ekte sunulan yazıyla');
+    page.text(57, 716, 'askıya almıştır.');
+    page.line(117, 725, 478, 725).line(117, 744, 478, 744);
+    [['Taksit', 'Vade', 'Tutar'], ['1.', '03.01.2020', '40.204,17 TL'], ['2.', '18.02.2020', '808,66 TL']]
+        .forEach((row, i) => row.forEach((text, k) => page.text([139, 240, 390][k], 738 + i * 18, text, { size: 10 })));
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.endsWith('almıştır.')), all.slice(0, 3).join('|'));
+});

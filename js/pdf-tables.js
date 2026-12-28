@@ -1241,6 +1241,9 @@ function splitByText(table, page) {
  */
 function areRowsOfOneLine(lines, xs) {
     const columns = xs.slice(1).map((x, k) => lines.map(({ spans }) => spans.filter(({ from }) => (k === 0 || from >= xs[k] - 1) && (k === xs.length - 2 || from < x - 1))));
+    // Numbers that count on in the first column are the rows', though a cell further on is empty
+    const numbers = columns[0].map(([span]) => (span && span.words.length === 1 && /^\d{1,3}[.)]?$/.test(span.words[0].text) ? Number.parseInt(span.words[0].text, 10) : NaN));
+    if (columns.length > 2 && numbers.length > 1 && numbers.every((number, i) => (i === 0 ? number >= 0 : number === numbers[i - 1] + 1))) return true;
     if (!columns.every(own => own.every(spans => spans.length === 1))) return false;
     const isAmount = ([{ words }]) => WHOLE_VALUE.test(words.map(({ text }) => text).join(' '));
     if (columns.slice(1).filter(own => own.every(isAmount)).length > 1) return true;
@@ -1379,11 +1382,23 @@ function openTables(rules, fills, page, letters) {
             isRow.forEach((isOne, i) => {
                 if (!isOne && isRow[i + 1] && textSpans(page.lines, { ...box, y0: stack[i].at, y1: stack[i + 1].at }).length === 0 && headingLine(stack[i], stack[i + 2], page)) isRow[i] = 'empty';
             });
-            for (let from = 0, to; from < isRow.length; from = to + 1) {
+            for (let from = 0, to, isShared; from < isRow.length; from = isShared ? to : to + 1) {
                 to = from;
+                isShared = false;
                 // A title or a total between rows is one of them
                 while (to < isRow.length && (isRow[to] || (to > from && isRow[to + 1] && stack[to + 1].at - stack[to].at < 40))) to++;
                 if (to === from) continue;
+                // One table right under another shares its line: the rows over it and those under it have other columns
+                const linesFrom = (start, end) => Array.from({ length: end - start }, (_, k) => linesOf(start + k)).flat();
+                const isOther = at => {
+                    const [above, below] = [linesFrom(from, at), linesFrom(at, to)];
+                    return above.length > 3 && below.length > 3 && Math.abs(emptyStrips(above).length - emptyStrips(below).length) > 1;
+                };
+                for (let at = from + 1; at < to; at++) {
+                    if (!isOther(at)) continue;
+                    to = at;
+                    isShared = true;
+                }
                 const heading = headingLine(stack[from], stack[to], page) || headingBefore(stack[from], page);
                 // A single row can only be told by its heading
                 if (to - from === 1 && !heading) continue;
@@ -1824,7 +1839,7 @@ function splitAsBefore(table, page) {
     const xs = over.xs.slice(1, -1);
     const lines = cutSpans(textSpans(page.lines, { x0, x1, y0, y1 }), xs);
     const textOf = ({ spans }) => spans.flatMap(({ words }) => words.map(({ text }) => text)).join(' ');
-    const isHeading = lines.length > 1 && lines[0].spans.length > 1 && before.some(line => line.text === textOf(lines[0]));
+    const isHeading = lines.length > 1 && lines[0].spans.length > 1 && before.some(line => line.text === textOf(lines[0]) && line.y > over.y0 - line.size * 1.5);
     if (!isHeading || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return null;
     const added = xs.map(at => ({ at, rules: [virtualRule(false, at, y0, y1)] }));
     const under = across.length === 2 ? [rowLine([lines[0]], lines[1], table)] : [];
@@ -1835,7 +1850,7 @@ function splitAsBefore(table, page) {
 function headingBefore({ at, from, to }, { over, before = [], lines }) {
     if (!over || Math.abs(over.x0 - from) > RULE_JOIN || Math.abs(over.x1 - to) > RULE_JOIN) return null;
     const line = lines.find(own => isBetween(at - own.y, 0, own.size * 0.8) && own.x0 < to && own.x1 > from);
-    return line && line.words.length > 1 && before.some(other => other.text === line.text && Math.abs(other.x0 - line.x0) <= 1.5) ? virtualRule(true, line.y - line.size * 1.1, from, to) : null;
+    return line && line.words.length > 1 && before.some(other => other.text === line.text && Math.abs(other.x0 - line.x0) <= 1.5 && other.y > over.y0 - other.size * 1.5) ? virtualRule(true, line.y - line.size * 1.1, from, to) : null;
 }
 
 /** Whether a page's first table can go on from the last one of the page before: it has the same columns */

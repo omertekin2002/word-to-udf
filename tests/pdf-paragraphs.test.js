@@ -1276,3 +1276,22 @@ test('a sentence that ends right at the edge goes on back at the margin, though 
     const all = texts(await convert(page));
     assert.equal(all.length, 1, all.map(text => text.slice(0, 50)).join('|'));
 });
+
+test('a bullet stays with its line under a text of one line as wide as the items\' lines', async () => {
+    const page = new PdfPage();
+    const rows = [['', filled(86, 520, 2)], ['*', filled(86, 518, 5)], ['*', filled(86, 515, 7)], ['*', filled(86, 517, 3)], ['', 'karar verilmiştir.']];
+    rows.forEach(([mark, text], i) => {
+        if (mark) page.text(40, 90 + i * 14, '*');
+        page.text(86, 90 + i * 14, text);
+    });
+    const all = texts(await convert(page));
+    assert.ok(!/^\*/.test(all[0]) && /^\*/.test(all[1]), all.map(text => text.slice(0, 30)).join('|'));
+});
+
+test('an amount goes on with its currency in the next line, though the sign alone had room', async () => {
+    const page = new PdfPage();
+    page.text(98, 90, '10.3. Okul idaresi yazışma kayıtlarını noter aracılığıyla devretmiş ve kiracıya').text(98, 108, 'bütün taraflarca ödenen bedelin toplamı olan ve bugün istenen 38.946,29')
+        .text(98, 126, '$ tutarındaki bedel yönünden süre dolmamıştır.');
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.includes('38.946,29 $ tutar')), all.join('|'));
+});

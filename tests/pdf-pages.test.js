@@ -1267,3 +1267,16 @@ test('a page of nothing but the rest of a quotation keeps the margins of the oth
     const quotation = Array.from(parsed.elements).find(({ runs }) => runs && Array.from(runs).some(({ text }) => text && text.startsWith('Alıntı')));
     assert.ok(quotation.leftIndent > 30, `${quotation.leftIndent}`);
 });
+
+test('the header with a line under it is no row of a table that goes on from the page before', async () => {
+    const pages = [new PdfPage(), new PdfPage(), new PdfPage()];
+    for (const page of pages) page.text(72, 35, 'Ref: 889-48', { size: 8 }).text(440, 35, 'Örnek Yazılım', { size: 8 }).line(72, 39, 523, 39);
+    run(pages[0], prose('Taraflar', 500).split(' '), 90, 740);
+    run(pages[1], prose('Kiracı', 420).split(' '), 90, 660);
+    const xs = [72, 150, 300, 523];
+    pages[1].table(xs, [700, 720, 740], [['Sıra', 'Plaka', 'Durum'], ['1', '34 ABC 01', 'Hasarsız']], { size: 10 });
+    pages[2].table(xs, [90, 110, 130, 150], [['Sıra', 'Plaka', 'Durum'], ['2', '34 ABC 02', 'Kusurlu'], ['3', '34 ABC 03', 'Onarımda']], { size: 10 });
+    run(pages[2], prose('Kiralayan', 200).split(' '), 180, 600);
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(!texts(parsed.elements).join(' ').includes('889-48'), texts(parsed.elements).join(' ').slice(-600));
+});

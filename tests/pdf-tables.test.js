@@ -1271,3 +1271,17 @@ test('the colors of a heading of two rows show the columns of a frame, though so
     const row = Array.from(table.rows).find(({ cells }) => /Haziran/.test(JSON.stringify(cells)));
     assert.equal(row.cells.length, 4);
 });
+
+test('two tables that share a line keep the columns and rows each of them has', async () => {
+    const page = new PdfPage();
+    for (const y of [90, 110, 250, 372]) page.line(72, y, 456, y, 1.5);
+    const xs = [76, 120, 200, 262, 304, 370];
+    ['S.N.', 'Plaka', 'Marka', 'Yıl', 'Km', 'Durum'].forEach((text, k) => page.text(xs[k], 104, text, { font: 'B', size: 10 }));
+    for (let i = 0; i < 6; i++) [`${i + 1}`, `34 ABC 0${i}`, 'Örnek A', `20${10 + i}`, `${93 + i}.362`, i % 2 ? 'Hasarsız' : ''].forEach((text, k) => text && page.text(xs[k], 126 + i * 21, text, { size: 10 }));
+    [['Ödeme Şekli', 'Taksitle'], ['Cinsi', 'Mesken'], ['Aylık Kira', '379,57 TL'], ['Başlangıç', '08-07-2021'], ['Depozito', '241,94 TL']]
+        .forEach(([label, value], i) => page.text(76, 266 + i * 21, label, { font: 'B', size: 10 }).text(230, 266 + i * 21, value, { size: 10 }));
+    const [table] = tablesOf((await convertPdf(buildPdf([page]))).parsed);
+    const rows = Array.from(table.rows);
+    assert.equal(rows.length, 7);
+    assert.ok(rows.every(({ cells }) => cells.length === 6), rows.map(({ cells }) => cells.length).join());
+});
