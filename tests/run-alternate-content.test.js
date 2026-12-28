@@ -47,7 +47,7 @@ test('every kind of run content in the read branch is written in its place, and 
 test('a hidden run, a field instruction and a hidden emoji are read through mc:AlternateContent too', async () => {
     const hidden = await convertBody(p(r(t('Açık')) + r(alternate(t('gizli 📞')), '<w:vanish/>')));
     assert.deepEqual(paragraphs(hidden), ['Açık']);
-    assert.deepEqual(findingSummaries(hidden.parsed.findings), [{ code: 'hiddenText', count: 1, examples: ['gizli 📞'] }]);
+    assert.deepEqual(findingSummaries(hidden.parsed.findings), [{ code: 'hiddenText', count: 1, examples: [] }]);
 
     const field = await convertBody(p(r(t('Bkz. ')) + r(alternate('<w:fldChar w:fldCharType="begin"/>')) +
         r(alternate('<w:instrText> REF ek </w:instrText>')) + r(alternate('<w:fldChar w:fldCharType="separate"/>')) +

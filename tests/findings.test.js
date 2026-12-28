@@ -773,8 +773,7 @@ test('a finding in a cell names its table, row and cell; nested tables report th
     const findings = await locatedFindingsOf(body);
     const cell = (row, cellNumber) => ({ kind: 'cell', table: 2, row, cell: cellNumber });
     assert.deepEqual(occurrencesOf(findings, 'hiddenText'), [
-        { example: 'Gizli hücre', location: cell(3, 1) },
-        { example: 'İç gizli', location: cell(3, 1) }
+        { example: '', location: cell(3, 1) }
     ]);
     assert.deepEqual(occurrencesOf(findings, 'nestedTables'), [{ example: 'İç', location: cell(3, 1) }]);
     assert.deepEqual(occurrencesOf(findings, 'lineSpacing'), [{ example: 'D', location: cell(2, 2) }]);

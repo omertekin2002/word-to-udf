@@ -25,7 +25,7 @@ function loadConverter() {
         vm.runInContext(code, context, { filename: file });
     }
     // Top-level class declarations live in the shared script scope, not on the global object
-    return vm.runInContext('({ DocxParser, PdfParser, PdfFile, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText, recolorPixels })', context);
+    return vm.runInContext('({ DocxParser, PdfParser, PdfFile, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText, recolorPixels, UnseenWords })', context);
 }
 
 const NAMESPACES = [

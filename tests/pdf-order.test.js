@@ -432,10 +432,12 @@ test('a title in the middle of a page of three columns stands before all of them
     page.text(85, 31, 'Ref: 711-45', { size: 9 }).right(785, 31, 'Örnek Un Değirmenleri A.Ş.', { size: 9 });
     page.text(435 - widthOf('ÖRNEK BÜLTEN', 12) / 2, 68, 'ÖRNEK BÜLTEN', { size: 12 });
     [[85, 309], [323, 547], [561, 785]].forEach(([left, right], i) => page.paragraph(101, prose(`Sütun${i}`, 45), { left, right, size: 10, leading: 13, justify: true }));
-    const shown = texts((await convert(page)).elements);
-    assert.match(shown[0], /^Ref: 711-45→Örnek Un/);
-    assert.equal(shown[1], 'ÖRNEK BÜLTEN');
-    assert.deepEqual(shown.slice(2).map(text => text.split(' ')[0]), ['Sütun0', 'Sütun1', 'Sütun2']);
+    const parsed = await convert(page);
+    // Small, and near the paper's edge: the page's header
+    assert.match(texts(parsed.header)[0], /^Ref: 711-45→Örnek Un/);
+    const shown = texts(parsed.elements);
+    assert.equal(shown[0], 'ÖRNEK BÜLTEN');
+    assert.deepEqual(shown.slice(1).map(text => text.split(' ')[0]), ['Sütun0', 'Sütun1', 'Sütun2']);
 });
 
 test('a numbered list beside prose is a column of its own, with its numbers', async () => {

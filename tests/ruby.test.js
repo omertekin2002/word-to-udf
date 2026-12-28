@@ -72,7 +72,7 @@ test('a guide whose base text is hidden or deleted writes and reports nothing', 
     assert.ok(!content.includes('かん') && !content.includes('じ') && !content.includes('なし'));
     assert.equal(finding(parsed, 'phoneticGuides'), undefined);
     // The hidden base text is hidden text, as any other
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['漢']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 test('a guide with no guide text gives the base text alone, and part-hidden base text its shown part', async () => {

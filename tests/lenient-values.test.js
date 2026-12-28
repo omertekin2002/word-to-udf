@@ -60,5 +60,5 @@ test('on/off values are read whatever their letter case', async () => {
         r(' gizli', '<w:vanish w:val="True"/>')) + p(['False', 'OFF', ' 0 ', 'TRUE', 'on'].map(value => r('x', `<w:b w:val="${value}"/>`)).join('')));
     assert.equal([...parsed.elements[0].runs].map(run => run.text).join(''), 'görünür metin');
     assert.deepEqual([...parsed.elements[1].runs].map(run => run.bold), [false, false, false, true, true]);
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'hiddenText', count: 1, examples: ['gizli'] }]);
+    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'hiddenText', count: 1, examples: [] }]);
 });

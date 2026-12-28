@@ -129,11 +129,12 @@ test('an exception\'s border line is written like the table\'s, heaviest line in
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
-test('an exception\'s alignment or indent that moves the row is reported as tablePlacement at its first cell', async () => {
+test('an exception\'s alignment that moves the row is reported as tablePlacement at its first cell', async () => {
     const cases = [
         ['<w:jc w:val="center"/>', true],
         ['<w:jc w:val="right"/>', true],
-        ['<w:tblInd w:w="1440" w:type="dxa"/>', true],
+        // Word reads an indent from the table's first row only
+        ['<w:tblInd w:w="1440" w:type="dxa"/>', false],
         // Where the table already is: not moved
         ['<w:jc w:val="left"/>', false],
         ['<w:tblInd w:w="0" w:type="dxa"/>', false],

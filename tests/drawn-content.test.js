@@ -73,12 +73,12 @@ test('a text box anchored in hidden text is left out with it, in the body, a cel
     const box = run(drawing(WPS, wsp(p(r('Kutu metni')))), VANISH);
     const { parsed, content } = await convertBody(p(r('Metin') + box), MEDIA);
     assert.deepEqual(lines(parsed), ['Metin']);
-    assert.deepEqual(notes(parsed), [['hiddenText', ['Kutu metni']]]);
+    assert.deepEqual(notes(parsed), [['hiddenText', []]]);
     assert.ok(!content.includes('Kutu'));
 
     const cell = await convertBody(`<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${p(r('Hücre') + box)}</w:tc></w:tr></w:tbl>`, MEDIA);
     assert.ok(cell.content.includes('Hücre') && !cell.content.includes('Kutu'));
-    assert.deepEqual(notes(cell.parsed), [['hiddenText', ['Kutu metni']]]);
+    assert.deepEqual(notes(cell.parsed), [['hiddenText', []]]);
 
     const styled = await convertBody(p(r('Metin') + box.replace(VANISH, '<w:rStyle w:val="Gizli"/>')),
         { ...MEDIA, styles: `<w:style w:type="character" w:styleId="Gizli"><w:name w:val="Gizli"/><w:rPr>${VANISH}</w:rPr></w:style>` });
@@ -136,17 +136,17 @@ test('a box holding only an empty table, a note reference or a non-breaking hyph
 
 test('objects hidden in the Selection Pane are left out and reported as hidden content', async () => {
     const cases = [
-        ['picture', drawing(PICTURE, pic('rId_image1'), ' hidden="1"'), ''],
-        ['text box', drawing(WPS, wsp(p(r('Gizli kutu'))), ' hidden="1"'), 'Gizli kutu'],
-        ['VML picture', pict(vmlPicture('rId_image1', 'visibility:hidden')), ''],
-        ['VML group', pict(`<v:group style="width:100pt;height:100pt;visibility:hidden">${vmlPicture('rId_image1')}</v:group>`), '']
+        ['picture', drawing(PICTURE, pic('rId_image1'), ' hidden="1"')],
+        ['text box', drawing(WPS, wsp(p(r('Gizli kutu'))), ' hidden="1"')],
+        ['VML picture', pict(vmlPicture('rId_image1', 'visibility:hidden'))],
+        ['VML group', pict(`<v:group style="width:100pt;height:100pt;visibility:hidden">${vmlPicture('rId_image1')}</v:group>`)]
     ];
-    for (const [name, object, text] of cases) {
+    for (const [name, object] of cases) {
         const { doc, parsed } = await convertBody(p(r('Metin') + run(object)), MEDIA);
         assert.deepEqual(images(doc), [], name);
         assert.deepEqual(lines(parsed), ['Metin'], name);
-        assert.deepEqual(plain(parsed.findings), [{ code: 'hiddenText', count: 1, examples: text ? [text] : [],
-            occurrences: [{ example: text, location: { kind: 'paragraph', paragraph: 1 } }] }], name);
+        assert.deepEqual(plain(parsed.findings), [{ code: 'hiddenText', count: 1, examples: [],
+            occurrences: [{ example: '', location: { kind: 'paragraph', paragraph: 1 } }] }], name);
     }
     // One member of a group, with the rest shown
     const some = await convertBody(p(r('Metin') + run(drawing(WPG, group(pic('rId_image1') + pic('rId_image2', ' hidden="1"'))))), MEDIA);
@@ -156,12 +156,12 @@ test('objects hidden in the Selection Pane are left out and reported as hidden c
     const note = await convertBody(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'),
         { ...MEDIA, footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r('Dipnot') + run(drawing(WPS, wsp(p(r('Gizli kutu'))), ' hidden="1"'))) } });
     assert.ok(!note.content.includes('Gizli'));
-    assert.deepEqual(notes(note.parsed).find(([code]) => code === 'hiddenText'), ['hiddenText', ['Gizli kutu']]);
+    assert.deepEqual(notes(note.parsed).find(([code]) => code === 'hiddenText'), ['hiddenText', []]);
     // In a header holding nothing else
     const header = await convertBody(p(r('Metin')), { ...MEDIA, sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
         parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(run(drawing(WPS, wsp(p(r('Gizli kutu'))), ' hidden="1"'))) }] });
     assert.ok(!header.content.includes('Gizli'));
-    assert.deepEqual(notes(header.parsed), [['hiddenText', ['Gizli kutu']]]);
+    assert.deepEqual(notes(header.parsed), [['hiddenText', []]]);
 });
 
 test('VML WordArt keeps its words, line by line; a watermark, a shape type and a text path turned off aren\'t text', async () => {

@@ -1877,7 +1877,8 @@ class PdfPageInterpreter {
         const isCut = state.clip.x0 > 0 || state.clip.x1 < this.pageBox.x1 || state.clipShapes.length > 0;
         const clipSides = `${state.clip.x0.toFixed(1)} ${state.clip.x1.toFixed(1)}`;
         const cutOff = (string, middle, letter) => {
-            if (string && string !== ' ' && !isMask && !invisible && isInBox(this.pageBox, ...middle)) this.cut.push({ text: string, ...letter });
+            // (null: one only the text given for it names, see givenTexts)
+            if (string !== ' ' && !isMask && !invisible && isInBox(this.pageBox, ...middle)) this.cut.push({ text: string, ...letter });
         };
         let x = 0;
         for (const glyph of glyphs) {
@@ -1907,7 +1908,7 @@ class PdfPageInterpreter {
             if (this.given) this.given.drawn++;
             const place = isCut ? `${Math.round(y0)} ${clipSides}` : null;
             if (middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) {
-                if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
+                if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, spaced: Math.max(0, spacing * scale), place });
                 continue;
             }
             // Of an upright letter, a third of its small letters' height has to show. The size of a font
@@ -1918,7 +1919,7 @@ class PdfPageInterpreter {
             if (state.clipShapes.length > 0 && !this.isInClip([-0.15, 0.05, 0.25, 0.45, 0.7].flatMap(up => [0.05, 0.3, 0.5, 0.7, 0.95].map(along => (font.vertical
                 ? mapPoint(text, state.x + (along - 0.5) * fontSize, state.y + state.rise - down + rise * (up - 0.8))
                 : mapPoint(text, state.x + across + seen * hScale * (along - 0.5), state.y + state.rise + rise * up)))))) {
-                cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
+                cutOff(string, middle, { x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0, size, spaced: Math.max(0, spacing * scale), place });
                 continue;
             }
             const code = glyph.originalCharCode;
@@ -1931,6 +1932,7 @@ class PdfPageInterpreter {
             const char = {
                 text: string === null ? '\uFFFD' : string, unread: string === null, code, soft: string === '-' && /\u00AD$/.test(glyph.unicode),
                 x0: Math.min(x0, x1), x1: Math.max(x0, x1), y: y0 - (x0 - startX) * slope, size, angle, exactAngle, show, font,
+                breadth: size * scale / (Math.hypot(text[2], text[3]) || 1), // Its size sideways
                 // Its place among the page's letters, and in the painting order everything on the page has
                 order: this.drawn++, painted: this.order, given: this.given, body, isTied: string === ' ' && /[\u00A0\u202F]/.test(glyph.unicode),
                 // Of a turned letter, where its baseline starts and ends
@@ -2352,10 +2354,10 @@ function levelingMatrix(skew, { width, height }) {
     return [cos, -sin, sin, cos, x - x * cos - y * sin, y + x * sin - y * cos];
 }
 
-/** Whether a letter is among some others at its place, a point up or down */
+/** Whether a letter, or any where its text is null, is among some others at its place, a point up or down */
 function writtenPlaces(chars) {
     const spot = (text, x, y) => `${text} ${x} ${y}`;
-    const written = new Set(chars.map(char => spot(char.text, Math.round(char.x0), Math.round(char.y))));
+    const written = new Set(chars.flatMap(char => [char.text, null].map(text => spot(text, Math.round(char.x0), Math.round(char.y)))));
     return ({ text, x0, y }) => [-1, 0, 1].some(dx => [-1, 0, 1].some(dy => written.has(spot(text, Math.round(x0) + dx, Math.round(y) + dy))));
 }
 
@@ -2431,6 +2433,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     interpreter.unclear.push(...lost);
     interpreter.covers = interpreter.covers.filter(({ image }) => !image || !lost.includes(image));
     const hinted = interpreter.chars.filter(char => char.hint && takeHint(char));
+    markSqueezed(interpreter.chars);
     const hidden = takeHiddenLetters(interpreter);
     // Light letters keep their color, as white text has it; others are written in the editor's
     for (const char of hinted) if (brightness(char.solid) > 200) char.color = blendColor(char.solid, Math.max(char.alpha, MIN_TEXT_OPACITY)); else char.solid = null;
@@ -2462,6 +2465,8 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         repaired,
         invisible: interpreter.invisible,
         masked: interpreter.masked.filter(char => !isWritten(char)).length,
+        // What no note may tell: masked, cut off, or drawn invisibly
+        unseen: [...interpreter.masked, ...interpreter.cut],
         faded,
         cut: cutLines(interpreter, isWritten),
         missing: interpreter.missing,
@@ -2484,6 +2489,29 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         skew,
         annotations
     };
+}
+
+/**
+ * Mark the letters that are squeezed until none can be made out: scaled to a hair's breadth, or all of a piece of text, three
+ * and more, on top of each other. (Two can be one struck through or over another, a script's marks belong over their letter,
+ * and narrow ones of condensed text come close to it among others that don't. Letters that are narrow themselves are as near
+ * to each other without lying on top, so the steps are measured by their size sideways.)
+ * @param {Array<Object>} chars - In the order they are drawn in; isSqueezed is set on them
+ */
+function markSqueezed(chars) {
+    let piece = [];
+    const close = () => {
+        const steps = piece.slice(1).map((char, i) => Math.hypot(char.x0 - piece[i].x0, char.y - piece[i].y) / Math.min(char.size, char.breadth));
+        if (new Set(piece.map(char => char.text)).size > 2 && sum(steps) < steps.length * 0.08) for (const char of piece) char.isSqueezed = true;
+        piece = [];
+    };
+    for (const char of chars) {
+        if (!/^[\p{L}\p{N}]/u.test(char.text) || char.isGuessed) continue;
+        if (char.breadth <= 1 && char.size > 2) char.isSqueezed = true;
+        if (piece.length > 0 && char.show !== piece[0].show) close();
+        piece.push(char);
+    }
+    close();
 }
 
 /**
@@ -2570,6 +2598,8 @@ async function readPdfAnnotations(page) {
         // picture would show what they hide
         if (!(flags & ANNOTATION_HIDDEN_FLAGS) && !(flags & ANNOTATION_PRINT_FLAG) && !['Link', 'FileAttachment', ...ICON_ANNOTATIONS].includes(subtype)) result.unprinted = true;
         const text = ((annotation.contentsObj && annotation.contentsObj.str) || '').replace(/\s+/g, ' ').trim();
+        // No viewer shows a hidden remark or a hidden file's icon: that there is one is told, but not what it says
+        const quoted = said => (flags & ANNOTATION_HIDDEN_FLAGS ? '' : said);
         // A line as wide as its rectangle is high passes for a mistake there. Other programs draw it as
         // it says, and it can be the bar over a name.
         const { width, rawWidth } = annotation.borderStyle || {};
@@ -2586,14 +2616,14 @@ async function readPdfAnnotations(page) {
             result.icons.add(String(annotation.id));
             // What it says when the PDF gives no name
             const name = annotation.file && annotation.file.filename !== 'unnamed' ? annotation.file.filename : '';
-            result.files.push(name || text);
+            result.files.push(quoted(name || text));
             continue;
         }
         if (REMARK_ANNOTATIONS.includes(subtype)) {
             if (ICON_ANNOTATIONS.includes(subtype)) result.icons.add(String(annotation.id));
             // Each remark's popup repeats it. Highlighting and lines are written; only what someone
             // wrote about them is left out.
-            if (subtype !== 'Popup' && (text || !MARKUP_ANNOTATIONS.includes(subtype))) result.remarks.push(text);
+            if (subtype !== 'Popup' && (text || !MARKUP_ANNOTATIONS.includes(subtype))) result.remarks.push(quoted(text));
             continue;
         }
         // A text box or stamp whose look the file doesn't hold: pdf.js draws nothing for it

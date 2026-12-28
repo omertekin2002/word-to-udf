@@ -177,7 +177,9 @@ test('a file that draws its page line by line from the top down keeps every line
         };
         drawLayout(layout);
         page.operators.sort((a, b) => placeOf(a)[0] - placeOf(b)[0] || placeOf(a)[1] - placeOf(b)[1]);
-        const found = lettersOf(texts((await convert(page)).elements).join(''));
+        // (The one at the very top can be the page's header)
+        const { elements, header } = await convert(page);
+        const found = lettersOf(texts([...(header || []), ...elements]).join(''));
         assert.deepEqual(lines.filter(line => !found.includes(lettersOf(line))), [], `layout ${seed}`);
     }
 });

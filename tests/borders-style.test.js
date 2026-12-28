@@ -15,7 +15,7 @@ const { convertBody } = require('./helpers');
 const utils = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.resolve(__dirname, '..', 'js', 'utils.js'), 'utf8'), utils,
     { filename: 'js/utils.js' });
-const { cellBorderLine, heavierBorderLine, isDefaultBorderLine } = utils;
+const { cellBorderLine, heavierBorderLine, winningBorderLine, isDefaultBorderLine } = utils;
 
 const p = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 
@@ -129,6 +129,34 @@ test('the heavier line is the wider one, then double > solid > dashed > dotted',
     assert.equal(heavierBorderLine(single, wave), single);
 });
 
+test('of two lines that meet, Word shows the one with the greater width times Word\'s number for its style', () => {
+    const l = (val, size = 4) => ({ val, size, color: 'auto' });
+    assert.equal(winningBorderLine(null, null), null);
+    assert.equal(winningBorderLine(undefined, null), null);
+    const single = l('single');
+    assert.equal(winningBorderLine(single, null), single);
+    assert.equal(winningBorderLine(null, single), single);
+    // Dotted and dashed lines weigh 1 at any width
+    const wideDotted = l('dotted', 12);
+    assert.equal(winningBorderLine(single, wideDotted), single);
+    assert.equal(winningBorderLine(wideDotted, l('double', 8)).val, 'double');
+    assert.equal(winningBorderLine(l('single', 12), l('double', 6)).val, 'double');
+    const order = ['dashed', 'dotted', 'single', 'double'].map(val => l(val));
+    for (let i = 0; i < order.length; i++) {
+        for (let j = 0; j < order.length; j++) {
+            assert.equal(winningBorderLine(order[i], order[j]), order[Math.max(i, j)], `${order[i].val} vs ${order[j].val}`);
+        }
+    }
+    const wave = l('wave');
+    assert.equal(winningBorderLine(wave, single), wave);
+    assert.equal(winningBorderLine(single, wave), wave);
+    // Of equal weights the style named first wins, then the darker color, then the first line
+    assert.equal(winningBorderLine(l('thick', 3), l('single', 6)).val, 'single');
+    const red = { ...single, color: 'FF0000' };
+    assert.equal(winningBorderLine(red, single), single);
+    assert.equal(winningBorderLine(red, { ...red }), red);
+});
+
 test("Word's default line is single, 4 eighths, automatic or black", () => {
     assert.equal(isDefaultBorderLine({ val: 'single', size: 4, color: 'auto' }), true);
     assert.equal(isDefaultBorderLine({ val: 'single', size: 4, color: '000000' }), true);
@@ -218,7 +246,7 @@ test('two cells sharing an edge with different lines both get the heavier line',
     const tables = [...doc.querySelectorAll('elements table')].map(tableEl =>
         [...tableEl.querySelectorAll('cell')].map(cell => [cell.getAttribute('borderSpec'), ...LINE_ATTRIBUTES.map(n => cell.getAttribute(n))]));
     assert.deepEqual(tables[0], [['2', 'borderStyle-double', '1.5', '-65536'], ['8', 'borderStyle-double', '1.5', '-65536']]);
-    assert.deepEqual(tables[1], [['2', 'borderStyle-dashed', '1.0', BLACK], ['8', 'borderStyle-dashed', '1.0', BLACK]]);
+    assert.deepEqual(tables[1], [['2', 'borderStyle-dotted', '1.0', BLACK], ['8', 'borderStyle-dotted', '1.0', BLACK]]);
     assert.deepEqual(tables[2], [['4', 'borderStyle-double', '0.5', BLACK], ['1', 'borderStyle-double', '0.5', BLACK]]);
 });
 
@@ -302,4 +330,13 @@ test('a table nested past the depth limit, flattened to paragraphs, gives no bor
         `<w:tr><w:tc>${content}${p('')}</w:tc></w:tr></w:tbl>`;
     const { parsed } = await convertBody(wrap(wrap(wrap(inner))), { styles: NORMAL_TABLE });
     assert.equal(borderFinding(parsed), undefined);
+});
+
+test('a cell whose sides are drawn differently keeps its first line when they weigh the same, not the darker one', async () => {
+    const line = (edge, color) => `<w:${edge} w:val="single" w:sz="4" w:space="0" w:color="${color}"/>`;
+    const borders = ['top', 'bottom', 'right', 'insideH', 'insideV'].map(edge => line(edge, 'FFFFFF')).join('') + line('left', '4F81BD');
+    const cell = text => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const { doc } = await convertBody(`<w:tbl><w:tblPr><w:tblBorders>${borders}</w:tblBorders></w:tblPr>` +
+        `<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell('Ad')}${cell('Tutar')}</w:tr></w:tbl><w:p/>`);
+    assert.deepEqual([...doc.querySelectorAll('elements cell')].map(el => el.getAttribute('borderColor')), ['-1', '-1']);
 });
