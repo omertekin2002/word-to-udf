@@ -518,7 +518,9 @@ const SYMBOL_FONTS = {
         0x7D: '❾', // w-2125 U+277E DINGBAT NEGATIVE CIRCLED DIGIT NINE
         0x7E: '❿', // w-2126 U+277F DINGBAT NEGATIVE CIRCLED NUMBER TEN
         0x80: '☉', // w-2128 U+2609 SUN
-        0x81: '🌕', // w-2129 U+1F315 FULL MOON SYMBOL
+        // L2/11-052R has U+1F315 FULL MOON SYMBOL here, often shown as a colored moon; the glyph is a plain
+        // ring, and what LibreOffice saves a list's ○ as
+        0x81: '○', // w-2129 U+25CB WHITE CIRCLE
         0x82: '☽', // w-2130 U+263D FIRST QUARTER MOON
         0x83: '☾', // w-2131 U+263E LAST QUARTER MOON
         0x84: '¶', // w-2132 U+00B6 PILCROW SIGN
@@ -9971,7 +9973,7 @@ class DocxParser {
         if (this.hasRevisions(para)) this.addFinding('trackedChanges', shortExample(paragraphText(paragraph)));
 
         // Subscript text, written on the baseline (see parseRun)
-        if (paragraph.runs.some(run => run.subscript && run.text.trim() !== '')) this.addFinding('subscript', shortExample(paragraphText(paragraph)));
+        if (paragraph.runs.some(run => run.type === 'text' && run.subscript && run.text.trim() !== '')) this.addFinding('subscript', shortExample(paragraphText(paragraph)));
 
         // Double-struck text, written with a single strikethrough (see parseRun)
         if (lost.doubleStrike) this.addFinding('doubleStrikethrough', shortExample(paragraphText(paragraph)));
