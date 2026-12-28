@@ -1280,3 +1280,13 @@ test('the header with a line under it is no row of a table that goes on from the
     const { parsed } = await convertPdf(buildPdf(pages));
     assert.ok(!texts(parsed.elements).join(' ').includes('889-48'), texts(parsed.elements).join(' ').slice(-600));
 });
+
+test('the last line of a second column goes on over the page, however far it is under the one before', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const row = i => [`Tarafların sunduğu belgeler ${i} ayrıca`, `incelenmiş ve sözleşme bedeli ${i} için`];
+    for (let i = 0; i < 31; i++) row(i).forEach((text, k) => (k || i < 28) && first.text(k ? 313 : 72, 90 + i * 22 - (k ? 0 : 8), text, { size: 11 }));
+    second.text(72, 90, 'gündeme getirmiştir ve karar verilmiştir', { size: 11 });
+    for (let i = 1; i < 25; i++) row(i + 40).forEach((text, k) => second.text(k ? 313 : 72, 90 + i * 22, text, { size: 11 }));
+    const all = texts((await convertPdf(buildPdf([first, second]))).parsed.elements).join(' ');
+    assert.ok(all.includes('bedeli 30 için gündeme'), all.slice(-2200, -900));
+});

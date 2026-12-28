@@ -3716,7 +3716,9 @@ class PdfParser {
         const isAtMargin = ({ x0 }) => Math.abs(x0 - page.area.left) <= SAME_POSITION;
         const [height, gap] = isHeader ? [line.y, below.y - line.y] : [page.height - line.y, line.y - above.y];
         const isApart = height < page.height * 0.12 && gap > line.size * 1.5 && !isAtMargin(line) && isAtMargin(below) && line.x1 - line.x0 < (page.area.right - page.area.left) * 0.6;
-        return isApart && !this.isInTable(page, line) && this.goesOn(above, below) && above.x1 + this.neededRoom(above, below) >= page.area.right - above.size * 2 ? line : null;
+        // (In a column the line right under another, as far as lines are apart there, goes on with it)
+        const isNext = Math.abs(line.x0 - (isHeader ? below : above).x0) <= SAME_POSITION;
+        return isApart && !isNext && !this.isInTable(page, line) && this.goesOn(above, below) && above.x1 + this.neededRoom(above, below) >= page.area.right - above.size * 2 ? line : null;
     }
 
     // ---- Measuring -----------------------------------------------------------------------------
@@ -6381,6 +6383,9 @@ class PdfParser {
             // It is one where it agrees with a block that starts there and has more lines
             const agrees = () => from - start >= width * 0.6 && inset.some(other => other !== block && isProven(other) && Math.abs(other.start - start) <= SAME_POSITION &&
                 Math.max(other.from, from) < Math.min(other.to, to));
+            // (nor is one line of a sentence whose line before starts level with it and is longer)
+            const above = lines[first - 1];
+            if (block.count === 1 && above && Math.abs(above.x0 - lines[first].x0) <= SAME_POSITION && above.x1 > from + SAME_POSITION && this.goesOn(above, lines[first])) continue;
             if (from - start < width * 0.3 || (from < area.right && to >= area.right - 1.5) || (!isProven(block) && !agrees())) continue;
             // As far from the right as from the left, if that agrees with the lines
             const mirrored = area.right - (start - area.left);
