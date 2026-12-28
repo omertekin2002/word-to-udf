@@ -7906,16 +7906,17 @@ class PdfParser {
                 ['center', middleOf, own => { const { before, after } = slackOf(own); return Math.abs(before - after) <= Math.max(4, (before + after) * 0.1); }],
                 ['right', ({ lines: [line] }) => line.x1, own => slackOf(own).after <= slackOf(own).before + 1]
             ].map(([alignment, placeOf, isPlausible]) => {
-                const best = heaviestGroup(paragraphs.map(paragraph => [placeOf(paragraph), 1]), 0.8);
-                const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.8);
-                const widths = own.map(({ lines: [line] }) => line.x1 - line.x0).sort((a, b) => a - b);
-                let kinds = 0;
-                let last = -Infinity;
-                for (const width of widths) if (width - last > 1.6) [kinds, last] = [kinds + 1, width];
+                const best = heaviestGroup(paragraphs.map(paragraph => [placeOf(paragraph), 1]), 0.6);
+                const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.6);
+                const isVaried = texts => {
+                    const widths = texts.map(({ lines: [line] }) => line.x1 - line.x0);
+                    return most(widths) - least(widths) > 1.6;
+                };
                 // (Between lines drawn at its sides, a text has to stand in its cell that way)
-                return { alignment, own, isShown: kinds > 1 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph)) };
+                return { alignment, own, isInValues: isVaried(own.filter(paragraph => cellOf.get(paragraph).row > 0)), isShown: isVaried(own) && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph)) };
             });
-            const [shown] = places.filter(({ isShown }) => isShown).sort((a, b) => b.own.length - a.own.length);
+            // (A heading is often set another way than what is under it)
+            const [shown] = places.filter(({ isShown }) => isShown).sort((a, b) => b.isInValues - a.isInValues || b.own.length - a.own.length);
             if (shown) {
                 for (const paragraph of shown.own) if (paragraph.alignment !== shown.alignment) align(paragraph, shown.alignment);
                 continue;
