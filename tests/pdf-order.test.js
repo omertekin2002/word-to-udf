@@ -469,6 +469,23 @@ test('the last paragraph of the first column is no heading of the table under bo
     assert.deepEqual(await orderOf(page, ['Soldaki', 'Kalan bedel', 'Sağdaki', 'karar sonu.', 'Kalem', 'Tutar', 'Boya']), []);
 });
 
+test('a full last line under a table goes on at the top of the next column, beside a heading at its foot', async () => {
+    const page = new PdfPage();
+    const [left, right] = SIDES;
+    const middle = page.paragraph(100, `değerlendirildiğinde ${prose('sözleşme', 50)}`, right);
+    page.text(304, middle + 24, 'İspat Yükü', { size: 10, font: 'B' });
+    // Under the texts, the last line of the first column and a heading of the second stand level
+    const last = page.paragraph(middle + 38, prose('Sağdaki', 60), right) + 24;
+    page.text(304, last, 'Tanık Anlatımları', { size: 10, font: 'B' });
+    page.paragraph(100, prose('Soldaki', 70), left);
+    [['Kalem', 'Tutar'], ['Boya', '1.250'], ['Cam', '340']].forEach((cells, i) => {
+        cells.forEach((text, k) => page.text([74, 230][k], last - 66 + i * 18, text, { size: 9 }));
+        page.line(70, last - 60 + i * 18, 290, last - 60 + i * 18);
+    });
+    page.text(70, last, 'Tanık raporu ile birlikte belgelerin de yeniden', { size: 10 });
+    assert.deepEqual(await orderOf(page, ['Soldaki', 'Kalem', 'de yeniden', 'değerlendirildiğinde', 'İspat Yükü', 'Sağdaki', 'Tanık Anlatımları']), []);
+});
+
 test('signatures under two columns, at their edges, stay side by side', async () => {
     for (const address of ['', ', Deneme Mahallesi Misal Caddesi 5']) {
         const page = new PdfPage();

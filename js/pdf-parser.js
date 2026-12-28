@@ -5861,8 +5861,8 @@ class PdfParser {
                 const areSigned = below.every(lines => lines.length <= 6 && !SENTENCE_END.test(lines[lines.length - 1].map(word => word.text).join(' ')));
                 // (but the first one's last line does, if it is full and stops in a sentence the second goes on with)
                 const runsOn = !SENTENCE_END.test(end) && follows(end, top) === 2 && most(below[0][below[0].length - 1].map(word => word.x1)) > widest[0].to - size;
-                const isOpen = lead === 0 && !areSigned && (foot === '' || follows(foot, top) <= follows(foot, leftOf(left[k]))) && (runsOn ||
-                    below.every((lines, side) => lines.some(words => words[words.length - 1].x1 - widest[side].from > (widest[side].to - widest[side].from) * 0.75)));
+                const isOpen = lead === 0 && (runsOn || (!areSigned && (foot === '' || follows(foot, top) <= follows(foot, leftOf(left[k]))) &&
+                    below.every((lines, side) => lines.some(words => words[words.length - 1].x1 - widest[side].from > (widest[side].to - widest[side].from) * 0.75))));
                 const others = [left.filter((line, n) => n < k || n >= at), right];
                 if (isOpen && hasRoom(others[0], right, left[k].y - left[k - 1].y) && hasRoom(right, others[0], gap)) continue;
                 const heads = [[left, k, wordsOn[0]], [right, i, wordsOn[1]]].map(([lines, n, wordsOf]) => {
