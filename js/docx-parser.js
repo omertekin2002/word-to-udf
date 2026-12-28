@@ -1157,6 +1157,13 @@ const MAX_CANVAS_PIXELS = 40 * 1000 * 1000;
 // Bytes; no PNG or JPEG is shorter
 const SMALLEST_PICTURE = 57;
 
+// The optional chunks of a PNG that decide how its picture looks (see withoutMetadata): transparency,
+// color space, significant bits, background and density
+const PNG_PICTURE_CHUNKS = ['tRNS', 'iCCP', 'sRGB', 'gAMA', 'cHRM', 'cICP', 'mDCV', 'cLLI', 'cLLi', 'sBIT', 'bKGD', 'pHYs'];
+// The application segments of a JPEG that do, by marker, and how their contents start: density, color
+// profile and Adobe's color transform. Others hold EXIF, XMP, Photoshop's or a camera maker's data.
+const JPEG_PICTURE_SEGMENTS = { 0xE0: 'JFIF\0', 0xE2: 'ICC_PROFILE\0', 0xEE: 'Adobe' };
+
 // The EXIF tag (TIFF IFD0) that says how a camera was held
 const ORIENTATION_TAG = 0x0112;
 
@@ -2004,6 +2011,78 @@ function withoutOrientation(bytes, format) {
         copy[orientation.at + 1] = orientation.littleEndian ? 0 : 1;
     }
     return copy || bytes;
+}
+
+/**
+ * A PNG's or JPEG's bytes without what the picture doesn't show: where and by whom a photo was
+ * taken, comments, thumbnails, editing data, further pictures and anything after its end. It isn't
+ * encoded again: what decides its pixels, colors and density is copied as it is.
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {Uint8Array} The same array when there is nothing to leave out, when it can't be read as
+ *   far as its picture data, or for another format; else a copy
+ */
+function withoutMetadata(bytes, format) {
+    const parts = format === 'PNG' ? pngPictureParts(bytes) : format === 'JPEG' || format === CMYK_JPEG ? jpegPictureParts(bytes) : null;
+    const length = parts ? parts.reduce((sum, part) => sum + part.length, 0) : bytes.length;
+    if (length === bytes.length) return bytes;
+    const copy = new Uint8Array(length);
+    let at = 0;
+    for (const part of parts) {
+        copy.set(part, at);
+        at += part.length;
+    }
+    return copy;
+}
+
+/**
+ * The parts of a PNG that make up its picture: its signature, its critical chunks (a capital first
+ * letter) and those in PNG_PICTURE_CHUNKS. An animation's further frames, which Word doesn't show, aren't.
+ * @param {Uint8Array} bytes
+ * @returns {Array<Uint8Array>|null} null when it has no picture data
+ */
+function pngPictureParts(bytes) {
+    const chunks = pngChunks(bytes);
+    if (!chunks.some(({ type }) => type === 'IDAT')) return null;
+    return [bytes.subarray(0, 8), ...chunks.filter(({ type }) => /^[A-Z]/.test(type) || PNG_PICTURE_CHUNKS.includes(type))
+        .map(({ start, end }) => bytes.subarray(start, end))];
+}
+
+/**
+ * The parts of a JPEG that make up its picture: every segment and scan up to its end, but comments
+ * and the application segments other than JPEG_PICTURE_SEGMENTS. Markers are looked for as decoders
+ * do, so one inside a segment, such as the end of an EXIF thumbnail, isn't taken for the picture's.
+ * @param {Uint8Array} bytes
+ * @returns {Array<Uint8Array>|null} null when it can't be read as far as its picture data
+ */
+function jpegPictureParts(bytes) {
+    const startsWith = (at, text) => Array.from(text).every((letter, i) => bytes[at + i] === letter.charCodeAt(0));
+    const parts = [bytes.subarray(0, 2)];
+    let [at, scanned, inScan] = [2, false, false];
+    while (true) {
+        let next = bytes.indexOf(0xFF, at);
+        // In a scan, 0xFF 0x00 is data; elsewhere 0xFF repeated is filling
+        while (next >= 0 && next + 1 < bytes.length && [0x00, 0xFF].includes(bytes[next + 1])) next = bytes.indexOf(0xFF, next + 1);
+        const found = next >= 0 && next + 1 < bytes.length;
+        if (inScan) parts.push(bytes.subarray(at, found ? next : bytes.length));
+        // A picture cut short: what there is of it stays
+        if (!found) break;
+        const marker = bytes[next + 1];
+        const standalone = marker === 0x01 || (marker >= 0xD0 && marker <= 0xD9);
+        const end = standalone ? next + 2 : next + 2 + (bytes[next + 2] << 8 | bytes[next + 3]);
+        if (!standalone && (end < next + 4 || end > bytes.length)) {
+            if (scanned) parts.push(bytes.subarray(next));
+            break;
+        }
+        const name = JPEG_PICTURE_SEGMENTS[marker];
+        const application = marker >= 0xE0 && marker <= 0xEF;
+        if (application ? name && startsWith(next + 4, name) : marker !== 0xFE) parts.push(bytes.subarray(next, end));
+        at = end;
+        if (marker === 0xD9) break;
+        if (marker === 0xDA) scanned = inScan = true;
+        else if (!standalone) inScan = false;
+    }
+    return scanned ? parts : null;
 }
 
 /**
@@ -6191,8 +6270,8 @@ class DocxParser {
                 this.unreadableImages.add(path);
                 continue;
             }
-            this.images[path] = arrayBufferToBase64(data);
             this.imageFormats[path] = imageFormat(data);
+            this.images[path] = arrayBufferToBase64(withoutMetadata(data, this.imageFormats[path]));
             this.imageSizes[path] = pixelSize(data, this.imageFormats[path]);
             if (isCutShort(data, this.imageFormats[path])) this.damagedImages.add(path);
         }

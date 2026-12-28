@@ -104,11 +104,58 @@ test('the EXIF orientation a browser would turn a decoded picture by is taken ou
     }
 });
 
-test('a photo with an EXIF orientation that nothing in Word changes is written byte for byte', async () => {
-    const photo = jpeg(40, 20, { before: [exif(6, true)] });
-    const { doc, parsed } = await convertBody(p(picture('rId_photo')), { media: { 'photo.jpg': photo } });
-    assert.deepEqual(images(doc).map(image => image.data), [photo.toString('base64')]);
+const JFIF = segment(0xE0, Buffer.from([0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0]));
+const text = value => Buffer.from(value, 'latin1');
+
+test('a JPEG is embedded without its metadata and what follows its end, its picture data unchanged', async () => {
+    const icc = segment(0xE2, text('ICC_PROFILE\0\x01\x01renk'));
+    const adobe = segment(0xEE, text('Adobe\0\x64\0\0\0\0\x01'));
+    // An EXIF block with a thumbnail, whose own end isn't the picture's
+    const thumbnail = segment(0xE1, Buffer.concat([text('Exif\0\0'), tiff(6, true), text('GİZLİ yer'), jpeg(8, 8)]));
+    const secret = [thumbnail, segment(0xE1, text('http://ns.adobe.com/xap/1.0/\0<x/>')), segment(0xE2, text('MPF\0II')),
+        segment(0xE0, text('JFXX\0\x10')), segment(0xED, text('Photoshop 3.0\0')), segment(0xFE, text('yorum'))];
+    // Two scans, with a restart marker and a stuffed 0xFF in the data, and a table between them
+    const scan = (...data) => Buffer.concat([segment(0xDA, Buffer.alloc(10)), Buffer.from(data)]);
+    const scans = between => [scan(1, 0xFF, 0, 2, 0xFF, 0xD0, 3), ...between, segment(0xC4, Buffer.alloc(20)), scan(4, 5), Buffer.from([0xFF, 0xD9])];
+    const frame = segment(0xC2, Buffer.from([8, 0, 20, 0, 40, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]));
+    const photo = (before, between, after) => Buffer.concat([Buffer.from([0xFF, 0xD8]), ...before, frame, ...scans(between), ...after]);
+    const media = {
+        'a.jpg': photo([JFIF, ...secret, icc, adobe], [segment(0xFE, text('ikinci yorum'))], [jpeg(9, 9), text('ek veri')]),
+        'b.jpg': photo([JFIF, icc, adobe], [], [])
+    };
+    const { doc, parsed } = await convertBody(p(picture('rId_a')) + p(picture('rId_b')), { media });
+    assert.deepEqual(images(doc).map(image => image.data), Array(2).fill(media['b.jpg'].toString('base64')));
     assert.deepEqual(codes(parsed), []);
+});
+
+test('a photo\'s EXIF data goes, its orientation, which Word ignores, included; a picture without metadata is the very same bytes', () => {
+    const withoutMetadata = inPage('withoutMetadata');
+    const photo = new Uint8Array(jpeg(40, 20, { before: [exif(6, true)] }));
+    assert.equal(Buffer.from(withoutMetadata(photo, 'JPEG')).toString('hex'), jpeg(40, 20).toString('hex'));
+    for (const [bytes, format] of [[jpeg(40, 20, { before: [JFIF] }), 'JPEG'], [jpeg(40, 20, { components: 4 }), 'JPEG (CMYK)'], [png(4, 4), 'PNG']]) {
+        const input = new Uint8Array(bytes);
+        assert.equal(withoutMetadata(input, format), input);
+    }
+});
+
+test('a PNG is embedded without its text, EXIF data, other programs\' chunks and what follows its end', async () => {
+    const shown = [chunk('gAMA', Buffer.from([0, 0, 0xB1, 0x8F])), chunk('pHYs', Buffer.alloc(9, 1)), chunk('tRNS', Buffer.alloc(2))];
+    const secret = [chunk('tEXt', text('Author\0GİZLİ')), chunk('zTXt', text('a\0\0')), chunk('iTXt', text('XML\0')), chunk('eXIf', tiff(1, true)),
+        chunk('tIME', Buffer.alloc(7)), chunk('prVW', Buffer.alloc(30))];
+    const media = { 'a.png': Buffer.concat([png(6, 4, ...secret, ...shown), text('ek veri')]), 'b.png': png(6, 4, ...shown) };
+    const { doc, parsed } = await convertBody(p(picture('rId_a')) + p(picture('rId_b')), { media });
+    assert.deepEqual(images(doc).map(image => image.data), Array(2).fill(media['b.png'].toString('base64')));
+    assert.deepEqual(codes(parsed), []);
+});
+
+test('a picture cut short loses the metadata that can be read; one that can\'t be read as far as its data stays as it is', () => {
+    const withoutMetadata = inPage('withoutMetadata');
+    const cleaned = (bytes, format) => Buffer.from(withoutMetadata(new Uint8Array(bytes), format)).toString('hex');
+    const comment = segment(0xFE, text('yorum'));
+    assert.equal(cleaned(jpeg(40, 20, { before: [comment] }).subarray(0, -90), 'JPEG'), jpeg(40, 20).subarray(0, -90).toString('hex'));
+    assert.equal(cleaned(png(4, 4, chunk('tEXt', text('a\0b'))).subarray(0, -12), 'PNG'), png(4, 4).subarray(0, -12).toString('hex'));
+    for (const [bytes, format] of [[jpeg(40, 20, { before: [comment] }).subarray(0, 40), 'JPEG'], [png(4, 4, chunk('tEXt', text('a\0b'))).subarray(0, 50), 'PNG'],
+        [text('GIF89a yorum'), 'GIF']]) assert.equal(cleaned(bytes, format), bytes.toString('hex'), format);
 });
 
 test('a CMYK JPEG goes through the canvas and is written as an ordinary JPEG; where it can\'t, it is reported', async () => {
@@ -130,7 +177,7 @@ test('a CMYK JPEG goes through the canvas and is written as an ordinary JPEG; wh
     assert.deepEqual(plain(unconverted.findings).map(({ code, examples }) => [code, examples]), [['unsupportedImage', ['JPEG (CMYK)']]]);
 });
 
-test('a PNG or JPEG cut short is written and reported where it is; one with bytes after its end isn\'t', async () => {
+test('a PNG or JPEG cut short is written and reported where it is; one with bytes after its end is written without them', async () => {
     const wholePng = png(60, 40);
     const wholeJpeg = jpeg(60, 40);
     const media = {
@@ -140,7 +187,7 @@ test('a PNG or JPEG cut short is written and reported where it is; one with byte
     };
     const { doc, parsed } = await convertBody(['png1', 'png2', 'jpg1', 'jpg2', 'jpg3'].map(name => p(r(`Ek ${name}`) + picture(`rId_${name}`))).join(''), { media });
     assert.deepEqual(images(doc).map(image => image.data), Object.keys(media).sort((a, b) => b[0].localeCompare(a[0]) || a.localeCompare(b))
-        .map(name => media[name].toString('base64')));
+        .map(name => ({ 'png2.png': wholePng, 'jpg2.jpg': wholeJpeg }[name] || media[name]).toString('base64')));
     const [finding] = plain(parsed.findings);
     assert.equal(parsed.findings.length, 1);
     assert.equal(finding.code, 'damagedImage');
