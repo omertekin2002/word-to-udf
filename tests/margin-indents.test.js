@@ -162,6 +162,27 @@ test('in a table cell, a text box, the header, the footer and a footnote, each p
     assert.equal(plain(result.parsed.findings).find(f => f.code === 'marginIndents').count, 5);
 });
 
+test('a pulled paragraph that shows nothing gives no note; one with a line, a border or a marker does', async () => {
+    const PULLED = ind({ left: -284, right: -567 });
+    const count = async (runs, pPr = '', options) => occurrences((await convertBody(p(r('Metin')) + p(runs, pPr + PULLED), options)).parsed, 'marginIndents').length;
+    assert.equal(await count(''), 0);
+    assert.equal(await count(r('  ') + TAB), 0);
+    assert.equal(await count(r('Yazı')), 1);
+    assert.equal(await count('<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>'), 1);
+    assert.equal(await count(TAB, '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="5000"/></w:tabs>'), 1);
+    assert.equal(await count('', '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="auto"/></w:pBdr>'), 1);
+    assert.equal(await count('', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', {
+        numbering: '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+            '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    }), 1);
+
+    // An empty line of a footnote alike
+    const note = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Dipnot')) + p('', PULLED) + p(r('Devamı')) }
+    });
+    assert.deepEqual(occurrences(note.parsed, 'marginIndents'), []);
+});
+
 test('the note is listed with the layout notes, on the page and in the saved receipt, in both languages', async () => {
     const { parsed } = await convertBody(p(r(HEADING), CENTER + ind({ left: -567, right: -567 })) + p(r('Davacı')));
     const findings = plain(parsed.findings);

@@ -5557,17 +5557,6 @@ function nextBlockIndex(children, from) {
 }
 
 /**
- * The block just before a paragraph in its container, past range markup such as bookmarks
- * @param {Element} para - The w:p element
- * @returns {Element|null}
- */
-function blockBefore(para) {
-    let block = para.previousElementSibling;
-    while (block && JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) block = block.previousElementSibling;
-    return block;
-}
-
-/**
  * Whether Accept All removes this row and its contents (w:trPr/w:del)
  */
 function tableRowDeleted(trPr) {
@@ -5593,6 +5582,22 @@ function nothingLeft(items) {
  */
 function showsNothing(items) {
     return items.every(item => item.type === 'text' && item.text === '');
+}
+
+/**
+ * Whether a written paragraph has a line that can be seen, and so could break in another place: text, a
+ * picture or another object, a list marker, or a line drawn by blanks or tabs
+ * @param {Array<Object>} items - Its items (see parseRun)
+ * @param {{tabStops?: Array<Object>, numbering?: Object}} layout - Its tab stops and its list numbering
+ * @returns {boolean}
+ */
+function showsLines(items, { tabStops = [], numbering }) {
+    if (numbering && listMarkerShown(numbering)) return true;
+    return items.some(item => {
+        if (item.type === 'text') return item.text.trim() !== '' || Boolean(item.text && (item.underline || item.strike || item.background));
+        if (item.type === 'tab') return isDrawnTab(item) || tabStops.some(({ leader }) => leader !== 0);
+        return item.type !== 'break' && item.type !== 'pageBreak';
+    });
 }
 
 /**
@@ -8186,11 +8191,11 @@ class DocxParser {
                 const positional = items.some(item => item.type === 'tab' && item.positional);
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
-                if (marginIndents) layoutFindings.push(['marginIndents', example()]);
+                if (marginIndents && showsLines(items, { ...layout, numbering })) layoutFindings.push(['marginIndents', example()]);
                 if (rightToLeft && example()) layoutFindings.push(['rightToLeft', example()]);
                 if (items.some(isDrawnTab)) layoutFindings.push(['underlinedTabs', example()]);
                 // Between two paragraphs of the note the larger space counts, as in the body (see collapseSpacing)
-                const above = this.htmlAutoSpacing && last && blockBefore(para) === last.para ? last.layout.spaceAfter : 0;
+                const above = this.htmlAutoSpacing && last && this.nextBlockParagraph(last.para) === para ? last.layout.spaceAfter : 0;
                 if (above && layout.spaceBefore) layout.spaceBefore = spaceOver(layout.spaceBefore, above);
                 last = { para, layout };
                 paragraphs.push(numbering ? { items, layout, numbering, place } : { items, layout });
@@ -9814,12 +9819,14 @@ class DocxParser {
      * @param {Object} paragraph - The parsed paragraph as written
      */
     reportMarginIndents(paragraph) {
-        const location = this.marginIndentNotes.get(paragraph);
-        if (!location) return;
+        const note = this.marginIndentNotes.get(paragraph);
+        if (!note) return;
         this.marginIndentNotes.delete(paragraph);
+        // An empty line reaches nowhere, unless its borders or shading are drawn there or a page number is on it
+        if (!note.boxed && !this.pageNumberParagraphs.has(paragraph) && !showsLines(paragraph.runs, paragraph)) return;
         // In a header's or footer's table, written as lines, it only reaches into the cell's own margin
         if (this.tablesAsLines && this.tableDepth > 0) return;
-        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
+        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), note.location);
     }
 
     /**
@@ -10530,7 +10537,7 @@ class DocxParser {
             // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
             // or a hidden mark before it join it to a paragraph whose layout is written (see reportMarginIndents)
             if (inMargin && !this.inDiscardedCell) {
-                this.marginIndentNotes.set(paragraph, copyLocation(this.location));
+                this.marginIndentNotes.set(paragraph, { location: copyLocation(this.location), boxed: Object.values(edges).some(Boolean) || this.shadingShows(shading) });
             }
         }
 
