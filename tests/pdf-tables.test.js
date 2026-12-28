@@ -1851,3 +1851,69 @@ test('a heading too wide for its narrow column doesn\'t move the edge the texts 
     // (Widths are written in whole numbers)
     [40.5, 80, 80].forEach((width, i) => assert.ok(Math.abs(table.columnWidths[i] / total - width / 200.5) < 0.01, String(table.columnWidths)));
 });
+
+test('the text of an item over a line that begins a table stays a paragraph', async () => {
+    const target = new PdfPage();
+    ['Teslim tutanağı tarafların huzurunda düzenlenmiş ve imza altına alınmıştır,', 'tutanağın bir örneği dosyaya sunulmuş olup içeriği taraflarca kabul edildi,', 'ayrıca 45.039,14 TL tutarındaki bedel ihtirazi kayıtla ödendiği için dosya', 'incelenmiş ve eksik belgeler tamamlanmıştır.']
+        .forEach((text, i) => target.text(108, 90 + i * 14, text, { size: 11 }));
+    target.text(72, 90, '09-', { size: 11 });
+    [72, 145, 325, 425].forEach((x, i, all) => target.line(x, 142, all[i + 1] || 522, 142));
+    const rows = [NAMES, ...DUES, ['5', 'Ulaşım gideri', '11.07.2022', '60,00']];
+    writeCells(target, PLACES, rows, 155);
+    const [table] = tablesOf(await convert(target));
+    assert.ok(!table || !flat(table).join().includes('Teslim'), String(table && flat(table)));
+});
+
+test('a title right over the edge between its two names leaves no empty column', async () => {
+    const target = page({ after: 320 });
+    const sides = [72, 132, 292, 452, 522];
+    for (const y of [106, 150, 171, 192, 213, 234]) sides.slice(1).forEach((x, i) => target.line(sides[i], y, x, y));
+    for (const [from, to, text] of [[72, 132, 'Ay'], [132, 452, 'Kira Bedeli (TL)'], [452, 522, 'Fark']]) target.text((from + to - widthOf(text, 10)) / 2 + 0.1, 121, text, { size: 10 });
+    target.line(132, 128, 292, 128).line(292, 128, 452, 128);
+    target.text((132 + 292 - widthOf('Ödenen', 10)) / 2, 143, 'Ödenen', { size: 10 }).text((292 + 452 - widthOf('Ödenecek', 10)) / 2, 143, 'Ödenecek', { size: 10 });
+    [['Mayıs 2015', '608.242,10', '870.012,42', '8.483,16'], ['Mart 2016', '723,34', '633,23', '171,91'], ['Kasım 2017', '39.577,29', '908.014,98', '12.127,75'], ['Eylül 2018', '40.567,08', '147.083,21', '438,21']].forEach((row, i) => {
+        target.text(77, 166 + i * 21, row[0], { size: 10 });
+        row.slice(1).forEach((text, k) => target.right([287, 447, 517][k], 166 + i * 21, text, { size: 10 }));
+    });
+    assert.equal(tablesOf(await convert(target))[0].columnWidths.length, 4);
+});
+
+test('names of two lines in the middle of their columns are one heading row of a table without lines', async () => {
+    const target = new PdfPage();
+    target.paragraph(200, BODY.repeat(3), { size: 12 });
+    const middles = [189, 227, 265, 303, 341];
+    const center = (x, y, text, font) => target.text(x - widthOf(text, 10) / 2, y, text, { size: 10, font });
+    middles.forEach((x, i) => center(x, 96, 'Aday', 'B') && center(x, 109, 'ABCDE'[i], 'B'));
+    target.text(75, 102.5, 'Ölçüt', { size: 10, font: 'B' });
+    [['Mücbir Sebepler', 76, 95, 28, 34, 89], ['Devir Yasağı', 91, 56, 75, 60, 85], ['Ödeme Planı', 5, 69, 97, 72, 72]].forEach(([name, ...values], i) => {
+        target.text(75, 130 + i * 20, name, { size: 10 });
+        values.forEach((value, k) => center(middles[k], 130 + i * 20, String(value)));
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(flat(table)[0], 'Ölçüt · Aday A · Aday B · Aday C · Aday D · Aday E');
+    assert.ok(table.rows.slice(1).every(row => row.cells.slice(1).every(cell => blocksOf(cell)[0].alignment === 'center')));
+    const widths = table.columnWidths.slice(1);
+    assert.ok(Math.max(...widths) < Math.min(...widths) * 1.2, String(table.columnWidths));
+});
+
+test('rows far apart under the last line all across stay in the table', async () => {
+    const target = across(page({ after: 420 }), [106, 187, 268]);
+    const rows = [['Davacı', 'Keşif tutanağı', 'Celp edilecek'], ['', 'Banka dekontu', 'Sunuldu'], ['', 'Tanık listesi', 'Bekleniyor'], ['Davalı', 'Nüfus kaydı', 'Bekleniyor'], ['', 'Sicil gazetesi', 'Sunuldu'], ['', 'Epikriz raporu', 'Bekleniyor'], ['Feri Müdahil', 'Tapu kaydı', 'Bekleniyor'], ['', 'Ticaret sicili', 'Sunuldu'], ['', 'Aile kaydı', 'Celp edilecek']];
+    rows.forEach((row, i) => row.forEach((text, k) => text && target.text([77, 190, 415][k], 124 + i * 27, text, { size: 11 })));
+    for (const y of [133, 160, 214, 241, 295, 322]) target.line(185, y, 522, y);
+    const [table, ...others] = tablesOf(await convert(target));
+    assert.equal(others.length, 0);
+    assert.equal(table.rows.length, 9);
+});
+
+test('a row of prose whose lines stand a little unevenly stays one row', async () => {
+    const target = across(page({ after: 330 }), [72, 91, 205]);
+    target.text(80, 85, 'Madde', { size: 10, font: 'B' }).text(134, 85, 'Mevcut Metin', { size: 10, font: 'B' }).text(333, 85, 'Önerilen Metin', { size: 10, font: 'B' });
+    const ys = [103.4, 115.4, 127.4, 142.4, 151.4, 163.4, 178.4, 190.4, 199.4];
+    const left = ['Taşkın alan için ödenecek bedel her yıl', 'yeniden belirlenir ve taraflara yazılı', 'olarak bildirilir.', 'Kiracı imzalı sözleşme nüshasını iki', 'hafta önceden haber vererek tutanağa', 'bağlar. Taraflar bunun dışında kalan', 'konularda ayrıca görüşür ve anlaşmayı', 'aynı biçimde yazıya döker ve saklar.'];
+    const right = ['Yüklenici tarafından ödenen tutarın iki', 'katı kadar bedel alınır ve bu bedel her', 'yıl artar; artış yönünden sözleşmenin', 'hükümleri korunur. Müvekkil şirket bu', 'teminat bedelini yazılı onay ile hemen', 'kabul eder; sigorta kuruluşu ise buna', 'göre teslim tutanağını geri alır. Bina', 'memuru hasar gören bölümü yazılı bir', 'onay alınmadan geri almaz.'];
+    target.text(93, ys[0], '36', { size: 10 });
+    left.forEach((text, i) => target.text(134, ys[i], text, { size: 10 }));
+    right.forEach((text, i) => target.text(333, ys[i], text, { size: 10 }));
+    assert.equal(tablesOf(await convert(target))[0].rows.length, 2);
+});

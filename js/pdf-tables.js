@@ -1330,7 +1330,7 @@ function rowsByText(lines, xs, isRuled = false, end = null) {
             }
         }
     }
-    if (!best || (isRuled && best.cost + 2 > whole)) return { rows: [lines], cost: whole, whole, gap: 0, pitch: 0 };
+    if (!best || best.cost + (isRuled ? 2 : 0.5) > whole) return { rows: [lines], cost: whole, whole, gap: 0, pitch: 0 };
     const rows = [];
     for (let to = lines.length; to > 0; to = best.found[to].from) rows.unshift(lines.slice(best.found[to].from, to));
     return { rows, cost: best.cost, whole, gap: best.gap, pitch: best.pitch, mode: best.mode };
@@ -1442,7 +1442,7 @@ function partHeadings(lines, xs) {
 function gridByText(parts, known = [], end = null) {
     const spans = parts.flat().flatMap(line => line.spans);
     // Of a strip whose place the colors tell, the text's own guess isn't needed
-    const isSame = (a, b) => !spans.some(({ from, to }) => (from + to) / 2 > Math.min(a, b) && (from + to) / 2 < Math.max(a, b));
+    const isSame = (a, b) => !spans.some(({ from, to }) => ![a, b].some(x => from < x - 1 && to > x + 1) && (from + to) / 2 > Math.min(a, b) && (from + to) / 2 < Math.max(a, b));
     let xs = [...known, ...(namedColumns(parts.flat()) || clearStrips(parts.flat())).filter(x => !known.some(other => isSame(x, other)))].sort((a, b) => a - b);
     for (;;) {
         const cut = cutAtColumns(parts.flatMap((lines, part) => lines.map(line => ({ ...line, part }))), xs);
@@ -1662,8 +1662,12 @@ function underHeading(over, under, top) {
     const isBold = ({ spans }) => spans.every(isBoldText);
     // A line by itself in letters of another size is a caption, no name
     const isCaption = ({ size, spans }) => spans.length === 1 && Math.abs(size - near.size) > 0.3;
+    // A name is no longer than half of the table: more is a sentence
+    const texts = [near, ...under.filter(({ isOut }) => !isOut)].flatMap(({ spans }) => spans);
+    const width = most(texts.map(({ to }) => to)) - least(texts.map(({ from }) => from));
+    const isSentence = ({ spans }) => spans.some(({ from, to }) => to - from > width * 0.6);
     let count = 1;
-    while (count < Math.min(over.length, 4) && !over[count].isOut && !isCaption(over[count]) && over[count - 1].y - over[count].y <= near.size * 1.9 && isBold(over[count]) === isBold(near)) count++;
+    while (count < Math.min(over.length, 4) && !over[count].isOut && !isCaption(over[count]) && !isSentence(over[count]) && over[count - 1].y - over[count].y <= near.size * 1.9 && isBold(over[count]) === isBold(near)) count++;
     for (; count > 0; count--) {
         const heading = over.slice(0, count).reverse();
         const names = heading.findLast(({ spans }) => spans.length > 1);
@@ -1694,7 +1698,9 @@ function besideLines(between, over, under, own) {
         return { from: least(texts.map(({ from }) => from)), to: most(texts.map(({ to }) => to)) };
     });
     const isBold = ({ spans }) => spans.every(isBoldText);
-    const pitch = least([...inside.slice(1).map((line, i) => line.y - inside[i].y).filter(step => step > inside[0].size * 0.9), inside[0].size * 1.9]);
+    const steps = inside.slice(1).map((line, i) => line.y - inside[i].y).filter(step => step > inside[0].size * 0.9);
+    // (A few steps can all be to a row further away)
+    const pitch = least(steps.length > 3 ? steps : [...steps, inside[0].size * 1.9]);
     const rowAt = (lines, isUp) => {
         const at = own[isUp ? 0 : own.length - 1].at;
         const found = linesInColumns(lines, columns.map(column => ({ ...column })), at);
@@ -1823,11 +1829,18 @@ function namedGrids(page, tables) {
         if (line.spans.length < 3 || !areNames([line]) || !next || isBold(next) || (found.length > 0 && line.y < found[found.length - 1].y1)) return;
         const y1 = least(tables.filter(({ y0 }) => y0 > line.y).map(({ y0 }) => y0));
         const at = line.y + line.size * 0.35;
-        const named = underHeading([line], lines.slice(i + 1).filter(({ y }) => y < y1), at);
+        // (The names can go over several lines)
+        const from = lines.slice(0, i).findLastIndex((above, k) => !areNames([above, line]) || lines[k + 1].y - above.y > line.size * 1.3) + 1;
+        const named = underHeading(lines.slice(from, i + 1).reverse(), lines.slice(i + 1).filter(({ y }) => y < y1), at);
         if (!named) return;
-        const spans = [line, ...named.rest].flatMap(own => own.spans);
-        const rule = virtualRule(true, at, least(spans.map(({ from }) => from)) - 5, most(spans.map(({ to }) => to)) + 5);
-        const table = rowTable([{ at, rules: [rule] }], { y0: line.y - line.size, y1 }, page, []);
+        const spans = [...named.heading, ...named.rest].flatMap(own => own.spans);
+        // The last column reaches as far to the right of its middle as to the left, where its texts stand there
+        const [before, last] = line.spans.slice(-2);
+        const middle = (last.from + last.to) / 2;
+        const own = spans.filter(({ from, to }) => from < last.to && to > last.from);
+        const half = own.every(({ from, to }) => Math.abs((from + to) / 2 - middle) <= 1) ? (middle - (before.from + before.to) / 2) / 2 : 0;
+        const rule = virtualRule(true, at, least(spans.map(({ from }) => from)) - 5, Math.max(most(spans.map(({ to }) => to)) + 5, middle + half));
+        const table = rowTable([{ at, rules: [rule] }], { y0: named.heading[0].y - line.size, y1 }, page, []);
         if (!table || table.xs.length < 4 || table.ys.length < 5) return;
         const xs = table.xs.slice(1, -1);
         const rows = table.ys.slice(2).map((y, k) => byColumn(textSpans(page.lines, { ...table, y0: table.ys[k + 1], y1: y }), xs).flatMap(({ cells }) => cells.map((cell, column) => ({ cell, column })).filter(({ cell }) => cell)));
