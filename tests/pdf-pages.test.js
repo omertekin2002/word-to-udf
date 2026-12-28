@@ -266,6 +266,10 @@ test('a number of all pages after plain spaces is the page\'s, one of a thing\'s
         assert.deepEqual(texts(parsed.footer), [rest]);
         assert.ok(parsed.pageNumber, rest);
     }
+    // A page's number at the right of one word stays the page's
+    const { parsed: named } = await convertPdf(buildPdf(runningPages(4, (page, i) => page.text(72, 800, 'Suret', { size: 8 }).right(523, 800, String(i + 1), { size: 8 }))));
+    assert.deepEqual(texts(named.footer), ['Suret']);
+    assert.ok(named.pageNumber);
     // Annexes and payments are counted so too, and so are the parts of a longer file
     for (const own of [n => `Örnek belge Ek ${n}/4`, n => `Ödeme planı Taksit ${n}/12`, n => `Nüsha ${n}/4`, n => `Birim ${n}/4`, n => `Örnek Hukuk Bürosu ${n % 2 + 1}/2`]) {
         const { parsed } = await convertPdf(buildPdf(pages(own)));
