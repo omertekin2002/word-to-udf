@@ -2062,9 +2062,12 @@ class PdfParser {
                 }
             }
             const atFoot = this.rowsAtFoot(block, beside);
-            // (A text right under another is a line of a column of its own)
-            const isUnder = ([part]) => parts.some(other => other.x0 < part.x1 && other.x1 > part.x0 && other.y < part.y && part.y - other.y <= Math.max(part.size, other.size) * 1.45);
-            for (const [part, shift] of atFoot.some(isUnder) ? [] : atFoot) {
+            // (A text right under another, or one of a column as long as the block, is a line of a column of its own)
+            const isOver = (part, other) => other.x0 < part.x1 && other.x1 > part.x0;
+            const isUnder = ([part]) => parts.some(other => isOver(part, other) && other.y < part.y && part.y - other.y <= Math.max(part.size, other.size) * 1.45);
+            const lettersOf = own => sum(own.map(({ length }) => length));
+            const isInColumn = ([part]) => lettersOf(beside.filter(other => isOver(part, other))) > lettersOf(block) * 0.6;
+            for (const [part, shift] of atFoot.some(row => isUnder(row) || isInColumn(row)) ? [] : atFoot) {
                 if (!moves.has(part)) moves.set(part, shift);
                 if (part.x0 > x1) ends.add(part);
             }

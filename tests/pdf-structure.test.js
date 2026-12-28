@@ -160,6 +160,13 @@ test('names beside amounts, the marks of a list and a column of prose aren\'t ta
         assert.ok(pool.indexOf(word, at + 1) > at, `${word}: ${pool}`);
         at = pool.indexOf(word, at + 1);
     }
+    // The second paragraph of the left column begins a line under that of the right one
+    const prose = new PdfPage();
+    const [LEFT, SECOND] = [{ left: 72, right: 287, leading: 14, justify: true }, { left: 308, right: 523, leading: 14, justify: true }];
+    const [first, second] = [BODY.slice(0, BODY.indexOf(' Yönetim')), BODY.slice(BODY.indexOf('Yönetim'))];
+    prose.paragraph(prose.paragraph(80, `Önce belirtelim ki borç uzun süredir muaccel hâldedir. ${first}`, LEFT) + 4, `İki. ${second}`, LEFT);
+    prose.paragraph(prose.paragraph(80, first, SECOND) + 4, `Dört. ${second}`, SECOND);
+    assert.deepEqual(texts(await convert(prose)).map(text => text.split(' ')[0]), ['Önce', 'İki.', 'Kiracı', 'Dört.']);
     const list = new PdfPage();
     ['İhtarname ve tebliğ şerhi örneği', 'Servis formu', 'Mesaj dökümü', 'Teslim tutanağı'].forEach((text, i) => list.text(118, 80 + i * 14, text).text(90, 80 + i * 14, i === 0 ? '' : 'o'));
     const items = texts(await convert(list)).join('|').replace(/→/g, ' ');
