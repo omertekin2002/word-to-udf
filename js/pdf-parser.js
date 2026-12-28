@@ -31,7 +31,7 @@ const MAX_CANVAS_AREA = 4096 * 4096;
 const MAX_DRAWING_TRIES = 3;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
@@ -46,16 +46,23 @@ const TURKISH_WORDS = new Set(['ve', 'bir', 'bu', 'ile', 'için', 'olan', 'olara
     'dilekçesi', 'adres', 'adresi', 'sözleşme', 'sözleşmesi', 'sayın', 'müdürlüğü', 'türk', 'türkiye', 'açıklamalar', 'sonuç', 'talep', 'nedeniyle']);
 // Other words and endings a letter put right makes, for fonts that need more to go by
 const TURKISH_FORMS = /^(?:ayrıca|adına|karşı|arasında|tarafından|alacağı|alacaklı|borçlu|ödeme|başvuru|şekilde|değil|gereği|istanbul|dosyası|sözleşmenin|şirketin|davalının|davacının|mahkemesine)$|[dtl][ıiuü]ğ[ıiuü]|m[ıiuü]ş(?:t[ıiuü]r)?$|[ıi]nda$/;
-// The Turkish letters of fonts of single bytes whose codes are read by another code page: Mac
-// Turkish or Windows-1254 codes read as Mac Roman. By code: what is read, and what it stands for
+// The signs and letters the codes from 0x80 on stand for on a Macintosh, and in Windows-1252
+const MAC_ROMAN = 'ÄÅÇÉÑÖÜáàâäãåçéèêëíìîïñóòôöõúùûü†°¢£§•¶ß®©™´¨≠ÆØ∞±≤≥¥µ∂∑∏π∫ªºΩæø¿¡¬√ƒ≈∆«»…\u00A0ÀÃÕŒœ–—“”‘’÷◊ÿŸ⁄€‹›\uFB01\uFB02‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔ\uF8FFÒÚÛÙıˆ˜¯˘˙˚¸˝˛ˇ';
+const WINDOWS_1252 = '€\0‚ƒ„…†‡ˆ‰Š‹Œ\0Ž\0\0‘’“”•–—˜™š›œ\0žŸ' + Array.from({ length: 96 }, (_, i) => String.fromCharCode(0xA0 + i)).join('');
+// The Turkish letters of Mac Turkish and of Windows-1254, by code: what is at theirs otherwise
+const MAC_TURKISH = { 0xDA: 'Ğ', 0xDB: 'ğ', 0xDC: 'İ', 0xDD: 'ı', 0xDE: 'Ş', 0xDF: 'ş' };
+const WINDOWS_TURKISH = { 0xD0: 'Ğ', 0xDD: 'İ', 0xDE: 'Ş', 0xF0: 'ğ', 0xFD: 'ı', 0xFE: 'ş' };
+// The code pages of fonts of single bytes that are read as Mac Roman and aren't: what a code
+// stands for in each, or undefined where it is read rightly
 const MISREAD_CODE_PAGES = [
-    { 0xDA: ['\u2044', 'Ğ'], 0xDB: ['\u00A4\u20AC', 'ğ'], 0xDC: ['\u2039', 'İ'], 0xDD: ['\u203A', 'ı'], 0xDE: ['fi', 'Ş'], 0xDF: ['fl', 'ş'] },
-    {
-        0xC7: ['\u00AB', 'Ç'], 0xD0: ['\u2013', 'Ğ'], 0xD6: ['\u00F7', 'Ö'], 0xDC: ['\u2039', 'Ü'], 0xDD: ['\u203A', 'İ'], 0xDE: ['fi', 'Ş'], 0xE2: ['\u201A', 'â'],
-        0xE7: ['\u00C1', 'ç'], 0xEE: ['\u00D3', 'î'], 0xF0: ['\uFFFD', 'ğ'], 0xF6: ['\u02C6', 'ö'], 0xFB: ['\u02DA', 'û'], 0xFC: ['\u00B8', 'ü'], 0xFD: ['\u02DD', 'ı'],
-        0xFE: ['\u02DB', 'ş']
-    }
+    code => MAC_TURKISH[code],
+    code => WINDOWS_TURKISH[code] || (code < 0x80 ? undefined : WINDOWS_1252[code - 0x80])
 ];
+// Windows' quotation marks, dashes, dots, euro and degree signs where they can stand, read as Mac
+// Roman: an apostrophe before an ending is í, a quotation ìthisî. No language writes these letters so
+const MISREAD_SIGNS = [/\p{L}í(?:[ns]?[ıiuüý]n|[ny]?[ıiuüeaý]|[dt][ae]n?|[dt][ıiuüý]r?|l[ıiuüaeý]\p{L}*|n[ıiuüý]n?\p{L}*)$/u, /^[(ì]*ì\p{L}.*[^ì]$/u, /\p{L}î[.,;:)]*$/u, /^[ñó]$/, /^Ä$/, /\d∞/, /\p{L}{2}Ö$/u, /^ß$/];
+// Signs that don't stand beside letters like this in any word, and letters Turkish hasn't
+const MISPLACED_SIGN = /\p{L}[€‚ƒ„‹›¡¢£¤¥¦§¨©ª¬®¯±²³´µ¶·¸¹º¼½¾¿×÷]\p{L}|\p{L}[–—]’\p{L}|\p{L}[†‡ˆ‰˜™]|[ŠšŽžŒœŸ]/u;
 // Accents as characters of their own, by the combining mark that puts them on a letter
 const SPACING_ACCENTS = {
     '\u00A8': '\u0308', '\u00B4': '\u0301', '\u00B8': '\u0327', '\u02C6': '\u0302', '\u02C7': '\u030C',
@@ -128,8 +135,17 @@ const SENTENCE_END = /[.:;!?…]["”’')\]]*$/;
 const TYPED_RULE = /^(?:[._…·‥‐‑–—=*-]\s?){5,}$/;
 // A contents list's line: its text, dots and a page number
 const LEADER_LINE = /(?:[.…·‥]\s?){4,}\s*(?:\d{1,4}|[ivxlc]{1,7}|[IVXLC]{1,7})$/;
+// The same before a value: an amount, a share, a date
+const LEADER_VALUE = /(?:[.…·‥]\s?){4,}\s*(?:[%₺$€]\s?)?\d[\d.,/:-]*\s?(?:[%₺$€]|TL|TRY|USD|EUR)?$/;
+// or before anything else that is short
+const LEADER_TEXT = /(?:[.…·‥]\s?){4,}(?:(?!\.{4})[^…·‥]){1,40}$/;
 // The widest line spacing taken for a paragraph's own, as a multiple of the font size
 const MAX_PITCH = 3.7;
+// "Dönem:", "Karar No :", at the start of a line
+const LABEL = /^\p{Lu}[\p{L}.]*(?: [\p{L}.()]+){0,3} ?:/u;
+// An address, and the parts of one that look like a label where it wraps before them
+const ADDRESS = /(?:^|\s)(?:mah|cad|sok|sk|cd|bulv|blv|apt|site)(?:\.|\p{L}*)(?=\s)|\sno ?:/iu;
+const ADDRESS_LABEL = /^(?:no|daire|kat|blok|apt|d|k|(?:iç |dış )?kapı(?: no)?)\.? ?:/iu;
 // A hyphen that ends a word at the end of a line, right after a letter, a digit or a bracket
 const LINE_HYPHEN = /[\p{L}\p{N})][-\u2010]$/u;
 // Words that join two others
@@ -186,9 +202,17 @@ function pdfFailure(code) {
  */
 const maxWorkTime = () => (typeof document !== 'undefined' && document.hidden ? 2000 : 50);
 
+/**
+ * Whether a letter printed twice in one color looks bold: a hair beside itself, or once filled and
+ * once outlined, which browsers do with a font of outlines (Type 3). At the very same place, as when a
+ * line is sent twice, the second changes nothing.
+ */
+const isThickened = (a, b) => a.solid === b.solid &&
+    (Boolean(a.isOutline) !== Boolean(b.isOutline) || a.font.isType3 !== b.font.isType3 || Math.max(Math.abs(a.x0 - b.x0), Math.abs(a.y - b.y)) >= Math.max(0.1, a.size * 0.01));
+
 /** Whether nothing at all is on a page */
 const isBareSheet = page => ['chars', 'images', 'lost', 'drawings', 'fills', 'rules', 'turned', 'repeated', 'hidden'].every(name => page[name].length === 0) &&
-    page.missing + page.invisible === 0;
+    page.missing + page.invisible + page.masked === 0;
 
 /** Whether a letter or word is in Turkish, by what it would be once its letters are put right */
 function looksTurkish(word) {
@@ -411,12 +435,18 @@ class PdfParser {
         this.messages = [];
         const stopListening = listenToPdfLibrary(message => this.messages.push(message));
         try {
-            const document = await this.readFile(library, await read(), null, options);
-            if (document !== undefined) return document;
-            // A page is missing from the page tree, and pdf.js finds none after it: fill its place
-            const repaired = (await PdfFile.read(await read())).withPagesFilled();
-            const { bytes, added } = repaired || { bytes: await read(), added: new Set() };
-            return await this.readFile(library, bytes, added, options);
+            this.inFile = null;
+            this.lateFonts = null;
+            let [bytes, added] = [null, null];
+            for (;;) {
+                const { lateFonts } = this;
+                const document = await this.readFile(library, bytes ? bytes.slice() : await read(), added, options);
+                if (document !== undefined) return document;
+                if (this.lateFonts !== lateFonts) continue;
+                // A page is missing from the page tree, and pdf.js finds none after it: fill its place
+                const repaired = (await PdfFile.read(await read())).withPagesFilled();
+                [bytes, added] = repaired ? [repaired.bytes, repaired.added] : [null, new Set()];
+            }
         } finally {
             stopListening();
         }
@@ -427,14 +457,14 @@ class PdfParser {
      * @param {Uint8Array} bytes - What to read
      * @param {?Set<number>} added - The object numbers of the empty pages put where the file misses
      *   some; null if it wasn't looked for such places yet
-     * @returns {Promise<Object|null|undefined>} undefined if it should be, before going on
+     * @returns {Promise<Object|null|undefined>} undefined if it should be, before going on, or if the
+     *   pages have to be read again with what the last of them told of the fonts (see lateFonts)
      */
     async readFile(library, bytes, added, { read, onPage, isCancelled }) {
         this.findings = new Map();
         this.codePages = new Set();
         this.reportedStrokes = new Set();
         this.pictureBytes = 0;
-        this.contentLost = null;
         this.frame = null; // The last frame around a page: see tablesOf
         this.openBox = null; // The last box a page's end cut: see tablesOf
         this.columns = null; // Those of the last page set in columns: see splitColumns
@@ -470,6 +500,11 @@ class PdfParser {
                 pages.push(isLost ? this.lostPage(number) : await this.readPage(library, source, number, fonts, layers, read));
             }
             if (isCancelled()) return null;
+            // A font of whose letters the first pages had too few to tell that nothing identifies them
+            if (!this.lateFonts && [...fonts.values()].some(font => font.isLate)) {
+                this.lateFonts = new Map([...fonts.values()].map(({ key, id, codes, isUnnamed, cut, repaired }) => [sameFontKey({ key, id }), { codes, isUnnamed, cut, repaired }]));
+                return undefined;
+            }
             // Pages the file counts after one that is missing, which pdf.js doesn't look for
             if (pages.length > 0 && pages[pages.length - 1].lost) {
                 for (let number = pages.length + 1; number <= Math.min(declared, MAX_LOST_PAGES); number++) pages.push(this.lostPage(number));
@@ -557,8 +592,16 @@ class PdfParser {
         if (this.messages.filter(message => ABSENT_OBJECT.test(message)).length > page.absent) return true;
         // It says nothing of content that isn't in the file, all of a page's or a part of it
         if (!source.ref) return false;
-        if (!this.contentLost) this.contentLost = (await PdfFile.read(await read())).pagesWithLostContent();
-        return this.contentLost.has(source.ref.num);
+        return (await this.lookInFile(read)).lostContent.has(source.ref.num);
+    }
+
+    /** What the file itself says of its pages' content and its fonts, see PdfFile: read once */
+    async lookInFile(read) {
+        if (!this.inFile) {
+            const file = await PdfFile.read(await read());
+            this.inFile = { lostContent: file.pagesWithLostContent(), fonts: file.fonts() };
+        }
+        return this.inFile;
     }
 
     /**
@@ -567,7 +610,8 @@ class PdfParser {
      *   page written as one
      */
     async convertPage(library, source, number, fonts, layers, read) {
-        const page = await readPdfPage(library, source, fonts, layers);
+        const known = { inFile: (await this.lookInFile(read)).fonts, known: this.lateFonts };
+        const page = await readPdfPage(library, source, fonts, layers, known);
         page.number = number;
         page.pictures = [];
         page.isBlank = isBareSheet(page);
@@ -581,8 +625,10 @@ class PdfParser {
         for (const name of page.annotations.files) this.addFinding('pdfAttachments', name, number);
 
         if (page.missing > 0) this.addFinding('pdfMissingText', '', number);
+        for (const field of page.annotations.fields) this.addFinding('pdfFormFields', field, number);
+        for (const letter of page.repaired) this.addFinding('pdfTurkishLetters', letter, number);
         this.dropTinyText(page);
-        this.fixCodePages(page);
+        this.fixCodePages([page]);
         const letters = page.chars.filter(char => char.text !== ' ');
         const pageBox = { x0: 0, y0: 0, x1: page.width, y1: page.height };
         const unread = letters.some(char => char.unread) ? this.unreadLines(page) : { boxes: [], letters: 0, lines: 0 };
@@ -757,33 +803,64 @@ class PdfParser {
     }
 
     /**
-     * Put right the letters of fonts whose codes are read by the wrong code page (see
-     * MISREAD_CODE_PAGES), where that makes Turkish words of them
+     * Put right the letters and signs of fonts whose codes are read by the wrong code page (see
+     * MISREAD_CODE_PAGES), where that makes Turkish words of them, where signs stand as no letter can,
+     * or where the file says nothing at all of the font's letters: programs that compress PDFs
+     * (Ghostscript) leave that out, and those fonts' codes are Windows'.
+     * @param {Array<Object>} pages - A page as it is read, and all of them at the end: a title page can
+     *   have too few words to tell by
      */
-    fixCodePages(page) {
-        const words = drawnWords(page.chars);
-        const fonts = new Set(page.chars.filter(char => !char.font.composite && !char.font.symbol && char.code >= 0x80).map(char => char.font));
-        for (const font of fonts) {
-            const repairs = MISREAD_CODE_PAGES.map((table, i) => {
-                const letterOf = ({ font: own, code, text }) => {
-                    const entry = own === font && table[code];
-                    return entry && text !== '' && entry[0].includes(text) ? entry[1] : null;
-                };
-                const changed = words.filter(word => word.some(letterOf)).map(word => word.map(char => letterOf(char) || char.text).join(''));
-                return { i, letterOf, count: changed.length, known: new Set(changed.filter(looksTurkish)).size };
-            });
-            const best = repairs.reduce((a, b) => (b.known > a.known ? b : a));
-            // A heading of a word or two goes by what the text around it showed
-            if (best.known < (this.codePages.has(best.i) ? 1 : 2) || best.known < best.count * 0.1) continue;
-            this.codePages.add(best.i);
-            for (const char of page.chars) {
-                const letter = best.letterOf(char);
-                if (!letter) continue;
-                this.addFinding('pdfTurkishLetters', `${char.unread ? '?' : char.text} → ${letter}`);
-                char.text = letter;
+    fixCodePages(pages) {
+        const isCoded = ({ font, code }) => !font.composite && !font.symbol && code >= 0x80;
+        // What a code is read as shows whether it was read as Mac Roman
+        const isMac = ({ font, code }) => {
+            const { text = '' } = font.codes.get(code) || {};
+            return text.normalize('NFKC') === MAC_ROMAN[code - 0x80].normalize('NFKC') || (code === 0xDB && text === '\u00A4');
+        };
+        const chars = pages.flatMap(page => page.chars.filter(char => isCoded(char) && !char.isRecoded && isMac(char)));
+        if (chars.length === 0) return;
+        const words = pages.flatMap(page => drawnWords(page.chars));
+        for (const font of new Set(chars.map(char => char.font))) {
+            const own = new Set(chars.filter(char => char.font === font));
+            if (font.codePage === undefined) font.codePage = this.codePageOf(font, own, words);
+            if (font.codePage === undefined) continue;
+            for (const char of own) {
+                const letter = MISREAD_CODE_PAGES[font.codePage](char.code);
+                char.isRecoded = true;
+                if (!letter || letter === '\0') continue;
+                const read = char.unread ? '?' : char.text;
+                char.text = letter === '\u00A0' ? ' ' : letter === '\u00AD' ? '-' : letter;
                 char.unread = false;
+                if (char.text !== read && char.text !== ' ') this.addFinding('pdfTurkishLetters', `${read} → ${char.text}`);
             }
         }
+    }
+
+    /**
+     * Which of the MISREAD_CODE_PAGES a font needs, or undefined if none, or if there is too little to tell
+     * @param {Set<Object>} own - The font's letters that one of them can change
+     */
+    codePageOf(font, own, words) {
+        const repairs = MISREAD_CODE_PAGES.map((letterAt, i) => {
+            const letterOf = char => (own.has(char) ? letterAt(char.code) : undefined);
+            const changed = words.filter(word => word.some(letterOf)).map(word => word.map(char => letterOf(char) || char.text).join(''));
+            return { i, count: changed.length, known: new Set(changed.filter(looksTurkish)).size };
+        });
+        const best = repairs.reduce((a, b) => (b.known > a.known ? b : a));
+        // A heading of a word or two goes by what the text around it showed
+        if (best.known >= (this.codePages.has(best.i) ? 1 : 2) && best.known >= best.count * 0.1) {
+            this.codePages.add(best.i);
+            return best.i;
+        }
+        const read = words.filter(word => word.some(char => own.has(char))).map(word => word.map(char => char.text).join(''));
+        const signs = MISREAD_SIGNS.filter(sign => read.some(word => sign.test(word))).length;
+        if (!font.isUndeclared && signs < (this.codePages.has(1) ? 1 : 2)) return undefined;
+        // Words that are right as they are read
+        if (signs === 0 && read.some(looksTurkish)) return undefined;
+        // A Macintosh's own letters give signs inside words as Windows' codes: "Müdür" is "MŸdŸr"
+        const wrong = letterOf => words.filter(word => word.some(char => own.has(char)) && MISPLACED_SIGN.test(word.map(letterOf).join(''))).length;
+        const asWindows = char => (own.has(char) && MISREAD_CODE_PAGES[1](char.code)) || char.text;
+        return wrong(asWindows) > wrong(char => char.text) ? undefined : 1;
     }
 
     /**
@@ -1050,7 +1127,7 @@ class PdfParser {
     takeBars(page) {
         const covered = new Map();
         for (const { char, cover } of page.hidden) {
-            if (cover.color === null || brightness(cover.color) > DARK_BAR || Math.abs(char.angle) > 2) continue;
+            if (cover.color === null || brightness(cover.color) > DARK_FILL || Math.abs(char.angle) > 2) continue;
             covered.set(cover, (covered.get(cover) || 0) + (char.x1 - char.x0) * char.size);
         }
         const bars = [...covered].filter(([cover, area]) => area > boxArea(cover) * 0.25).map(([cover]) => cover);
@@ -1093,9 +1170,11 @@ class PdfParser {
             bars.push(markLetter(page, { text: '█'.repeat(Math.max(1, Math.round(boxWidth(box) / (size * 0.7)))), x0: area.x0, x1: area.x1, y, size, color, solid: color, font }));
         };
         const rows = new Map();
+        const numbers = new Map();
         for (const { char, cover } of page.hidden) {
-            if (Math.abs(char.angle) > 2 || cover.color === null || brightness(cover.color) > DARK_BAR) continue;
-            const key = `${cover.order} ${Math.round(char.y)}`;
+            if (Math.abs(char.angle) > 2 || cover.color === null || cover.glyph || brightness(cover.color) > DARK_FILL) continue;
+            if (!numbers.has(cover)) numbers.set(cover, numbers.size);
+            const key = `${numbers.get(cover)} ${Math.round(char.y)}`;
             if (!rows.has(key)) rows.set(key, { cover, chars: [] });
             rows.get(key).chars.push(char);
         }
@@ -1121,7 +1200,9 @@ class PdfParser {
         }
         page.chars = page.chars.concat(bars);
         // Once a page: how much is hidden is no one's business either
-        if (page.hidden.length > 0) this.addFinding('pdfCoveredText', '', page.number);
+        if (page.hidden.length + page.masked > 0) this.addFinding('pdfCoveredText', '', page.number);
+        for (let i = 0; i < page.cut; i++) this.addFinding('pdfCutText', '', page.number);
+        if (page.faded > 0) this.addFinding('pdfFadedText', '', page.number);
         page.hidden = [];
     }
 
@@ -1155,6 +1236,7 @@ class PdfParser {
         };
         this.addFinding('pdfLayout');
         if (signed) this.addFinding('pdfSignature');
+        this.fixCodePages(pages.filter(page => !page.picture));
         this.fixTurkishLetters(pages);
 
         const written = pages.filter(page => !page.picture && !page.lost);
@@ -1370,7 +1452,8 @@ class PdfParser {
                 places.delete(key);
                 seen = shown;
                 // Only a hair apart and in one color, they thicken the letters
-                if (Math.max(across, down) < size * 0.12 && piece.chars[0].solid === other.chars[0].solid) for (const char of seen.chars) char.bold = true;
+                if (Math.max(across, down) < size * 0.12 && isThickened(piece.chars[0], other.chars[0])) for (const char of seen.chars) char.bold = true;
+                else if (piece.chars[0].solid === other.chars[0].solid) seen.chars.forEach((char, k) => { char.bold = piece.chars[k].bold || other.chars[k].bold; });
             }
             places.set(`${Math.floor(seen.x0 / size)} ${Math.floor(seen.y / size)} ${text}`, seen);
         }
@@ -1401,7 +1484,7 @@ class PdfParser {
             if (twins.every(Boolean)) {
                 piece.chars.forEach((char, i) => {
                     const twin = twins[i];
-                    if (char.solid === twin.solid) twin.bold = true;
+                    if (char.solid === twin.solid) twin.bold = twin.bold || char.bold || isThickened(char, twin);
                     else if (seenCopy([twin, char]) === char) Object.assign(twin, { color: char.color, solid: char.solid, background: char.background });
                 });
                 continue;
@@ -1628,7 +1711,7 @@ class PdfParser {
             }
             if (!copies.has(twin)) copies.set(twin, [{ ...twin }]);
             copies.get(twin).push(char);
-            if (char.solid === copies.get(twin)[0].solid) twin.bold = true;
+            if (isThickened(char, copies.get(twin)[0])) twin.bold = true;
         }
         for (const [letter, drawn] of copies) {
             const seen = seenCopy(drawn);
@@ -2055,6 +2138,7 @@ class PdfParser {
         if (spaceAfter) return apart;
         // A file number, "2024/" and "1234"
         if (/\d\/$/.test(end) && /^\d/.test(start)) return joined;
+        if (this.isBrokenValue(end, start, line)) return joined;
         const isAddress = /:\/\/|www\.|@/i.test(end) && !/^(?:https?:|www\.)/i.test(start) && !/[,;)]$/.test(end);
         if (isAddress && (/[?&=_%#@]$/.test(end) || /^[/?&=_#.]\w/.test(start) || (/[=&?_%]/.test(start) && !start.includes('@')) ||
             (/[/.]$/.test(end) && /^[\w-]+(?:[./][\w-]+)*(?:\/|\.(?:html?|aspx?|php|jsp|pdf|docx?|com|org|net|gov|edu|tr))[.,;)]*$/i.test(start)))) return joined;
@@ -2062,6 +2146,16 @@ class PdfParser {
         const fills = line.words.length === 1 && last.chars.length > 20 && /[\p{L}\p{N}]/u.test(end);
         if (this.vocabulary && this.vocabulary.endsSpaces && (isAddress || fills)) return joined;
         return apart;
+    }
+
+    /**
+     * Whether a date or an amount wider than its cell was broken between two digits: the line has no
+     * room for one more, and only the two pieces together are a whole one
+     */
+    isBrokenValue(end, start, line) {
+        const isWhole = text => /^(?:\d{1,2}([./])\d{1,2}\1(?:\d{2}|(?:19|20)\d{2})|\d{1,3}(?:\.\d{3})*,\d{2})$/.test(text);
+        return Boolean(line.cellWidth) && line.words.length === 1 && /\d$/.test(end) && /^\d{1,3}$/.test(start) &&
+            line.x1 - line.x0 + line.size * 0.5 > line.cellWidth - 11 && isWhole(end + start) && !isWhole(end);
     }
 
     /** Whether a hyphen at the end of a line can have split a word: letters of one case around it */
@@ -2808,8 +2902,9 @@ class PdfParser {
      * Where the text of some lines starts and wraps
      * @param {Array<Array<Object>>} pages - Each page's lines outside its tables
      * @param {Array<Object>} tables - The pages' tables
-     * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean}} isSure:
-     *   whether the lines show both edges
+     * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean, isApart: boolean}}
+     *   isSure: whether the lines show both edges; isApart: whether there are only short ones, in the
+     *   right part of the page, which end where they were ended
      */
     measureEdges(pages, tables, width) {
         const lines = pages.flat();
@@ -2838,6 +2933,7 @@ class PdfParser {
         const mirrored = width - left;
         let right = furthest;
         let isSure = justified;
+        let isApart = false;
         if (justified) {
             const flush = edges.filter(({ isFlush }) => isFlush);
             const outer = clusterPositions(flush.map(({ from }) => from), 0.7).filter(at => flush.filter(({ from }) => Math.abs(from - at) <= 1).length >= 3);
@@ -2857,19 +2953,27 @@ class PdfParser {
         // Next to no text outside the tables: they show the margins better than a heading does
         if (!isSure && tables.length > 0) {
             const [from, to] = [least(tables.map(table => table.x0)), most(tables.map(table => table.x1))];
-            if (left > width * 0.25) left = from;
+            if (left > width * 0.25) {
+                left = from;
+                right = most(lines.map(line => line.x1), right);
+            }
             left = Math.min(left, from);
             right = Math.max(right, to);
         } else if (left > width * 0.25 && lines.every(isCentered)) {
             left = least(lines.map(line => line.x0), DEFAULT_PDF_MARGIN);
             right = Math.max(width - left, furthest);
+        } else if (left > width * 0.25 && long.length === 0) {
+            // Short lines in the right part of the page alone, as a title or a signature, show no margin
+            isApart = true;
+            left = DEFAULT_PDF_MARGIN;
+            right = Math.max(width - left, most(lines.map(line => line.x1), 0));
         } else if (left > width * 0.4) {
             left = least(lines.map(line => line.x0));
             right = Math.max(right, width - left);
         }
         // Lines of uneven length don't show the right margin well; the middle of the page does as well
         const middle = !justified && Math.abs((left + right - width) / 2) < 12 ? width / 2 : null;
-        return { left, right, justified, middle, isSure };
+        return { left, right, justified, middle, isSure, isApart };
     }
 
     /**
@@ -3302,7 +3406,7 @@ class PdfParser {
         const pieces = writtenPieces(page.lines.flatMap(line => line.words.flatMap(word => word.chars)));
         for (const line of page.overlays) for (const piece of writtenPieces(line.words.flatMap(word => word.chars))) pieces.push(piece);
         const inTables = fillTables(tables, pieces);
-        this.styleWords(page, tables, shadeCells(tables, page.fills, letters), letters);
+        this.styleWords(page, tables, shadeCells(tables, page, letters), letters);
         for (const { text } of placeTurnedText(tables, page.turned)) this.addFinding('pdfRotatedText', text, page.number);
 
         let lines = page.lines;
@@ -3600,12 +3704,13 @@ class PdfParser {
      * color as its background or, on a picture, drawing or gradient, make it black
      */
     keepLightText(page) {
+        const whitesUnder = char => page.whites.filter(({ order }) => order < char.painted);
         for (const char of page.chars) {
             // Pale because it is half transparent isn't light: the ink counts
-            if (!char.color || brightness(char.solid) < 200) continue;
+            if (!char.color || brightness(char.solid) < 200 || char.isBare) continue;
             const [x, y] = [(char.x0 + char.x1) / 2, char.y - char.size / 3];
             const isBehind = box => isInBox(box, x, y) && (box.isClear || box.order < char.painted);
-            const fill = page.fills.filter(box => isBehind(box) && brightness(char.solid) - brightness(box.color) > 50).pop();
+            const fill = page.fills.filter(box => isBehind(box) && brightness(char.solid) - brightness(box.color) > 50 && !isWhitened(box, x, y, whitesUnder(char))).pop();
             if (fill) char.background = fill.color;
             else if ([page.images, page.drawings, page.backdrops].some(boxes => boxes.some(isBehind))) char.color = null;
         }
@@ -3667,6 +3772,17 @@ class PdfParser {
     }
 
     /**
+     * The lines drawn through a line's words. With single spacing they are as near to the line above,
+     * whose underline or blank they aren't.
+     * @returns {Set<Object>}
+     */
+    strikesOf(strokes, lines) {
+        return new Set(strokes.filter(({ at, from, to }) => lines.some(line => line.y > at && line.y - line.size < at &&
+            sum(line.words.filter(({ chars: [{ y, size, font }] }) => !font.symbol && y - at > size * 0.15 && y - at < size * 0.5)
+                .map(word => Math.max(0, Math.min(word.x1, to) - Math.max(word.x0, from)))) > (to - from) * 0.5)));
+    }
+
+    /**
      * Whether a line drawn close under a line of text underlines it: it starts and ends where words
      * do, or runs over spaces. One that starts under a word after a label and runs on past the last
      * word is a blank with something written on it; one under a table's row or a heading, from edge to
@@ -3713,8 +3829,9 @@ class PdfParser {
         const size = heaviestGroup(lines.map(line => [line.size, line.x1 - line.x0]), 0.3).value || DEFAULT_PDF_FONT_SIZE;
         const blanks = [];
         const alone = [];
+        const strikes = this.strikesOf(strokes, lines);
         for (const [i, stroke] of strokes.entries()) {
-            if (this.isNoteRule(stroke, lines, size, page)) continue;
+            if (strikes.has(stroke) || this.isNoteRule(stroke, lines, size, page)) continue;
             // The second line of a double one
             const isTwin = strokes.slice(0, i).some(other => stroke.at - other.at < 4 && Math.abs(other.from - stroke.from) < 3 && Math.abs(other.to - stroke.to) < 3);
             const line = lines.filter(({ y, size: own }) => stroke.at > y - own * 0.2 && stroke.at < y + own * 0.9)
@@ -3851,13 +3968,16 @@ class PdfParser {
      * @param {LetterRows} letters - The page's letters
      */
     styleWords(page, tables, shading, letters) {
-        const strokes = this.strokesOf(page);
+        const all = this.strokesOf(page);
+        const strikes = this.strikesOf(all, [...page.lines, ...page.overlays]);
+        const strokes = all.filter(stroke => !strikes.has(stroke));
         const ruling = new Set(tables.flatMap(rulesOfTable));
         const loose = page.rules.filter(rule => rule.horizontal && rule.thickness <= 2.5 && !ruling.has(rule));
         const colors = page.fills.filter(fill => !shading.has(fill) && !ruling.has(fill));
         // A color of its own shows on that of the box around it
         const boxes = new Set(colors.filter(fill => this.isTextBox(page, fill, letters)));
-        const areas = [...colors.filter(fill => !boxes.has(fill)), ...boxes];
+        // The one painted last shows
+        const areas = [...colors].sort((a, b) => b.order - a.order);
         for (const line of [...page.lines, ...page.overlays]) {
             const near = loose.filter(rule => rule.at > line.y - line.size && rule.at < line.y);
             const under = strokes.filter(stroke => stroke.at > line.y - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
@@ -3891,7 +4011,8 @@ class PdfParser {
                         char.underline = true;
                         stroke.used = true;
                     }
-                    const fill = fills.find(box => middle > box.x0 && middle < box.x1 && (box.isClear || box.order < char.painted) && !char.isMark);
+                    const fill = fills.find(box => middle > box.x0 && middle < box.x1 && (box.isClear || box.order < char.painted) && !char.isMark &&
+                        !isWhitened(box, middle, char.y - char.size / 3, page.whites.filter(({ order }) => order < char.painted)));
                     if (fill) char.background = fill.color;
                 }
             }
@@ -4308,21 +4429,54 @@ class PdfParser {
             const words = line.words.filter(word => word !== dots);
             Object.assign(line, { words, text: words.map(word => word.text).join(' '), hasLeader: true });
         }
-        const isLeading = line => LEADER_LINE.test(line.text) && Math.abs(line.x1 - area.right) <= SAME_POSITION * 1.5 &&
-            /[\p{L}\d]/u.test(line.text.slice(0, line.text.search(LEADER_LINE)));
+        const isDot = char => Boolean(char) && /^[.…·‥]+$/.test(char.text);
+        // Where the text after a line's last run of dots begins, among its letters
+        const endOfDots = chars => {
+            let at = chars.length;
+            while (at > 3 && ![1, 2, 3, 4].every(back => isDot(chars[at - back]))) at--;
+            return at > 3 ? at : -1;
+        };
+        // The same, with the first dots of a date to fill in, "../../20..", which belong to it
+        const startOfValue = line => {
+            const chars = line.words.flatMap(word => word.chars);
+            const at = endOfDots(chars);
+            const [, dots = ''] = /^\/(\.{2,4})\//.exec(chars.slice(at).map(char => char.text).join('')) || [];
+            return at - dots.length;
+        };
+        const formOf = line => [LEADER_LINE, LEADER_VALUE, LEADER_TEXT].find(own => own.test(line.text));
+        const isRow = (line, below) => {
+            if (Math.abs(line.x1 - area.right) > SAME_POSITION * 1.5) return false;
+            const form = formOf(line);
+            if (!form || !/[\p{L}\d]/u.test(line.text.slice(0, line.text.search(form)))) return false;
+            if (form === LEADER_LINE) return true;
+            // In a sentence the dots stand for words left out, or to be filled in, often in more than one place
+            if (/…|[.·‥]{3}/.test(line.text.slice(0, line.text.search(form))) || (below && /^[.…·‥_]{2,}/.test(below.text))) return false;
+            const chars = line.words.flatMap(word => word.chars);
+            const to = startOfValue(line);
+            if (to < 1 || chars[to]?.text === '/' || !chars.slice(to).some(char => /[\p{L}\d]/u.test(char.text))) return false;
+            let from = to;
+            while (from > 0 && isDot(chars[from - 1])) from--;
+            const isLong = chars[to - 1].x1 - chars[from].x0 > (area.right - area.left) * (form === LEADER_VALUE ? 0.1 : 0.25);
+            return isLong && !(below && below.y - line.y < line.size * MAX_PITCH && this.goesOn(line, below));
+        };
+        const rows = lines.map((line, i) => isRow(line, lines[i + 1]));
+        // Words close over other text can as well be a sentence that goes on there, unless another such line is beside theirs
+        const isLeading = (line, i) => rows[i] && (formOf(line) !== LEADER_TEXT || rows[i - 1] || rows[i + 1] ||
+            !lines[i + 1] || lines[i + 1].y - line.y > line.size * MAX_PITCH / 2);
         for (const line of lines.filter(isLeading)) {
             const chars = line.words.flatMap(word => word.chars);
-            let from = chars.length;
-            while (/[\p{L}\d]/u.test(chars[from - 1].text)) from--;
+            const from = startOfValue(line);
+            if (from < 0 || from === chars.length) continue;
             let dots = from;
             // Not the point of "5." or "vb.", a word before them
             const starts = new Set(line.words.filter(word => /[\p{L}\d]/u.test(word.text)).map(word => word.chars[word.chars.length - 1]));
-            while (/^[.…·‥]+$/.test(chars[dots - 1].text) && !(dots < from && starts.has(chars[dots - 1]))) dots--;
-            const number = chars.slice(from);
+            while (isDot(chars[dots - 1]) && !(dots < from && starts.has(chars[dots - 1]))) dots--;
             const gone = new Set(chars.slice(dots, from));
-            const words = line.words.map(word => ({ ...word, chars: word.chars.filter(char => !gone.has(char) && !number.includes(char)) }))
+            const value = new Set(chars.slice(from));
+            const words = line.words.flatMap(word => [false, true].map(isValue => ({ ...word, chars: word.chars.filter(char => !gone.has(char) && value.has(char) === isValue) })))
                 .filter(word => word.chars.length > 0);
-            words.push({ x0: number[0].x0, x1: number[number.length - 1].x1, gap: line.size * 3, chars: number, spaces: 0, spacesWidth: 0, hasLeader: true });
+            const first = words.find(word => value.has(word.chars[0]));
+            Object.assign(first, { x0: first.chars[0].x0, gap: line.size * 3, spaces: 0, spacesWidth: 0, hasLeader: true });
             for (const word of words) {
                 word.text = word.chars.map(char => char.text).join('');
                 word.x1 = Math.max(...word.chars.map(char => char.x1));
@@ -4532,6 +4686,7 @@ class PdfParser {
         if (!goesOn && last.words[last.words.length - 1].chars.some(char => char.isBlank)) return false;
         // A word split by a hyphen goes on, however short the line is
         const isSplit = this.isSplitWord(last.words[last.words.length - 1].text, line.words[0].text);
+        if (area.isApart && !isSplit && !/^\p{Ll}/u.test(line.text)) return false;
         if (!goesOn && !isSplit && this.endsWithoutSpace(last)) return false;
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
@@ -4611,7 +4766,7 @@ class PdfParser {
 
     /**
      * Whether a line is complete in itself: its last column stands at the right edge, as a date, an
-     * amount or a page number does, or the next line has the same columns
+     * amount or a page number does, or the next line has the same columns or a label of its own
      */
     endsRow(last, line, first) {
         if (last.hasLeader) return true;
@@ -4620,13 +4775,20 @@ class PdfParser {
         if (own.length === 0) return false;
         const column = own[own.length - 1];
         if (Math.abs(line.x0 - column.x0) <= SAME_POSITION) return false; // The column's text goes on
+        const next = tabs(line);
+        // As many columns, in a line that had room for more: a heading over its values needn't stand where they do
+        if (own.length > 1 && next.length === own.length && last.x1 < last.right - last.size * 2) return true;
+        const isAtStart = Math.abs(line.x0 - first.x0) <= SAME_POSITION;
+        // Another label under a row that ends with one and its value, however little room that left
+        const at = last.words.indexOf(column);
+        const isLabeled = words => LABEL.test(words.map(({ text }) => text).join(' '));
+        if (isAtStart && LABEL.test(line.text) && isLabeled(last.words.slice(0, at)) && isLabeled(last.words.slice(at)) && !(ADDRESS.test(last.text) && ADDRESS_LABEL.test(line.text))) return true;
         const start = Math.min(first.x0, last.x0);
         // The last cell of a borderless table ends a little before the edge
         const isAtEdge = last.right - last.x1 <= (column.gap > last.size * 4 ? last.size * 0.6 : SAME_POSITION);
         if (isAtEdge && column.x0 > start + (last.right - start) * 0.5) return true;
         // Amounts of another length start elsewhere, but end level
-        const next = tabs(line);
-        return Math.abs(line.x0 - first.x0) <= SAME_POSITION && next.length > 0 && (Math.abs(line.x1 - last.x1) <= SAME_POSITION ||
+        return isAtStart && next.length > 0 && (Math.abs(line.x1 - last.x1) <= SAME_POSITION ||
             next.some(word => own.some(other => Math.abs(other.x0 - word.x0) <= SAME_POSITION)));
     }
 
@@ -5207,6 +5369,7 @@ class PdfParser {
             else if (above > 8 && above > below * 2.5) cell.vAlign = 'bottom';
         }
 
+        for (const line of lines) line.cellWidth = cell.x1 - cell.x0;
         this.markTabs(lines, area);
         const blocks = [];
         // A picture or a table parts the text over it from the text under it
@@ -5250,6 +5413,11 @@ class PdfParser {
             const isLevel = paragraph.lines.some(line => Math.abs((line.x0 - left) - (right - line.x1)) > Math.max(6, width * 0.08));
             if (!isLevel && Math.abs(slackLeft - slackRight) <= Math.max(3, width * 0.04) && slackLeft > insetLeft + 2.6) result.alignment = 'center';
             else if (slackRight <= Math.max(7, insetRight + 1.5) && slackLeft > Math.max(12, width * 0.2) && paragraph.lines.length === 1) result.alignment = 'right';
+        }
+        // The rest of a value broken between two digits shows how the whole is aligned
+        const rest = paragraph.lines[paragraph.lines.length - 1];
+        if (paragraph.lines.length === 2 && rest.x0 > paragraph.lines[0].x0 + SAME_POSITION && this.isBrokenValue(paragraph.lines[0].text, rest.text, paragraph.lines[0])) {
+            result.alignment = Math.abs(rest.x0 + rest.x1 - left - right) <= rest.size * 0.5 ? 'center' : 'right';
         }
         // The longest line of any text ends where the cell's text does
         if (result.alignment === 'justify' && !isStretched(paragraph.lines, area.right)) result.alignment = 'left';

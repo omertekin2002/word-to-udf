@@ -125,6 +125,20 @@ test('a subscript that is hidden or only whitespace is not reported', async () =
     assert.equal(finding(parsed, 'subscript'), undefined);
 });
 
+test('a tab in a subscript run is written as a tab, and only its text is reported', async () => {
+    const runOf = inner => `<w:r><w:rPr>${vertAlign('subscript')}</w:rPr>${inner}</w:r>`;
+    const t = text => `<w:t xml:space="preserve">${text}</w:t>`;
+    const ptab = '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>';
+    for (const [inner, text, reported] of [
+        ['<w:tab/>', 'H\t', false], [ptab, 'H\t', false], [`${t(' ')}<w:tab/>`, 'H \t', false],
+        [`<w:tab/>${t('2')}`, 'H\t2', true], [`${t('2')}<w:tab/>`, 'H2\t', true]
+    ]) {
+        const { content, parsed } = await convertBody(p(r('H') + runOf(inner)));
+        assert.equal(content.trimEnd() === text.trimEnd() && content.includes('\t'), true, JSON.stringify(content));
+        assert.equal(Boolean(finding(parsed, 'subscript')), reported, inner);
+    }
+});
+
 test('subscript is located in a table cell, with the nearest heading, and in a note\'s text', async () => {
     const { parsed } = await convertBody(
         p(r('DELİLLER'), '<w:pStyle w:val="Heading1"/>') + tbl([[p(r('A')), p(r('H') + sub('2') + r('O'))]]) +

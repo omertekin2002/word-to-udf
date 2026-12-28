@@ -531,6 +531,121 @@ test('rows without lines between them are parted under a ruled heading, and down
     assert.deepEqual(viewOf(table), long.map(row => row.join(' · ')));
 });
 
+test('a heading that stands over none of its column\'s values is still that column\'s', async () => {
+    const amounts = ['12.500,00', '1.250,00', '48.000,00', '950,00'];
+    const rows = [['Sıra', 'Kalem', 'Tutar'], ...amounts.map((amount, i) => [String(i + 1), ['Kira alacağı', 'Aidat borcu'][i % 2], amount])];
+    const ys = [120, 138, 156, 174, 192, 210];
+    const layout = () => rows.reduce((own, [number, item, amount], i) => {
+        own.text(77, ys[i] + 13, number).text(127, ys[i] + 13, item);
+        return i === 0 ? own.text(377, ys[i] + 13, amount) : own.right(517, ys[i] + 13, amount);
+    }, page());
+    // Lines under every row; over and under the heading and at the end; only around
+    for (const target of [across(layout(), ys), across(layout(), [120, 138, 210]), down(across(layout(), [120, 210]), [72, 522], [120, 210])]) {
+        const [table, ...others] = tablesOf(await convert(target));
+        assert.equal(others.length, 0);
+        assert.deepEqual(viewOf(table), rows.map(row => row.join(' · ')));
+    }
+});
+
+test('the word before a total that stands under no other text is in the column beside it', async () => {
+    const amounts = ['813,69', '40.031,30', '20.060,30'];
+    const rows = [['Sıra', 'Kalem', 'Tutar'], ...amounts.map((amount, i) => [String(i + 1), ['Hafta tatili', 'Kira farkı'][i % 2], amount])];
+    const ys = [120, 138, 156, 174, 192, 210];
+    const target = across(page(), ys);
+    rows.forEach(([number, item, amount], i) => target.text(77, ys[i] + 13, number).text(127, ys[i] + 13, item).right(517, ys[i] + 13, amount));
+    target.text(330, ys[4] + 13, 'TOPLAM').right(517, ys[4] + 13, '60.905,29');
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).slice(0, 4), rows.map(row => row.join(' · ')));
+    assert.ok(/TOPLAM · 60\.905,29$/.test(viewOf(table)[4]), viewOf(table)[4]);
+});
+
+test('a table with lines around and between its columns alone keeps its rows', async () => {
+    const rows = [['Dönem', 'Gün', 'Brüt', 'Fark'], ['Ocak 2019', '27', '9.077,37', ''], ['Mart 2019', '30', '10.006,65', '2.025,26'],
+        ['Mayıs 2019', '13', '8.110,00', '95,10'], ['Eylül 2019', '29', '9.330,00', '1.204,00']];
+    const xs = [72, 172, 222, 322, 422];
+    const write = (own, ys) => rows.reduce((target, cells, i) => cells.reduce((result, text, j) => (text ? result.text(xs[j] + 5, ys[i], text) : result), target), own);
+    const ys = [133, 147, 161, 175, 189];
+    const view = rows.map(row => row.join(' · '));
+    const [table] = tablesOf(await convert(down(across(write(page(), ys), [120, 195], [72, 422]), xs, [120, 195])));
+    assert.deepEqual(viewOf(table), view);
+    assert.deepEqual(Array.from(table.rows[2].cells, edgesOf), ['rl', 'rl', 'rl', 'rl']);
+    // The heading has a line under it
+    const [ruled] = tablesOf(await convert(down(across(write(page(), ys), [120, 137, 195], [72, 422]), xs, [120, 195])));
+    assert.deepEqual(viewOf(ruled), view);
+});
+
+test('rows without a line between them can have nothing in the first column, unless only one has', async () => {
+    const xs = [72, 122, 322, 422];
+    const ys = [133, 147, 161, 175, 189];
+    const convertRows = async rows => {
+        const target = page();
+        rows.forEach((cells, i) => cells.forEach((text, j) => text && target.text(xs[j] + 5, ys[i], text)));
+        return viewOf(tablesOf(await convert(down(across(target, [120, 195], [72, 422]), xs, [120, 195])))[0]);
+    };
+    const rows = [['Sıra', 'Kalem', 'Tutar'], ['1', 'Asıl alacak', '10.000,00'], ['', 'İşlemiş faiz', '1.500,00'], ['', 'Masraf', '250,00'], ['2', 'Harç', '80,00']];
+    assert.deepEqual(await convertRows(rows), rows.map(row => row.join(' · ')));
+    // The lines of one row's cells
+    assert.equal((await convertRows([['Kalem', '1.000,00', 'evet'], ['', '250,00', 'belki'], ['', '99,50', 'yok']])).length, 1);
+});
+
+test('the paragraphs of a row stay whole where a table has lines between its columns', async () => {
+    const texts = ['Vergi dairesinin düzenlediği ödeme emri zamanaşımına uğramış bir alacağa dayanmaktadır; bu husus kayıtlarla da sabittir.',
+        'Hastanın dosyasında onam formu bulunmadığı gibi aydınlatma yapıldığına dair herhangi bir kayıt da yoktur ve sunulmamıştır.'];
+    const target = across(down(page(), [72, 297, 522], [120, 240]), [120, 240]);
+    texts.forEach((text, i) => target.paragraph(133, text, { left: 77 + i * 225, right: 292 + i * 225, leading: 14 }));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), [texts.join(' · ')]);
+});
+
+test('a text of two lines in one cell leaves the rows without lines between them apart', async () => {
+    const target = page();
+    const lines = [['Konu', 'Tespit', 'Tutar'], ['Yıllık izin ücreti (Aralık', 'Bordroda gösterilmiştir.', '7.031,79'], ['dönemi, Eskişehir şubesi)'],
+        ['Hafta tatili', 'Tanık anlatımıyla sabittir,', '813,69'], ['', 'belge sunulmamıştır.'], ['Fazla mesai', 'Kayıtlara göredir.', '1.204,00']];
+    const ys = lines.map((line, i) => 133 + i * 14 + (i > 0 ? 4 : 0));
+    lines.forEach((cells, i) => cells.forEach((text, j) => text && (j === 2 ? target.right(457, ys[i], text) : target.text([77, 237][j], ys[i], text))));
+    const view = ['Konu · Tespit · Tutar', 'Yıllık izin ücreti (Aralık dönemi, Eskişehir şubesi) · Bordroda gösterilmiştir. · 7.031,79',
+        'Hafta tatili · Tanık anlatımıyla sabittir, belge sunulmamıştır. · 813,69', 'Fazla mesai · Kayıtlara göredir. · 1.204,00'];
+    const [table] = tablesOf(await convert(across(target, [120, 138, 212], [72, 462])));
+    assert.deepEqual(viewOf(table), view);
+});
+
+test('a space between two words where the other rows have their gap doesn\'t part a cell', async () => {
+    const target = page();
+    const lines = [['Konu', 'Tespit', 'Tutar'], ['Yıllık izin (Aralık 2019', 'Bordroda gösterilmiştir.', '7.031,79'], ['dönemi, Eskişehir şubesi)'],
+        ['Tatil günü', 'Tanıkla sabittir; belge', '813,69'], ['', 'sunulmamış, karşı taraf itiraz'], ['', 'etmemiştir.'],
+        ['Fazla mesai', 'Puantaja göre hesaplanmıştır.', '20.056,27']];
+    const ys = lines.map((line, i) => 133 + i * 14 + (i > 0 ? 4 : 0));
+    lines.forEach((cells, i) => cells.forEach((text, j) => text && (j === 2 ? target.right(519, ys[i], text) : target.text([76, 240][j], ys[i], text))));
+    const [table] = tablesOf(await convert(across(target, [120, 138, 226], [71, 524])));
+    assert.deepEqual(viewOf(table), ['Konu · Tespit · Tutar', 'Yıllık izin (Aralık 2019 dönemi, Eskişehir şubesi) · Bordroda gösterilmiştir. · 7.031,79',
+        'Tatil günü · Tanıkla sabittir; belge sunulmamış, karşı taraf itiraz etmemiştir. · 813,69',
+        'Fazla mesai · Puantaja göre hesaplanmıştır. · 20.056,27']);
+});
+
+test('a form with titles over its choices in a frame stays the lines it is', async () => {
+    const choice = ['Karşılayamam', 'Kısmen karşılarım', 'Karşılayabilirim'];
+    const boxes = ['[   ]', '[   ]', '[   ]'];
+    const lines = [['Giderlere ilişkin beyan ve açıklamalar'], ['(Başvurana giderler hakkında bilgi verilir)'], ['Harç giderlerini'], choice, boxes,
+        ['Vekâletname düzenleme masraflarını'], choice, boxes];
+    const target = page();
+    lines.forEach((texts, i) => texts.forEach((text, j) => target.text([77, 183, 360][j], 135 + i * 16, text)));
+    const tables = tablesOf(await convert(across(down(target, [72, 522], [120, 256]), [120, 256], [72, 522])));
+    assert.ok(tables.every(({ rows }) => rows.every(({ cells }) => cells.length === 1)));
+});
+
+test('a date or an amount broken between two digits in a narrow cell is whole again', async () => {
+    const rows = [['17.10.201', '5', '80.066,6', '2'], ['27.11.202', '4', '60.085,2', '4']];
+    const [xs, ys] = [[72, 132, 190], [120, 156, 192, 228]];
+    const target = across(down(page(), xs, [120, 228]), ys, [72, 190]);
+    rows.forEach(([date, year, amount, cents], i) => target.text(75, ys[i] + 13, date).text(99, ys[i] + 27, year)
+        .right(187, ys[i] + 13, amount).right(187, ys[i] + 27, cents));
+    // Two numbers one under the other
+    target.text(75, 205, '20.05.2024').text(99, 219, '5').right(187, 205, '40.066,62').right(187, 219, '3');
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), ['17.10.2015 · 80.066,62', '27.11.2024 · 60.085,24', '20.05.2024 5 · 40.066,62|3']);
+    assert.deepEqual(Array.from(table.rows[0].cells, cell => blocksOf(cell)[0].alignment), ['center', 'right']);
+});
+
 test('a word a little wider than its cell leaves the next cell its text', async () => {
     const xs = [72, 124, 224, 324];
     const target = page().table(xs, YS, [['', 'Açıklama', 'Tutar'], ['1', 'Kira', '5,00'], ['2', 'Aidat', '6,00']]);

@@ -132,6 +132,11 @@ test('a Wingdings bullet no BulletType draws is written as its Unicode character
     assert.deepEqual(findingSummaries(parsed.findings).map(({ code }) => code), ['listNumbersAsText']);
 });
 
+test('the hollow ring LibreOffice saves as a Wingdings 2 bullet is written as a ring', async () => {
+    const { content } = await convertBody(item('Alt madde', 1), { numbering: lists([[0, 'bullet', '\uF081', { font: 'Wingdings 2' }]]) });
+    assert.equal(content, '○\tAlt madde');
+});
+
 test('a numbered level gets the NumberType that draws its marker; any other marker is written as text', async () => {
     const cases = [
         // [text, level, NumberType or marker text]

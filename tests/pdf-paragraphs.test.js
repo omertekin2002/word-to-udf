@@ -717,3 +717,110 @@ test('items of one word have the tab after their bullets that longer ones have',
     ['Tanık beyanları', 'Keşif'].forEach((text, i) => page.fill(90, 95 + i * 18, 94, 99 + i * 18, '0 0 0').text(104, 100 + i * 18, text));
     assert.deepEqual(texts(await convert(page)), ['▪→Tanık beyanları', '▪→Keşif']);
 });
+
+test('a line through words neither underlines the line above nor is a blank on it', async () => {
+    const page = new PdfPage();
+    const strike = (x, y, text, before) => page.line(x + widthOf(before, 12), y - 3.2, x + widthOf(before + text, 12), y - 3.2, 0.6);
+    // Single-spaced, under words and under the end of a short line
+    page.text(72, 100, 'Taraflar bedelin tamamında anlaşmıştır.').text(72, 113.8, 'Kira bedeli 10.000 TL yerine 12.000 TL olur.');
+    strike(72, 113.8, '10.000 TL', 'Kira bedeli ');
+    page.text(72, 160, 'Süre:').text(72, 173.8, 'Kiralananda bir yıl için iki yıl oturulur.');
+    strike(72, 173.8, 'bir yıl', 'Kiralananda ');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed), ['Taraflar bedelin tamamında anlaşmıştır.', 'Kira bedeli 10.000 TL yerine 12.000 TL olur.',
+        'Süre:', 'Kiralananda bir yıl için iki yıl oturulur.']);
+    const runs = written(parsed).flatMap(paragraph => Array.from(paragraph.runs));
+    assert.deepEqual(runs.filter(run => run.strike).map(run => run.text), ['10.000 TL', 'bir yıl']);
+    assert.ok(!runs.some(run => run.underline));
+});
+
+test('text that stands only in the right part of the page keeps ordinary margins', async () => {
+    for (const x of [240, 290, 430]) {
+        const parsed = await convert(new PdfPage().text(x, 200, 'Av. Örnek Ad').text(x, 216, 'Davacı Vekili').text(x, 232, '(e-imzalıdır)'));
+        assert.deepEqual(texts(parsed), ['Av. Örnek Ad', 'Davacı Vekili', '(e-imzalıdır)']);
+        const { leftMargin, rightMargin } = parsed.pageSetup;
+        assert.ok(leftMargin < 72 && rightMargin < 72, `${leftMargin} ${rightMargin}`);
+        assert.ok(written(parsed).every(paragraph => Math.abs(paragraph.leftIndent + leftMargin - x) < 3));
+    }
+    const right = await convert(new PdfPage().right(523, 90, 'EK-1'));
+    assert.equal(written(right)[0].alignment, 'right');
+});
+
+test('totals after typed dots are lines of their own, each with a leader; dots in a sentence stay', async () => {
+    const page = new PdfPage();
+    const total = (y, text, value) => {
+        const from = 72 + widthOf(`${text} `, 12);
+        page.text(72, y, `${text} ${'.'.repeat(Math.floor((523 - widthOf(value, 12) - from) / 6))}`).right(523, y, value);
+    };
+    total(100, 'Ara toplam', '120.500,00 TL');
+    total(118, 'KDV', '%20');
+    total(136, 'Ödeme günü', '12.03.2025');
+    total(154, 'Teslim alan', 'Örnek Ad Soyad');
+    page.text(72, 172, 'Yukarıdaki tutarlar taraflarca kabul edilmiştir.');
+    justified(page, 72, 210, 'İşyerinde .../.../2024 gününden beri ........................ Şirketinde');
+    page.text(72, 228, 'çalışmakta olduğumu bildiririm.');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed), ['Ara toplam→120.500,00 TL', 'KDV→%20', 'Ödeme günü→12.03.2025', 'Teslim alan→Örnek Ad Soyad',
+        'Yukarıdaki tutarlar taraflarca kabul edilmiştir.',
+        'İşyerinde .../.../2024 gününden beri ........................ Şirketinde çalışmakta olduğumu bildiririm.']);
+    assert.deepEqual(Array.from(find(parsed, 'KDV').tabStops, ({ alignment, leader }) => [alignment, leader]), [[2, 1]]);
+});
+
+test('dots before any short text are leaders beside each other, but a sentence goes on after them', async () => {
+    const page = new PdfPage();
+    const row = (y, text, value) => {
+        const from = 72 + widthOf(`${text} `, 12);
+        return page.text(72, y, `${text} ${'.'.repeat(Math.floor((520 - widthOf(value, 12) - from) / 6))}`).right(523, y, value);
+    };
+    const rows = [['Tarih', '../../20..'], ['Süre', '3 ay'], ['Taraf', 'a) Davacı'], ['Vekâlet', '2.000,00 TL.'], ['Not', 'yok']];
+    rows.forEach(([text, value], i) => row(100 + i * 18, text, value));
+    page.text(72, 190, 'Yukarıdaki bilgiler taraflarca doldurulur.');
+    // The name that follows a blank wraps before its next capital, at the right edge
+    row(230, 'Davacının talebi üzerine', 'Örnek Hukuk');
+    page.text(72, 248, 'Mahkemesi Başkanlığına gönderilen yazıya cevap verilmiştir.');
+    const parsed = await convert(page);
+    const [sentence, ...others] = texts(parsed).reverse();
+    assert.deepEqual(others.reverse(), [...rows.map(own => own.join('→')), 'Yukarıdaki bilgiler taraflarca doldurulur.']);
+    assert.match(sentence, /^Davacının talebi üzerine \.{30,} ?Örnek Hukuk Mahkemesi Başkanlığına/);
+});
+
+test('a label under a line of labels and values starts a line, however full that one is', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Metin', 40), { right: 523 });
+    page.text(72, 200, 'Müşteri: Örnek Ad').text(320, 200, 'IBAN: TR00 0000 1111 2222 3333');
+    page.text(72, 218, 'Dönem: 01.03.2023 - 31.05.2023');
+    // What wraps out of an address isn't one
+    page.text(72, 260, 'ADRES').text(180, 260, ': Deneme Mah. Örnek Cad. Uzunca Sokak Yeşilce Apt. No: 25');
+    page.text(72, 278, 'Daire: 3 Örnekkent');
+    // A sentence beside a label wraps before a word and a colon too
+    page.text(72, 310, 'KONU').text(180, 310, ': Örnek Asliye Hukuk Mahkemesinin verdiği ve bize ulaşan');
+    page.text(72, 328, 'Karar No: 2021/456 sayılı ilamın kaldırılmasıdır.');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).slice(1), ['Müşteri: Örnek Ad→IBAN: TR00 0000 1111 2222 3333', 'Dönem: 01.03.2023 - 31.05.2023',
+        'ADRES→: Deneme Mah. Örnek Cad. Uzunca Sokak Yeşilce Apt. No: 25 Daire: 3 Örnekkent',
+        'KONU→: Örnek Asliye Hukuk Mahkemesinin verdiği ve bize ulaşan Karar No: 2021/456 sayılı ilamın kaldırılmasıdır.']);
+});
+
+test('a heading centered over narrow columns is a line of its own over their first row', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Metin', 40), { right: 523 });
+    page.text(90, 200, 'Sıra').text(240, 200, 'Kalem').text(420, 200, 'Tutar');
+    page.text(99, 216, '1').text(136, 216, 'Tebligat gideri').text(445, 216, '1.250,00');
+    page.text(99, 232, '2').text(136, 232, 'Keşif harcı').text(454, 232, '812,50');
+    const parsed = await convert(page);
+    assert.deepEqual(texts(parsed).slice(1), ['Sıra→Kalem→Tutar', '1→Tebligat gideri→1.250,00', '2→Keşif harcı→812,50']);
+});
+
+test('text on white painted over a dark area has no background', async () => {
+    const page = new PdfPage();
+    page.fill(72, 90, 400, 140, '0 0 0').fill(73, 91, 399, 139, '1 1 1').text(80, 108, 'Çerçevedeki ilk satır').text(80, 126, 've ikinci satır');
+    page.fill(72, 200, 400, 250, '1 1 1').fill(72, 200, 400, 250, '0.1 0.2 0.4');
+    page.text(80, 218, 'Koyu kutudaki açık yazı', { color: '1 1 1' }).text(80, 236, 'ikinci satırıyla', { color: '1 1 1' });
+    const parsed = await convert(page);
+    const looks = start => Array.from(find(parsed, start).runs, ({ color, background }) => [color || null, background || null]);
+    assert.deepEqual(looks('Çerçevedeki'), [[null, null]]);
+    assert.deepEqual(looks('Koyu'), [['#FFFFFF', '#1A3366']]);
+    // Of two colors the one painted last shows
+    const marked = new PdfPage().fill(72, 90, 400, 112, '0.1 0.2 0.4').fill(78, 94, 160, 110, '1 1 0').text(80, 106, 'Vurgulu söz');
+    assert.deepEqual(Array.from(find(await convert(marked), 'Vurgulu').runs, ({ background }) => background), ['#FFFF00']);
+});
