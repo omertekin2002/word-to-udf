@@ -4507,11 +4507,12 @@ function hasTinyText(items) {
  * @param {number} width - How wide its column is, in points
  * @param {number} tabInterval - Points between the default tab stops
  * @param {WeakSet} floating - Pictures that take no room in Word
+ * @param {function({least: number, most: number}): number} [measure] - The width to count with, by default the middle one
  * @returns {Array<{height: number, size: number, spans: Array<[number, number]>, pictures: Array<[number, number]>, ends: string}>}
  *   size: of its largest letters; spans, pictures: from where to where words and pictures are; ends: 'pageBreak' for a
  *   line a page break ends
  */
-function paragraphLines(paragraph, left, width, tabInterval, floating) {
+function paragraphLines(paragraph, left, width, tabInterval, floating, measure = ({ least, most }) => (least + most) / 2) {
     const start = left + (paragraph.leftIndent || 0);
     const end = Math.max(start + MIN_TEXT_COLUMN, left + width - (paragraph.rightIndent || 0));
     const markRun = paragraph.markRun || {};
@@ -4537,10 +4538,7 @@ function paragraphLines(paragraph, left, width, tabInterval, floating) {
         begin();
         x = start;
     };
-    const widthOf = item => {
-        const { least, most } = estimatedWidth(item);
-        return (least + most) / 2;
-    };
+    const widthOf = item => measure(estimatedWidth(item));
     begin();
     const items = [...(paragraph.marker || []), ...paragraph.runs];
     items.forEach((item, i) => {
@@ -6582,6 +6580,8 @@ class DocxParser {
         // The written text width in points, which positional tabs are placed by (see placePositionalTabs)
         this.textWidth = writtenTextWidth({});
         this.textHeight = writtenTextHeight({ topMargin: MISSING_MARGIN, bottomMargin: MISSING_MARGIN });
+        // Points between the default tab stops (see readDefaultTabStop)
+        this.tabInterval = DEFAULT_TAB_INTERVAL;
         // How far from the left edge of the text the written page's paper ends
         this.paperEdge = this.textWidth + MISSING_MARGIN;
         // Each parsed numbered paragraph's list: its w:numId and whether its own w:numPr sets it,
@@ -6811,10 +6811,11 @@ class DocxParser {
 
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
+            const defaultTabStop = await this.readDefaultTabStop();
+            this.tabInterval = defaultTabStop > 1 ? defaultTabStop : DEFAULT_TAB_INTERVAL;
             const elements = await this.extractElements();
             // The list groups, from the paragraphs as they are written (see assignListGroups)
             this.assignListGroups([headersFooters.header, headersFooters.footer, ...this.letterheads.values()], elements);
-            const defaultTabStop = await this.readDefaultTabStop();
             if (await this.pageLayoutLost(pageSetup)) this.addFinding('pageLayout', '', { kind: 'document' });
             this.reportBodyFields();
             this.reportPlaceholders();
@@ -12438,21 +12439,26 @@ class DocxParser {
      * as Word draws them (ECMA-376 Part 1, 17.3.1.24): its top edge is the first one's, its bottom
      * edge the last one's, with the between line, if any, in between. Different boxes with a space
      * between them are tables of their own, as the space would else fill or widen one of them. Run once
-     * the paragraphs' spaces are settled. A run next to a table of the document stays as it is, as the two would touch, and
-     * so does a paragraph a cell can't hold as the body does (see boxFits); they are reported as before.
+     * the paragraphs' spaces are settled. A paragraph a cell can't hold as the body does (see boxFits) stays as it is, and so
+     * does a whole box (see boxGroups) that would touch a table of the document or break a line at a tab (see
+     * tabbedLinesFit); they are reported as before.
      * @param {Array<Object>} elements - The body's paragraphs, tables and page breaks
      * @returns {Array<Object>} The elements to write
      */
     writeParagraphBoxes(elements) {
         if (this.bodyBoxes.length === 0) return elements;
         const written = [];
-        const boxed = element => element && element.type === 'paragraph' && this.boxFits(element);
+        const drawn = new Set();
+        for (const { paragraphs, previous, next } of this.boxGroups(elements)) {
+            const touchesTable = [previous, next].some(element => element && element.type === 'table');
+            if (!touchesTable && paragraphs.every(paragraph => this.tabbedLinesFit(paragraph))) paragraphs.forEach(paragraph => drawn.add(paragraph));
+        }
         // A page break at the document's end isn't written
         let end = elements.length;
         while (end > 0 && elements[end - 1].type === 'pageBreak') end--;
         for (let i = 0; i < elements.length; i++) {
             const run = [];
-            while (boxed(elements[i + run.length])) run.push(elements[i + run.length]);
+            while (drawn.has(elements[i + run.length])) run.push(elements[i + run.length]);
             if (run.length === 0) {
                 written.push(elements[i]);
                 continue;
@@ -12460,10 +12466,6 @@ class DocxParser {
             const previous = written[written.length - 1];
             const next = elements[i + run.length];
             i += run.length - 1;
-            if ([previous, next].some(element => element && element.type === 'table')) {
-                append(written, run);
-                continue;
-            }
             append(written, this.spaceBeforeBox(previous, run[0]));
             this.spaceAfterBox(run[run.length - 1], next);
             append(written, this.boxTables(run));
@@ -12475,6 +12477,57 @@ class DocxParser {
             else this.reportLostBox(box);
         }
         return written;
+    }
+
+    /**
+     * The paragraphs a table can draw borders and shading around, those that share one box or one
+     * shaded area together, so that none is drawn in part
+     * @param {Array<Object>} elements - See writeParagraphBoxes
+     * @returns {Array<{paragraphs: Array<Object>, previous: Object|undefined, next: Object|undefined}>} previous, next: the
+     *   elements beside them
+     */
+    boxGroups(elements) {
+        const groups = [];
+        let paragraphs = [];
+        elements.forEach((element, i) => {
+            if (element.type !== 'paragraph' || !this.boxFits(element)) {
+                paragraphs = [];
+                return;
+            }
+            if (paragraphs.length === 0 || !this.sharesBox(elements[i - 1], element)) {
+                paragraphs = [];
+                groups.push({ paragraphs, previous: elements[i - 1] });
+            }
+            paragraphs.push(element);
+            groups[groups.length - 1].next = elements[i + 1];
+        });
+        return groups;
+    }
+
+    /**
+     * Whether each line with a tab that Word shows as one stays one in a cell, whose margins leave it less
+     * room than the page: the end of a line at the right margin, such as a date or a number
+     * after a tab, would else drop to a line of its own at the left. Where the text ends is only estimated, so
+     * a line that may not fit doesn't.
+     * @param {Object} paragraph - A parsed body paragraph
+     * @returns {boolean}
+     */
+    tabbedLinesFit(paragraph) {
+        if (!paragraph.runs.some(item => item.type === 'tab')) return true;
+        // Whether each stretch up to a line break takes more than one line; half a point is rounding
+        const wraps = (width, measure) => {
+            const stretches = [false];
+            let begins = true;
+            for (const { ends } of paragraphLines(paragraph, 0, width + 0.5, this.tabInterval, this.floatingImages, measure)) {
+                if (!begins) stretches[stretches.length - 1] = true;
+                begins = ends !== '';
+                if (begins) stretches.push(false);
+            }
+            return stretches;
+        };
+        const onPage = wraps(this.textWidth, ({ least }) => least);
+        const inCell = wraps(this.textWidth - NO_ROOM_COLUMN, ({ most }) => most);
+        return inCell.every((wrapped, i) => !wrapped || onPage[i]);
     }
 
     /**
@@ -12546,18 +12599,13 @@ class DocxParser {
      * @returns {Array<Object>}
      */
     boxTables(run) {
-        const keys = this.boxKeys(run);
         const written = [];
         let from = 0;
         for (let i = 1; i <= run.length; i++) {
             let spacer = [];
             if (i < run.length) {
                 const [above, below] = [run[i - 1], run[i]];
-                const { edges, shading } = this.paragraphBoxes.get(above);
-                // Shading alone makes one area of paragraphs only where its color is the same
-                const same = keys[i] === keys[i - 1] &&
-                    (Object.values(edges).some(Boolean) || shading === this.paragraphBoxes.get(below).shading);
-                if (same) continue;
+                if (this.sharesBox(above, below)) continue;
                 spacer = this.boxSpacer((above.spaceAfter || 0) + (below.spaceBefore || 0));
                 delete above.spaceAfter;
                 delete below.spaceBefore;
@@ -12590,6 +12638,19 @@ class DocxParser {
             const { edges } = this.paragraphBoxes.get(paragraph);
             return JSON.stringify([PARAGRAPH_BORDER_EDGES.map(edge => edges[edge] || null), this.boxSides(paragraph)]);
         });
+    }
+
+    /**
+     * Whether Word draws a paragraph in the box, or the shaded area, of the one above it
+     * @param {Object} above - Both have borders or shading
+     * @param {Object} below
+     * @returns {boolean}
+     */
+    sharesBox(above, below) {
+        const [upper, lower] = this.boxKeys([above, below]);
+        const { edges, shading } = this.paragraphBoxes.get(above);
+        // Shading alone makes one area of paragraphs only where its color is the same
+        return upper === lower && (Object.values(edges).some(Boolean) || shading === this.paragraphBoxes.get(below).shading);
     }
 
     /**
