@@ -3947,7 +3947,9 @@ class PdfParser {
                 right = most(lines.map(line => line.x1), right);
             }
             left = Math.min(left, from);
-            right = Math.max(right, to);
+            // A line in the middle between their sides shows that the text ends where they do
+            const isBetween = line => line.x0 > left + 20 && Math.abs(line.x0 + line.x1 - left - to) <= 1;
+            right = to >= furthest && lines.some(isBetween) ? to : Math.max(right, to);
         } else if (left > width * 0.25 && lines.every(isCentered)) {
             left = least(lines.map(line => line.x0), DEFAULT_PDF_MARGIN);
             right = Math.max(width - left, furthest);

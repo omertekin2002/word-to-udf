@@ -1322,3 +1322,19 @@ test('a numbered list in the column beside another text is no table', async () =
     const shown = texts(parsed.elements).join(' ');
     assert.ok(shown.includes('6)') && shown.indexOf('6)') < shown.indexOf('Sağdaki'), shown.slice(0, 400));
 });
+
+test('a heading in the middle of the tables under it is centered, where nothing else shows the right margin', async () => {
+    const page = new PdfPage();
+    // Margins of 45 and 78 points
+    page.text(281 - widthOf('EK-1 LİSTE', 12) / 2, 60, 'EK-1 LİSTE', { font: 'B' });
+    for (const top of [90, 200]) {
+        for (let r = 0; r <= 3; r++) page.line(45, top + r * 22, 517, top + r * 22);
+        for (const x of [45, 281, 517]) page.line(x, top, x, top + 66);
+        for (let r = 0; r < 3; r++) page.text(50, top + 15 + r * 22, `Kayıt ${r}`).text(286, top + 15 + r * 22, `Tutar ${r}`);
+    }
+    page.text(45, 185, '1. Tanımlar').text(45, 300, '2. Süreler');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [heading] = parsed.elements;
+    assert.deepEqual([textOf(heading), heading.alignment, heading.leftIndent || 0], ['EK-1 LİSTE', 'center', 0]);
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - 78) < 2, String(parsed.pageSetup.rightMargin));
+});
