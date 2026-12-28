@@ -200,10 +200,12 @@ const HINTING_ROOM = 2;
 // A stop from this much before the edge of the text to this much past it, in points, counts as one at the
 // edge, and is written this much before it (see stopsBeforeEdge)
 const EDGE_STOP = { before: 1.5, past: 1, room: 0.5 };
-// How far apart, in points, the least and most width of an amount's decimal part may be for its stop to be placed by it
-const MAX_DECIMAL_DOUBT = 4;
-// How much wider than worked out a text in a known font may be
+// How far apart, in points, the least and most width of an amount's decimal part may be for its stop to be placed by it:
+// in a known font, and in one whose widths are guessed, where the part is as wide in every amount all the same
+const MAX_DECIMAL_DOUBT = { known: 4, guessed: 12 };
+// How much wider than worked out a text in a known font, and in another one, may be
 const WIDEST = 1.03;
+const WIDEST_GUESSED = 1.05;
 // The formatting that shows on a drawn tab's line: tabs that share it draw one line
 const LINE_FORMATTING = ['fontFamily', 'fontSize', 'bold', 'italic', 'underline', 'strike', 'color', 'background', 'superscript', 'subscript'];
 
@@ -321,7 +323,7 @@ function estimatedWidth(item) {
     const width = sum * (item.fontSize || 12) * text;
     // The editor draws a superscript or subscript smaller
     const least = item.superscript || item.subscript ? 0.5 : sure ? 0.97 : 0.75;
-    return { least: width * least, most: width * (sure ? WIDEST : 1.05) };
+    return { least: width * least, most: width * (sure ? WIDEST : WIDEST_GUESSED) };
 }
 
 /**
@@ -446,9 +448,9 @@ function tabUses(items, stops, { start, left, right }) {
 /**
  * How wide the part of a text at a decimal stop is that stands past the stop in Word: from the decimal comma on, or
  * from the number's end where it has none. Only a text with one amount as Turkish writes it (4.462,08 TL, 92,40, 1.250 TL)
- * tells; in an English amount, a date or a clause number the points mean something else.
+ * tells; in an English amount, a date or a clause number the points mean something else, and 1,250 may be an English one.
  * @param {Array<Object>} items - The text's items
- * @returns {?number} Points; null when there is no such amount, or the width isn't known closely
+ * @returns {?number} Points; null when there is no such amount, or the width is too uncertain
  */
 function decimalPartWidth(items) {
     if (!items.every(({ type }) => type === 'text')) return null;
@@ -456,7 +458,7 @@ function decimalPartWidth(items) {
     const numbers = [...text.matchAll(/\d[\d.,]*/g)];
     if (numbers.length !== 1) return null;
     const amount = /^(\d{1,3}(?:\.\d{3})+|\d+)(?:,\d*)?$/.exec(numbers[0][0]);
-    if (!amount) return null;
+    if (!amount || /^[1-9]\d{0,2},\d{3}$/.test(numbers[0][0])) return null;
 
     let skipped = numbers[0].index + amount[1].length;
     const part = [];
@@ -466,8 +468,9 @@ function decimalPartWidth(items) {
         if (rest) part.push({ ...item, text: rest });
     }
     const { least, most } = widthOfItems(part);
-    if (!part.every(item => fontWidths(item).known) || most - least > MAX_DECIMAL_DOUBT) return null;
-    return part.map(estimatedWidth).reduce((sum, width) => sum + width.most, 0) / WIDEST;
+    const known = part.every(item => fontWidths(item).known);
+    if (most - least > (known ? MAX_DECIMAL_DOUBT.known : MAX_DECIMAL_DOUBT.guessed)) return null;
+    return part.reduce((sum, item) => sum + estimatedWidth(item).most / (fontWidths(item).known ? WIDEST : WIDEST_GUESSED), 0);
 }
 
 /**

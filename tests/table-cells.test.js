@@ -136,10 +136,12 @@ test('a cell\'s amount at its decimal stop doesn\'t wrap in an editor that lines
     assert.deepEqual(await cell('1.250.000,00', 2000), [1, '115.0:2:0']);
     // The cell's text is 214.2 pt wide, so its amount ends before that
     assert.deepEqual(await cell('1.250.000,00 TL', 4100), [1, '213.5:2:0']);
-    // Without the widths of its letters the stop stays: only a text with room after its first point gets the tab
-    assert.deepEqual(await cell('1.250.000,00', 2000, 'Tahoma'), [1, '100.0:3:0']);
-    assert.deepEqual(await cell('1.250.000,00', 3900, 'Tahoma'), [0, '195.0:3:0']);
-    assert.deepEqual(await cell('1250,00', 3900, 'Tahoma'), [1, '195.0:3:0']);
+    // In a font whose widths are only guessed too, so that large and small amounts still stand in one column
+    assert.deepEqual(await cell('1.250.000,00', 3900, 'Tahoma'), await cell('92,40', 3900, 'Tahoma'));
+    assert.match((await cell('1.250.000,00', 3900, 'Tahoma')).join(), /^1,21\d\.\d:2:0$/);
+    // A text that isn't such an amount keeps the decimal stop, and gets the tab only with room after its first point
+    assert.deepEqual(await cell('28.12.2026', 2000), [1, '100.0:3:0']);
+    assert.deepEqual(await cell('28.12.2026', 3900), [0, '195.0:3:0']);
 });
 
 test('a row hidden with its paragraph marks is left out and its text reported', async () => {

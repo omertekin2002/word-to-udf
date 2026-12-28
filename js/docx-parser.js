@@ -4385,6 +4385,8 @@ const LAYOUT_DRIFT = 0.05;
 // The part of a line under its baseline, and the height of its small letters over it, as shares of the font size
 const DESCENT = 0.22;
 const SMALL_LETTERS = 0.5;
+// The share of that height a row has to show, from the top, for its line to be read (see reportClippedText)
+const READABLE_SHARE = 1 / 3;
 const MAX_LAYOUT_DRIFT = 40;
 // The space between a table cell's edge and its text, Word's default
 const CELL_TEXT_INSET = 5.4;
@@ -13386,11 +13388,11 @@ class DocxParser {
             const shown = lines.filter(({ spans, pictures }) => spans.length > 0 || pictures.length > 0);
             const last = shown[shown.length - 1];
             if (inRow) {
-                // A row may be set lower than a single line, to hide it: one can't be read once the small letters'
-                // upper edge is cut off. Word puts the space of a wider line spacing under the line.
-                const upperEdge = ({ start, height, size }) => start.flow * (1 - LAYOUT_DRIFT) +
-                    (size > 0 ? Math.max(0, Math.min(height, size * SINGLE_LINE_HEIGHT) - size * (DESCENT + SMALL_LETTERS)) : 0);
-                box.clipped = shown.some(line => upperEdge(line) >= room.height);
+                // A row may be set lower than a single line, to hide it: one can't be read when no more than the tips of
+                // its small letters show. Word puts the space of a wider line spacing under the line.
+                const readableFrom = ({ start, height, size }) => start.flow * (1 - LAYOUT_DRIFT) +
+                    (size > 0 ? Math.max(0, Math.min(height, size * SINGLE_LINE_HEIGHT) - size * (DESCENT + SMALL_LETTERS * (1 - READABLE_SHARE))) : 0);
+                box.clipped = shown.some(line => readableFrom(line) >= room.height);
             } else {
                 box.clipped = shown.length > 1 && last.start.flow * (1 - LAYOUT_DRIFT) >= room.height;
             }

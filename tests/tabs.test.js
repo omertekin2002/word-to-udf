@@ -415,10 +415,14 @@ test('a Turkish amount at a decimal stop is written at a right stop where it end
     // ,40 is 1.25 em wide in Times New Roman, 15 pt at 12 pt, and " TL" 1.472 em
     assert.deepEqual(await amounts(stop, '92,40', '4.462,08', '1.250.000,00', '1.250', '4.462,08 TL', text('4.46') + text('2,08')),
         ['315.0:2:1', '315.0:2:1', '315.0:2:1', '300.0:2:1', '332.7:2:1', '315.0:2:1']);
-    // An English amount, a date, a clause number, words and a font whose widths aren't known stay as they were
-    const kept = ['1,250.00', '92.50', '28.12.2026', '5. madde', 'Tutar', '10,5 ve 20,5', text('4.462,08', '<w:rFonts w:ascii="Tahoma" w:hAnsi="Tahoma"/>')];
+    // An English amount, also without its decimals, a date, a clause number and words stay as they were
+    const kept = ['1,250.00', '1,250', '92.50', '28.12.2026', '5. madde', 'Tutar', '10,5 ve 20,5'];
     assert.deepEqual(await amounts(stop, ...kept), kept.map(() => '300.0:3:1'));
-    // So does a stop whose amounts end at different distances, or with another stop in the way
+    // The same decimals are as wide in every amount, so they line up in a font whose widths are only guessed too
+    const [small, large] = await amounts(stop, ...['92,40 TL', '1.250.000,00 TL'].map(value => text(value, '<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/>')));
+    assert.equal(small, large);
+    assert.match(small, /^33\d\.\d:2:1$/);
+    // A stop whose amounts end at different distances stays too, and so does one with another stop in the way
     const lines = text('4.462,08') + '<w:r><w:br/><w:t>B</w:t><w:tab/></w:r>';
     assert.deepEqual(await amounts(stop, lines + text('92,40'), lines + text('92,40 TL')), ['315.0:2:1', '300.0:3:1']);
     assert.deepEqual(await amounts(stop + tab('left', 6200), '92,40'), ['300.0:3:1,310.0:0:0']);

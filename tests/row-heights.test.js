@@ -156,6 +156,7 @@ test('text an exact row height hides in Word is reported as clippedText, and not
     const wide = 'Davacı vekili olarak duruşma gününün bildirilmesini talep ederiz.';
     for (const [name, xml] of [
         ['a row of 1 pt', oneCell(height(20, 'exact'), 'GİZLİ')],
+        ['a row of 0.2 cm, with only the tips of its letters', oneCell(height(113, 'exact'), 'GİZLİ')],
         ['a line below the edge', one(height(300, 'exact'), p(r('Görünen')) + p(r('İkinci')) + p(r('GİZLİ')))],
         ['a line cut at its top', one(height(300, 'exact'), p(r('Görünen')) + p(r('GİZLİ')))],
         ['a wrapped line', one(height(300, 'exact'), p(r(wide)))],
