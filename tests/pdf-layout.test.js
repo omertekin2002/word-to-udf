@@ -364,6 +364,27 @@ test('a justified footnote stays one where long addresses left few words on its 
     assert.ok(content.indexOf('Sonraki') < content.indexOf('bakınız'));
 });
 
+test('the notes under two columns aren\'t the rows of a table under the columns\' last line', async () => {
+    const page = new PdfPage();
+    for (const [i, left] of [72, 310].entries()) {
+        // Both end level, right above their notes
+        const words = prose(i ? 'Sağ' : 'Sol', 400).split(' ');
+        for (let y = 80; y <= 690; y += 14) {
+            let line = words.shift();
+            while (widthOf(`${line} ${words[0]}`, 12) <= 213) line += ` ${words.shift()}`;
+            page.text(left, y, line);
+        }
+        // The second column has one note, level with the last of the first one's
+        page.line(left, 696 + i * 14, left + 100, 696 + i * 14);
+        for (let k = i; k < 2; k++) page.text(left, 708.5 + k * 14, `${i + k + 1}`, { size: 6 }).text(left + 4, 710 + k * 14, `Bkz. örnek eser, s. ${i + k + 14}.`, { size: 9 });
+    }
+    const next = new PdfPage();
+    next.paragraph(80, prose('Sonraki', 60));
+    const { parsed, content } = await convertPdf(buildPdf([page, next]));
+    assert.ok(finding(parsed, 'pdfFootnotes'), content);
+    assert.ok(content.indexOf('Sonraki') < content.indexOf('Bkz.'), content);
+});
+
 test('tab stops of a landscape page are scaled to the width of the page written', async () => {
     const pages = runningPages(3, () => {});
     const wide = new PdfPage({ size: [841.89, 595.28] });

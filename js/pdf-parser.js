@@ -4770,7 +4770,8 @@ class PdfParser {
 
     /**
      * Whether a drawn line stands under the heads of a table without other lines, whose rows can be numbered
-     * as notes are: most rows under it have two wide gaps or more, or its line above has one where they do
+     * as notes are: most rows under it have two wide gaps or more, or the line above it, in
+     * their type, has one where they do
      */
     isTableUnder({ at }, lines) {
         // (Not those of a justified note's line, stretched since a long address had no room on it)
@@ -4784,7 +4785,8 @@ class PdfParser {
         const below = lines.filter(line => line.y > at);
         if (isMost(below.filter(line => gapsOf(line).length > 1))) return true;
         const head = lines.filter(line => line.y <= at).pop();
-        const heads = head && at - head.y < head.size * 1.5 ? gapsOf(head) : [];
+        // (A gap of larger text above is the one between two columns, which their notes have as well)
+        const heads = head && at - head.y < head.size * 1.5 && below.length > 0 && Math.abs(head.size - below[0].size) <= 0.5 ? gapsOf(head) : [];
         return heads.length > 0 && isMost(below.filter(line => gapsOf(line).some(gap => heads.some(({ from, to }) => Math.min(to, gap.to) - Math.max(from, gap.from) > line.size))));
     }
 
