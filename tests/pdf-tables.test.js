@@ -1917,3 +1917,32 @@ test('a row of prose whose lines stand a little unevenly stays one row', async (
     right.forEach((text, i) => target.text(333, ys[i], text, { size: 10 }));
     assert.equal(tablesOf(await convert(target))[0].rows.length, 2);
 });
+
+test('two long rows with their numbers in the middle stay apart between lines drawn only down', async () => {
+    const target = down(page({ after: 220 }), [61, 99, 461, 522], [106, 160]);
+    [['1', ['Ne var ki, 02.01.2013 günü tanık listesini usulüne uygun biçimde', 'avans almaksızın ertelemiştir.']], ['2', ['Belediye encümeni aidat borcunun dökümünü tek taraflı olarak', 'gündeme getirmiştir.']]].forEach(([number, lines], i) => {
+        lines.forEach((text, k) => target.text(107, 116 + i * 26 + k * 13, text, { size: 10.5 }));
+        target.text(77, 122.5 + i * 26, number, { size: 10.5 }).text(470, 122.5 + i * 26, 'Kısmen', { size: 10.5 });
+    });
+    assert.equal(tablesOf(await convert(target))[0].rows.length, 2);
+});
+
+test('a numbered caption as large as the heading under it is no part of it, and a title between two names goes for both', async () => {
+    const target = new PdfPage();
+    target.text(72, 108, 'Tablo 7. Tanık Anlatımları', { size: 12 }).line(72, 134, 522, 134);
+    writeCells(target, PLACES, [NAMES], 128, { size: 12 });
+    writeCells(target, PLACES, DUES, 150, { size: 12 });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(flat(table), rowsOf([NAMES, ...DUES]));
+
+    const months = across(new PdfPage(), [104, 134, 197]);
+    months.text(268, 115, 'Kira Bedeli (TL)', { size: 8 });
+    for (const [x, text] of [[123, 'Ay'], [227, 'Ödenen'], [337, 'Ödenecek'], [460, 'Fark']]) months.text(x, 130, text, { size: 8 });
+    [['Nisan 2015', '6.011,58', '310,78', '1.769,76'], ['Kasım 2016', '1.197.580,18', '195,64', '413,67'], ['Aralık 2017', '158,77', '304,50', '814,69'], ['Haziran 2018', '421,93', '15.822,85', '16.450,35']].forEach((row, i) => {
+        months.text(76, 146 + i * 15, row[0], { size: 8 });
+        row.slice(1).forEach((text, k) => months.right([292, 406, 519][k], 146 + i * 15, text, { size: 8 }));
+    });
+    const [grouped] = tablesOf(await convert(months));
+    const [first] = grouped.rows;
+    assert.deepEqual(Array.from(first.cells, cell => cell.colspan || 1), [1, 2, 1]);
+});

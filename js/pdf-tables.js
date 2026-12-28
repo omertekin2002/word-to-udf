@@ -1483,6 +1483,9 @@ function groupsOver(own, at) {
     const upper = own.slice(0, at).flatMap(({ cells }) => cells.flatMap((cell, k) => (cell ? [{ ...cell, start: k }] : [])));
     const count = names.length;
     const isFilled = k => upper.some(({ start, end }) => k >= start && k <= end);
+    // A text in the middle over two names, but over neither of them, goes for both
+    const between = names.every((cell, k) => cell && cell.end === k) ? upper.map(({ from, to }) => names.findIndex((cell, k) => k + 1 < count && cell.to < from && names[k + 1].from > to && Math.abs(from + to - cell.from - names[k + 1].to) <= 8)) : [-1];
+    if (between.length > 0 && !between.includes(-1) && new Set(between).size === between.length) return between.map(k => [k, k + 1]);
     if (names.some((cell, k) => (cell ? cell.end > k : !isFilled(k))) || names.every(Boolean) || names.every((cell, k) => !cell || isFilled(k)) || own.slice(at + 1).some(({ cells }) => cells.some(Boolean))) return null;
     const groups = [];
     for (let from = 0, to; from < count; from = to) {
@@ -1660,8 +1663,8 @@ function underHeading(over, under, top) {
     const [near] = over;
     if (!near || near.isOut || top - near.y > near.size * 2.6) return null;
     const isBold = ({ spans }) => spans.every(isBoldText);
-    // A line by itself in letters of another size is a caption, no name
-    const isCaption = ({ size, spans }) => spans.length === 1 && Math.abs(size - near.size) > 0.3;
+    // A line by itself in letters of another size, or that counts the tables, is a caption, no name
+    const isCaption = ({ size, spans }) => spans.length === 1 && (Math.abs(size - near.size) > 0.3 || /^(?:Tablo|Çizelge|Şekil|Table) \d/u.test(spans[0].words.map(({ text }) => text).join(' ')));
     // A name is no longer than half of the table: more is a sentence
     const texts = [near, ...under.filter(({ isOut }) => !isOut)].flatMap(({ spans }) => spans);
     const width = most(texts.map(({ to }) => to)) - least(texts.map(({ from }) => from));
@@ -1774,6 +1777,12 @@ function rowTable(own, bounds, page, edges) {
     const isStretched = ({ spans }) => spans[0].from - x0 <= 1.5 && x1 - spans[spans.length - 1].to <= 1.5;
     const after = found.rest.findIndex((line, i) => i > 0 && isStretched(line) && found.rest.slice(0, i).every(({ spans }) => spans[0].from - x0 > 3));
     let rest = after < 0 ? found.rest : found.rest.slice(0, after);
+    // Where several texts of its last line go on right under it, though not in the columns, it is the lines of texts beside each other
+    const last = rest[rest.length - 1];
+    const next = last && under[under.indexOf(last) + 1];
+    const goesOn = next && !next.isOut && next.y - last.y <= last.size * 1.5 && next.spans.filter(({ from }) => last.spans.some(span => Math.abs(span.from - from) <= 1)).length > 1;
+    if (goesOn && isAlone) return null;
+    if (goesOn) rest = [];
 
     const gridOfParts = () => gridByText([...(heading.length > 0 ? [heading] : []), ...between, ...(rest.length > 0 ? [rest] : [])], edges, x1);
     let grid = gridOfParts();
@@ -1913,7 +1922,13 @@ function addTextRows(table, page) {
             // leave columns empty in their second line
             const isWide = xs.length > 4;
             const isRow = row => (row.length === 1 || isWide) && filledIn(row, inside) === xs.length - 1;
-            if (rows.length < 2 || cost + (isWide ? 1.5 : 2) > whole || (rows.length === 2 && !rows.every(isRow)) || rows.filter(row => filledIn(row, inside) > 1).length < rows.length * 0.6) return [];
+            // (Two that are counted are rows, however long they are)
+            const numberOf = row => {
+                const own = row.flatMap(({ spans }) => spans).filter(({ from }) => from < inside[0]);
+                return own.length === 1 && own[0].words.length === 1 && /^\d+[.)]?$/.test(own[0].words[0].text) ? parseInt(own[0].words[0].text, 10) : NaN;
+            };
+            const areCounted = rows.length === 2 && numberOf(rows[1]) === numberOf(rows[0]) + 1 && rows.every(row => filledIn(row, inside) === xs.length - 1);
+            if (rows.length < 2 || cost + (isWide ? 1.5 : 2) > whole || (rows.length === 2 && !rows.every(isRow) && !areCounted) || rows.filter(row => filledIn(row, inside) > 1).length < rows.length * 0.6) return [];
             return rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         }
         const rows = areProse(lines, inside) ? null : tableRows(lines, inside, true);
