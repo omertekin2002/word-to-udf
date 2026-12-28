@@ -832,7 +832,7 @@ const MAX_TOTAL_BYTES = 300 * 1024 * 1024;
 
 // Codes of the conversion findings parse() reports, in the order it lists them: content the
 // conversion drops or simplifies, so the user can fix it in Word before filing
-const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'sameColorText', 'nestedTables', 'missingImage', 'unsupportedImage',
+const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'nestedTables', 'missingImage', 'unsupportedImage',
     'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
     'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
@@ -4125,6 +4125,22 @@ function isLinkedBox(shape) {
 }
 
 /**
+ * Whether what doesn't fit in a text box goes on in another one (see isLinkedBox)
+ * @param {Element} shape - A wps:wsp or VML shape
+ * @returns {boolean}
+ */
+function continuesInAnotherBox(shape) {
+    if (shape.namespaceURI === VML_NS) {
+        const box = childElement(shape, 'textbox', VML_NS);
+        return Boolean(box && vmlStyleValue(box, 'mso-next-textbox'));
+    }
+    const box = childElement(shape, 'txbx', WORDPROCESSING_SHAPE_NS);
+    const id = (box && box.getAttribute('id')) || '';
+    return Array.from(shape.ownerDocument.getElementsByTagNameNS(WORDPROCESSING_SHAPE_NS, 'linkedTxbx'))
+        .some(link => (link.getAttribute('id') || '') === id);
+}
+
+/**
  * Whether a parsed body paragraph reads as a petition's heading though no outline level makes it
  * one: non-empty text of at most MAX_PETITION_HEADING_LENGTH characters in which every text run
  * with visible text is bold, or every letter is upper case ("AÇIKLAMALAR :", "SONUÇ VE İSTEM")
@@ -4287,6 +4303,8 @@ const LAYOUT_DRIFT = 0.05;
 const MAX_LAYOUT_DRIFT = 40;
 // The space between a table cell's edge and its text, Word's default
 const CELL_TEXT_INSET = 5.4;
+// And between a text box's edges and its text
+const TEXT_BOX_INSETS = { side: 7.2, top: 3.6 };
 // Preset shapes that are a line, an arrow, or open in the middle, so their fill doesn't cover the box they stand in
 const OPEN_SHAPES = /^(?:line|arc|frame|halfFrame|donut|noSmoking|blockArc)$|connector|brac(?:e|ket)|arrow/i;
 
@@ -4355,7 +4373,9 @@ function paragraphLines(paragraph, left, width, tabInterval, floating) {
     };
     const finish = ends => {
         if (line.height === 0) line.height = (markRun.fontSize || 12) * singleLineShare(markRun.fontFamily);
-        line.height *= Math.max(1, paragraph.lineSpacing || 1);
+        // Exactly spaced lines are as high as Word is told, whatever is in them
+        if (paragraph.lineRule === 'exact' && paragraph.line > 0) line.height = paragraph.line / 20;
+        else line.height *= Math.max(1, paragraph.lineSpacing || 1);
         line.ends = ends;
         const free = Math.max(0, end - x);
         const shift = line.tabbed ? 0 : paragraph.alignment === 'right' ? free : paragraph.alignment === 'center' ? free / 2 : 0;
@@ -6317,6 +6337,8 @@ class DocxParser {
         // The w:txbxContent each of those is in, the outermost one, and the w:br each page break was read
         // from: which of the two comes first tells the box's page (see putBoxesBeforeBreaks)
         this.boxOfBlock = new WeakMap();
+        // The text boxes of a fixed height, with their own blocks and where they are (see reportClippedText)
+        this.fixedBoxes = [];
         // The paragraphs of text boxes and frames that hold only page breaks (see parseParagraphBlocks)
         this.onlyBreaks = new WeakSet();
         this.pageBreakElements = new WeakMap();
@@ -6449,6 +6471,7 @@ class DocxParser {
             this.paragraphHints = new WeakMap();
             this.textBoxBlocks = new WeakSet();
             this.boxOfBlock = new WeakMap();
+            this.fixedBoxes = [];
             this.onlyBreaks = new WeakSet();
             this.pageBreakElements = new WeakMap();
             this.fieldsByPart = new WeakMap();
@@ -6578,11 +6601,12 @@ class DocxParser {
             this.reportBodyFields();
             this.reportPlaceholders();
             try {
+                this.reportClippedText(defaultTabStop);
                 await this.reportCovers(elements, headersFooters, pageSetup, defaultTabStop);
             } catch (error) {
                 // An estimate for a note must not cost the document
                 rethrowFatal(error);
-                console.warn('Could not tell what the floating drawings cover:', error);
+                console.warn('Could not tell what the drawings hide:', error);
             }
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
@@ -10311,6 +10335,11 @@ class DocxParser {
                 const boxBlocks = this.parseBlocks(textBox, inCell);
                 const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
                 if (shown) this.addFinding('textBoxes', shortExample(text));
+                const room = shown && !this.inDiscardedCell && this.textBoxRoom(textBox);
+                if (room) {
+                    this.fixedBoxes.push({ room, location: copyLocation(this.location),
+                        blocks: boxBlocks.filter(block => !this.textBoxBlocks.has(block)) });
+                }
                 // A box with nothing in it adds no empty line; a box nested in it is its own
                 const written = shown ? boxBlocks : boxBlocks.filter(block => this.textBoxBlocks.has(block) ||
                     block.type !== 'paragraph' || block.numbering || !nothingLeft(block.runs));
@@ -13089,6 +13118,66 @@ class DocxParser {
     }
 
     /**
+     * The room a text box has for its text, if its shape has a size of its own
+     * @param {Element} textBox - The w:txbxContent
+     * @returns {{width: number, height: number}|null} Points, from side to side of the text and from its top to the box's
+     *   bottom edge; null for a box that grows with its text or shrinks it, one whose text is turned or goes on in
+     *   another box, and one that doesn't say how high it is
+     */
+    textBoxRoom(textBox) {
+        const holder = textBox.parentElement;
+        const shape = holder && holder.parentElement;
+        if (!shape) return null;
+        if (shape.namespaceURI === WORDPROCESSING_SHAPE_NS && shape.localName === 'wsp') {
+            const body = childElement(shape, 'bodyPr', WORDPROCESSING_SHAPE_NS);
+            const read = name => (body && body.getAttribute(name)) || '';
+            const grows = ['spAutoFit', 'normAutofit'].some(name => body && childElement(body, name, DRAWING_NS));
+            if (!body || grows || !['', 'horz'].includes(read('vert')) || continuesInAnotherBox(shape)) return null;
+            let drawing = shape.parentElement;
+            while (drawing && !(drawing.namespaceURI === WORD_NS && drawing.localName === 'drawing')) drawing = drawing.parentElement;
+            const inline = drawing && (childElement(drawing, 'inline', WORDML_DRAWING_NS) || childElement(drawing, 'anchor', WORDML_DRAWING_NS));
+            const size = extentPoints(inline && childElement(inline, 'extent', WORDML_DRAWING_NS));
+            const properties = childElement(shape, 'spPr', WORDPROCESSING_SHAPE_NS);
+            if (!(size.width > 0 && size.height > 0) || isSideways(xfrmTurn(properties && childElement(properties, 'xfrm', DRAWING_NS)).units)) return null;
+            const box = drawingMemberBox(shape, drawing, size);
+            const inset = (name, usual) => (/^-?\d+$/.test(read(name)) ? Number(read(name)) / EMUS_PER_POINT : usual);
+            return {
+                width: read('wrap') === 'none' ? MAX_PICTURE_SIDE : box.width - inset('lIns', TEXT_BOX_INSETS.side) - inset('rIns', TEXT_BOX_INSETS.side),
+                height: box.height - inset('tIns', TEXT_BOX_INSETS.top)
+            };
+        }
+        if (shape.namespaceURI !== VML_NS || holder.namespaceURI !== VML_NS || holder.localName !== 'textbox') return null;
+        const style = (element, name) => (vmlStyleValue(element, name) || '').toLowerCase();
+        const { width, height, guessed } = vmlShapeSize(shape);
+        const relative = parseFloat(style(shape, 'mso-height-percent')) > 0;
+        if (guessed || relative || ['t', 'true'].includes(style(holder, 'mso-fit-shape-to-text')) || style(holder, 'layout-flow').startsWith('vertical') ||
+            continuesInAnotherBox(shape) || isSideways(vmlStyleTurn(shape).units || 0)) return null;
+        const insets = (holder.getAttribute('inset') || '').split(',').map(part => /^\s*(-?[\d.]+)\s*([a-z]*)\s*$/i.exec(part))
+            .map(match => match && parseFloat(match[1]) * VML_POINTS_PER_UNIT[match[2].toLowerCase() || 'px']);
+        const inset = (index, usual) => (Number.isFinite(insets[index]) && insets[index] !== null ? insets[index] : usual);
+        return {
+            width: style(shape, 'mso-wrap-style') === 'none' ? MAX_PICTURE_SIDE : width - inset(0, TEXT_BOX_INSETS.side) - inset(2, TEXT_BOX_INSETS.side),
+            height: height - inset(1, TEXT_BOX_INSETS.top)
+        };
+    }
+
+    /**
+     * Report each text box with a line that starts below its bottom edge, where Word doesn't show it: all of its text is
+     * written. Where the lines are is only estimated, so the text is kept; the finding doesn't quote it, as it would
+     * show what the box hid.
+     * @param {number|undefined} defaultTabStop - See readDefaultTabStop
+     */
+    reportClippedText(defaultTabStop) {
+        for (const { room, blocks, location } of this.fixedBoxes) {
+            const column = { left: 0, width: Math.max(room.width, MIN_TEXT_COLUMN) };
+            const { lines } = this.storyLayout(blocks, 0, defaultTabStop > 1 ? defaultTabStop : 36, column);
+            const shown = lines.filter(({ spans, pictures }) => spans.length > 0 || pictures.length > 0);
+            const last = shown[shown.length - 1];
+            if (shown.length > 1 && last.start.flow * (1 - LAYOUT_DRIFT) >= room.height) this.addFinding('clippedText', '', location);
+        }
+    }
+
+    /**
      * Report each drawing in front of the text that lies on words, a covered name, say, or on a picture, such as a
      * blacked out part of a screenshot: the UDF has neither the shape nor its place, so what is under it shows. Where the lines are is only estimated (see storyLayout), so nothing is
      * left out for it, and a doubtful case is reported. The finding quotes nothing, as it would show what was covered.
@@ -13142,12 +13231,15 @@ class DocxParser {
      * @param {Array<Object>} blocks - Its paragraphs and tables
      * @param {number} top - Where it starts on the page, in points
      * @param {number} tabInterval - Points between the default tab stops
+     * @param {{left: number, width: number}} [column] - Where its text runs, by default between the page's margins
      * @returns {{lines: Array<Object>, places: Map<Object, Object>, height: number}} lines: those with words or pictures,
      *   each with where its letters are from top to bottom, in the story as if it had one long page (flow) and on its page
      *   (letters), how far off the latter may be (drift), and where it starts and how high it is; places: each paragraph's, and its cell's
      */
-    storyLayout(blocks, top, tabInterval) {
+    storyLayout(blocks, top, tabInterval, column = null) {
         const { page } = this;
+        const { left: start, width: across } = column || { left: page.left, width: page.width - page.left - page.right };
+        const own = new Set(blocks);
         const pageEnd = page.height - page.bottom;
         const lines = [];
         const places = new Map();
@@ -13171,8 +13263,8 @@ class DocxParser {
                 layTable(block, at, left, width);
                 return;
             }
-            // A text box's text isn't in the lines (see liesOnContent)
-            if (block.type !== 'paragraph' || this.textBoxBlocks.has(block)) return;
+            // A text box's text isn't in the lines (see liesOnContent), but in its own story's
+            if (block.type !== 'paragraph' || (this.textBoxBlocks.has(block) && !(column && own.has(block)))) return;
             places.set(block, { ...at, top: at.y, left, width, cell, before: block.spaceBefore || 0 });
             down(at, block.spaceBefore || 0);
             for (const { height, size, spans, pictures, ends } of paragraphLines(block, left, width, tabInterval, this.floatingImages)) {
@@ -13209,7 +13301,7 @@ class DocxParser {
             }
         };
         const at = { flow: 0, y: top, page: 0, drift: 0 };
-        for (const block of blocks) lay(block, at, page.left, page.width - page.left - page.right, null);
+        for (const block of blocks) lay(block, at, start, across, null);
         return { lines, places, height: at.flow };
     }
 

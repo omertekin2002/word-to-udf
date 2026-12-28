@@ -166,6 +166,62 @@ test('a page break in a text box or frame of the body is a line break between it
     }
 });
 
+/** A text box of the given size in points, floating beside the line, with the given wps:bodyPr */
+const sizedBox = (content, { width = 150, height = 24, body = '<wps:bodyPr><a:noAutofit/></wps:bodyPr>', xfrm = '', txbx = '' } = {}) =>
+    '<w:r><w:drawing><wp:anchor simplePos="0" relativeHeight="5" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">' +
+    '<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>' +
+    `<wp:extent cx="${width * 12700}" cy="${height * 12700}"/><wp:wrapSquare wrapText="bothSides"/><a:graphic><a:graphicData uri="${SHAPE_URI}">` +
+    `<wps:wsp><wps:spPr>${xfrm}<a:prstGeom prst="rect"/></wps:spPr><wps:txbx${txbx}><w:txbxContent>${content}</w:txbxContent></wps:txbx>${body}</wps:wsp>` +
+    '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+const sizedVml = (content, { width = 150, height = 24, style = '', boxStyle = '', inset = '' } = {}) =>
+    `<w:r><w:pict><v:rect style="position:absolute;width:${width}pt;height:${height}pt;${style}"><v:textbox style="${boxStyle}"${inset}>` +
+    `<w:txbxContent>${content}</w:txbxContent></v:textbox></v:rect></w:pict></w:r>`;
+
+test('a text box of a fixed size whose text goes on below its edge is reported, its text kept and not quoted', async () => {
+    const lines = p(r('GÖRÜNEN SATIR')) + p(r('YARIM SATIR')) + p(r('SIĞMAYAN SATIR'));
+    const long = p(r('Davacı vekili olarak duruşma gününün taraflara bildirilmesini talep ederiz. '.repeat(3)));
+    for (const [name, box] of [
+        ['paragraphs', sizedBox(lines)],
+        ['no autofit element', sizedBox(lines, { body: '<wps:bodyPr/>' })],
+        ['a wrapped line', sizedBox(long, { height: 40 })],
+        ['a tick box', sizedBox(lines, { width: 15, height: 14 })],
+        ['VML', sizedVml(lines)],
+        ['a table in it', sizedBox(tbl([[p(r('Bir')), p(r('İki'))], [p(r('Üç')), p(r('Dört'))], [p(r('Beş')), p(r('Altı'))]]) + p(''))]
+    ]) {
+        const { content, parsed } = await convertBody(p(r(HEADING) + box));
+        assert.deepEqual(finding(parsed, 'clippedText'), { code: 'clippedText', count: 1, examples: [],
+            occurrences: [{ example: '', location: { kind: 'paragraph', paragraph: 1 } }] }, name);
+        if (box.includes(lines)) assertTextInOrder(content, [HEADING, 'GÖRÜNEN SATIR', 'YARIM SATIR', 'SIĞMAYAN SATIR']);
+    }
+});
+
+test('a text box with room, one that grows, and one whose lines can\'t be placed give no clippedText note', async () => {
+    const lines = p(r('Birinci satır')) + p(r('İkinci satır')) + p(r('Üçüncü satır'));
+    const bodyPr = (inner, attributes = '') => ({ body: `<wps:bodyPr${attributes}>${inner}</wps:bodyPr>` });
+    const exact = text => `<w:p><w:pPr><w:spacing w:line="160" w:lineRule="exact"/></w:pPr>${r(text)}</w:p>`;
+    for (const [name, box] of [
+        ['room', sizedBox(lines, { height: 50 })],
+        ['one line in a low box', sizedBox(p(r('Tek satır')), { height: 8 })],
+        ['empty paragraphs at the end', sizedBox(p(r('Tek satır')) + p('') + p('') + p(r('  ')))],
+        ['grows', sizedBox(lines, bodyPr('<a:spAutoFit/>'))],
+        ['shrinks its text', sizedBox(lines, bodyPr('<a:normAutofit fontScale="50000"/>'))],
+        ['turned text', sizedBox(lines, bodyPr('', ' vert="vert270"'))],
+        ['a turned box', sizedBox(lines, { xfrm: '<a:xfrm rot="5400000"/>' })],
+        ['no wrapping', sizedBox(p(r('Davacı vekili olarak talep ederiz. '.repeat(4))), bodyPr('', ' wrap="none"'))],
+        ['goes on in another box', sizedBox(lines, { txbx: ' id="4"' }) +
+            run(anchoredBox('').replace(/<wps:txbx>.*<\/wps:txbx>/, '<wps:linkedTxbx id="4" seq="1"/>'))],
+        ['lines set exactly', sizedBox(exact('Birinci satır') + exact('İkinci satır') + exact('Üçüncü satır'), { height: 30 })],
+        ['VML that grows', sizedVml(lines, { boxStyle: 'mso-fit-shape-to-text:t' })],
+        ['VML of a share of the page', sizedVml(lines, { style: 'mso-height-percent:200' })],
+        ['VML with room', sizedVml(lines, { height: 45, inset: ' inset="0,0,0,0"' })],
+        ['VML turned text', sizedVml(lines, { boxStyle: 'layout-flow:vertical' })],
+        ['VML without a height', sizedVml(lines).replace('height:24pt;', '')]
+    ]) {
+        const { parsed } = await convertBody(p(r(HEADING) + box));
+        assert.ok(!codes(parsed).includes('clippedText'), name);
+    }
+});
+
 test('textBoxes has a layout tier, a message in both languages, and is listed in the receipt', async () => {
     const { run: runPage, strings } = await loadPage({ app: true });
     assert.equal(runPage('FINDING_TIERS').textBoxes, 'layout');
