@@ -741,13 +741,15 @@ function labelRows(lines, xs) {
 
 /**
  * The rows of a table whose first column has the dates: each starts at one, with a text that isn't the rest of a sentence
+ * (a line without a date, but with texts in two others, can be a row too, such as the total)
  * @returns {?Array<Array<Object>>}
  */
 function dateRows(lines, xs) {
     const heads = lines.flatMap((line, i) => (line.spans[0].from < xs[0] ? [i] : []));
     const isDate = ({ words }) => /^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(words.map(({ text }) => text).join(' '));
     const isStart = i => isDate(lines[i].spans[0]) && lines[i].spans.length > 1 && !/^\p{Ll}/u.test(lines[i].spans[1].words[0].text);
-    return heads.length > 1 && heads[0] === 0 && heads.every(isStart) ? heads.map((from, k) => lines.slice(from, heads[k + 1])) : null;
+    const isRest = ({ spans }, i) => heads.includes(i) || spans.length === 1;
+    return heads.length > 1 && heads[0] === 0 && heads.every(isStart) && lines.every(isRest) ? heads.map((from, k) => lines.slice(from, heads[k + 1])) : null;
 }
 
 /**
@@ -1375,8 +1377,12 @@ function openTables(rules, fills, page, letters) {
                 // (An item's number stands as close to its text as some columns do, but there are only the two)
                 // Under a line of the page's header, a title in the middle of the page isn't in a table's first row
                 const [title, ...rest] = own;
-                const isTitle = i === 0 && rest.length > 0 && title.spans.length === 1 && Math.abs(title.spans[0].from + title.spans[0].to - box.x0 - box.x1) <= 3 && title.size > rest[rest.length - 1].size * 1.1;
-                if (isTitle) return null;
+                const isInMiddle = ({ spans: [span] }) => Math.abs(span.from + span.to - box.x0 - box.x1) <= 3;
+                const isTitle = i === 0 && rest.length > 0 && title.spans.length === 1 && isInMiddle(title) && title.size > rest[rest.length - 1].size * 1.1;
+                // (nor are the end of a paragraph, a heading and the table's own title, apart from each other)
+                const areApart = i === 0 && rest.length > 0 && own.every(({ spans }) => spans.length === 1) && isInMiddle(own[own.length - 1]) && !isInMiddle(title) &&
+                    rest.every((line, k) => line.y - own[k].y > line.size * 1.8);
+                if (isTitle || areApart) return null;
                 const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });

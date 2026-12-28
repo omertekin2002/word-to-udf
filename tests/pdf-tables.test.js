@@ -1336,3 +1336,29 @@ test('dates of a table going on over the page are aligned as those on the page b
     const tables = tablesOf(await convert([first, second]));
     assert.deepEqual([tables.length, ...Array.from(tables[0].rows, row => blocksOf(row.cells[0])[0].alignment)], [1, ...Array(8).fill('center')]);
 });
+
+test('the total under dates in a table with lines only down is a row of its own', async () => {
+    const target = page();
+    const xs = [72, 152, 330, 410, 522];
+    const rows = [['Tarih', 'Açıklama', 'Belge', 'Tutar'], ['15.03.2020', 'Peşin harç', 'C-3925', '1.554,18'], ['16.04.2024', 'Tebligat gideri', 'A-4925', '25.877,81'],
+        ['28.05.2024', 'Dosya gideri', 'F-3229', '194,36'], ['', 'TOPLAM', '', '27.626,35']];
+    const foot = 120 + rows.length * 17;
+    // The first lines down end over the total
+    down(down(target, [xs[0], xs[3], xs[4]], [120, foot]), [xs[1], xs[2]], [120, foot - 17]).line(xs[0], foot, xs[4], foot).line(xs[0], 120, xs[4], 120);
+    rows.forEach((cells, i) => cells.forEach((text, j) => text && target.text(xs[j] + 5, 132 + i * 17, text)));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), [...rows.slice(0, -1).map(cells => cells.join(' · ')), 'TOPLAM<3> · 27.626,35']);
+});
+
+test('under a line of the page\'s header, the end of a paragraph, a heading and a table\'s title are no row of it', async () => {
+    const target = new PdfPage();
+    const title = 'Çizelge 2: Taksitler';
+    across(target, [34, 112, 128, 191], [70, 552]);
+    target.text(71, 53, 'ertelemiştir.').text(71, 78, 'Devir Yasağı', { size: 13 }).text(311 - widthOf(title, 12) / 2, 105, title);
+    [['Taksit', 'Vade', 'Tutar'], ['1.', '20.01.2020', '59.883,91 TL'], ['2.', '09.02.2020', '832,50 TL'], ['3.', '28.03.2020', '2.526.041,52 TL'], ['4.', '28.04.2020', '468,33 TL']]
+        .forEach((cells, i) => cells.forEach((text, j) => target.text([78, 175, 420][j], 123 + i * 16, text, { size: 11 })));
+    target.paragraph(230, BODY);
+    const parsed = await convert(target);
+    assert.deepEqual(outline(parsed).filter(text => !/^_+$/.test(text)).slice(0, 3), ['ertelemiştir.', 'Devir Yasağı', title]);
+    assert.equal(tablesOf(parsed)[0].rows.length, 5);
+});

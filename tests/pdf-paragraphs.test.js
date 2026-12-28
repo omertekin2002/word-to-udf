@@ -1307,3 +1307,17 @@ test('a number at the start of a line is no item after a comma', async () => {
     const { parsed: result } = await convertPdf(buildPdf([target]));
     assert.deepEqual(texts(result).map(text => text.slice(0, 8)), ['ÖRNEKÇİ,', 'DENEMECİ', 'ÖRNEKSEL']);
 });
+
+test('a label level with a paragraph of its own stays with it, under another paragraph of the row above', async () => {
+    const target = new PdfPage();
+    const [size, start] = [10, 200];
+    const value = (y, lines) => lines.forEach((line, i) => target.text(start, y + i * 13, line, { size }));
+    target.text(72, 100, 'Birinci Konu', { size });
+    value(100, ['Örnek belge usulüne uygun biçimde hazırlanmış ve taraflara elden', 'teslim edilmiştir.']);
+    value(130, ['Deneme bedeli iki ayrı taksitte ödenmiş ve ödeme örneği dosyaya', 'süresinde sunulmuştur.']);
+    target.text(72, 156, 'İkinci Konu', { size });
+    value(156, ['Aynı gün taraflar yeni bir toplantı yapmıştır.']);
+    const { parsed } = await convertPdf(buildPdf([target]));
+    const all = texts(parsed);
+    assert.ok(all.some(text => /^İkinci Konu→Aynı gün/.test(text)), all.join(' / '));
+});

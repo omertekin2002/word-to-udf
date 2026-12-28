@@ -2216,17 +2216,17 @@ class PdfParser {
     spacesBetween(letters, gaps, spaces, size, overlap) {
         const found = gaps.map(() => []);
         const places = new Map(letters.map((char, i) => [char.order, i]));
-        const drawn = new Set(spaces.map(({ order }) => order));
+        const drawn = new Map(spaces.map(own => [own.order, own]));
         let at = 1;
         for (const space of spaces) {
             while (at < letters.length && letters[at].x0 < space.x0 - 0.01) at++;
             // Between the letters it was drawn between, where another text drawn over this one, or a
             // font's wrong widths, put others there
-            // (Several can be drawn one after another)
+            // (Several can be drawn one after another, but one on the other side of a picture isn't its neighbor)
             const [before, after] = [-1, 1].map(step => {
-                let order = space.order + step;
-                while (drawn.has(order)) order += step;
-                return order;
+                let last = space;
+                while (drawn.has(last.order + step) && Math.abs((step < 0 ? last.x0 - drawn.get(last.order + step).x1 : drawn.get(last.order + step).x0 - last.x1)) <= size * 0.1) last = drawn.get(last.order + step);
+                return last.order + step;
             });
             const [from, to] = [places.get(before), places.get(after)];
             const isDrawnIn = from !== undefined && to > from && letters[to].x0 >= letters[from].x0;
@@ -2571,7 +2571,10 @@ class PdfParser {
         if (rows.length === labels.length && (from === block.length || (rows.length > 1 && rows.every(isFull)))) return rows;
         const [label] = labels;
         const [line, foot] = [block[0], block[block.length - 1]];
-        const isAtFoot = labels.length === 1 && label.length === 1 && label[0].x1 < line.x0 && Math.abs(label[0].y - foot.y) <= 1;
+        // (The next word had room on a sentence's last line over it: the label's own text starts at the foot)
+        const above = block.length > 1 ? block[block.length - 2].chars.map(({ text }) => text).join('').trim() : '';
+        const startsThere = /\p{Ll}{3}[.!?]["”’)]?$/u.test(above) && this.hadRoom(block, block.length - 2) && /^\p{Lu}/u.test(foot.chars[0].text);
+        const isAtFoot = labels.length === 1 && label.length === 1 && label[0].x1 < line.x0 && Math.abs(label[0].y - foot.y) <= 1 && !startsThere;
         return isAtFoot ? [{ label, line, foot }] : null;
     }
 
@@ -6383,9 +6386,9 @@ class PdfParser {
             // It is one where it agrees with a block that starts there and has more lines
             const agrees = () => from - start >= width * 0.6 && inset.some(other => other !== block && isProven(other) && Math.abs(other.start - start) <= SAME_POSITION &&
                 Math.max(other.from, from) < Math.min(other.to, to));
-            // (nor is one line of a sentence whose line before starts level with it and is longer)
+            // (nor is one stretched line of a sentence whose line before starts level with it and is longer)
             const above = lines[first - 1];
-            if (block.count === 1 && above && Math.abs(above.x0 - lines[first].x0) <= SAME_POSITION && above.x1 > from + SAME_POSITION && this.goesOn(above, lines[first])) continue;
+            if (isFlush && block.count === 1 && above && Math.abs(above.x0 - lines[first].x0) <= SAME_POSITION && above.x1 > from + SAME_POSITION && this.goesOn(above, lines[first])) continue;
             if (from - start < width * 0.3 || (from < area.right && to >= area.right - 1.5) || (!isProven(block) && !agrees())) continue;
             // As far from the right as from the left, if that agrees with the lines
             const mirrored = area.right - (start - area.left);
