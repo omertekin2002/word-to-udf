@@ -7901,7 +7901,9 @@ class PdfParser {
                 const { cell } = text;
                 // (Not where it would move the text)
                 const isNear = text.fits.includes(usual) || (cell.isOpen && usual === 'center' && Math.abs(text.x0 - cell.x0 - (cell.x1 - text.x1)) <= 12);
-                if (!text.alignment && isNear) text.alignment = usual;
+                // A heading that fills its cell says nothing itself: the others beside it tell more than its column
+                const isFull = cell.row === 0 && row.length > 3 && text.fits.length === 3;
+                if ((!text.alignment || isFull) && isNear) text.alignment = usual;
             }
         }
         for (const { cell, paragraph, alignment, x0 } of texts) {

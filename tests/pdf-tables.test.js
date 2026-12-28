@@ -1384,3 +1384,11 @@ test('a bold label that fills its column stays apart from the value that touches
     labels.forEach((row, i) => row.forEach((text, k) => target.text([106, value, 266, 326][k], 133 + i * 18, text, { font: k % 2 === 0 ? 'B' : 'T' })));
     assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), labels.map(row => row.join(' · ')));
 });
+
+test('a heading that fills its cell is centered as those beside it, whatever its column is', async () => {
+    const xs = [72, 172, 250, 330, 404.3];
+    const rows = [['Ad', 'Tarih', 'Masraf', 'Toplam para'], ['Ayşe Kaya', '01.02.2024', '10,00', '1.000,00'], ['Ali', '02.02.2024', '110,00', '900,00'], ['Veli Can', '03.02.2024', '5,00', '50,00']];
+    const target = set(page().table(xs, levels(4), []), xs, 120, rows, ['cccl', 'llll'], 5.5);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(alignedOf(table), ['cccc', 'llll', 'llll', 'llll']);
+});
