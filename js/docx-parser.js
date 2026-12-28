@@ -1163,6 +1163,8 @@ const PNG_PICTURE_CHUNKS = ['tRNS', 'iCCP', 'sRGB', 'gAMA', 'cHRM', 'cICP', 'mDC
 // The application segments of a JPEG that do, by marker, and how their contents start: density, color
 // profile and Adobe's color transform. Others hold EXIF, XMP, Photoshop's or a camera maker's data.
 const JPEG_PICTURE_SEGMENTS = { 0xE0: 'JFIF\0', 0xE2: 'ICC_PROFILE\0', 0xEE: 'Adobe' };
+// A JFIF segment without a thumbnail, whose two sizes are its last bytes; density unknown
+const PLAIN_JFIF = [0xFF, 0xE0, 0, 16, 0x4A, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0];
 
 // The EXIF tag (TIFF IFD0) that says how a camera was held
 const ORIENTATION_TAG = 0x0112;
@@ -2052,13 +2054,16 @@ function pngPictureParts(bytes) {
  * The parts of a JPEG that make up its picture: every segment and scan up to its end, but comments
  * and the application segments other than JPEG_PICTURE_SEGMENTS. Markers are looked for as decoders
  * do, so one inside a segment, such as the end of an EXIF thumbnail, isn't taken for the picture's.
+ * A JFIF segment's own thumbnail goes too. EXIF data also says that the colors are stored as YCbCr:
+ * where nothing else does, a JFIF segment, which says the same, takes its place, as some decoders
+ * (Java's) otherwise guess, and may show such a photo in false colors.
  * @param {Uint8Array} bytes
  * @returns {Array<Uint8Array>|null} null when it can't be read as far as its picture data
  */
 function jpegPictureParts(bytes) {
     const startsWith = (at, text) => Array.from(text).every((letter, i) => bytes[at + i] === letter.charCodeAt(0));
     const parts = [bytes.subarray(0, 2)];
-    let [at, scanned, inScan] = [2, false, false];
+    let [at, scanned, inScan, hasExif, saysColors] = [2, false, false, false, false];
     while (true) {
         let next = bytes.indexOf(0xFF, at);
         // In a scan, 0xFF 0x00 is data; elsewhere 0xFF repeated is filling
@@ -2076,7 +2081,18 @@ function jpegPictureParts(bytes) {
         }
         const name = JPEG_PICTURE_SEGMENTS[marker];
         const application = marker >= 0xE0 && marker <= 0xEF;
-        if (application ? name && startsWith(next + 4, name) : marker !== 0xFE) parts.push(bytes.subarray(next, end));
+        if (application ? name && startsWith(next + 4, name) : marker !== 0xFE) {
+            if (marker === 0xE0 && end > next + PLAIN_JFIF.length) {
+                parts.push(Uint8Array.from(PLAIN_JFIF.slice(0, 4)), bytes.subarray(next + 4, next + 16), new Uint8Array(2));
+            } else parts.push(bytes.subarray(next, end));
+            if (marker === 0xE0 || marker === 0xEE) saysColors = true;
+        } else if (marker === 0xE1 && startsWith(next + 4, 'Exif\0')) hasExif = true;
+        // Components named R, G and B are stored as such, whatever the EXIF data says
+        if (hasExif && !saysColors && marker >= 0xC0 && marker <= 0xC2 && bytes[next + 9] === 3 &&
+            !['R', 'G', 'B'].every((letter, i) => bytes[next + 10 + 3 * i] === letter.charCodeAt(0))) {
+            parts.splice(1, 0, Uint8Array.from(PLAIN_JFIF));
+            saysColors = true;
+        }
         at = end;
         if (marker === 0xD9) break;
         if (marker === 0xDA) scanned = inScan = true;

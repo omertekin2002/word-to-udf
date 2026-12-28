@@ -131,11 +131,40 @@ test('a JPEG is embedded without its metadata and what follows its end, its pict
 test('a photo\'s EXIF data goes, its orientation, which Word ignores, included; a picture without metadata is the very same bytes', () => {
     const withoutMetadata = inPage('withoutMetadata');
     const photo = new Uint8Array(jpeg(40, 20, { before: [exif(6, true)] }));
-    assert.equal(Buffer.from(withoutMetadata(photo, 'JPEG')).toString('hex'), jpeg(40, 20).toString('hex'));
+    assert.equal(Buffer.from(withoutMetadata(photo, 'JPEG')).toString('hex'), jpeg(40, 20, { before: [JFIF] }).toString('hex'));
     for (const [bytes, format] of [[jpeg(40, 20, { before: [JFIF] }), 'JPEG'], [jpeg(40, 20, { components: 4 }), 'JPEG (CMYK)'], [png(4, 4), 'PNG']]) {
         const input = new Uint8Array(bytes);
         assert.equal(withoutMetadata(input, format), input);
     }
+});
+
+test('a JPEG whose EXIF data alone says how its colors are stored gets a JFIF segment that says so', () => {
+    const withoutMetadata = inPage('withoutMetadata');
+    const cleaned = bytes => Buffer.from(withoutMetadata(new Uint8Array(bytes), 'JPEG')).toString('hex');
+    const adobe = segment(0xEE, text('Adobe\0\x64\0\0\0\0\x01'));
+    const comment = segment(0xFE, text('yorum'));
+    const named = bytes => {
+        const copy = Buffer.from(bytes);
+        const frame = copy.indexOf(Buffer.from([0xFF, 0xC0]));
+        [...'RGB'].forEach((letter, i) => copy.write(letter, frame + 10 + 3 * i, 'latin1'));
+        return copy;
+    };
+    const photo = (before, components = 3) => jpeg(40, 20, { before, components });
+    for (const [before, after] of [
+        [photo([comment, exif(1, true), comment]), photo([JFIF])],
+        [photo([exif(1, true), JFIF]), photo([JFIF])],
+        [photo([exif(1, true), adobe]), photo([adobe])],
+        [photo([exif(1, true)], 1), photo([], 1)],
+        [photo([comment]), photo([])],
+        [named(photo([exif(1, true)])), named(photo([]))]
+    ]) assert.equal(cleaned(before), after.toString('hex'));
+});
+
+test('a JFIF segment keeps its density but not its thumbnail', () => {
+    const start = text('JFIF\0\x01\x02\x01\0\x96\0\x96');
+    const before = jpeg(40, 20, { before: [segment(0xE0, Buffer.concat([start, Buffer.from([2, 2]), Buffer.alloc(12, 0x47)]))] });
+    const after = jpeg(40, 20, { before: [segment(0xE0, Buffer.concat([start, Buffer.alloc(2)]))] });
+    assert.equal(Buffer.from(inPage('withoutMetadata')(new Uint8Array(before), 'JPEG')).toString('hex'), after.toString('hex'));
 });
 
 test('a PNG is embedded without its text, EXIF data, other programs\' chunks and what follows its end', async () => {
