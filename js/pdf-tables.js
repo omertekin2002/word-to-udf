@@ -1027,7 +1027,7 @@ function writtenEdges(spans, xs, { x0, x1 }) {
         const middle = median(own.map(span => span.from + span.to));
         const centered = own.filter(span => Math.abs(span.from + span.to - middle) <= 3);
         const isCentered = centered.length >= (own.length > 3 ? own.length - 1 : own.length) && spread(centered.map(span => span.from)) > 0.5 && spread(centered.map(span => span.to)) > 0.5;
-        return { from, to, sum: isCentered ? middle : own[0] && own[0].from + own[0].to, isAtRight: spread(own.map(span => span.to)) <= 1 && spread(own.map(span => span.from)) > 1, isCentered };
+        return { from, to, sum: isCentered ? middle : own[0] && own[0].from + own[0].to, isAtRight: spread(own.map(span => span.to)) <= 1 && spread(own.map(span => span.from)) > 1, isCentered, isUneven: spread(own.map(span => span.from)) > 1 };
     });
     // Names in the middle of their columns tell all the edges, one after the other from the right side: they come out at the left one.
     // (A name that wraps has a space at its line's end, so where the values are centered they tell the middle)
@@ -1038,7 +1038,8 @@ function writtenEdges(spans, xs, { x0, x1 }) {
     const steps = widths.slice(1).map((width, i) => (i % 2 ? 1 : -1) * (width - widths[i]) / 4);
     const shift = steps.length > 1 && most(steps) - least(steps) <= 1 ? steps.reduce((sum, step) => sum + step, 0) / steps.length : 0;
     if (Math.abs(shift) <= 2.5) middles.forEach((_, i) => { middles[i] += (i % 2 ? 1 : -1) * shift; });
-    if (middles.length > xs.length && Math.abs(middles[0] - x0) < 2.5 + Math.abs(shift) && xs.every((_, i) => middles[i + 1] > columns[i].to && middles[i + 1] < columns[i + 1].from)) return middles.slice(1);
+    // (Texts that all start level show no middle)
+    if (columns.filter(({ isUneven }) => isUneven).length >= columns.length / 2 && middles.length > xs.length && Math.abs(middles[0] - x0) < 2.5 + Math.abs(shift) && xs.every((_, i) => middles[i + 1] > columns[i].to && middles[i + 1] < columns[i + 1].from)) return middles.slice(1);
     // The outer cells show how far the text stands from the edges, unless it is in the middle or at the other side
     const isMargin = value => value >= 1.5 && value <= 9;
     const [left, right] = [columns[0].from - x0, x1 - columns[xs.length].to];
@@ -1752,7 +1753,10 @@ function addTextRows(table, page) {
         const marked = lines.flatMap(({ spans }) => spans).filter(({ from, words }) => from >= inside[0] - 1 && words.length > 1 && LIST_MARKER.test(words[0].text));
         if (marked.length > lines.length * 0.3) return [];
         if (!isRuled) {
-            const { rows, cost, whole } = rowsByText(lines, inside, false, table.x1);
+            const { rows, cost, whole, gap } = rowsByText(lines, inside, false, table.x1);
+            // Room left between some lines, as for a signature, parts no rows
+            const apart = rows.slice(1).filter(([first], i) => first.y - rows[i][rows[i].length - 1].y > gap * 1.8);
+            if (apart.length > (rows.length - 1) * 0.3) return [];
             // Two paragraphs beside two others can be one row, but hardly in four columns
             const isWide = xs.length > 4;
             const isRow = row => (row.length === 1 || isWide) && filledIn(row, inside) === xs.length - 1;

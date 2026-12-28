@@ -1255,3 +1255,13 @@ test('the rows under a heading in two levels stay rows where no line parts them 
     assert.deepEqual(flat(table).slice(-2), rowsOf(rows));
     assert.equal(table.rows.length, 4);
 });
+
+test('names over room to sign in two boxes beside each other stay in one row, and texts that start level tell no middle', async () => {
+    const boxes = down(across(page(), [106, 236]), [72, 297, 522], [106, 236]);
+    [['DAVACI', 'DAVACI VEKİLİ', 118], ['Ad Soyad', 'Av. Örnek İsim', 195], ['İmza', 'e-imza', 221]].forEach(([left, right, y]) => boxes.text(77, y, left, { size: 11 }).text(302, y, right, { size: 11 }));
+    assert.equal(tablesOf(await convert(boxes))[0].rows.length, 1);
+    const frame = down(across(page(), [106, 136], [72, 372]), [72, 372], [106, 136]);
+    [['Ek 1', 'Ek 2'], ['Ek 3', 'Ek 4']].forEach(([left, right], i) => frame.text(77, 117 + i * 14, left).text(227, 117 + i * 14, right));
+    const [{ columnWidths: [first, second] }] = tablesOf(await convert(frame));
+    assert.ok(Math.abs(first - second) < 8, `${first} ${second}`);
+});
