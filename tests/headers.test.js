@@ -212,8 +212,8 @@ test('a page number in the footer becomes the UDF\'s own, on a line under the fo
 
     const footerEl = topLevel(doc).at(-1);
     assert.equal(footerEl.localName, 'footer');
-    assert.deepEqual(texts(footerEl, content), [FOOTER_TEXT + ' — Sayfa ', ' / ', '\u200B']);
-    assert.deepEqual(lines(footerEl, content), [FOOTER_TEXT + ' — Sayfa  / ', '\u200B'], 'the number has a line of its own');
+    assert.deepEqual(texts(footerEl, content), [FOOTER_TEXT, '\u200B'], 'the words that only introduce the number go with it');
+    assert.deepEqual(lines(footerEl, content), [FOOTER_TEXT, '\u200B'], 'the number has a line of its own');
     assert.deepEqual(pageNumberOf(footerEl), NUMBER);
     assert.ok(!/[79]/.test(content), 'no stale field result');
     assert.ok(!content.includes('PAGE'));
@@ -432,9 +432,26 @@ test('the words around a page number go with it when they say nothing else on th
         [p(page + r(' | ') + r('P a g e')), null],
         [p(r('Örnek Büro') + tab + r('Sayfa ') + page), ['Örnek Büro\t']],
         [p(page + r(' | ') + r('A y ş e')), [' | A y ş e']],
-        // Any other word or number beside it keeps the whole text
-        [p(r('Dosya No: 2026/1 - Sayfa ') + page), ['Dosya No: 2026/1 - Sayfa ']],
+        // Of a text that says more, only the words right at the number go, with one separator
+        [p(r('Dosya No: 2026/1 - Sayfa ') + page), ['Dosya No: 2026/1']],
+        [p(r('Örnek Hukuk Bürosu | Sayfa ') + page + r(' / ') + pages), ['Örnek Hukuk Bürosu']],
+        [p(r('Örnek Hukuk Bürosu |') + r(' Say') + r('fa: ') + page + r(' ')), ['Örnek Hukuk Bürosu']],
+        [p(r('Örnek Mah. Deneme Sk. No: 5 Sayfa: ') + page), ['Örnek Mah. Deneme Sk. No: 5']],
+        [p(r('Örnek Büro – SAYFA NO: ') + page), ['Örnek Büro']],
+        [p(r('Örnek Büro (Sayfa ') + page + r('/') + pages + r(')')), ['Örnek Büro']],
+        [p(r('Örnek Büro · ') + page + r(' / ') + pages), ['Örnek Büro']],
+        [p(r('Office | Page ') + page + r(' of ') + pages + r(' | Adres')), ['Office | Adres']],
+        [p(r('Sayfa ') + page + r(' | Örnek Büro')), ['Örnek Büro']],
+        [p(r('Örnek Büro ') + picture + r(' | Sayfa ') + page), ['Örnek Büro \uFFFC']],
+        // What may be the text's own stays: a typed total, a number, a word in a sentence
         [p(r('Sayfa ') + page + r(' / 3')), ['Sayfa  / 3']],
+        [p(r('Örnek Büro | Sayfa ') + page + r(' / 3')), ['Örnek Büro | Sayfa  / 3']],
+        [p(r('Dosya No: 2024/15 - ') + page), ['Dosya No: 2024/15 - ']],
+        [p(r('Adres: Deneme Sk. No: ') + page), ['Adres: Deneme Sk. No: ']],
+        [p(r('Ek sayfa ') + page), ['Ek sayfa ']],
+        [p(r('Ek Sayfa ') + page), ['Ek Sayfa ']],
+        [p(r('Bu yazının Sayfa ') + page + r(' ekidir')), ['Bu yazının Sayfa  ekidir']],
+        [p(r('Yarımsayfa ') + page), ['Yarımsayfa ']],
         // No page number, nothing goes; an empty paragraph of the author's own stays
         [p(r('Sayfa')) + p('') + p(r('- -')), ['Sayfa', '\u200B', '- -']]
     ]) {

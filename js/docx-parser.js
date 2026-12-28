@@ -889,6 +889,15 @@ const PAGE_WORDS = ['sayfa', 'sayfanın', 'sayfadan', 'sayfası', 'sahife', 'no'
     'page', 'pages', 'p', 'pg', 'pp', 'of'];
 const PAGE_LABEL_OTHER = /[^\p{L}\s\u00AD\u200B./\\|:,;()[\]{}<>\-\u2010-\u2015~*•·«»=]/u;
 
+// What introduces a page number (PAGE_FIELD_MARK) that shares its line with other text, in small letters: "| Sayfa 1 / 3",
+// "Sayfa No: 1", "- 1/3", with the separator on either side; "no" or "s" alone may belong to a file number or an address.
+// Text may only follow behind a separator: "Sayfa 1 ekidir" is a sentence, and a typed total belongs to the text.
+const PAGE_FIELD_MARK = '\uE000';
+const PAGE_NUMBER_WORDS = new RegExp('(?<before>^|\\s*[|\\-\u2010-\u2015\u00B7\u2022]\\s*|\\s+|(?<=[(\\[]))' +
+    '(?<word>(?:sayfa|sahife|sf|syf|page|pg)\\.?(?:\\s*(?:no|nu|numarası)\\.?)?\\s*:?\\s*)?' +
+    `${PAGE_FIELD_MARK}(?<total>\\s*(?:/|of)\\s*${PAGE_FIELD_MARK})?` +
+    '(?<after>\\s*$|\\s*[|\\-\u2010-\u2015\u00B7\u2022](?:\\s+|$)|(?=[)\\]]))', 'u');
+
 // Field codes that number paragraphs, whose number Word computes as it draws the page and doesn't
 // store as a result (ECMA-376 Part 1, 17.16.5.31 LISTNUM), reported as fieldNumbering
 const NUMBERING_FIELDS = ['LISTNUM', 'AUTONUM', 'AUTONUMLGL', 'AUTONUMOUT'];
@@ -4729,8 +4738,8 @@ function dropPageFields(doc) {
 /**
  * Take the marks of dropped page fields (see dropPageFields) out of a paragraph's items, with the words around them
  * that say nothing without the number: "Sayfa  / ", "- -". Between two tabs or line breaks such a
- * text goes only when all of it is page words (PAGE_WORDS) and separators; a text
- * with anything else, such as a file number, is kept whole.
+ * text goes when all of it is page words (PAGE_WORDS) and separators; of a text with anything else,
+ * such as an office's name, only the words right at the number go (see dropPageLabel).
  * @param {Array<Object>} items - The paragraph's parsed items; it is changed
  * @returns {boolean} Whether a mark was taken out and the paragraph shows nothing now
  */
@@ -4746,6 +4755,7 @@ function dropPageLabels(items) {
         const spaced = words.length > 1 && words.every(word => word.length === 1) ? [words.join('')] : words;
         const label = segment.some(item => item.type === 'pageField') && !PAGE_LABEL_OTHER.test(text) &&
             spaced.every(word => PAGE_WORDS.includes(word));
+        if (!label) segment = dropPageLabel(segment);
         append(kept, segment.filter(item => item.type !== 'pageField' && !(label && isText(item))));
         segment = [];
     };
@@ -4760,6 +4770,43 @@ function dropPageLabels(items) {
     settle();
     items.splice(0, items.length, ...kept);
     return !items.some(item => showsContent(item) || (item.type === 'tab' && item.underline));
+}
+
+/**
+ * Take the words that introduce a page number out of a text that says more: "Örnek Hukuk Bürosu | Sayfa 1 / 3" keeps
+ * the office's name (see PAGE_NUMBER_WORDS). Words that aren't clearly the number's own stay.
+ * @param {Array<Object>} segment - Parsed items without tabs and line breaks
+ * @returns {Array<Object>} The items, shortened copies in place of the texts that held such words
+ */
+function dropPageLabel(segment) {
+    // One character for a page field, and one that is no word for a picture or note
+    const pieces = segment.map(item => item.type === 'text' ? item.text : item.type === 'pageField' ? PAGE_FIELD_MARK : '\uFFFC');
+    const text = pieces.join('');
+    const small = text.toLocaleLowerCase('tr-TR');
+    const found = small.length === text.length ? PAGE_NUMBER_WORDS.exec(small) : null;
+    if (!found) return segment;
+    const { before, word, total, after } = found.groups;
+    const start = found.index;
+    const end = start + found[0].length;
+    if (!word && !total) return segment;
+    // "Ek sayfa 1": without a separator, only a word that starts with a capital is a label of its own
+    const separated = start === 0 || before.trim() !== '' || /[([]$/.test(small.slice(0, start));
+    if (!separated && !(word && /^\p{Lu}/u.test(text.slice(start + before.length)) && !/(?:^|\s)ek$/.test(small.slice(0, start)))) return segment;
+
+    // Between two texts one separator stays, the one behind the number
+    let [from, to] = [start, end];
+    const bracketed = /[([]$/.test(text.slice(0, from)) && /^[)\]]/.test(text.slice(to));
+    if (bracketed) {
+        from = text.slice(0, from - 1).trimEnd().length;
+        to++;
+    } else if (/[([]$/.test(text.slice(0, from)) || /^[)\]]/.test(text.slice(to))) return segment;
+    else if (from > 0 && to < text.length) to -= after.length;
+    let at = 0;
+    return segment.map((item, i) => {
+        const [first, last] = [at, at += pieces[i].length];
+        if (item.type !== 'text' || last <= from || first >= to) return item;
+        return { ...item, text: item.text.slice(0, Math.max(from - first, 0)) + item.text.slice(Math.max(to - first, 0)) };
+    }).filter((item, i) => item.type !== 'text' || item.text !== '' || segment[i].text === '');
 }
 
 /**
