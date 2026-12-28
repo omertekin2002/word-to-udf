@@ -9716,8 +9716,11 @@ class DocxParser {
                 };
                 locate();
                 const { paragraph, blocks, last, props, paras, next } = this.parseParagraphAt(children, i, false, locate);
-                // The paragraphs joined to one of these over a deleted mark, which Word still counts
-                for (const child of children.slice(i, next)) this.body.paragraphs += JOINED_BY_ACCEPT.get(child) || 0;
+                // The paragraphs joined to one of these over a deleted mark, which Word still counts, and the
+                // frames with only a page break passed over on the way (see parseParagraphBlocks)
+                children.slice(i, next).forEach((child, k) => {
+                    this.body.paragraphs += (JOINED_BY_ACCEPT.get(child) || 0) + (k > 0 && this.onlyBreaks.has(child) ? 1 : 0);
+                });
                 i = next - 1;
                 if (paragraph) sequence.push(paragraph);
                 // Page breaks are block-level pageBreak items between the paragraphs and tables: the
@@ -10335,7 +10338,8 @@ class DocxParser {
      * and both paragraphs' text boxes follow it. A drop cap stays a paragraph of its own when no
      * paragraph follows it in its container, past bookmarks and other range markup (the container
      * ends, or a table or embedded content comes next), when it ends a section, or when the paragraph after it has a deleted mark, which
-     * may leave it out (see parseParagraphBlocks). Either way it is reported (dropCaps), with the
+     * may leave it out (see parseParagraphBlocks). A paragraph that is left out, a frame with only a page break in
+     * it, is passed over. Either way it is reported (dropCaps), with the
      * text of the paragraph it ends up in.
      * @param {Array<Element>} children - The container's children (see contentChildren)
      * @param {number} i - The index of the w:p to parse
@@ -10349,14 +10353,25 @@ class DocxParser {
         const alone = { ...first, last: para, props: para, paras: [para], next: i + 1 };
         if (!first.paragraph || this.paragraphFrame(childElement(para, 'pPr')) !== 'dropCap') return alone;
 
-        const next = nextBlockIndex(children, i + 1);
-        const following = children[next];
-        if (!following || following.localName !== 'p' || sectionBreakOf(para) || paragraphMarkDeleted(following)) {
-            this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
-            return alone;
-        }
+        // The text boxes of the paragraphs left out on the way (see parseParagraphBlocks), and the last of them
+        const skipped = [];
+        let last = para;
+        let next = i;
+        let following;
+        let second;
+        do {
+            const index = nextBlockIndex(children, next + 1);
+            following = children[index];
+            if (!following || following.localName !== 'p' || sectionBreakOf(last) || paragraphMarkDeleted(following)) {
+                this.addFinding('dropCaps', shortExample(paragraphText(first.paragraph)));
+                return { ...alone, blocks: [...first.blocks, ...skipped], last, next: next + 1 };
+            }
+            second = this.parseParagraphBlocks(following, inCell);
+            if (!second.paragraph) append(skipped, second.blocks);
+            last = following;
+            next = index;
+        } while (!second.paragraph);
 
-        const second = this.parseParagraphBlocks(following, inCell);
         const paragraph = second.paragraph;
         const firstText = paragraph.runs.find(run => run.type === 'text' && run.text.trim() !== '');
         const size = firstText ? firstText.fontSize : this.parseRunFormatting(following,
@@ -10368,7 +10383,7 @@ class DocxParser {
         this.addFinding('dropCaps', shortExample(paragraphText(paragraph)));
         return {
             paragraph,
-            blocks: [paragraph, ...first.blocks.slice(1), ...second.blocks.slice(1)],
+            blocks: [paragraph, ...first.blocks.slice(1), ...skipped, ...second.blocks.slice(1)],
             last: following,
             props: following,
             paras: [para, following],
@@ -10416,6 +10431,7 @@ class DocxParser {
         });
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
+        if (this.onlyBreaks.has(paragraph)) this.onlyBreaks.add(para);
         if ((paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) || this.onlyBreaks.has(paragraph)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
