@@ -7597,6 +7597,8 @@ class PdfParser {
                 top: line(table.has(true, cell.row, cell.x0, cell.x1)), bottom: line(table.has(true, cell.bottom, cell.x0, cell.x1)),
                 left: line(table.has(false, cell.column, cell.y0, cell.y1)), right: line(table.has(false, cell.right, cell.y0, cell.y1))
             };
+            const isDrawnNowhere = index => (table.has(false, index, cell.y0, cell.y1) || {}).virtual === true;
+            cell.isOpen = isDrawnNowhere(cell.column) || isDrawnNowhere(cell.right);
             // The cell's own color, which its text needn't repeat
             for (const letter of cell.letters || []) {
                 if (letter.background === cell.bgColor) delete letter.background;
@@ -7611,7 +7613,7 @@ class PdfParser {
         const pitchOf = this.pitchesOf(cells.map(cell => cell.lines));
         for (const cell of cells) cell.area = this.cellArea(cell, page.area, pitchOf);
         for (const cell of cells) cell.blocks = this.cellBlocks(cell, page);
-        this.alignColumns(cells);
+        this.alignCells(cells);
 
         // Rows of one height, though their lines were drawn a hair off, are written alike
         const heights = ys.slice(1).map((y, i) => y - ys[i]);
@@ -7707,8 +7709,10 @@ class PdfParser {
             const inset = Math.max(cell.insetLeft, cell.insetRight);
             const room = line => cell.x1 - cell.x0 - inset * 2 - (line.x1 - line.x0);
             // No room for one more letter
+            // (Where no text shows the margins, they can be wider than usual: a letter alone, which is no word, shows it)
+            const isLetter = ({ words: [word] }) => /^\p{Ll}$/u.test(word.text) && word.text !== 'o';
             const isFull = (line, next) => !endsWithSpace(line) && !LINE_HYPHEN.test(line.text) && next.y - line.y < line.size * 2 &&
-                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) < letterWidth(next.words[0].chars[0]) + 0.3;
+                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) < letterWidth(next.words[0].chars[0]) + (cell.hasMargin || !isLetter(next) ? 0.3 : 5.4);
             const { lines } = cell;
             for (let i = 0; i + 1 < lines.length; i++) {
                 let to = i;
@@ -7827,78 +7831,69 @@ class PdfParser {
     }
 
     /**
-     * Align the short texts of a column the way they line up with each other: at their ends, as
-     * amounts do, or in their middles. In one cell alone a wide margin looks like an indent.
+     * Align the texts of the cells. Each stands at its cell's left or right margin or in the middle; where
+     * no line is drawn beside the cell, or the text fills it, those over and under it and in its row tell.
+     * @param {Array<Object>} cells - See cellsOf, with their blocks and `isOpen`, whether a side isn't drawn
      */
-    alignColumns(cells) {
-        const columns = new Map();
-        const cellOf = new Map();
-        for (const cell of cells) {
-            for (const paragraph of cell.blocks) {
-                if (!paragraph.lines || paragraph.lines.length > 1 || paragraph.tabStops || paragraph.alignment === 'justify') continue;
-                const key = `${cell.column} ${cell.right}`;
-                if (!columns.has(key)) columns.set(key, []);
-                columns.get(key).push(paragraph);
-                cellOf.set(paragraph, cell);
+    alignCells(cells) {
+        const texts = cells.flatMap(cell => cell.blocks
+            .filter(({ lines, tabStops, area }) => lines && !tabStops && area && area.left === cell.area.left && area.right === cell.area.right)
+            .map(paragraph => ({ cell, paragraph, x0: least(paragraph.lines.map(line => line.x0)), x1: most(paragraph.lines.map(line => line.x1)) })));
+        const grouped = keyOf => {
+            const groups = new Map();
+            for (const text of texts) {
+                if (!groups.has(keyOf(text))) groups.set(keyOf(text), []);
+                groups.get(keyOf(text)).push(text);
             }
-        }
-        const align = (paragraph, alignment) => {
-            Object.assign(paragraph, { alignment, leftIndent: 0 });
-            delete paragraph.firstLineIndent;
+            return [...groups.values()];
         };
-        for (const paragraphs of columns.values()) {
-            const lines = paragraphs.map(paragraph => paragraph.lines[0]);
-            const group = place => heaviestGroup(lines.map(line => [place(line), 1]), 1.2);
-            const [starts, ends, middles] = [group(line => line.x0), group(line => line.x1), group(line => (line.x0 + line.x1) / 2)];
-            const isAt = (value, best) => Math.abs(value - best.value) <= 1.2;
-            // Amounts all as wide start level too: those that end at the cell's margin and start further from it
-            const amounts = paragraphs.filter(paragraph => {
-                const [line] = paragraph.lines;
-                const { x0, x1 } = cellOf.get(paragraph);
-                return paragraph.alignment === 'left' && SUM_OF_MONEY.test(line.text) && isAt(line.x0, starts) && isAt(line.x1, ends) &&
-                    x1 - line.x1 <= 7 && line.x0 - x0 >= x1 - line.x1 + 3;
-            });
-            if (amounts.length > 1 && amounts.length >= lines.length * 0.6) {
-                // (Longer ones start before them)
-                for (const paragraph of paragraphs) if (SUM_OF_MONEY.test(paragraph.lines[0].text) && isAt(paragraph.lines[0].x1, ends)) align(paragraph, 'right');
-                continue;
+        for (const column of grouped(({ cell }) => `${cell.column} ${cell.right}`)) {
+            const shown = sharedAlignments(column.flatMap(({ paragraph }) => paragraph.lines));
+            for (const text of column) {
+                const { cell, paragraph: { lines } } = text;
+                const byColumn = shown.splice(0, lines.length);
+                // The lines of one text show it themselves
+                const own = lines.length > 1 ? sharedAlignments(lines).map(found => found && found.alignment) : [];
+                const apart = {
+                    left: Math.abs(text.x0 - cell.x0 - cell.insetLeft), right: Math.abs(cell.x1 - text.x1 - cell.insetRight),
+                    center: Math.abs(text.x0 - cell.x0 - (cell.x1 - text.x1)) / 2
+                };
+                const [nearest, next] = Object.keys(apart).sort((a, b) => apart[a] - apart[b]);
+                text.fits = Object.keys(apart).filter(key => apart[key] <= 1.3);
+                const isClear = text.fits.length > 0 && apart[next] - apart[nearest] >= 0.5;
+                const [found] = byColumn.every(other => other && other.alignment === byColumn[0].alignment) ? byColumn : [null];
+                if (own.length > 0 && own.every(alignment => alignment === own[0] && alignment !== null && alignment !== 'left')) [text.alignment] = own;
+                else if (own.filter(alignment => alignment === 'left').length > own.length / 2) text.alignment = 'left';
+                // (Texts indented alike can stand in the middle of a cell by chance)
+                else if (isClear && !cell.isOpen && !(nearest === 'center' && found && found.count > 2)) text.alignment = nearest;
+                else if (found) text.alignment = found.alignment;
+                else if (isClear) text.alignment = nearest;
             }
-            // Numbers all as wide end and have their middles level, too. In the middle of their cells they are
-            // centered, wherever a heading at the left happens to end
-            const middleOf = ({ lines: [line] }) => (line.x0 + line.x1) / 2;
-            const values = paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0 && /\d/.test(paragraph.lines[0].text));
-            const centered = values.filter(paragraph => {
-                const { x0, x1 } = cellOf.get(paragraph);
-                return Math.abs(middleOf(paragraph) - (x0 + x1) / 2) <= 1.5 && x1 - paragraph.lines[0].x1 > 8;
-            });
-            if (centered.length > 1 && centered.length === values.length && values.length >= paragraphs.length - 1) {
-                for (const paragraph of centered) align(paragraph, 'center');
-                for (const paragraph of paragraphs) if (!values.includes(paragraph) && Math.abs(middleOf(paragraph) - middleOf(centered[0])) <= 1.5) align(paragraph, 'center');
-                continue;
-            }
-            for (const [best, place, alignment] of [[ends, line => line.x1, 'right'], [middles, line => (line.x0 + line.x1) / 2, 'center']]) {
-                const own = paragraphs.filter(({ lines: [line] }) => isAt(place(line), best));
-                const from = own.map(({ lines: [line] }) => line.x0);
-                if (best.weight < 2 || best.weight <= starts.weight || best.weight < lines.length * 0.6 || most(from) - least(from) <= 4) continue;
-                for (const paragraph of own) align(paragraph, alignment);
-                break;
+            const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0));
+            for (const text of column) if (!text.alignment && text.fits.includes(usual)) text.alignment = usual;
+        }
+        for (const row of grouped(({ cell }) => cell.row)) {
+            const usual = this.sharedOf(row);
+            for (const text of row) {
+                const { cell } = text;
+                // (Not where it would move the text)
+                const isNear = text.fits.includes(usual) || (cell.isOpen && usual === 'center' && Math.abs(text.x0 - cell.x0 - (cell.x1 - text.x1)) <= 12);
+                if (!text.alignment && isNear) text.alignment = usual;
             }
         }
-        // In a row of centered texts, one that fills its cell is centered too
-        const rows = new Map();
-        for (const cell of cells.filter(({ lines }) => lines.length > 0)) {
-            if (!rows.has(cell.row)) rows.set(cell.row, []);
-            rows.get(cell.row).push(cell);
+        for (const { cell, paragraph, alignment, x0 } of texts) {
+            if (!alignment || alignment === paragraph.alignment || (alignment === 'left' && paragraph.alignment === 'justify')) continue;
+            const indent = alignment === 'left' ? Math.floor(x0 - cell.area.left) : 0;
+            Object.assign(paragraph, { alignment, leftIndent: indent > 6 ? indent : 0 });
+            delete paragraph.firstLineIndent;
+            if (alignment !== 'left') delete paragraph.rightIndent;
         }
-        for (const row of rows.values()) {
-            const texts = row.flatMap(cell => cell.blocks.filter(block => block.lines).map(paragraph => ({ cell, paragraph })));
-            const centered = texts.filter(({ paragraph }) => paragraph.alignment === 'center');
-            if (centered.length < 2 || centered.length < texts.length * 0.5) continue;
-            for (const { cell, paragraph } of texts) {
-                const isEven = paragraph.lines.every(line => Math.abs(line.x0 - cell.x0 - (cell.x1 - line.x1)) <= 1.5);
-                if (paragraph.alignment === 'left' && !paragraph.tabStops && isEven) align(paragraph, 'center');
-            }
-        }
+    }
+
+    /** How most of some texts are aligned, of those that show it; or null */
+    sharedOf(texts) {
+        const known = texts.map(({ alignment }) => alignment).filter(Boolean);
+        return ['left', 'center', 'right'].find(alignment => known.filter(other => other === alignment).length > known.length / 2) || null;
     }
 
     /** The text of a cell that runs up or down the page, written across */
@@ -8078,7 +8073,13 @@ class PdfParser {
                 const [end, [start]] = [lines[lines.length - 1], other.blocks[0].lines || []];
                 return lines[0].words.length > 2 || (written.length === 1 && Boolean(start) && /^\p{Ll}/u.test(start.text) && end.x1 + this.neededRoom(end, start) >= cell.box.area.right - 1.5);
             });
-        const isCut = written.length > 0 && written.every(carriesOn) && (isUnlabelled || written.some(isLong));
+        // A new sentence goes on there too, where every other row has a label
+        const isProse = text => text.split(/\s+/).length > 4;
+        const others = [...table.rows, ...next.rows].filter(row => row !== below);
+        const isOnlyRest = others.length > 2 && others.every(({ cells: [cell] }) => cell.vMergeContinue || this.cellText(cell) !== '') && filled.includes(pairs[0]) &&
+            !written.includes(pairs[0]) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart &&
+            written.every(({ cell, text }) => isProse(text) && isProse(this.cellText(cell)));
+        const isCut = written.length > 0 && (isOnlyRest || (written.every(carriesOn) && (isUnlabelled || written.some(isLong))));
         // Without a line at the page's end, the rows' other lines tell that a row goes on, if its
         // first text isn't followed by another one
         const isOpen = table.isOpenAtFoot && next.isOpenAtTop && !table.hasOpenRows && !next.hasOpenRows && written.length > 0 && written.every(pair => filled.includes(pair)) &&

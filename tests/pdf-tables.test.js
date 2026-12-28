@@ -1066,3 +1066,126 @@ test('labels and quantities at the middle of amounts broken over two lines are w
     });
     assert.ok(!outline(await convert(form)).some(text => /Hayır bedeli/.test(text)));
 });
+
+// ---- How the texts of cells are aligned -------------------------------------------------------
+
+const ALIGNED = { l: (own, [from], y, text, options, margin) => own.text(from + margin, y, text, options), r: (own, [, to], y, text, options, margin) => own.right(to - margin, y, text, options),
+    c: (own, [from, to], y, text, options) => own.text((from + to - widthOf(text, 12)) / 2, y, text, options) };
+/** Rows of texts, each set as the letters of its row in `how` say, in the columns between xs */
+function set(target, xs, top, rows, how, margin = 5.4) {
+    rows.forEach((cells, i) => cells.forEach((text, j) => {
+        if (text) ALIGNED[how[Math.min(i, how.length - 1)][j]](target, [xs[j], xs[j + 1]], top + i * 18 + 13, text, i === 0 ? { font: 'B' } : {}, margin);
+    }));
+    return target;
+}
+const letterOf = ({ alignment }) => (alignment === 'justify' ? 'l' : alignment[0]);
+const alignedOf = table => Array.from(table.rows, row => Array.from(row.cells, cell => letterOf(blocksOf(cell)[0])).join(''));
+const levels = (count, top = 120) => Array.from({ length: count + 1 }, (_, i) => top + i * 18);
+
+test('texts in cells are aligned as they stand there, whatever stands over them and whether lines are drawn between the columns', async () => {
+    const xs = [72, 122, 232, 372, 522];
+    const values = [['1', '18.01.2024', '47.536,32', '43.628,19'], ['2', '18.02.2024', '920,94', '388,68'], ['3', '03.03.2024', '1.232.070,75', '1.616.125,71']];
+    const rows = [['No', 'Vade Tarihi', 'Ödenecek Tutar', 'Bakiye'], ...values];
+    for (const how of [['cccc', 'cccc'], ['cccc', 'llrr'], ['llll', 'ccrr'], ['llll', 'llll'], ['cccc', 'clcr']]) {
+        // (Dates all as wide under a heading that isn't centered show nothing by themselves)
+        for (const isRuled of how[1] === 'ccrr' ? [true] : [true, false]) {
+            const target = across(set(page(), xs, 120, rows, how), levels(4));
+            if (isRuled) down(target, xs, [120, 192]);
+            const [table] = tablesOf(await convert(target));
+            assert.deepEqual(viewOf(table), rows.map(row => row.join(' · ')), `${how} ${isRuled}`);
+            assert.deepEqual(alignedOf(table), [how[0], how[1], how[1], how[1]], `${how} ${isRuled}`);
+        }
+    }
+});
+
+test('dates that nearly fill their cells are at the left where they begin at the margin', async () => {
+    const xs = [72, 145, 372, 522];
+    const rows = [['Tarih', 'Açıklama', 'Tutar'], ['28.06.2019', 'Keşif harcı', '1.250,00'], ['27.01.2023', 'Tebligat gideri', '350,00'], ['05.06.2024', 'Posta', '75,50']];
+    const target = down(across(set(page(), xs, 120, rows, ['ccc', 'llr'], 5.4), levels(4)), xs, [120, 192]);
+    assert.deepEqual(alignedOf(tablesOf(await convert(target))[0]), ['ccc', 'llr', 'llr', 'llr']);
+});
+
+test('the columns of a table with lines only across part where its texts\' alignment puts their edges', async () => {
+    const xs = [72, 132, 252, 402, 522];
+    const rows = [['No', 'Vade', 'Ödenecek', 'Kalan'], ['1', '18.01.2024', '7.536,32', '43.628,19'], ['2', '3 Mart', '920,94', '388,68'], ['3', '03.03.2024', '32.070,75', '1.616.125,71']];
+    const [table] = tablesOf(await convert(across(set(page(), xs, 120, rows, ['cccc']), levels(4))));
+    assert.deepEqual(Array.from(table.columnWidths, Math.round), [60, 120, 150, 120]);
+});
+
+test('one letter of a word broken in a narrow cell belongs to it where nothing shows the cells\' margins', async () => {
+    const xs = [72, 122, 232, 372];
+    const target = page();
+    down([120, 150, 168, 186].reduce((own, y) => own.line(72, y, 372, y), target), xs, [120, 186]);
+    ALIGNED.c(target, xs, 132, 'Taksi', { font: 'B' });
+    ALIGNED.c(target, xs, 146, 't', { font: 'B' });
+    [['', 'Vade', 'Tutar'], ['1', '18.01.2024', '7.536,32'], ['2', '18.02.2024', '920,94']].forEach((cells, i) => cells.forEach((text, j) => {
+        if (text) ALIGNED.c(target, [xs[j], xs[j + 1]], [132, 163, 181][i], text);
+    }));
+    assert.equal(viewOf(tablesOf(await convert(target))[0])[0], 'Taksit · Vade · Tutar');
+});
+
+// ---- Headings in two levels and rows over several columns --------------------------------------
+
+test('a heading over several columns stays over them in a table with lines only across', async () => {
+    const xs = [72, 172, 262, 352, 442, 522];
+    const body = [['Ocak 2024', '50,24', '82.091,33', '17.594,46', '932,68'], ['Şubat 2024', '798,11', '482,42', '921,89', '52.602,98'], ['Mart 2024', '1.250,00', '75,00', '12.300,00', '8,50']];
+    for (const [isRuled, isMiddle] of [[true, true], [true, false], [false, true]]) {
+        const target = page();
+        [120, 156, 174, 192, 210].forEach(y => target.line(72, y, 522, y));
+        if (isRuled) target.line(172, 138, 522, 138);
+        ALIGNED.c(target, [72, 172], isMiddle ? 142 : 133, 'Dönem', { font: 'B' });
+        ALIGNED.c(target, [172, 352], 133, 'Ödenen', { font: 'B' });
+        ALIGNED.c(target, [352, 522], 133, 'Ödenmesi Gereken', { font: 'B' });
+        ['Asıl', 'Ek', 'Asıl', 'Ek'].forEach((text, i) => ALIGNED.c(target, [xs[i + 1], xs[i + 2]], 151, text, { font: 'B' }));
+        body.forEach((cells, i) => cells.forEach((text, j) => ALIGNED[j === 0 ? 'l' : 'r'](target, [xs[j], xs[j + 1]], 169 + i * 18, text, {}, 5.4)));
+        const [table] = tablesOf(await convert(target));
+        assert.deepEqual(viewOf(table), ['Dönem · Ödenen<2> · Ödenmesi Gereken<2>', '^ · Asıl · Ek · Asıl · Ek', ...body.map(row => row.join(' · '))], `${isRuled} ${isMiddle}`);
+    }
+});
+
+test('a row of one cell over all columns is part of a table without lines at its sides', async () => {
+    const xs = [72, 122, 422, 522];
+    const target = across(page(), levels(6));
+    down(target, xs.slice(1, 3), [120, 138]);
+    down(target, xs.slice(1, 3), [156, 192]);
+    down(target, xs.slice(1, 3), [210, 228]);
+    const rows = [['No', 'Tanımı', 'Bitiş'], ['A. Denetim Hakkı'], ['1', 'İrsaliye', '22.03.2024'], ['2', 'Araç kira formu', '27.06.2022'], ['B. Ceza Koşulu'], ['3', 'Sözleşme', '19.07.2020']];
+    rows.forEach((cells, i) => cells.forEach((text, j) => target.text(xs[j] + 5, 133 + i * 18, text)));
+    const tables = tablesOf(await convert(target));
+    assert.deepEqual(tables.map(viewOf), [rows.map(row => (row.length === 1 ? `${row[0]}<3>` : row.join(' · ')))]);
+});
+
+test('a first column merged over several rows stays in a table without lines at its sides', async () => {
+    const xs = [72, 172, 422, 522];
+    const target = page();
+    [120, 138, 192, 246].forEach(y => target.line(72, y, 522, y));
+    [156, 174, 210, 228].forEach(y => target.line(172, y, 522, y));
+    down(target, xs.slice(1, 3), [120, 246]);
+    const rows = [['Taraf', 'Delil', 'Durum'], ['', 'Banka dekontu', 'Sunuldu'], ['Davacı', 'Kira sözleşmesi', 'Bekleniyor'], ['', 'Tapu senedi', 'Sunuldu'], ['', 'Keşif tutanağı', 'Sunuldu'], ['Davalı', 'Fatura', 'Bekleniyor'], ['', 'Yazışmalar', 'Sunuldu']];
+    write(target, xs, levels(6), rows);
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), ['Taraf · Delil · Durum', 'Davacı · Banka dekontu · Sunuldu', '^ · Kira sözleşmesi · Bekleniyor', '^ · Tapu senedi · Sunuldu',
+        'Davalı · Keşif tutanağı · Sunuldu', '^ · Fatura · Bekleniyor', '^ · Yazışmalar · Sunuldu']);
+});
+
+test('the word before a total that ends beside the next column\'s heading joins no columns', async () => {
+    const xs = [72, 152, 332, 422, 522];
+    const target = across(page(), levels(5));
+    const rows = [['Tarih', 'Açıklama', 'Belge', 'Tutar'], ['28.06.2019', 'Keşif harcı', 'A-2386', '1.250,00'], ['27.01.2023', 'Tebligat', 'B-1130', '350,00'], ['05.06.2024', 'Posta', 'C-0007', '75,50']];
+    set(target, xs, 120, rows, ['llll', 'llcr'], 2.5);
+    target.right(419.5, 205, 'TOPLAM').right(519.5, 205, '1.675,50');
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).slice(0, 4), rows.map(row => row.join(' · ')));
+    assert.match(viewOf(table)[4], /TOPLAM.* · 1\.675,50$/);
+});
+
+test('a new sentence of a row the page\'s end cuts goes back to it where every other row has a label', async () => {
+    const xs = [72, 172, 522];
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const labels = ['Bir', 'İki', 'Üç', 'Dört'];
+    first.table(xs, [700, 720, 740, 760], labels.slice(0, 3).map(label => [label, `${label} numaralı talebe verilen cevap şudur.`]));
+    second.table(xs, [72, 92, 112], [['', 'Bu konuda ayrıca keşif yapılması da istenmiştir.'], ['Dört', 'Dört numaralı talebe verilen cevap budur.']]);
+    second.paragraph(200, BODY);
+    const [table] = tablesOf(await convert([first, second]));
+    assert.equal(table.rows.length, 4);
+    assert.match(viewOf(table)[2], /^Üç · .*cevap şudur\..*Bu konuda ayrıca keşif/);
+});
