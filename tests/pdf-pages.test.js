@@ -1400,3 +1400,16 @@ test('a heading in the middle of the tables under it is centered, where nothing 
     assert.deepEqual([textOf(heading), heading.alignment, heading.leftIndent || 0], ['EK-1 LİSTE', 'center', 0]);
     assert.ok(Math.abs(parsed.pageSetup.rightMargin - 78) < 2, String(parsed.pageSetup.rightMargin));
 });
+
+test('a title in the middle over the line of a footer is centered, though the margins differ and the line left the text', async () => {
+    const page = new PdfPage();
+    // Margins of 50 and 80 points, and no line of text that shows the right one
+    page.text(282.5 - widthOf('ÖRNEK BEYAN BAŞLIĞI', 12) / 2, 70, 'ÖRNEK BEYAN BAŞLIĞI', { font: 'B' });
+    ['Birinci kısa paragraf burada biter.', 'İkinci paragraf biraz daha uzundur ama o da kısa kalır.', 'Üçüncü paragraf.'].forEach((text, i) => page.text(50, 110 + i * 34, text));
+    page.line(50, 800, 515, 800).text(50, 812, 'Örnek Cad. No: 5', { size: 9 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [title] = parsed.elements;
+    assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Cad. No: 5']);
+    assert.deepEqual([textOf(title), title.alignment, title.leftIndent || 0], ['ÖRNEK BEYAN BAŞLIĞI', 'center', 0]);
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - 80) < 2, String(parsed.pageSetup.rightMargin));
+});
