@@ -1209,7 +1209,7 @@ class PdfPageInterpreter {
             group: { alpha: 1, blend: 'source-over', masked: false, masks: [] },
             // What a fill shows only through: a mask's letters (null without a mask), the letters clipped
             // to; and the operators of a pattern with text in it
-            mask: null, softMask: null, clipLetters: [], pattern: null, tile: null,
+            mask: null, softMask: null, clipLetters: [], pattern: null, tile: null, strokeTile: null,
             font: null, fontSize: 0, direction: 1, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, mode: 0,
             textMatrix: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0
         };
@@ -1245,7 +1245,7 @@ class PdfPageInterpreter {
     /** How much what is painted now in a color hides what is under it: 0 to 1 */
     hiding(color, isStroke = false) {
         const { blend, masked, group, isTiled } = this.state;
-        if (masked || group.masked || (color === null && isTiled && !isStroke && !this.tile().isWhole)) return 0;
+        if (masked || group.masked || (color === null && (isStroke ? this.state.strokeTile : isTiled) && !this.tile(isStroke).isWhole)) return 0;
         const modes = [blend, group.blend].filter(mode => mode !== 'source-over');
         if (modes.length === 0) return this.opacity(isStroke);
         // Multiplied with what is under it, only a dark color hides it; a highlight doesn't
@@ -1254,13 +1254,13 @@ class PdfPageInterpreter {
     }
 
     /**
-     * How the pattern areas are filled with now covers them, seen on a grid of points of one tile
-     * @returns {{isWhole: boolean, color: ?string, share: number}} isWhole: it leaves no gaps; color:
-     *   its color, if it has only one; share: how much of the area it covers
+     * How the pattern areas are filled (or lines stroked) with now covers them, seen on a grid of points of one tile
+     * @returns {{isWhole: boolean, color: ?string, share: number, isEmpty: boolean}} isWhole: it leaves no gaps;
+     *   color: its color, if it has only one; share: how much of the area it covers; isEmpty: it draws nothing
      */
-    tile() {
-        const none = { isWhole: false, color: null, share: 0 };
-        const [, color, operators, matrix, bbox, xStep, yStep] = this.state.tile || [];
+    tile(isStroke = false) {
+        const none = { isWhole: false, color: null, share: 0, isEmpty: false };
+        const [, color, operators, matrix, bbox, xStep, yStep] = (isStroke ? this.state.strokeTile : this.state.tile) || [];
         if (!operators || !operators.fnArray || operators.fnArray.length > 20000 || !bbox || !xStep || !yStep) return none;
         if (!TILES.has(operators)) TILES.set(operators, new Map());
         const known = TILES.get(operators);
@@ -1287,9 +1287,22 @@ class PdfPageInterpreter {
         }
         const isClose = bbox[2] - bbox[0] >= Math.abs(xStep) * 0.99 && bbox[3] - bbox[1] >= Math.abs(yStep) * 0.99;
         const share = count / (steps * steps) * Math.min(1, (bbox[2] - bbox[0]) / Math.abs(xStep)) * Math.min(1, (bbox[3] - bbox[1]) / Math.abs(yStep));
-        const found = { isWhole: isClose && !hasPictures && count === steps * steps, color: colors.size === 1 ? [...colors][0] : null, share };
+        const found = { isWhole: isClose && !hasPictures && count === steps * steps, color: colors.size === 1 ? [...colors][0] : null, share,
+            isEmpty: [cell.covers, cell.unclear, cell.rules, cell.dots, cell.drawings].every(items => items.length === 0) };
         known.set(key, found);
         return found;
+    }
+
+    /**
+     * The color a thin line is written in: its own, or the one of the pattern it is painted with. A line
+     * too thin to show which pattern that is still is one, in black, or in gray for a gradient.
+     */
+    lineColor(isStroke) {
+        const [color, tile] = isStroke ? [this.state.stroke, this.state.strokeTile] : [this.state.fill, this.state.tile];
+        if (color !== null) return color;
+        if (!tile) return '#808080';
+        const { color: own, isEmpty } = this.tile(isStroke);
+        return isEmpty ? null : own || '#000000';
     }
 
     /** Whether what is painted now in a color hides what is under it by itself */
@@ -1419,7 +1432,10 @@ class PdfPageInterpreter {
         this.state.fill = pdfColor(color);
         this.state.pattern = null;
     }
-    setStrokeRGBColor(color) { this.state.stroke = pdfColor(color); }
+    setStrokeRGBColor(color) {
+        this.state.stroke = pdfColor(color);
+        this.state.strokeTile = null;
+    }
     setFillColorN(...pattern) {
         this.state.fill = null;
         // Whether a tile leaves gaps isn't known
@@ -1428,7 +1444,10 @@ class PdfPageInterpreter {
         const operators = this.state.isTiled && pattern[2];
         this.state.pattern = operators && operators.fnArray && operators.fnArray.includes(this.library.OPS.showText) ? pattern : null;
     }
-    setStrokeColorN() { this.state.stroke = null; }
+    setStrokeColorN(...pattern) {
+        this.state.stroke = null;
+        this.state.strokeTile = pattern[0] === 'TilingPattern' ? pattern : null;
+    }
     setGState(entries) {
         for (const [key, value] of entries) {
             if (key === 'LW') this.setLineWidth(value);
@@ -1801,6 +1820,10 @@ class PdfPageInterpreter {
         if (!fills && !strokes) return;
         // Through a soft mask (a blurred shadow) an area's own color isn't what is seen
         const color = { stroke: mask ? null : blendColor(this.state.stroke, this.opacity(true)), fill: mask ? null : this.state.fill };
+        const ruled = isStroke => {
+            const own = isStroke ? color.stroke : color.fill;
+            return own !== null || mask ? own : blendColor(this.lineColor(isStroke), this.opacity(isStroke));
+        };
         const subpaths = readSubpaths(data, ctm).filter(({ points }) => points.length > 1);
         if (subpaths.length === 0) return;
         const evenOdd = /^(?:closeEO|eo)/i.test(operation);
@@ -1825,6 +1848,10 @@ class PdfPageInterpreter {
             for (const bar of bars) this.addCover({ ...bar, paint }, seen, hiding);
             if (bars.length === 0) this.addCover({ ...whole, paint, contains: (x, y) => isInside(outlines, evenOdd, x, y) }, seen, hiding);
         }
+        if (strokes && this.state.stroke === null && this.state.strokeTile && !mask) {
+            const { isWhole, color: own } = this.tile(true);
+            if (isWhole && own) color.stroke = blendColor(own, this.opacity(true));
+        }
         if (strokes && width >= 1) {
             const reach = { x0: whole.x0 - width / 2, y0: whole.y0 - width / 2, x1: whole.x1 + width / 2, y1: whole.y1 + width / 2 };
             this.addCover({ ...reach, paint: mask ? null : this.state.stroke, isThin: width <= MAX_RULE_THICKNESS, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) },
@@ -1845,7 +1872,7 @@ class PdfPageInterpreter {
             const isSlanted = edges.some(([a, b]) => Math.abs(a[0] - b[0]) > RULE_SLANT && Math.abs(a[1] - b[1]) > boxHeight(box) / 2);
             const isLetter = Math.max(boxWidth(box), boxHeight(box)) < 12 && (curved || (boxHeight(box) >= 3.5 && (isSlanted || subpath.outline.length > 6)));
             if (fills && !strokes && isThin && !isLetter) {
-                this.addRule(box, color.fill, Math.min(boxWidth(box), boxHeight(box)), true);
+                this.addRule(box, ruled(false), Math.min(boxWidth(box), boxHeight(box)), true);
             } else if (curved || !isSquare || (isThin && isLetter && !strokes)) {
                 this.addDrawing(box, strokes ? width : 0, { ...subpath, fills, strokes, color: fills ? color.fill : color.stroke });
             } else {
@@ -1853,7 +1880,7 @@ class PdfPageInterpreter {
                 if (strokes) {
                     const style = this.dashStyle();
                     for (const edge of edges) {
-                        if (width < MIN_BAND_THICKNESS) this.addRule(boxAround(edge), color.stroke, width, false, style);
+                        if (width < MIN_BAND_THICKNESS) this.addRule(boxAround(edge), ruled(true), width, false, style);
                         else this.addFill(intersectBoxes(growAcross(boxAround(edge), width / 2), clip), color.stroke);
                     }
                 }

@@ -833,3 +833,24 @@ test('text in a box with wide margins isn\'t centered', async () => {
     const { parsed } = await convertPdf(buildPdf([page]));
     assert.notEqual(tablesIn(parsed)[0].rows[0].cells[0].paragraphs[0].alignment, 'center');
 });
+
+test('table lines painted with a pattern are lines, in its color', async () => {
+    const rows = [['Ad', 'Tutar'], ['Ali Kaya', '2.350,00'], ['Can Er', '1.150,00']];
+    const [xs, ys] = [[72, 252, 432], [100, 120, 140, 160]];
+    const up = y => 841.89 - y;
+    const tablesWith = async (data, isFilled) => {
+        const page = new PdfPage();
+        rows.forEach((row, i) => row.forEach((text, k) => page.text(xs[k] + 5, ys[i] + 14, text, { size: 11 })));
+        const lines = [...ys.map(y => [xs[0], y, xs[2], y]), ...xs.map(x => [x, ys[0], x, ys[3]])];
+        page.raw(`q /Pattern cs /Pattern CS /Ti scn /Ti SCN 0.75 w ${lines.map(([x0, y0, x1, y1]) => (isFilled
+            ? `${x0} ${up(y1)} ${Math.max(x1 - x0, 0.75)} ${Math.max(y1 - y0, 0.75)} re f` : `${x0} ${up(y0)} m ${x1} ${up(y1)} l S`)).join(' ')} Q`);
+        const tile = { dictionary: '/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10 /Resources << >>', data };
+        return tablesIn((await convertPdf(buildPdf([page], { objects: { tile }, resources: '/Pattern << /Ti @tile >>' }))).parsed);
+    };
+    for (const isFilled of [false, true]) {
+        const [table] = await tablesWith('0.2 0.3 0.5 rg 0 0 10 10 re f', isFilled);
+        assert.deepEqual(rowsIn([table]), rows.map(row => row.join(' | ')));
+        assert.match(table.rows[0].cells[0].borders.top.color, /^334[CD]80$/);
+        assert.equal((await tablesWith('1 g 0 0 10 10 re f', isFilled)).length, 0);
+    }
+});
