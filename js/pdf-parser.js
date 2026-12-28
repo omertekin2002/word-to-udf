@@ -2780,6 +2780,7 @@ class PdfParser {
             if (CONJUNCTION.test(start) || (line.words.length === 1 && LIST_MARKER.test(end))) return apart;
             return { ...joined, guessed: this.isSplitWord(end, start) && !this.isKnownCompound(end, start) };
         }
+        if (last.chars[last.chars.length - 1].isBroken) return joined;
         if (spaceAfter) return apart;
         // A file number, "2024/" and "1234"
         if (/\d\/$/.test(end) && /^\d/.test(start)) return joined;
@@ -7054,6 +7055,7 @@ class PdfParser {
             cell.overlays = all.filter(own => own.overlay);
         }
         measureCells(cells);
+        this.findBrokenWords(cells);
         // The lines of text next to each other in the cells show their spacing, not the page's
         const pitchOf = this.pitchesOf(cells.map(cell => cell.lines));
         for (const cell of cells) cell.area = this.cellArea(cell, page.area, pitchOf);
@@ -7130,6 +7132,55 @@ class PdfParser {
     }
 
     /**
+     * Find the words and amounts wider than their cells, which a word processor breaks between any two
+     * letters without a hyphen, and mark the letters they are broken after (isBroken). Two short words that
+     * fill a line each look the same, so letters are joined only where something shows that it is one word.
+     */
+    findBrokenWords(cells) {
+        const lastOf = line => line.words[line.words.length - 1];
+        const endsWithSpace = line => Boolean(lastOf(line).chars.at(-1).spaceAfter);
+        const known = this.vocabulary ? this.vocabulary.words : new Set();
+        const small = text => text.toLocaleLowerCase('tr');
+        // Where a word that ends a line has its space with it, one without it goes on
+        const showsSpaces = Boolean(this.vocabulary && this.vocabulary.endsSpaces) || cells.some(({ lines }) => lines.slice(0, -1).some(endsWithSpace));
+        const candidates = [];
+        for (const cell of cells) {
+            const inset = Math.max(cell.insetLeft, cell.insetRight);
+            const room = line => cell.x1 - cell.x0 - inset * 2 - (line.x1 - line.x0);
+            // No room for one more letter
+            const isFull = (line, next) => !endsWithSpace(line) && !LINE_HYPHEN.test(line.text) && next.y - line.y < line.size * 2 &&
+                room(line) > -1.5 - Math.abs(cell.insetLeft - cell.insetRight) && room(line) < letterWidth(next.words[0].chars[0]) + 0.3;
+            const { lines } = cell;
+            for (let i = 0; i + 1 < lines.length; i++) {
+                let to = i;
+                while (to + 1 < lines.length && isFull(lines[to], lines[to + 1])) to++;
+                if (to === i) continue;
+                // An amount, whole only with all its pieces
+                const isWhole = text => /^\d{1,3}(?:(?:\.\d{3})*,\d{2}(?: (?:TL|TRY|USD|EUR|₺))?|(?:\.\d{3})+ (?:TL|TRY|USD|EUR|₺))$/.test(text);
+                const joined = lines.slice(i, to + 1).map((_, k, { length }) => lines.slice(i, i + length - k).map(({ text }) => text).join(''));
+                const count = joined.length - joined.findIndex(isWhole);
+                if (joined.some(isWhole) && count > 1 && !isWhole(lines[i].text) && /[\d.,]$/.test(lines[i].text)) {
+                    for (const line of lines.slice(i, i + count - 1)) lastOf(line).chars.at(-1).isBroken = true;
+                    i += count - 2;
+                    continue;
+                }
+                const [line, next] = [lines[i], lines[i + 1]];
+                const [end, start] = [line.text, (/^\p{L}+/u.exec(next.words[0].text) || [''])[0]];
+                const isOneCase = /^\p{Lu}{2,}$/u.test(end) ? /^\p{Lu}+$/u.test(start) : /^\p{L}*\p{Ll}$/u.test(end) && /^\p{Ll}+$/u.test(start);
+                if (line.words.length > 1 || !isOneCase) continue;
+                const isKnown = known.has(small(end + start));
+                // No word begins so, but "o" and what is borrowed: "plan", "spor"
+                const isRest = /^\p{Ll}+$/u.test(start) && !/^(?:v[bsd]|md|sk|cd|bkz|dk|sn|kg|km|cm|mm|gr|lt)$/.test(start) &&
+                    (start.length === 1 ? start !== 'o' && next.words[0].text.length === 1 : /^[^aeıioöuüâîû]{2}/.test(start) && !/^(?:s|.[lr])/.test(start));
+                candidates.push({ cell, line, isBroken: isKnown || isRest || showsSpaces });
+            }
+        }
+        // A column too narrow for one word is so for others
+        const narrow = new Set(candidates.filter(({ isBroken }) => isBroken).map(({ cell }) => cell.column));
+        for (const { cell, line } of candidates) if (narrow.has(cell.column)) lastOf(line).chars.at(-1).isBroken = true;
+    }
+
+    /**
      * What a cell holds from the top down: paragraphs, with the empty space between them, pictures
      * and the tables in it; sets the cell's vertical alignment
      */
@@ -7194,7 +7245,8 @@ class PdfParser {
         }
         // The rest of a value broken between two digits shows how the whole is aligned
         const rest = paragraph.lines[paragraph.lines.length - 1];
-        if (paragraph.lines.length === 2 && rest.x0 > paragraph.lines[0].x0 + SAME_POSITION && this.isBrokenValue(paragraph.lines[0].text, rest.text, paragraph.lines[0])) {
+        const isBroken = ({ words, text }) => Boolean(words[words.length - 1].chars.at(-1).isBroken) || this.isBrokenValue(text, rest.text, paragraph.lines[0]);
+        if (paragraph.lines.length === 2 && rest.x0 > paragraph.lines[0].x0 + SAME_POSITION && isBroken(paragraph.lines[0])) {
             result.alignment = Math.abs(rest.x0 + rest.x1 - left - right) <= rest.size * 0.5 ? 'center' : 'right';
         }
         // The longest line of any text ends where the cell's text does
