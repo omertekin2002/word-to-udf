@@ -547,6 +547,18 @@ test('a heading that stands over none of its column\'s values is still that colu
     }
 });
 
+test('the word before a total that stands under no other text is in the column beside it', async () => {
+    const amounts = ['813,69', '40.031,30', '20.060,30'];
+    const rows = [['Sıra', 'Kalem', 'Tutar'], ...amounts.map((amount, i) => [String(i + 1), ['Hafta tatili', 'Kira farkı'][i % 2], amount])];
+    const ys = [120, 138, 156, 174, 192, 210];
+    const target = across(page(), ys);
+    rows.forEach(([number, item, amount], i) => target.text(77, ys[i] + 13, number).text(127, ys[i] + 13, item).right(517, ys[i] + 13, amount));
+    target.text(330, ys[4] + 13, 'TOPLAM').right(517, ys[4] + 13, '60.905,29');
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).slice(0, 4), rows.map(row => row.join(' · ')));
+    assert.ok(/TOPLAM · 60\.905,29$/.test(viewOf(table)[4]), viewOf(table)[4]);
+});
+
 test('a table with lines around and between its columns alone keeps its rows', async () => {
     const rows = [['Dönem', 'Gün', 'Brüt', 'Fark'], ['Ocak 2019', '27', '9.077,37', ''], ['Mart 2019', '30', '10.006,65', '2.025,26'],
         ['Mayıs 2019', '13', '8.110,00', '95,10'], ['Eylül 2019', '29', '9.330,00', '1.204,00']];

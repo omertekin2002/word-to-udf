@@ -476,14 +476,15 @@ function carriedOn(lines, xs) {
 }
 
 /**
- * Join a column that only the first row has text in with the one next to it that is empty there: a heading
- * that doesn't stand over any of its values, such as one at the left over amounts at the right
+ * Join a column that only the first or the last row has text in with the one next to it that is empty
+ * there: the word before a total, or a heading that doesn't stand over any of its values, such as one
+ * at the left over amounts at the right
  */
 function joinLoneColumns(columns, rows) {
     const rowsOf = column => rows.filter(own => own.some(span => span.from < column.to && span.to > column.from));
     for (let i = 0; i < columns.length; i++) {
         const own = rowsOf(columns[i]);
-        if (own.length !== 1 || own[0] !== rows[0]) continue;
+        if (own.length !== 1 || ![rows[0], rows[rows.length - 1]].includes(own[0])) continue;
         const near = [i - 1, i + 1].filter(k => columns[k] && rowsOf(columns[k]).length > 1 && !rowsOf(columns[k]).includes(own[0]));
         // Between two it could belong to either
         if (near.length !== 1) continue;
