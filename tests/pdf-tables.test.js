@@ -1362,3 +1362,33 @@ test('under a line of the page\'s header, the end of a paragraph, a heading and 
     assert.deepEqual(outline(parsed).filter(text => !/^_+$/.test(text)).slice(0, 3), ['ertelemiştir.', 'Devir Yasağı', title]);
     assert.equal(tablesOf(parsed)[0].rows.length, 5);
 });
+
+test('under a colored heading without lines, the total further in is a row of its own', async () => {
+    const target = page();
+    const xs = [72, 225, 331, 437, 552];
+    const rows = [['Hizmet Kalemi', 'Miktar', 'Birim Fiyat', 'Tutar'], ['Nakliye işi', '182', '312,69 TL', '5.902,57 TL'], ['Yemek yardımı', '141', '810,40 TL', '515,70 TL'], ['', '', 'Genel Toplam', '6.418,27 TL']];
+    xs.slice(1).forEach((x, i) => target.fill(xs[i], 120, x, 136, '0.85 0.89 0.95'));
+    rows.forEach((cells, i) => cells.forEach((text, j) => text && target.text(xs[j] + 5, 132 + i * 16, text, { size: 10 })));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rows.map(cells => cells.join(' · ')));
+});
+
+test('two tables of colored rows with other columns, and text across the page between them, are two', async () => {
+    const target = new PdfPage();
+    const band = (xs, y, height) => xs.slice(1).forEach((x, i) => target.fill(xs[i], y, x, y + height, '0.95 0.95 0.95'));
+    const [two, three] = [[60, 186, 540], [60, 100, 460, 540]];
+    band(two, 100, 60);
+    band(two, 180, 60);
+    ['Birinci Konu', 'İkinci Konu', 'Üçüncü Konu'].forEach((text, i) => {
+        target.text(65, [114, 174, 194][i], text, { size: 10 });
+        for (let line = 0; line < [4, 1, 4][i]; line++) target.text(191, [114, 174, 194][i] + line * 13, `Örnek belgenin ${i + 1}. konuya ilişkin açıklaması ${line}`, { size: 10 });
+    });
+    target.paragraph(258, BODY);
+    [0, 1, 2].forEach(i => {
+        if (i % 2 === 0) band(three, 306 + i * 18, 18);
+        target.text(65, 318 + i * 18, String(i + 1), { size: 10 }).text(105, 318 + i * 18, `Deneme maddesi ${i + 1}`, { size: 10 }).text(465, 318 + i * 18, 'Evet', { size: 10 });
+    });
+    const parsed = await convert(target);
+    assert.deepEqual(outline(parsed).filter(text => !text.startsWith('<')).join(' '), BODY);
+    assert.equal(tablesOf(parsed).length, 2);
+});

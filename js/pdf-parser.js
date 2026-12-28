@@ -2447,24 +2447,29 @@ class PdfParser {
 
     /** A page's letters as texts on one baseline, parted where a wide gap is: { chars, x0, x1, y, size } */
     textParts(chars) {
-        const rows = new Map();
+        const rows = [];
+        const byPlace = new Map();
         for (const char of chars) {
             if (char.size <= MIN_TEXT_SIZE) continue;
             const key = Math.round(char.y);
-            // (A hair apart, two baselines can round to different points)
-            const row = [key, key - 1, key + 1].map(own => rows.get(own)).find(own => own && Math.abs(own[0].y - char.y) <= 0.6);
-            if (row) row.push(char);
-            else rows.set(key, [char]);
+            // (A hair apart, two baselines can round to different points, and further apart to one)
+            const row = [key, key - 1, key + 1].flatMap(own => byPlace.get(own) || []).find(own => Math.abs(own[0].y - char.y) <= 0.6);
+            if (row) {
+                row.push(char);
+                continue;
+            }
+            rows.push([char]);
+            byPlace.set(key, [...(byPlace.get(key) || []), rows[rows.length - 1]]);
         }
-        for (const row of rows.values()) row.sort((a, b) => a.x0 - b.x0);
+        for (const row of rows) row.sort((a, b) => a.x0 - b.x0);
         // Where texts after a wide gap start in other rows, a narrower one parts two columns too
         const starts = [];
-        for (const row of rows.values()) {
+        for (const row of rows) {
             const letters = row.filter(char => char.text !== ' ');
             letters.forEach((char, i) => { if (i > 0 && char.x0 - letters[i - 1].x1 > char.size * 1.5) starts.push(char.x0); });
         }
         const parts = [];
-        for (const row of rows.values()) {
+        for (const row of rows) {
             let part = null;
             for (const char of row) {
                 if (char.text === ' ') continue;

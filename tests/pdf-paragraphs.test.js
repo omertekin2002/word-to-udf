@@ -1331,3 +1331,24 @@ test('a sentence goes on after a semicolon at the end of a full first line, thou
     const { parsed } = await convertPdf(buildPdf([first, second]));
     assert.ok(texts(parsed).some(text => text.includes('sunmuştur; deneme şirketi')), texts(parsed).join(' / '));
 });
+
+test('a label a little lower than its value\'s first line keeps that value, and the next label its own', async () => {
+    const target = new PdfPage();
+    const [size, start] = [12.5, 190];
+    const lines = [];
+    // Each line as full as its words allow
+    for (const word of 'Örnek belge usulüne uygun biçimde hazırlanmış ve taraflara elden teslim edilmiştir, ayrıca bedeli iki ayrı taksitte ödenmiş ve ödeme örneği dosyaya süresinde sunulmuş, bir örneği de taraflara kargo ile gönderilmiştir.'.split(' ')) {
+        const longer = `${lines[lines.length - 1]} ${word}`;
+        if (lines.length > 0 && widthOf(longer, size) < 290) lines[lines.length - 1] = longer;
+        else lines.push(word);
+    }
+    lines.splice(-1, 1);
+    target.text(72, 127.41, 'KONUSU', { size, font: 'B' });
+    lines.forEach((line, i) => target.text(start, 126.67 + i * 15, line, { size }));
+    [['ALACAKLI', 'Örnek Kişi'], ['VEKİLİ', 'Av. Deneme Kişi'], ['BORÇLU', 'Örnek Seramik A.Ş.']].forEach(([label, value], i) =>
+        target.text(72, 126.67 + lines.length * 15 + 0.7 + i * 15.7, label, { size, font: 'B' }).text(start, 126.67 + lines.length * 15 + 0.7 + i * 15.7, value, { size }));
+    const { parsed } = await convertPdf(buildPdf([target]));
+    const all = texts(parsed);
+    assert.ok(all[0].startsWith('KONUSU→Örnek belge'), all.join(' / '));
+    assert.ok(all.includes('ALACAKLI→Örnek Kişi'), all.join(' / '));
+});

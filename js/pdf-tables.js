@@ -681,8 +681,11 @@ function textRows(lines, xs, isParted) {
         const goesOn = isInFirst && isFull && above.from < start && /^\p{Ll}/u.test(first.words[0].text) && !/[.:;]$/.test(above.words[above.words.length - 1].text);
         const canBegin = !isParted || isInFirst || lines[i].spans.length > 1;
         const isWrapped = carried[i] && lines[i].spans.length === 1;
-        // A total can begin further in
-        const isTotal = !isParted && !isInFirst && lines[i].spans.length > 1 && !carried[i] && !isRest(lines[i], start);
+        // A total can begin further in (between lines down, too, if its amount stands under another whole one)
+        const [sum, amount] = [lines[i], lines[i - 1]].map(({ spans }) => spans[spans.length - 1]);
+        const isSum = i === lines.length - 1 && /^\p{Lu}/u.test(first.words[0].text) && sum.from < amount.to && sum.to > amount.from &&
+            [sum, amount].every(({ words }) => WHOLE_VALUE.test(words.map(({ text }) => text).join(' ')));
+        const isTotal = (!isParted || isSum) && !isInFirst && lines[i].spans.length > 1 && !carried[i] && !isRest(lines[i], start);
         // A label with its value begins one at any step wider than the least, if it carries nothing on
         // ("(Belirtiniz)" explains the one above)
         const isLabelled = !isParted && isInFirst && !/^\(/.test(first.words[0].text) && !goesOn && !carried[i] && lines[i].spans.length > 1 && steps[i - 1] > smallest * 1.12;
@@ -1766,6 +1769,10 @@ function shadedTables(fills, rules, page, letters) {
             const isFull = isRow && xs.length > 0 && [...lines.map(({ y }) => y), group.y0].every((y, i) => y - (i > 0 ? lines[i - 1].y : last.y1) < lines[0].size * 2.2) &&
                 !lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)));
             if (isFull) return true;
+            // Bands in other columns, with text across the edges of both between them, are another table's
+            const edgesOf = own => own.parts.map(({ x1 }) => x1).filter(x => x < own.x1 - 2);
+            const isAcross = own => lines.some(({ spans }) => spans.some(({ from, to }) => edgesOf(own).some(x => from < x - 1 && to > x + 1)));
+            if (xs.length === 0 && isAcross(last) && isAcross(group)) return false;
             return group.y0 - last.y1 <= Math.max(...[last, group].map(({ parts }) => least(parts.map(boxHeight)))) * (isRow ? 2.5 : 1.35);
         });
         if (stack) stack.push(group);
