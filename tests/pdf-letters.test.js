@@ -948,3 +948,10 @@ test('a font embedded in part twice has its own name, without either tag', async
     // Capitals without a plus sign are a name
     assert.equal((await familyOf('ORNEKX'))[0], 'ORNEKX');
 });
+
+test('a font named "BdIta" is bold and italic', async () => {
+    const page = new PdfPage().text(72, 100, 'Sonuç ve istem', { font: 'S' }).text(72, 130, 'Davanın kabulüne karar verilmesini dileriz.');
+    const { parsed } = await convert(page, { fonts: { S: undeclared('Type1', '/Encoding /WinAnsiEncoding').replaceAll('TimesNewRomanPSMT', 'C059-BdIta') } });
+    const run = parsed.elements.flatMap(({ runs = [] }) => runs).find(({ text }) => /Sonu/.test(text || ''));
+    assert.ok(run && run.bold && run.italic, JSON.stringify(run));
+});

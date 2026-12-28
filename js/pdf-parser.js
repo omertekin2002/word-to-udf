@@ -2078,10 +2078,11 @@ class PdfParser {
         const between = this.spacesBetween(letters, gaps, spaces, size, overlap);
         const thresholds = this.wordGaps(gaps, between, size, letters);
 
-        // The text after an item's number that all but fills the room up to its tab stop: "10)" and "İcra"
-        const closing = letters.slice(0, 8).findIndex(({ text }) => text === ')' || text === '.');
-        const isAfterNumber = closing > 0 && closing + 1 < letters.length && /^(?:\(?(?:\d{1,3}|\p{Ll}|[ivxlc]{1,6})\)|\d{1,3}\.|[IVXLC]{1,6}\.)$/u.test(letters.slice(0, closing + 1).map(({ text }) => text).join('')) &&
-            letters[closing + 1].show !== letters[closing].show && gaps[closing] >= 0 && (letters[closing].text === '.' ? /^["“\p{Lu}]/u : /^["“\p{Lu}\d]/u).test(letters[closing + 1].text);
+        // The text after an item's number that all but fills the room up to its tab stop: "10)" and "İcra", a hair
+        // further on than letters written together stand
+        const closing = letters.slice(0, 8).findIndex(({ text }) => text === ')' || text === '.' || text === '-');
+        const isAfterNumber = closing > 0 && closing + 1 < letters.length && /^(?:\(?(?:\d{1,3}|\p{Ll}|[ivxlc]{1,6})\)|\d{1,3}[.-]|[IVXLC]{1,6}[.-])$/u.test(letters.slice(0, closing + 1).map(({ text }) => text).join('')) &&
+            letters[closing + 1].show !== letters[closing].show && gaps[closing] > size * 0.015 && (letters[closing].text !== ')' && /\d/.test(letters[closing - 1].text) ? /^["“\p{Lu}]/u : /^["“\p{Lu}\d]/u).test(letters[closing + 1].text);
 
         const words = [];
         letters.forEach((char, i) => {
@@ -4016,7 +4017,9 @@ class PdfParser {
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }));
         if (own.length === 0) return;
-        const differs = (a, b) => Math.abs(a.left - b.left) > 4 && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
+        // (Where uneven lines only show between which places they end, the other's edge can be among those)
+        const canEndAt = (area, x) => Boolean(area.ragged) && x >= area.ragged.from - 1.5 && x <= area.ragged.to + 1.5;
+        const differs = (a, b) => Math.abs(a.left - b.left) > 4 && !canEndAt(a, b.right) && !canEndAt(b, a.right) && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
         const sets = [];
         for (const { page, area } of own) {
             const set = sets.find(others => !differs(others[0].area, area) && Math.abs(others[0].area.left - area.left) <= 4);
@@ -6881,9 +6884,11 @@ class PdfParser {
         // (A line between an item that isn't finished and the next of the list is its own, "Teknoloji Transfer Ofisi /
         // Koordinatörlüğünü,")
         const isFurtherOut = first.isItem && line.x0 < first.x0 - SAME_POSITION;
+        // (nor where paragraphs have space between them and here is none)
+        const isInside = Boolean(last.pitchInside) && line.y > last.y && line.y - last.y <= last.pitchInside + 0.7;
         const isEnded = /[.!?…]["”’')\]]*$/.test(last.text) ? !ORDINAL_END.test(last.text) : first.isEntry && !first.isFollowed;
         // (A line stretched to the edge isn't a paragraph's last)
-        if (isFurtherOut && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && this.isStretched(last))) return false;
+        if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && this.isStretched(last))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one, but in a
         // quotation, all of which stands there
         if (line.startsIn && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
@@ -6931,7 +6936,7 @@ class PdfParser {
         // (a line that starts under the text of an item, whose own had no more room, goes on with it)
         const first = group[0];
         const isUnderItem = isFull && startsWithMarker(first) && first.words.length > 1 && !startsWithMarker(line) && first.words[1].x0 > first.x0 + SAME_POSITION && Math.abs(line.x0 - first.words[1].x0) <= 0.6;
-        const isOpen = goesOn || isUnderItem || (isFull && !SENTENCE_END.test(last.text));
+        const isOpen = goesOn || isUnderItem || (isFull && (!SENTENCE_END.test(last.text) || !this.isFinished(last, line)));
         const largest = Math.max(line.size, ...line.words.flatMap(word => word.chars.map(char => char.size)));
         const slack = usual => (isOpen || isUneven ? usual * 0.31 : 1.5) + (largest - line.size) * 1.2;
         if (group.length > 1) {
@@ -7002,12 +7007,14 @@ class PdfParser {
         // Lines that start level are neither, unless they are as long as each other
         const isLevel = Math.abs(last.x0 - line.x0) <= SAME_POSITION;
         if (isLevel && Math.abs(last.x1 - line.x1) > SAME_POSITION) return null;
+        // (nor where a sentence goes on under an item's text or in a text set in as a whole, as the next word had no room)
+        if (isLevel && group.length > 1 && (startsWithMarker(group[0]) || Math.abs(last.x0 - group[0].x0) <= 0.6) && !SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line) >= area.right - 1.5) return null;
         const isSet = other => this.isStretched(other) && Math.abs(other.x1 - other.right) <= SAME_POSITION;
         if (isSet(last)) return null;
         // An indented first line can end as far from the edge as it starts, and the next one nearly fill the width:
         // then the text goes back to the margin where the next word had no room, or others are indented alike
         // (or it starts right at the margin and stops short of the edge, or fills the width under a line others are indented like)
-        const isAtMargin = Math.abs(line.x0 - area.left) <= 0.6 && (area.right - line.x1 > 1.5 || Boolean(last.startsIn));
+        const isAtMargin = Math.abs(line.x0 - area.left) <= 0.6 && (area.right - line.x1 > 1.5 || Boolean(last.startsIn || last.isItem));
         const isIndented = group.length === 1 && last.x0 > area.left + 8 && line.x0 <= area.left + SAME_POSITION && !this.isOneHeading(last, line) &&
             (last.isIndentedAlike || isAtMargin || this.goesOn(last, line)) && last.x1 + this.neededRoom(last, line) >= area.right - 1.5;
         if (isIndented) return null;
@@ -7075,7 +7082,7 @@ class PdfParser {
         // (Nor one whose bold words go on in the next line, but for a heading of two lines, or whose sentence does
         // where the next word had no room)
         const isTwoLines = ahead && this.weightOf(ahead) === 'bold' && !SENTENCE_END.test(ahead.text) && ahead.x1 + ahead.size * 4 < ahead.right;
-        const isCarriedOn = ahead && !isTwoLines && ahead.y - line.y <= (line.y - last.y) * 1.3 && (this.weightOf(ahead) === 'bold' || (/^\p{Ll}/u.test(ahead.text) && (ahead.words[0].chars[0].bold || line.x1 + this.neededRoom(line, ahead) >= area.right - 1.5)));
+        const isCarriedOn = ahead && !isTwoLines && ahead.y - line.y <= (line.y - last.y) * 1.3 && (this.weightOf(ahead) === 'bold' || (/^(?:\p{Ll}|\d+\/\d)/u.test(ahead.text) && (ahead.words[0].chars[0].bold || line.x1 + this.neededRoom(line, ahead) >= area.right - 1.5)));
         return isOtherWeight && isHeading(line) && (!isCarriedOn || this.isUpper(line));
     }
 
@@ -7168,7 +7175,9 @@ class PdfParser {
         // Nor is the letter of a case number an item's: "2025/585 / E. sayılı"
         if (/^[EK]\.$/.test(text) && /\d{4}\/\d+$/.test(last.text)) return false;
         if (line.hangsAlike && !SENTENCE_END.test(last.text)) return false;
-        return Boolean(line.inSequence) || (Boolean(line.isFirst) && SENTENCE_END.test(last.text));
+        // (One alone at the top of a page can follow the last one of the page before)
+        const isNext = startsAlike && Math.abs(first.x0 - line.x0) <= SAME_POSITION && isNextMarker(markerOrder(first.words[0].text), markerOrder(text));
+        return Boolean(line.inSequence) || ((Boolean(line.isFirst) || isNext) && SENTENCE_END.test(last.text));
     }
 
     /** Whether a line's middle is the middle between an area's edges, or of the page */

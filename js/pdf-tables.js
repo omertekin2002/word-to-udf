@@ -1730,7 +1730,7 @@ function shadedTables(fills, rules, page, letters) {
         const bands = [{ y0: edges[0], y1: split.y0 }, { y0: split.y1, y1: edges[1] }];
         // Where it goes on from the page before, one band is enough, and a cell's rest can stand over it
         const isRest = goesOnFrom(split, page);
-        const [over, under] = bands.map((band, i) => (isRow({ x0: split.x0, x1: split.x1, ...band }) && (isLined(edges[i]) || !standsApart(split, page, i === 0))) || (isRest && i === 0 && plainLines(split, page, true).some(line => !repeats(line, page))));
+        const [over, under] = bands.map((band, i) => (isRow({ x0: split.x0, x1: split.x1, ...band }) && (isLined(edges[i]) || !standsApart(split, page, i === 0))) || (isRest && i === 0 && plainLines(split, page, true).some(line => !repeats(line, page) && isSetAsIn(split, page, line))));
         // Two over them, where the upper one is the heading
         const overs = [];
         if (over && stack.length > 1) {
@@ -1778,6 +1778,13 @@ const repeats = ({ y, spans }, { before = [] }) => {
 /** Whether a page's first table can go on from the last one of the page before: it has the same columns */
 const goesOnFrom = ({ xs, y0 }, { over, lines }) => Boolean(over) && over.xs.length === xs.length && over.xs.every((x, i) => Math.abs(x - xs[i]) <= RULE_JOIN) &&
     !lines.some(line => line.y < y0 && (line.x0 < xs[0] - 1 || line.x1 > xs[xs.length - 1] + 1));
+
+/** Whether a line's texts start, end or center where texts in the columns of a table do */
+function isSetAsIn({ x0, x1, xs, y0, y1 }, page, { spans }) {
+    const inside = cutSpans(textSpans(page.lines, { x0, x1, y0, y1 }), xs.slice(1, -1)).flatMap(line => line.spans);
+    const places = ({ from, to }) => [from, to, (from + to) / 2];
+    return spans.every(span => inside.some(other => places(other).some((at, i) => Math.abs(at - places(span)[i]) <= 1.5)));
+}
 
 /**
  * The row without a color over or under a table's bands, up to the last line of its text (see plainLines):

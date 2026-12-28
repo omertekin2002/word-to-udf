@@ -1069,3 +1069,49 @@ test('an item in uneven lines, the first of which reaches the edge of a justifie
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.startsWith('2.') && text.endsWith('kesindir.')), all.join('|'));
 });
+
+test('an item set in at its first line goes on at the margin after a sentence, where paragraphs have space between them', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    const item = lines => {
+        lines.forEach((line, i) => page.text(i === 0 ? 108 : 72, y + i * 18, line));
+        y += lines.length * 18 + 10;
+    };
+    item([`1. ${filled(122, 519, 2)}`, filled(72, 520, 5), 'karar verilmiştir.']);
+    item([`2. ${filled(122, 505, 4, { last: 'gelmiştir.' })}`, `Bilirkişi ${filled(72 + widthOf('Bilirkişi ', 12), 520, 1)}`, 'karar verilmiştir.']);
+    item([`3. ${filled(122, 519, 7)}`, filled(72, 518, 3), 'karar verilmiştir.']);
+    const all = texts(await convert(page));
+    assert.equal(all.length, 3, all.join('|'));
+    assert.ok(all[1].includes('gelmiştir. Bilirkişi'), all[1]);
+});
+
+test('the last item of a list alone at the top of a page stays apart from the one before it', async () => {
+    const first = new PdfPage();
+    const second = new PdfPage();
+    first.paragraph(90, prose('Taraflar', 330), { justify: true });
+    first.text(72, 740, `9. ${filled(90, 520, 2)}`).text(72, 758, 'karar verilmiştir.').text(72, 776, `10. ${filled(94, 515, 4, { last: 'gelmiştir.' })}`);
+    second.text(72, 72, `11. ${filled(94, 520, 6)}`).text(72, 90, 'karar verilmiştir.').paragraph(120, prose('Kiracı', 60), { justify: true });
+    const all = texts(await convert(first, second));
+    assert.ok(all.some(text => text.startsWith('11.')), all.map(text => text.slice(0, 30)).join('|'));
+});
+
+test('a text set in as a whole goes on where two of its lines happen to be as wide as each other', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, prose('Taraflar', 60));
+    // Both hold the same words and one as wide as the other
+    const words = filled(100, 465, 6);
+    [filled(100, 488, 2), filled(100, 497, 4, { last: '25-04-2014' }), `${words} raporu`, `(Ek-5) ${words}`, 'karar verilmiştir.']
+        .forEach((line, i) => page.text(100, 250 + i * 18, line));
+    page.paragraph(360, prose('Kiracı', 60));
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.includes('25-04-2014 ') && text.includes('raporu (Ek-5)')), all.join('|'));
+});
+
+test('a sentence whose line ends in the abbreviation before a number goes on, however far apart the lines are', async () => {
+    const page = new PdfPage();
+    const law = `${filled(108, 480, 2)} m.`;
+    page.text(108, 100, law).text(72, 122, '318/2-b gereğince istem yerindedir.').text(108, 160, 'Kiracı bedeli ödemiştir.');
+    page.paragraph(200, prose('Taraflar', 60), { size: 12, leading: 15.5 });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.includes('m. 318/2-b')), all.join('|'));
+});
