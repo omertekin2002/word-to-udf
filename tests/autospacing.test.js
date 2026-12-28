@@ -167,13 +167,13 @@ test('a paragraph numbered through its style is in the same list as any numbered
     assert.deepEqual(spacings(result, ['Doğrudan', 'Stilden', 'Yeniden']), [['6.0', null], [null, '14.0'], [null, '14.0']]);
 });
 
-test('an explicit space on a list item stays next to another item of the same list', async () => {
-    const result = await convertBody(p(r('Giriş')) + web('Bir', NUMBERED + '<w:spacing w:after="60"/>') +
-        web('İki', NUMBERED + '<w:spacing w:before="120"/>') + web('Üç', NUMBERED) + p(r('Son')),
+test('an explicit space on a list item stays next to another item of the same list when it turns auto off', async () => {
+    const result = await convertBody(p(r('Giriş')) + web('Bir', NUMBERED + '<w:spacing w:after="60" w:afterAutospacing="0"/>') +
+        web('İki', NUMBERED + '<w:spacing w:before="120" w:beforeAutospacing="0"/>') + web('Üç', NUMBERED) + p(r('Son')),
         { styles: STYLES, numbering: NUMBERING });
 
     assert.deepEqual(spacings(result, ['Bir', 'İki', 'Üç']), [
-        // Its own w:after has no auto flag; the next item's auto space before is dropped
+        // Its own w:after stays; the next item's auto space before is dropped
         ['6.0', '3.0'],
         // Its own w:before stays, 6 pt with the 3 above it; its auto space after is dropped
         ['3.0', null],
@@ -200,12 +200,11 @@ test('a table style\'s w:pPr can set auto spacing in its cells', async () => {
         tbl([[p(r('Bir')) + p(r('İki')) + p(r('Üç'), '<w:spacing w:after="120"/>')]], '<w:tblStyle w:val="Izgara"/>'),
         { styles: NORMAL + tableStyle });
 
-    // Normal's own w:after="160" wins over the table style's (see Paragraph spacing), so only the
-    // space before is auto: 14 pt between the paragraphs, the larger of the two
-    assert.deepEqual(spacings(result, ['Bir', 'İki', 'Üç']), [[null, '8.0'], ['6.0', '8.0'], ['6.0', '6.0']]);
+    // Normal's own w:after="160" doesn't turn the table style's auto space off
+    assert.deepEqual(spacings(result, ['Bir', 'İki', 'Üç']), [[null, '14.0'], [null, '14.0'], [null, null]]);
 });
 
-test('an explicit w:before or w:after without the flag, or the flag off, turns inherited auto spacing off', async () => {
+test('the flag off turns inherited auto spacing off, an explicit w:before or w:after without it doesn\'t', async () => {
     const result = await convertBody(p(r('Giriş')) +
         web('Kapalı', '<w:spacing w:before="240" w:beforeAutospacing="0"/>') +
         web('Açık sayı', '<w:spacing w:after="60"/>') +
@@ -216,16 +215,15 @@ test('an explicit w:before or w:after without the flag, or the flag off, turns i
     assert.deepEqual(spacings(result, ['Kapalı', 'Açık sayı', 'Bayraksız', 'Düz']), [
         // 12 pt from the paragraph above, which has 8 of them
         ['4.0', '14.0'],
-        // Its own w:after replaces the inherited auto space after; the paragraph before it has auto
-        // space after, so its own auto space before is dropped
-        [null, '3.0'],
+        // Word ignores its own w:after beside the inherited auto space
+        [null, '14.0'],
         // Auto off with no w:before of its own falls back to the style's 100 twips
-        ['2.0', '14.0'],
+        [null, '14.0'],
         [null, '5.0']
     ]);
 });
 
-test('document defaults can set auto spacing, and a style\'s explicit w:before turns it off', async () => {
+test('document defaults can set auto spacing, which a style\'s explicit w:before doesn\'t turn off', async () => {
     const styles = `<w:docDefaults><w:pPrDefault><w:pPr>${AUTO}</w:pPr></w:pPrDefault></w:docDefaults>` +
         style('Normal', '', { basedOn: null, isDefault: true }) + style('Baslik', '<w:spacing w:before="240"/>');
     const result = await convertBody(p(r('Bir')) + p(r('İki')) + styled('Baslik', 'Başlık'), { styles });

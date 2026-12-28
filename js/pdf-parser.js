@@ -36,6 +36,9 @@ const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfUncountedPages', 'p
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
     'pdfPicturePlacement', 'pdfVerticalText', 'pdfDropCaps', 'pdfFonts', 'pdfSubscript'];
+// Those whose examples name a font, a page size or one letter, not the document's words: they are never cut short
+// because an unseen text happens to have the same word or number
+const PDF_NAMING_CODES = ['pdfTurkishLetters', 'pdfPageSetup', 'pdfFonts'];
 
 // Turkish letters as they come out of a font that names them by their Windows-1254 codes but is
 // read as Windows-1252: the six letters the two code pages differ in
@@ -484,6 +487,7 @@ class PdfParser {
         this.loadLibrary = loadLibrary;
         this.renderRegion = renderRegion;
         this.findings = new Map();
+        this.unseenWords = new UnseenWords(); // Those no finding may quote
         this.isTex = false; // Whether the document's fonts have TeX's code page: see fixTexLetters
         this.codePages = new Set(); // The MISREAD_CODE_PAGES the document's fonts were found to need
         this.reportedStrokes = new Set(); // Where the drawn lines left out were, see reportStrokes
@@ -542,6 +546,7 @@ class PdfParser {
      */
     async readFile(library, bytes, added, { read, onPage, isCancelled }) {
         this.findings = new Map();
+        this.unseenWords = new UnseenWords(); // Those no finding may quote
         this.isTex = false;
         this.codePages = new Set();
         this.reportedStrokes = new Set();
@@ -721,6 +726,9 @@ class PdfParser {
         this.dropTinyText(page);
         this.fixTexLetters([page]);
         this.fixCodePages([page]);
+        // Before some of it becomes a header, a note or a picture's label
+        this.meetWords([page.chars, ...page.turned.map(({ chars }) => chars)].flatMap(drawnWords));
+        for (const text of page.repeated) this.unseenWords.read([{ text, isSeen: true }]);
         const letters = page.chars.filter(char => char.text !== ' ');
         const pageBox = { x0: 0, y0: 0, x1: page.width, y1: page.height };
         const unread = letters.some(char => char.unread) ? this.unreadLines(page) : { boxes: [], letters: 0, lines: 0 };
@@ -735,6 +743,8 @@ class PdfParser {
         }
 
         let kind = this.isScan(page, letters) ? 'pdfScannedPages' : (isUnreadable ? 'pdfUnreadableText' : null);
+        this.meetUnseen(page.hidden.map(({ char }) => char));
+        this.meetUnseen(page.unseen);
         this.takeBars(page);
         joinShading(page);
         const barcodes = kind ? [] : this.barcodes(page);
@@ -797,13 +807,30 @@ class PdfParser {
         return page;
     }
 
+    /**
+     * Take in letters a reader of the page can't see: no finding quotes the words they make (see UnseenWords)
+     * @param {Array<Object>} chars - Letters in the order they are drawn in
+     */
+    meetUnseen(chars) {
+        for (const word of drawnWords(chars)) this.unseenWords.read([{ text: word.map(char => char.text).join(''), isSeen: false }]);
+    }
+
+    /**
+     * Take in letters that are written, whether or not a reader can see them
+     * @param {Array<Array<Object>>} words - Each its letters
+     */
+    meetWords(words) {
+        const isUnseen = ({ isBare, isPale, isPartlyHidden, alpha }) => Boolean(isBare || isPale || isPartlyHidden || alpha < MIN_TEXT_OPACITY);
+        this.unseenWords.read(words.flatMap(chars => [...chars.map(char => ({ text: char.text, isSeen: !isUnseen(char) })), { text: ' ', isSeen: true }]));
+    }
+
     /** Leave out text too small to be seen, such as marks a program leaves for itself, and report it */
     dropTinyText(page) {
-        const tiny = page.chars.filter(char => !(char.size > MIN_TEXT_SIZE));
+        const tiny = page.chars.filter(char => !(char.size > MIN_TEXT_SIZE) || char.isSqueezed);
         if (tiny.length === 0) return;
-        page.chars = page.chars.filter(char => char.size > MIN_TEXT_SIZE);
-        const text = drawnWords(tiny).map(word => word.map(char => char.text).join('')).join(' ');
-        if (text !== '') this.addFinding('pdfTinyText', text, page.number);
+        page.chars = page.chars.filter(char => char.size > MIN_TEXT_SIZE && !char.isSqueezed);
+        this.meetUnseen(tiny);
+        if (tiny.some(char => char.text !== ' ')) this.addFinding('pdfTinyText', '', page.number);
     }
 
     /**
@@ -1562,7 +1589,12 @@ class PdfParser {
             pageSetup,
             findings: []
         };
-        document.findings = PDF_FINDING_CODES.filter(code => this.findings.has(code)).map(code => this.findings.get(code));
+        const quote = example => this.unseenWords.quote(example);
+        document.findings = PDF_FINDING_CODES.filter(code => this.findings.has(code)).map(code => this.findings.get(code)).map(finding => (PDF_NAMING_CODES.includes(finding.code) ? finding : {
+            ...finding,
+            examples: [...new Set(finding.examples.map(quote))].filter(Boolean),
+            occurrences: finding.occurrences.map(({ example, location }) => ({ example: quote(example), location }))
+        }));
         return document;
     }
 
@@ -1649,6 +1681,7 @@ class PdfParser {
     /** Report the text written that the page hardly shows: once a page, and not what was left out as a watermark */
     reportFaintText(page) {
         const words = [...page.lines, ...page.overlays].flatMap(line => line.words).map(({ chars }) => chars);
+        this.meetWords(words);
         // White on the white page: words of it, not a stray dot
         const isWhite = word => word.filter(({ isBare, isPale, text }) => (isBare || isPale) && /[\p{L}\p{N}]/u.test(text)).length > 1;
         if (words.some(isWhite)) this.addFinding('pdfWhiteText', '', page.number);

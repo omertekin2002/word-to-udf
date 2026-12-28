@@ -483,7 +483,7 @@ test('hidden text, moved notes, lost line heights and lost tab stops are listed 
     // Moved endnotes are a setting of the whole document, so their examples are listed without a place
     const expected = lang => [
         { code: 'hiddenText', text: strings[lang]['notes.hiddenText'], count: null,
-            examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], '“Gizli not”')] },
+            examples: [where(strings[lang], ['paragraph', { paragraph: 2 }])] },
         { code: 'notesMoved', text: strings[lang]['notes.notesMoved'], count: null,
             examples: [where(strings[lang], ['footnote'], ['paragraph', { paragraph: 3 }], '“Dipnot metni”')] },
         { code: 'endnotesMoved', text: strings[lang]['notes.endnotesMoved'], count: null, examples: ['“Son not metni”'] },
