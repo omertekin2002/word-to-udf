@@ -802,6 +802,9 @@ function valueRows(lines, xs) {
         // A label that begins beside no number is one of its own height, or goes on in the next line
         if (!starts.every(isRow) || lines.some((line, i) => !hasValue[i] && (line.spans.length > 1 || columnOf(line.spans[0]) === 0))) continue;
         const begins = lines.map((line, i) => i).filter(i => hasValue[i]);
+        // An amount too wide for its column goes on in the next line: "90.603,2" and "2 TL"
+        const textAt = i => lines[i].spans.filter(span => columnOf(span) === column).flatMap(({ words }) => words.map(({ text }) => text)).join(' ');
+        if (begins.some((from, i) => i > 0 && !WHOLE_VALUE.test(textAt(begins[i - 1])) && WHOLE_VALUE.test(textAt(begins[i - 1]) + textAt(from)))) continue;
         return begins.map((from, i) => lines.slice(from, begins[i + 1]));
     }
     return null;

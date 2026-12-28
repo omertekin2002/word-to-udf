@@ -547,6 +547,17 @@ test('a heading that stands over none of its column\'s values is still that colu
     }
 });
 
+test('an amount broken in its narrow column stays in one row', async () => {
+    const ys = [120, 140, 176, 196];
+    const target = across(page(), ys);
+    [['Sıra', 'Kalem', 'Tutar'], ['1', 'Posta gideri (10', '90.603,2']].forEach(([number, item, amount], i) => target.text(77, ys[i] + 13, number).text(127, ys[i] + 13, item).right(517, ys[i] + 13, amount));
+    target.text(127, 168, 'Eylül 2017)').right(517, 168, '2 TL');
+    target.text(77, 189, '2').text(127, 189, 'Aidat').right(517, 189, '10.207,64');
+    const [table] = tablesOf(await convert(target));
+    assert.equal(table.rows.length, 3);
+    assert.equal(viewOf(table)[1], '1 · Posta gideri (10|Eylül 2017) · 90.603,22 TL');
+});
+
 test('the word before a total that stands under no other text is in the column beside it', async () => {
     const amounts = ['813,69', '40.031,30', '20.060,30'];
     const rows = [['Sıra', 'Kalem', 'Tutar'], ...amounts.map((amount, i) => [String(i + 1), ['Hafta tatili', 'Kira farkı'][i % 2], amount])];

@@ -2747,7 +2747,11 @@ class PdfParser {
             if (lines.length === 0) continue;
             const tables = this.tablesOf(page);
             const letters = new LetterRows(page.chars);
+            // (What a line of its own was written for isn't an underline, too)
+            const strokes = this.strokesOf(page);
+            page.strokes = strokes.filter(stroke => !stroke.rules.some(rule => rule.used));
             this.styleWords(page, tables, shadeCells(tables, page, letters), letters, lines);
+            page.strokes = strokes;
         }
         for (const unit of units) {
             if (!gone.has(unit)) continue;
@@ -4154,8 +4158,7 @@ class PdfParser {
      * @param {Array<Object>} [lines] - The lines to style, all of the page's when left out
      */
     styleWords(page, tables, shading, letters, lines = [...page.lines, ...page.overlays]) {
-        // (What a line of its own was written for isn't an underline, too)
-        const all = this.strokesOf(page).filter(stroke => !stroke.rules.some(rule => rule.used));
+        const all = this.strokesOf(page);
         const strikes = this.strikesOf(all, lines);
         const strokes = all.filter(stroke => !strikes.has(stroke));
         const ruling = new Set(tables.flatMap(rulesOfTable));
