@@ -278,6 +278,19 @@ test('text that can be seen isn\'t reported: automatic color, readable or merely
     }
 });
 
+test('words blacked out in a cell of a footnote\'s table stay unseen, and white ones in it can be read', async () => {
+    const reference = p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>');
+    const cellOf = (text, value, bar) => convertBody(reference, { footnotes: { 1: table([[p(r(text, color(value))), bar]]) + p(r('Not')) } });
+    for (const bar of ['<w:shd w:val="solid" w:color="auto" w:fill="auto"/>', '<w:shd w:val="clear" w:color="auto" w:fill="000000"/>']) {
+        const black = await cellOf('Gizli ad', '000000', bar);
+        assert.deepEqual(contents(black.doc, black.content).find(([text]) => text === 'Gizli ad'), ['Gizli ad', BLACK, BLACK]);
+        assert.equal(found(black.parsed, 'sameColorText')?.count, 1);
+        const white = await cellOf('Okunan', 'FFFFFF', bar);
+        assert.deepEqual(contents(white.doc, white.content).find(([text]) => text === 'Okunan'), ['Okunan', WHITE, BLACK]);
+        assert.equal(found(white.parsed, 'sameColorText'), undefined);
+    }
+});
+
 test('a solid shading in the automatic color is a black bar: black text in it stays unseen, automatic text is white', async () => {
     const solids = ['w:color="auto" w:fill="auto"', 'w:color="auto" w:fill="FFFF00"', 'w:fill="auto"', '']
         .map(rest => `<w:shd w:val="solid" ${rest}/>`);

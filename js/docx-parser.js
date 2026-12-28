@@ -5473,13 +5473,13 @@ function mathPieces(text, { list, plain }) {
  * The words of an equation a note may quote: those that can be seen, as hidden ones shouldn't be told either
  * @param {Array<{text: string, look: Object|null}>} pieces - See mathPieces
  * @param {Object} formatting - What the pieces with no look of their own are written in
- * @param {string|null|undefined} behind - The fill the paragraph stands on, nothing for the page
+ * @param {string|null|undefined} behind - The fill the paragraph stands on, '' for one that isn't known, nothing for the page
  * @returns {string}
  */
 function shownMath(pieces, formatting, behind) {
     return shortExample(pieces.filter(({ look }) => {
         const { color, background, unseen, fontSize } = look || formatting;
-        return !unseen && fontSize > UNSEEN_TEXT_SIZE && !(color && blendsIn(color, background || behind || '#FFFFFF'));
+        return !unseen && fontSize > UNSEEN_TEXT_SIZE && !(color && blendsIn(color, background || (behind ?? '#FFFFFF')));
     }).map(({ text }) => text).join(''));
 }
 
@@ -6582,7 +6582,8 @@ class DocxParser {
         this.tableSpace = { width: writtenTextWidth({}), known: false };
         // The fill of the nearest filled cell or text box around the content being parsed; null without one
         this.backgroundFill = null;
-        // What the paragraph being read stands on: its own shading, else that fill
+        // What the paragraph being read stands on: its own shading, else that fill, else '' in a text
+        // box whose fill isn't known (see textBoxFill)
         this.paragraphFill = null;
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
@@ -8461,7 +8462,8 @@ class DocxParser {
                         text += mathJoint(text.slice(-1), math[0], false, edges.starts) + math;
                         const formatting = this.parseRunFormatting(run, style.run);
                         findings.push(['equations', shownMath(pieces, formatting,
-                            this.paragraphShading(style.paragraph, this.readParagraphProperties(pPr)) || this.noteFillAround(para, note))]);
+                            this.paragraphShading(style.paragraph, this.readParagraphProperties(pPr)) ||
+                                this.noteFillAround(para, note) || this.boxFillAround(para, note))]);
                         if (formatting.doubleStrike) doubleStruck = true;
                         if (hasStyledUnderline(formatting)) styledUnderline = true;
                         if (formatting.characterBorder === true) bordered = true;
@@ -8668,7 +8670,7 @@ class DocxParser {
                 separateEquations(parsed);
                 settleRaisedText(parsed);
                 const backdrop = this.paragraphShading(style.paragraph, this.readParagraphProperties(pPr),
-                    this.noteTableParagraph(para, note)) || this.boxFillAround(para, note);
+                    this.noteTableParagraph(para, note)) || this.noteFillAround(para, note, false) || this.boxFillAround(para, note);
                 markBackdrop(parsed, backdrop);
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
                 // what was joined to it goes on to the paragraph after it
@@ -11066,7 +11068,7 @@ class DocxParser {
         const hidden = { found: false, text: '' };
         const lost = { doubleStrike: false, underlineStyle: false, characterSpacing: false, characterBorder: false, textEffects: false };
         for (const run of runs) {
-            this.paragraphFill = shading || this.backgroundFill;
+            this.paragraphFill = shading || this.backgroundFill || this.boxFill;
             paragraph.runs.push(...this.parseRun(run, style.run, hidden, lost));
         }
         this.paragraphPlaces.set(paragraph, this.inDiscardedCell ? null : copyLocation(this.location));
@@ -12665,9 +12667,10 @@ class DocxParser {
      * style apply isn't known: any that fills a cell with a color other than white counts.
      * @param {Element} para - The w:p element
      * @param {Element} note - The w:footnote or w:endnote element
+     * @param {boolean} [styled] - Whether such a guess from a table's style is wanted
      * @returns {string|null} '#RRGGBB', or null for the page
      */
-    noteFillAround(para, note) {
+    noteFillAround(para, note, styled = true) {
         for (let el = para.parentElement; el && el !== note; el = el.parentElement) {
             if (el.namespaceURI !== WORD_NS) continue;
             let fill = null;
@@ -12676,7 +12679,7 @@ class DocxParser {
             } else if (el.localName === 'tc') {
                 const tcPr = childElement(el, 'tcPr');
                 fill = cellFill(tcPr && childElement(tcPr, 'shd'));
-                if (fill === undefined) {
+                if (fill === undefined && styled) {
                     const table = this.noteTable(el, note);
                     const style = table && this.resolvedTableStyle(childElement(table, 'tblPr'));
                     const fills = style ? [style.cellFill, ...Object.values(style.conditional).map(format => format.cellFill)].filter(Boolean) : [];
@@ -13121,13 +13124,14 @@ class DocxParser {
             if (isHidden) {
                 if (context.hidden && text !== '') {
                     context.hidden.found = true;
-                    context.hidden.text += text;
+                    context.hidden.text += text.replaceAll(MATH_BREAK, ' ');
                 }
                 return '';
             }
             if (text.trim() === '') return text;
             if (context.visible) context.visible.found = true;
-            if (!context.looks) return text;
+            // A line break has no look
+            if (!context.looks || text.replaceAll(MATH_BREAK, '').trim() === '') return text;
             const look = runLook(formatting);
             if (JSON.stringify(look) !== context.looks.own) return markLook(text, context.looks.list.push(look) - 1);
             context.looks.plain = true;

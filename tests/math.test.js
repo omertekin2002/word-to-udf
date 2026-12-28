@@ -343,6 +343,15 @@ const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
 const TRANSPARENT = `<w14:textFill ${W14}><w14:solidFill><w14:srgbClr w14:val="000000"><w14:alpha w14:val="100000"/></w14:srgbClr></w14:solidFill></w14:textFill>`;
 const WHITE = '<w:color w:val="FFFFFF"/>';
 
+test('a hidden line break in an equation is no hidden text, and is a space in the note on some', async () => {
+    const hiddenBreak = '<m:r><w:rPr><w:vanish/></w:rPr><w:br/></m:r>';
+    const alone = await convertBody(p(oMath(mr('a') + hiddenBreak + mr('b'))));
+    assert.equal(alone.content, 'ab');
+    assert.equal(finding(alone.parsed, 'hiddenText'), undefined);
+    const within = await convertBody(p(oMath(mr('a') + mrWith('x', '<w:vanish/>') + hiddenBreak + mrWith('y', '<w:vanish/>'))));
+    assert.deepEqual(finding(within.parsed, 'hiddenText').examples, ['x y']);
+});
+
 test('an equation that can\'t be seen in Word stays unseen, and no note quotes it', async () => {
     const cases = [
         ['white', WHITE, ['-1', '-1', '12'], 'sameColorText'],
@@ -391,6 +400,22 @@ test('an equation that can be seen keeps the color, background and size of its r
     }
     const red = await convertBody(p(oMath(frac(mrWith('a', '<w:color w:val="FF0000"/><w:sz w:val="28"/>'), mrWith('b', '<w:color w:val="FF0000"/><w:sz w:val="28"/>')))));
     assert.deepEqual(written(red).find(([text]) => text === 'a/b'), ['a/b', '-65536', null, '14']);
+
+    // What a text box with no fill stands on isn't known, so white words in it are written to be read, and quoted
+    const box = textBox(p(oMath(mrWith('x+1', WHITE))));
+    for (const result of [await convertBody(p(r('Metin') + box)), await convertBody(p(r('Metin') + footnoteRef(1)), { footnotes: { 1: p(footnoteMark + r('Not') + box) } })]) {
+        assert.equal(finding(result.parsed, 'sameColorText'), undefined);
+        assert.deepEqual(finding(result.parsed, 'equations').examples, ['x+1']);
+    }
+
+    // A run that only breaks the line has no words, so its look says nothing about the operators, nor is a letter in an accent
+    for (const rPr of ['', '<w:sz w:val="28"/>']) {
+        const breaks = `<m:r><w:rPr>${rPr}</w:rPr><w:br/></m:r>`;
+        const hidden = await convertBody(p(oMath(frac(mrWith('a', WHITE), mrWith('b', WHITE)) + breaks + mrWith('c', WHITE))));
+        assert.deepEqual(written(hidden).filter(([text]) => text.trim()).map(piece => piece.slice(0, 2)), [['a/b', '-1'], ['c', '-1']]);
+        assert.deepEqual(finding(hidden.parsed, 'equations').examples, []);
+        assert.equal((await convertBody(p(oMath(mr('a') + el('acc', el('e', breaks)) + mr('b'))))).content, 'a b');
+    }
 
     // A run's automatic color overrides the paragraph's white
     const styles = '<w:style w:type="paragraph" w:styleId="Beyaz"><w:name w:val="Beyaz"/><w:rPr><w:color w:val="FFFFFF"/></w:rPr></w:style>';
