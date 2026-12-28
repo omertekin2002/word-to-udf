@@ -389,6 +389,19 @@ test('a right or centered stop past the edge that text stands at is written insi
     assert.equal(tabSetOf(doc, content, 'Çift'), '452.5:2:0');
 });
 
+test('a line whose last tab leads to a stop past its right indent is written without that indent', async () => {
+    const line = (text, end, indent = 720) => p(run(text) + TAB_RUN + run(end), `<w:ind w:right="${indent}"/>${tabs(tab('right', 9072, 'dot'))}`);
+    const long = 'Davacı vekili olarak duruşma gününün taraflara bildirilmesini ';
+    const { doc, content } = await convertBody(
+        line('Giriş', '3') + line(long + long, '4') + line('Kısa', '5', 0) +
+        p(run('İçeride') + TAB_RUN + run('x'), `<w:ind w:right="720"/>${tabs(tab('right', 6000))}`),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+    const written = Array.from(doc.querySelectorAll('elements paragraph'), el => [el.getAttribute('RightIndent'), el.getAttribute('TabSet')]);
+    // A text that wraps needs its indent, so its stop is moved to that
+    assert.deepEqual(written, [['0.0', '452.5:2:1'], ['36.0', '416.5:2:1'], ['0.0', '452.5:2:1'], ['36.0', '300.0:2:0']]);
+    assert.ok(content.includes('Giriş\t3'));
+});
+
 test('a Turkish amount at a decimal stop is written at a right stop where it ends, so that its comma stands at the stop', async () => {
     const TIMES = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>';
     const text = (value, rPr = '') => `<w:r><w:rPr>${rPr || TIMES}</w:rPr><w:t xml:space="preserve">${value}</w:t></w:r>`;

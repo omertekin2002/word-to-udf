@@ -403,8 +403,8 @@ function widthOfItems(items) {
  * @param {Array<Object>} items - Parsed items
  * @param {Array<Object>} stops - In position order
  * @param {{start: number, left: number, right: number}} line - Where the first line and the others start, and where they end
- * @returns {Array<{first: number, last: number, before: number, least: number, text: Array<Object>, width: {least: number, most: number}}>}
- *   Per tab the first and the last stop it may lead to, how far the line reaches before it at most and at least, and
+ * @returns {Array<{sure: boolean, first: number, last: number, before: number, least: number, text: Array<Object>, width: {least: number, most: number}}>}
+ *   Per tab whether it surely leads to one stop, the first and the last it may lead to, how far the line reaches before it at most and at least, and
  *   the items up to the next tab or line break with their width. Where the line has wrapped or passed its
  *   stops it may be any stop, after nothing.
  */
@@ -428,7 +428,7 @@ function tabUses(items, stops, { start, left, right }) {
             const first = reach ? stops.findIndex(({ position }) => position > reach.least) : -1;
             const last = reach ? stops.findIndex(({ position }) => position > reach.most) : -1;
             const known = first >= 0 && last >= 0;
-            uses.push({ first: known ? first : 0, last: known ? last : stops.length - 1, before: known ? reach.most : 0,
+            uses.push({ sure: known && first === last, first: known ? first : 0, last: known ? last : stops.length - 1, before: known ? reach.most : 0,
                 least: known ? reach.least : 0, text, width });
             // Text at a stop may reach past it by its width, or half of it, or, with no room before it, from where the line was
             const ends = known ? stops.slice(first, last + 1).map(({ position, alignment }) => {
@@ -485,7 +485,7 @@ function decimalStopsAtEnd(stops, own, uses) {
     for (let i = 0; i < own; i++) {
         if (stops[i].alignment !== DECIMAL_TAB) continue;
         const here = uses.filter(({ first, last, text }) => first <= i && i <= last && text.some(item => item.type !== 'text' || item.text.trim() !== ''));
-        if (here.length === 0 || here.some(({ first, last }) => first !== last)) continue;
+        if (here.length === 0 || here.some(({ sure }) => !sure)) continue;
         const parts = here.map(({ text }) => decimalPartWidth(text));
         if (parts.includes(null) || Math.max(...parts) - Math.min(...parts) > EDGE_STOP.room) continue;
         const position = Math.round((stops[i].position + Math.max(...parts)) * 10) / 10;
@@ -515,8 +515,8 @@ function stopsWithinEdge(stops, uses, width, rightIndent) {
         if (stop.alignment === 0) return;
         const here = uses.filter(({ first, last }) => first <= i && i <= last);
         // Without knowing which stop a text is at, its half says nothing about this one
-        const sure = here.filter(({ first, last }) => first === last);
-        const half = stop.alignment === CENTER_TAB ? Math.max(0, ...(stop.position > edge ? here : sure).map(use => use.width.most / 2)) : 0;
+        const certain = here.filter(({ sure }) => sure);
+        const half = stop.alignment === CENTER_TAB ? Math.max(0, ...(stop.position > edge ? here : certain).map(use => use.width.most / 2)) : 0;
         const position = Math.floor((edge - half) * 10) / 10;
         if (here.length === 0 || stop.position <= position || position <= (i > 0 ? result[i - 1].position : 0)) return;
         if (here.some(({ before, least, width }) => before >= position || least + width.least > edge)) return;
@@ -830,10 +830,11 @@ class UdfGenerator {
         const paraElements = [];
         let paraOffset = this.currentOffset;
         let afterPageBreak = false;
+        const items = this.runsWithMarker(paragraph);
+        paragraph = this.withRoomForStops(paragraph, items);
         let paraProps = paragraph;
 
         // Process runs
-        const items = this.runsWithMarker(paragraph);
         const stops = this.writtenTabStops(items, paragraph);
         for (const run of this.drawnRuns(items, paragraph, { stops })) {
             if (run.type === 'text') {
@@ -1064,7 +1065,7 @@ class UdfGenerator {
                 ? note.paragraphs
                 : [{ items: [{ type: 'text', text: note.text, fontSize: NOTE_TEXT_SIZE }], layout: { alignment: 'left' } }];
 
-            paragraphs.forEach(({ items: ownItems, layout, marker = [] }, index) => {
+            paragraphs.forEach(({ items: ownItems, layout: ownLayout, marker = [] }, index) => {
                 const front = index === 0 ? this.leadingNumber({ ...note, paragraphs }) : [];
                 const items = [...front, ...marker, ...ownItems.flatMap(item => {
                     if (item.type !== 'noteMark') return [item];
@@ -1077,6 +1078,7 @@ class UdfGenerator {
                     this.currentOffset += text.length;
                 };
 
+                const layout = this.withRoomForStops(ownLayout, items);
                 const stops = this.writtenTabStops(items, layout);
                 for (const item of this.drawnRuns(items, layout, { stops })) {
                     if (item.type === 'text' && item.text) {
@@ -1179,6 +1181,26 @@ class UdfGenerator {
             }
         }
         return stopsBeforeEdge(stops, width, rightIndent);
+    }
+
+    /**
+     * A paragraph without its right indent if it is one line whose last tab leads to a stop past that indent, as a line of
+     * a table of contents does, or a header's: Word lets the text there end at the stop, and only longer lines wrap
+     * at the indent. An editor that wraps at it would set the text on a line of its own.
+     * @param {Object} layout - Its indents, alignment and tab stops
+     * @param {Array<Object>} items - Its parsed items, its marker's included
+     * @param {{width?: number}} [line] - The width of its lines, in points
+     * @returns {Object} layout itself, or a copy with a rightIndent of 0
+     */
+    withRoomForStops(layout, items, { width = this.textWidth() } = {}) {
+        const { rightIndent = 0, tabStops = [], leftIndent = 0 } = layout;
+        const past = ({ position, alignment }) => alignment !== 0 && position > width - rightIndent + EDGE_STOP.past;
+        if (!(rightIndent > 0) || !tabStops.some(past) || items.some(({ type }) => type === 'break' || type === 'pageBreak')) return layout;
+        const stops = layout.positionalTabStops ? tabStops : this.withDefaultTabStops(tabStops);
+        const uses = tabUses(items, stops, { start: this.lineStart(layout), left: leftIndent, right: width });
+        if (uses.length === 0 || uses.some(({ sure }) => !sure)) return layout;
+        const { first, before, width: following } = uses[uses.length - 1];
+        return past(stops[first]) && before + following.most <= lastStopPosition(width, 0) ? { ...layout, rightIndent: 0 } : layout;
     }
 
     /**
@@ -1618,10 +1640,10 @@ class UdfGenerator {
                 continue;
             }
 
-            const paragraph = blocks[i];
             const paraElements = [];
             const room = width - CELL_SIDE_MARGINS;
-            let runs = this.runsWithMarker(paragraph, true);
+            let runs = this.runsWithMarker(blocks[i], true);
+            const paragraph = this.withRoomForStops(blocks[i], runs, { width: room });
             let stops = this.writtenTabStops(runs, paragraph, { width: room });
             // Never both: a list item isn't lined up at a decimal stop
             if (alignsAtDecimalStop(paragraph, width)) {
