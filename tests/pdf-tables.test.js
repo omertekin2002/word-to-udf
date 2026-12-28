@@ -1392,3 +1392,10 @@ test('a heading that fills its cell is centered as those beside it, whatever its
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(alignedOf(table), ['cccc', 'llll', 'llll', 'llll']);
 });
+
+test('single digits in the middle of a narrow column are centered, however wide its margins are', async () => {
+    const xs = [72, 102, 342, 412];
+    const rows = [['1', 'Teslim süresinde yapıldı mı', 'Evet'], ['2', 'Bedel ödendi mi', 'Hayır'], ['3', 'Ayıp bildirildi mi', 'Evet'], ['4', 'Onarım istendi mi', 'Kısmen']];
+    const target = set(page().table(xs, levels(4), []), xs, 120, rows, ['clc'], 5.4);
+    assert.deepEqual(alignedOf(tablesOf(await convert(target))[0]), ['clc', 'clc', 'clc', 'clc']);
+});

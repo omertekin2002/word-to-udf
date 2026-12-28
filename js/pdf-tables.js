@@ -2589,9 +2589,10 @@ function measureCells(cells) {
             else if (side === 'insetLeft' && shown >= 0 && shown < cell[side] - 1 && slacks.filter(({ slack }) => slack - shown <= 0.7).length > 1) cell[side] = Math.max(shown, 1.5);
         }
         // Where all its texts begin at the same margin and none comes nearer to the other side, that has it too
+        // (All as wide, they can just as well stand in the middle)
         const [starts, ends] = [own('column', (other, line) => line.x0 - other.x0), own('right', (other, line) => other.x1 - line.x1)].map(all => all.map(({ slack }) => slack));
         const start = least(starts);
-        if (starts.length > 2 && start > cell.insetRight && start <= 14 && most(starts) - start <= 0.7 && least(ends) >= start) cell.insetRight = start;
+        if (starts.length > 2 && start > cell.insetRight && start <= 14 && most(starts) - start <= 0.7 && least(ends) >= start && most(ends) - least(ends) > 1.5) cell.insetRight = start;
     }
 }
 
