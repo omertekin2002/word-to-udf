@@ -1258,7 +1258,7 @@ test('a conversion with no notes saves a receipt that says so, and the printed c
     document.getElementById('saveNotesBtn').click();
     const { lines } = await receiptOf(downloads[0]);
     assert.equal(lines[1], strings.tr['receipt.notVerified']);
-    assert.match(lines[3], /^Kaynak: temiz\.docx \([^,]+\)$/);
+    assert.match(lines[3], /^Kaynak: temiz\.docx \([\d.]+(?:,\d+)? KB\)$/);
     assert.equal(lines[4], `Kaynak SHA-256: ${sha256(docx)}`);
     assert.deepEqual(lines.slice(-2), [strings.tr['notes.title'], strings.tr['receipt.noNotes']]);
 });

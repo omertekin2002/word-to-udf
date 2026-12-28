@@ -231,8 +231,7 @@ class UdfMergeApp {
             const isNamed = Boolean(error) && Object.prototype.hasOwnProperty.call(MERGE_FAILURE_KEYS, error.code);
             // Saved again, moved or deleted since they were added: all of them, so none is left for the next try
             const unreadable = [];
-            const names = mergeFileNames(files);
-            if (!isNamed) for (const [i, file] of files.entries()) if (await isUnreadableFile(file)) unreadable.push(names[i]);
+            if (!isNamed) for (const file of files) if (await isUnreadableFile(file)) unreadable.push(file.name);
             this.isMerging = false;
             this.updateButton();
             if (run !== this.run) return;
