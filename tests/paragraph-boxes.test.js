@@ -67,6 +67,58 @@ test('the space around a box goes to the paragraphs beside it, the space inside 
     assert.deepEqual([space('Önce'), space('A'), space('B'), space('Sonra')], [[0, 10], [0, 5], [5, 0], [8, 0]]);
 });
 
+/** The body's blocks in order: a paragraph's text with its spaces above and below and font size, a table's rows alike */
+const spaces = result => {
+    const of = el => [textIn(el, result.content), ...['SpaceAbove', 'SpaceBelow'].map(name => Number(el.getAttribute(name) || 0)), Number(el.querySelector('content').getAttribute('size'))];
+    return [...result.doc.querySelector('elements').children].map(el => (el.tagName === 'paragraph' ? of(el)
+        : el.tagName === 'table' ? [...el.querySelectorAll('paragraph')].map(of) : el.tagName));
+};
+const spacing = (before, after) => `<w:spacing w:before="${before * 20}" w:after="${after * 20}"/>`;
+
+test('the space over a box that opens the document or a page is an empty paragraph, not part of the box', async () => {
+    const BREAK = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+    for (const look of [BOX, GREY]) {
+        const first = await convertBody(p(r('Kutu'), look + spacing(120, 0)) + p(r('Son')));
+        assert.deepEqual(spaces(first), [['\u200B', 0, 117.7, 2], [['Kutu', 0, 0, 12]], ['Son', 0, 0, 12]]);
+        assertOffsetsInBounds(first);
+
+        const after = await convertBody(p(r('Metin')) + BREAK + p(r('Kutu'), look + spacing(60, 0)) + p(r('Son')));
+        assert.deepEqual(spaces(after), [['Metin', 0, 0, 12], 'page-break', ['\u200B', 0, 57.7, 2], [['Kutu', 0, 0, 12]], ['Son', 0, 0, 12]]);
+
+        const before = await convertBody(p(r('Metin')) + p(r('Kutu'), `<w:pageBreakBefore/>${look}${spacing(60, 0)}`) + p(r('Son')));
+        assert.deepEqual(spaces(before), spaces(after));
+    }
+    // One as small as the empty paragraph's own line is left out
+    assert.deepEqual(spaces(await convertBody(p(r('Kutu'), BOX + spacing(2, 0)) + p(r('Son')))), [[['Kutu', 0, 0, 12]], ['Son', 0, 0, 12]]);
+});
+
+test('the space under a box that ends a page or the document shows nothing, and isn\'t part of the box', async () => {
+    const last = await convertBody(p(r('Metin')) + p(r('Kutu'), BOX + spacing(0, 60)));
+    assert.deepEqual(spaces(last), [['Metin', 0, 0, 12], [['Kutu', 0, 0, 12]], ['\u200B', 0, 0, 12]]);
+    const page = await convertBody(p(r('Kutu'), GREY + spacing(0, 60)) + '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' + p(r('Son')));
+    assert.deepEqual(spaces(page), [[['Kutu', 0, 0, 12]], 'page-break', ['Son', 0, 0, 12]]);
+});
+
+test('different boxes with a space between them are tables apart; one box keeps the space in it', async () => {
+    const apart = async (one, other) => spaces(await convertBody(p(r('A'), one + spacing(0, 24)) + p(r('B'), other + spacing(12, 0)) + p(r('Son'))));
+    const parted = [[['A', 0, 0, 12]], ['\u200B', 0, 21.7, 2], [['B', 0, 0, 12]], ['Son', 0, 0, 12]];
+    const thick = pBdr(...['top', 'left', 'bottom', 'right'].map(name => edge(name, 'single', 24)));
+    assert.deepEqual(await apart(GREY, BOX), parted);
+    assert.deepEqual(await apart(BOX, thick), parted);
+    assert.deepEqual(await apart(GREY, shd('1F3864')), parted);
+
+    const joined = [[['A', 0, 24, 12], ['B', 0, 0, 12]], ['Son', 0, 0, 12]];
+    assert.deepEqual(await apart(BOX, BOX), joined);
+    assert.deepEqual(await apart(GREY, GREY), joined);
+    assert.deepEqual(await apart(BOX, BOX + GREY), joined);
+
+    // Each keeps its own indent, and its own note
+    const result = await convertBody(p(r('A'), `${BOX}${spacing(0, 24)}<w:ind w:left="720"/>`) + p(r('B'), `${BOX}<w:ind w:left="1440"/>`) + p(r('Son')));
+    assert.deepEqual([...result.doc.querySelectorAll('table')].map(table => table.getAttribute('columnSpans').split(',')[0]), ['36', '72']);
+    assert.deepEqual(summaries(result), [['paragraphBoxes', ['A', 'B']]]);
+    assertOffsetsInBounds(result);
+});
+
 test('an indented box has empty columns beside it, unless a tab needs the indent', async () => {
     const indent = '<w:ind w:left="720" w:right="1440"/>';
     const result = await convertBody(p(r('Girintili'), BOX + indent) + p(r('Düz')) + p(r('Ad:') + '<w:r><w:tab/></w:r>' + r('Soyad'), BOX + indent) + p(r('Son')));
