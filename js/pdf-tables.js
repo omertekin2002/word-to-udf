@@ -1517,7 +1517,8 @@ function justifiedEnd(lines) {
     const ends = heaviestGroup(lines.map(line => [line.x1, 1]), 1.5);
     const full = lines.filter(line => Math.abs(line.x1 - ends.value) <= 1.5 && line.words.length > 2);
     if (full.length < 2 || full.length < (lines.length - 1) * 0.5 || lines.some(line => line.x1 > ends.value + 2)) return null;
-    const gaps = full.map(line => median(line.words.slice(1).map(word => word.gap)) / line.size);
+    // (The gap after a list's number is its tab's)
+    const gaps = full.map(line => median(line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1).map(word => word.gap)) / line.size);
     return most(gaps) - least(gaps) > 0.04 || least(gaps) > 0.32 ? ends.value : null;
 }
 
