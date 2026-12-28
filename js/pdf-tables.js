@@ -682,7 +682,8 @@ function splitByText(table, page) {
         if (own.length < 2) return null;
         columns = columns || textColumns(own.map(line => [line]));
         if (!columns || (columns.xs.length > 0 && areProse(own, columns.xs))) return null;
-        const begins = textRows(down.length > 2 ? own : joinCells(own, columns.xs), down.length > 2 ? table.xs.slice(1, -1) : columns.xs, down.length > 2);
+        const xs = down.length > 2 ? table.xs.slice(1, -1) : columns.xs;
+        const begins = textRows(joinCells(own, xs), xs, down.length > 2);
         rows = begins.map((from, i) => own.slice(from, begins[i + 1]));
         const added = rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         lines = [across[0], ...added, across[1]];
@@ -722,7 +723,8 @@ function addTextRows(table, page) {
     const added = ys.slice(1).flatMap((y, row) => {
         // A cell that goes on over or under the row isn't cut
         const isClosed = xs.slice(1).every((x, i) => [row, row + 1].every(at => at === 0 || at === ys.length - 1 || table.has(true, at, xs[i], x)));
-        const lines = isClosed ? cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs) : [];
+        // (The wide spaces of justified text part no columns, as the lines tell where these are)
+        const lines = isClosed ? joinCells(cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs), xs.slice(1, -1)) : [];
         if (lines.length < 3 || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
         const rows = areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true);
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
@@ -758,7 +760,7 @@ function openTables(rules, fills, page, letters) {
                     // Rules between columns of prose, down the page, aren't a table's, but it may go
                     // on over a whole page between its outer lines
                     if (table.down[0].rules.some(rule => !rule.virtual) && table.down[table.down.length - 1].rules.some(rule => !rule.virtual)) {
-                        const rows = table.across.length === 2 && tableRows(textSpans(page.lines, table), table.xs.slice(1, -1));
+                        const rows = table.across.length === 2 && tableRows(joinCells(textSpans(page.lines, table), table.xs.slice(1, -1)), table.xs.slice(1, -1));
                         tables.push((rows && splitByText(table, page)) || table);
                     }
                     continue;

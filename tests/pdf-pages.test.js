@@ -400,6 +400,20 @@ test('a first row that is the same on two pages is left out only if something sh
     assert.equal(await count('Kalem | Tutar', numbers), 1);
 });
 
+test('justified text beside justified text in the cells of a row stays whole, however wide its spaces', async () => {
+    const LONG = 'kararların bugüne toplantısına yapılmadığından tebliğ açıktır düzenlediği uygulanmış yok alınan önceki ve bir bu tutanağı süre'.split(' ');
+    for (const seed of [7, 13, 18, 119]) {
+        const [left, right] = [[seed, 22], [seed + 2, 40]].map(([own, length]) => Array.from({ length }, (_, i) => LONG[(own * 7919 + i * i * 31 + i * (own + 3)) % 101 % LONG.length]));
+        const page = new PdfPage().table([72, 297, 523], [100, 120, 420, 440], [['Taraf', 'Beyan'], ['', ''], ['Sonuç', 'Kabul']]);
+        run(page, [...left], 136, 412, { left: 78, right: 291, leading: 13, size: 11 });
+        run(page, [...right], 136, 412, { left: 303, right: 517, leading: 13, size: 11 });
+        const { parsed } = await convertPdf(buildPdf([page]));
+        const [table] = parsed.elements;
+        assert.equal(table.rows.length, 3, `${seed}`);
+        assert.deepEqual(Array.from(table.rows[1].cells, cell => Array.from(cell.paragraphs, textOf).join(' ').replace(/→/g, ' ')), [left.join(' '), right.join(' ')]);
+    }
+});
+
 test('copies of a form on two pages stay two tables', async () => {
     const labels = Array.from({ length: 30 }, (_, i) => `Alan ${WORDS[i % WORDS.length]} ${'abcdefghijklmnopqrstuvwxyzçğışöü'[i]}`);
     const sheets = [0, 1].map(k => [['Mahkemesi', 'Örnek Mahkeme'], ...labels.map((label, i) => [label, `Yanıt ${k} ${i}`])]);
