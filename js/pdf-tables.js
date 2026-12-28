@@ -463,25 +463,27 @@ function joinCells(lines, xs) {
  */
 function carriedOn(lines, xs) {
     const columnOf = span => xs.filter(x => span.from >= x - 1).length;
+    // A title across the columns tells nothing about their width
+    const isWithin = span => !xs.some(x => span.from < x - 1 && span.to > x + 1);
     const widest = [];
-    for (const span of lines.flatMap(line => line.spans)) widest[columnOf(span)] = Math.max(widest[columnOf(span)] || 0, span.to - span.from);
+    for (const span of lines.flatMap(line => line.spans).filter(isWithin)) widest[columnOf(span)] = Math.max(widest[columnOf(span)] || 0, span.to - span.from);
     const isValue = ({ words }) => words.every(({ text }) => /^(?:[\d.,/%-]+|TL|[₺$€])$/.test(text));
     return lines.map(({ spans, size }, i) => i > 0 && spans.every(span => {
         const above = lines[i - 1].spans.find(own => columnOf(own) === columnOf(span));
-        return above && above.words.length > 1 && !(isValue(above) && isValue(span)) &&
+        return above && isWithin(above) && isWithin(span) && above.words.length > 1 && !(isValue(above) && isValue(span)) &&
             above.to - above.from + size * 0.2 + span.words[0].x1 - span.words[0].x0 > widest[columnOf(span)] - 0.5;
     }));
 }
 
 /**
- * Join a column that only one row has text in with the one next to it that is empty there: a heading
+ * Join a column that only the first row has text in with the one next to it that is empty there: a heading
  * that doesn't stand over any of its values, such as one at the left over amounts at the right
  */
 function joinLoneColumns(columns, rows) {
     const rowsOf = column => rows.filter(own => own.some(span => span.from < column.to && span.to > column.from));
     for (let i = 0; i < columns.length; i++) {
         const own = rowsOf(columns[i]);
-        if (own.length !== 1) continue;
+        if (own.length !== 1 || own[0] !== rows[0]) continue;
         const near = [i - 1, i + 1].filter(k => columns[k] && rowsOf(columns[k]).length > 1 && !rowsOf(columns[k]).includes(own[0]));
         // Between two it could belong to either
         if (near.length !== 1) continue;

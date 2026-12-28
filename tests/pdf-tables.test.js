@@ -596,6 +596,17 @@ test('a space between two words where the other rows have their gap doesn\'t par
         'Fazla mesai · Puantaja göre hesaplanmıştır. · 20.056,27']);
 });
 
+test('a form with titles over its choices in a frame stays the lines it is', async () => {
+    const choice = ['Karşılayamam', 'Kısmen karşılarım', 'Karşılayabilirim'];
+    const boxes = ['[   ]', '[   ]', '[   ]'];
+    const lines = [['Giderlere ilişkin beyan ve açıklamalar'], ['(Başvurana giderler hakkında bilgi verilir)'], ['Harç giderlerini'], choice, boxes,
+        ['Vekâletname düzenleme masraflarını'], choice, boxes];
+    const target = page();
+    lines.forEach((texts, i) => texts.forEach((text, j) => target.text([77, 183, 360][j], 135 + i * 16, text)));
+    const tables = tablesOf(await convert(across(down(target, [72, 522], [120, 256]), [120, 256], [72, 522])));
+    assert.ok(tables.every(({ rows }) => rows.every(({ cells }) => cells.length === 1)));
+});
+
 test('a date or an amount broken between two digits in a narrow cell is whole again', async () => {
     const rows = [['17.10.201', '5', '80.066,6', '2'], ['27.11.202', '4', '60.085,2', '4']];
     const [xs, ys] = [[72, 132, 190], [120, 156, 192, 228]];
