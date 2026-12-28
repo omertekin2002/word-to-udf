@@ -355,10 +355,12 @@ test('a gap both columns have above their headings at one height ends no columns
     const heading = (side, y, name) => sheet.text(SIDES[side].left + 30, y, name, { size: 10, font: 'B' });
     heading(0, 180, 'Birinci Başlık');
     sheet.paragraph(197, prose('Birinci', 40), SIDES[0]);
-    heading(1, 180, 'Üçüncü Başlık');
-    const foot = sheet.paragraph(197, prose('Üçüncü', 48), SIDES[1]);
+    // (Drawn as programs do, each column to its foot)
+    const foot = new PdfPage().paragraph(197, prose('Üçüncü', 48), SIDES[1]);
     heading(0, foot + 14, 'İkinci Başlık');
     sheet.paragraph(foot + 30, prose('İkinci', 50), SIDES[0]);
+    heading(1, 180, 'Üçüncü Başlık');
+    sheet.paragraph(197, prose('Üçüncü', 48), SIDES[1]);
     heading(1, foot + 30, 'Dördüncü Başlık');
     sheet.paragraph(foot + 42, prose('Dördüncü', 55), SIDES[1]);
     assert.deepEqual(await orderOf(sheet, ['Giriş', 'Birinci Başlık', 'İkinci Başlık', 'Üçüncü Başlık', 'Dördüncü Başlık']), []);

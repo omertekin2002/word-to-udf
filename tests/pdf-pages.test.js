@@ -762,8 +762,9 @@ test('the last lines of a quotation set in within a column stay with it', async 
     const page = new PdfPage();
     let y = page.paragraph(90, prose('Sol1', 120), FIRST);
     y = page.paragraph(y + 5, prose('Alıntı', 45), { ...FIRST, left: 108, right: 252 });
-    page.paragraph(90, prose('Sağ1', 110), SECOND);
+    // (Drawn as programs do, the first column to its foot)
     page.paragraph(y + 5, prose('Sol2', 44), FIRST);
+    page.paragraph(90, prose('Sağ1', 110), SECOND);
     const { parsed } = await convertPdf(buildPdf([page]));
     assert.deepEqual(texts(parsed.elements).map(text => text.split(' ')[0]), ['Sol1', 'Alıntı', 'Sol2', 'Sağ1']);
     assert.ok(texts(parsed.elements).every(text => /sonu\.$/.test(text)));
@@ -1219,9 +1220,9 @@ test('the texts of a table without lines stay in their cells, however they wrap'
     const one = [[['Tarih'], ['İşlem'], ['Açıklayan']],
         [['04.03.2025'], ['Yerinde tapu kayıtları ile sınırların', 'karşılaştırılması ve krokinin çizilmesi'], ['Fen memuru Ad']],
         [['11.03.2025'], ['Rapor'], ['Selin Ak']], [['19.03.2025'], ['Raporun taraflara tebliği ile sürenin', 'işlemeye başlaması'], ['Yazı işleri']]];
-    // The rest of a description isn't the rest of the last text on its line
-    const shown = texts((await convertPdf(buildPdf([draw(one)]))).parsed.elements).join('|').replace(/→/g, ' ');
-    assert.match(shown, /sınırların Fen memuru Ad\|karşılaştırılması ve krokinin çizilmesi\|11\.03/);
+    // The rest of a description isn't the rest of the last text on its line, and goes on in its cell
+    const { parsed: single } = await convertPdf(buildPdf([draw(one)]));
+    assert.deepEqual(rowsIn(tablesIn(single)), one.map(row => row.map(cell => cell.join(' ')).join(' | ')));
     // Where more than one text wraps, or all are centered, the lines are cells
     const two = one.map(row => [...row]);
     two[1][2] = ['Fen memuru', 'Ad Soyad'];
