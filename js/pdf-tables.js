@@ -1375,6 +1375,14 @@ function openTables(rules, fills, page, letters) {
             }
             // Text all across parts one table from the next, and what is over or under a table from it
             const box = { x0: stack[0].from, x1: stack[0].to };
+            // Under lines drawn cell by cell, one in one piece over which a text of its own stands at the margin is
+            // the border of a heading, not the table's
+            const isParted = rule => (rule.parts || []).length > 1;
+            if (stack.length > 3 && stack.slice(0, -1).every(isParted) && !isParted(stack[stack.length - 1])) {
+                const own = textSpans(page.lines, { ...box, y0: stack[stack.length - 2].at, y1: stack[stack.length - 1].at });
+                const last = own[own.length - 1];
+                if (own.length > 1 && last.spans.length === 1 && last.spans[0].from < box.x0 + 8 && last.y - own[own.length - 2].y > last.size * 1.8) stack.pop();
+            }
             const isRow = stack.slice(1).map((rule, i) => {
                 const own = textSpans(page.lines, { ...box, y0: stack[i].at, y1: rule.at });
                 // (An item's number stands as close to its text as some columns do, but there are only the two)

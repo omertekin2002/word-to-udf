@@ -8080,7 +8080,8 @@ class PdfParser {
             const values = paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0 && /\d/.test(paragraph.lines[0].text));
             // (Dates a hair wider than others, yet starting exactly where they do, stand at the left of a cell they nearly fill)
             const rangeOf = numbers => most(numbers) - least(numbers);
-            const startAlike = rangeOf(values.map(({ lines: [line] }) => line.x1)) > 0.3 && rangeOf(values.map(({ lines: [line] }) => line.x0)) <= 0.02;
+            const told = values.length > 1 ? values : paragraphs.filter(paragraph => cellOf.get(paragraph).row > 0);
+            const startAlike = rangeOf(told.map(({ lines: [line] }) => line.x1)) > 0.3 && rangeOf(told.map(({ lines: [line] }) => line.x0)) <= 0.02;
             // Texts of one width are level at both ends and in their middles: what tells is where those of
             // different widths are, exactly
             const places = [

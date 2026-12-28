@@ -1403,3 +1403,32 @@ test('a heading whose last letter alone wraps in a narrow cell is one word, also
     const [table] = tablesOf(await convert(target));
     assert.equal(cellText(table.rows[0].cells[0]), 'Madde');
 });
+
+test('names of nearly one width that start at one place are at the left, though they end nearly level', async () => {
+    const target = page();
+    const names = ['Örnek Kişi Adları', 'Deneme Kişi Adla'];
+    const [xs, ys] = [[72, 122, 127 + widthOf(names[0], 10) + 5.6, 400], [120, 138, 156, 174]];
+    down(across(target, ys, [72, 400]), xs, [120, 174]);
+    // As wide as each other but for half a point
+    const sizes = [10, 10 * (widthOf(names[0], 10) + 0.5) / widthOf(names[1], 10)];
+    const end = 127 + widthOf(names[0], 10);
+    target.text(77, 133, 'Sıra', { size: 10 }).right(end, 133, 'Ad', { size: 10 }).text(xs[2] + 5, 133, 'Açıklama', { size: 10 });
+    names.forEach((name, i) => target.text(77, 151 + i * 18, String(i + 1), { size: 10 }).text(127, 151 + i * 18, name, { size: sizes[i] }).text(xs[2] + 5, 151 + i * 18, ['Hazır', 'Mazeretli'][i], { size: 10 }));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(table.rows, row => blocksOf(row.cells[1])[0].alignment).slice(1), ['left', 'left']);
+});
+
+test('the border of the heading under a table with lines drawn cell by cell is no line of the table', async () => {
+    const target = page();
+    const xs = [72, 252, 522];
+    const rows = [['Adres', 'Örnek Mahallesi No: 2'], ['Kefil', 'Örnek Kişi'], ['Depozito', '19.587,24 TL'], ['Demirbaş', 'Kombi'], ['Ödeme', 'Deneme bedeli banka aracılığıyla ödenir.']];
+    rows.forEach(([label, value], i) => {
+        target.text(77, 134 + i * 20, label, { size: 10 }).text(257, 134 + i * 20, value, { size: 10 });
+        if (i < rows.length - 1) target.line(72, 140 + i * 20, 252, 140 + i * 20).line(252, 140 + i * 20, 522, 140 + i * 20);
+    });
+    target.text(72, 236, 'Kaynak: dosyadaki belgeler.', { size: 9 }).text(72, 270, 'Özel Şartlar').line(72, 274, 523, 274);
+    const parsed = await convert(target);
+    const [table] = tablesOf(parsed);
+    assert.ok(!viewOf(table).join(' ').includes('Özel'), viewOf(table).join(' / '));
+    assert.ok(outline(parsed).includes('Özel Şartlar'));
+});
