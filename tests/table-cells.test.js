@@ -126,6 +126,22 @@ test('a cell\'s text goes to its decimal tab stop, as Word aligns it without a t
     assert.equal(await tabs(p('1,5', stop.replace('2000', '4600'))), 0);
 });
 
+test('a cell\'s amount at its decimal stop doesn\'t wrap in an editor that lines it up at its first point', async () => {
+    const cell = async (text, position, font = 'Times New Roman') => {
+        const { doc } = await convertBody(table([[p(text, `<w:tabs><w:tab w:val="decimal" w:pos="${position}"/></w:tabs>`,
+            `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>`), p('b')]]));
+        const paragraph = doc.querySelector('cell paragraph');
+        return [paragraph.querySelectorAll('tab').length, paragraph.getAttribute('TabSet').split(',')[0]];
+    };
+    assert.deepEqual(await cell('1.250.000,00', 2000), [1, '115.0:2:0']);
+    // The cell's text is 214.2 pt wide, so its amount ends before that
+    assert.deepEqual(await cell('1.250.000,00 TL', 4100), [1, '213.5:2:0']);
+    // Without the widths of its letters the stop stays: only a text with room after its first point gets the tab
+    assert.deepEqual(await cell('1.250.000,00', 2000, 'Tahoma'), [1, '100.0:3:0']);
+    assert.deepEqual(await cell('1.250.000,00', 3900, 'Tahoma'), [0, '195.0:3:0']);
+    assert.deepEqual(await cell('1250,00', 3900, 'Tahoma'), [1, '195.0:3:0']);
+});
+
 test('a row hidden with its paragraph marks is left out and its text reported', async () => {
     const hidden = text => p(text, '<w:rPr><w:vanish/></w:rPr>', '<w:vanish/>');
     const { doc, content, parsed } = await convertBody(table([[p('a'), p('b')], [hidden('gizli'), hidden('')], [p('c'), p('d')]]));

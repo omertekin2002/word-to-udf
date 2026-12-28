@@ -347,10 +347,77 @@ test('a stop at the right edge of the text is written just before it, so that wh
     assert.equal(tabSetOf(doc, content, 'Kenar'), '100.0:0:0,452.5:2:0');
     assert.equal(tabSetOf(doc, content, 'Az önce'), '452.5:3:0');
     assert.equal(tabSetOf(doc, content, 'Girintili'), '416.5:2:0');
-    // Farther from the edge on either side they stay, and so does one with another stop just before it
+    // Farther before the edge they stay, and so does one with another stop just before it
     assert.equal(tabSetOf(doc, content, 'Önce'), '450.0:2:0');
-    assert.equal(tabSetOf(doc, content, 'Taşan'), '468.0:2:0');
+    assert.equal(tabSetOf(doc, content, 'Taşan'), '452.5:2:0');
     assert.equal(tabSetOf(doc, content, 'Yakın'), '452.6:0:0,453.6:2:0');
+});
+
+test('a right or centered stop past the edge that text stands at is written inside it, so that the line doesn\'t wrap', async () => {
+    const line = (stops, ...parts) => p(parts.map(part => run(part)).join(TAB_RUN), tabs(stops));
+    const long = 'Davacı vekili olarak duruşma gününün taraflara bildirilmesini talep ederiz, gereği saygıyla arz olunur.';
+    const { doc, content } = await convertBody(
+        // The Header style of Word's English template
+        line(tab('center', 4680) + tab('right', 9360), 'Üst', 'orta', 'sağ') +
+        line(tab('right', 9360, 'dot'), 'Az', '45.000,00 TL') +
+        line(tab('right', 9172), 'Beş', 'x') +
+        line(tab('center', 9360), 'Orta', 'imza') +
+        line(tab('center', 8800), 'Yarı', 'Avukat Ali Veli') +
+        line(tab('center', 4680) + tab('right', 9360), 'Boş', 'x') +
+        line(tab('left', 9360), 'Sol', 'x') +
+        line(tab('right', 9360), 'Uzun', long) +
+        line(tab('right', 9400) + tab('right', 9800), 'İki', 'x', 'y') +
+        p(run('Çift') + run(long) + run(long) + TAB_RUN + run('x'), tabs(tab('right', 9360))),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+
+    assert.equal(tabSetOf(doc, content, 'Üst'), '234.0:1:0,452.5:2:0');
+    assert.equal(tabSetOf(doc, content, 'Az'), '452.5:2:1');
+    assert.equal(tabSetOf(doc, content, 'Beş'), '452.5:2:0');
+    // A centered text has half its width after its stop
+    for (const [name, least] of [['Orta', 435], ['Yarı', 400]]) {
+        const [, position, alignment] = /^([\d.]+):(\d)/.exec(tabSetOf(doc, content, name));
+        assert.equal(alignment, '1', name);
+        assert.ok(position > least && position < 445, `${name}: ${position}`);
+    }
+    // A stop no text stands at, a left one and one whose text has no room before the edge stay
+    assert.equal(tabSetOf(doc, content, 'Boş'), '234.0:1:0,468.0:2:0');
+    assert.equal(tabSetOf(doc, content, 'Sol'), '468.0:0:0');
+    assert.equal(tabSetOf(doc, content, 'Uzun'), '468.0:2:0');
+    // The second of two would stand on the first
+    assert.equal(tabSetOf(doc, content, 'İki'), '452.5:2:0,490.0:2:0');
+    // Where the text before it wraps, which place the tab starts from isn't known
+    assert.equal(tabSetOf(doc, content, 'Çift'), '452.5:2:0');
+});
+
+test('a Turkish amount at a decimal stop is written at a right stop where it ends, so that its comma stands at the stop', async () => {
+    const TIMES = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>';
+    const text = (value, rPr = '') => `<w:r><w:rPr>${rPr || TIMES}</w:rPr><w:t xml:space="preserve">${value}</w:t></w:r>`;
+    const amounts = async (stops, ...values) => {
+        const { doc, content } = await convertBody(values.map((value, i) =>
+            p(run(`Satır ${i}`) + TAB_RUN + (value.startsWith('<') ? value : text(value)), tabs(stops))).join(''),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+        return values.map((value, i) => tabSetOf(doc, content, `Satır ${i}`));
+    };
+    const stop = tab('decimal', 6000, 'dot');
+    // ,40 is 1.25 em wide in Times New Roman, 15 pt at 12 pt, and " TL" 1.472 em
+    assert.deepEqual(await amounts(stop, '92,40', '4.462,08', '1.250.000,00', '1.250', '4.462,08 TL', text('4.46') + text('2,08')),
+        ['315.0:2:1', '315.0:2:1', '315.0:2:1', '300.0:2:1', '332.7:2:1', '315.0:2:1']);
+    // An English amount, a date, a clause number, words and a font whose widths aren't known stay as they were
+    const kept = ['1,250.00', '92.50', '28.12.2026', '5. madde', 'Tutar', '10,5 ve 20,5', text('4.462,08', '<w:rFonts w:ascii="Tahoma" w:hAnsi="Tahoma"/>')];
+    assert.deepEqual(await amounts(stop, ...kept), kept.map(() => '300.0:3:1'));
+    // So does a stop whose amounts end at different distances, or with another stop in the way
+    const lines = text('4.462,08') + '<w:r><w:br/><w:t>B</w:t><w:tab/></w:r>';
+    assert.deepEqual(await amounts(stop, lines + text('92,40'), lines + text('92,40 TL')), ['315.0:2:1', '300.0:3:1']);
+    assert.deepEqual(await amounts(stop + tab('left', 6200), '92,40'), ['300.0:3:1,310.0:0:0']);
+    // Each stop by the amount at it
+    assert.deepEqual(await amounts(tab('decimal', 3000) + tab('decimal', 6000), text('4.462,08') + TAB_RUN + text('92,4')), ['165.0:2:0,309.0:2:0']);
+});
+
+test('default stops come after the place an amount at a decimal stop ends', async () => {
+    const { doc, content } = await convertBody(p(run('Tutar') + TAB_RUN + run('4.462,08'), tabs(tab('decimal', 6900))),
+        { settings: settingsWith(708), sectPr: A4_25CM });
+    // 345 pt, with a default stop at 354 before the amount's end
+    assert.equal(tabSetOf(doc, content, 'Tutar'), '360.0:2:0,389.4:0:0,424.8:0:0');
 });
 
 test('in a table cell the edge is the cell\'s, also with default stops past it', async () => {
