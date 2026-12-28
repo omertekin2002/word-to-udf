@@ -1011,6 +1011,9 @@ const LETTERHEAD_GAP = 12;
 // The w:pgSz and w:pgMar attributes a section's page setup is compared on (see sectionLayoutDiffers)
 const PAGE_SIZE_ATTRIBUTES = ['w:w', 'w:h'];
 const PAGE_MARGIN_ATTRIBUTES = ['w:top', 'w:right', 'w:bottom', 'w:left'];
+// How far two sections' margins may differ, in twips, and still be the same (0.5 pt): 2.5 cm is written
+// as 1417 or 1418, and nobody sees the difference
+const PAGE_MARGIN_TOLERANCE = 10;
 
 // A4 in twips, width and height (210 × 297 mm): the only paper size the UDF documents
 // (<pageFormat mediaSizeName="1">), so the only one the generator writes. A document whose main section's page
@@ -5661,6 +5664,8 @@ class DocxParser {
         // The width a table can take where the content being parsed is, in points: the text width, or
         // in a cell the cell's. known: whether the document gives it (see parse)
         this.tableSpace = { width: writtenTextWidth({}), known: false };
+        // The fill of the nearest filled cell or text box around the content being parsed; null without one
+        this.backgroundFill = null;
         // Whether a note's paragraphs are being parsed (see parseNoteParagraphs): addFinding records
         // nothing, since noteText's findings are recorded once per reference instead, and parseRun
         // leaves out note references
@@ -5791,6 +5796,7 @@ class DocxParser {
             this.tableRun = {};
             // The fill of the text box being parsed (see textBoxFill), undefined outside one
             this.boxFill = undefined;
+            this.backgroundFill = null;
             this.refreshedControls = new Map();
             this.tableSpace = { width: writtenTextWidth({}), known: false };
             this.parsingNote = false;
@@ -5887,6 +5893,9 @@ class DocxParser {
             const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
             this.tableSpace = { width: this.textWidth, known };
 
+            // Before anything is parsed: white shading shows on a colored page (see shadingShows)
+            this.pageColorShown = await this.showsPageColor();
+
             // Parse footnotes and endnotes, after the styles their runs' hidden formatting resolves
             // through and the text width their positional tabs are placed by
             this.footnotes = await this.parseNotes('footnote');
@@ -5912,7 +5921,6 @@ class DocxParser {
 
             // Decode the pictures the document shows, then extract document elements
             await this.extractImages();
-            this.pageColorShown = await this.showsPageColor();
             const elements = await this.extractElements();
             // The list groups, from the paragraphs as they are written (see assignListGroups)
             this.assignListGroups([headersFooters.header, headersFooters.footer, ...this.letterheads.values()], elements);
@@ -9039,7 +9047,7 @@ class DocxParser {
     /**
      * Whether two sections' page setups differ: their orientation, their page width or height (w:pgSz), or their top, right, bottom
      * or left margin (w:pgMar). Values are compared as parsed, in twips, so one written in other
-     * units isn't a difference. Only values both sections set are compared: one either leaves out, or that can't
+     * units isn't a difference, and neither is one within PAPER_SIZE_TOLERANCE or PAGE_MARGIN_TOLERANCE. Only values both sections set are compared: one either leaves out, or that can't
      * be read, isn't a known difference. The orientation is compared when both have a w:pgSz.
      * @param {Element|null} sectPr - A section's w:sectPr
      * @param {Element|null} other - The other section's
@@ -9054,12 +9062,18 @@ class DocxParser {
                 const points = el ? this.measureToPoints(el.getAttribute(attribute)) : null;
                 return points === null ? null : Math.round(points * 20);
             };
-            const [width, height] = PAGE_SIZE_ATTRIBUTES.map(attribute => read(pgSz, attribute));
-            return [this.isLandscape(pgSz), width, height, ...PAGE_MARGIN_ATTRIBUTES.map(attribute => read(pgMar, attribute))];
+            return {
+                landscape: this.isLandscape(pgSz),
+                size: PAGE_SIZE_ATTRIBUTES.map(attribute => read(pgSz, attribute)),
+                margins: PAGE_MARGIN_ATTRIBUTES.map(attribute => read(pgMar, attribute))
+            };
         };
         const own = setup(sectPr);
         const others = setup(other);
-        return own.some((value, i) => value !== null && others[i] !== null && value !== others[i]);
+        const differ = (values, others, tolerance) => values.some((value, i) =>
+            value !== null && others[i] !== null && Math.abs(value - others[i]) > tolerance);
+        return (own.landscape !== null && others.landscape !== null && own.landscape !== others.landscape) ||
+            differ(own.size, others.size, PAPER_SIZE_TOLERANCE) || differ(own.margins, others.margins, PAGE_MARGIN_TOLERANCE);
     }
 
     /**
@@ -9610,12 +9624,13 @@ class DocxParser {
         if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
-        const { tableParagraph, tableRun, boxFill } = this;
+        const { tableParagraph, tableRun, boxFill, backgroundFill } = this;
         this.tableParagraph = {};
         this.tableRun = {};
         try {
             for (const textBox of textBoxes) {
                 this.boxFill = this.textBoxFill(textBox);
+                this.backgroundFill = this.boxFill || backgroundFill;
                 const boxBlocks = this.parseBlocks(textBox, inCell);
                 const { shown, text } = textBoxContent(boxBlocks, this.textBoxBlocks);
                 if (shown) this.addFinding('textBoxes', shortExample(text));
@@ -9629,6 +9644,7 @@ class DocxParser {
             this.tableParagraph = tableParagraph;
             this.tableRun = tableRun;
             this.boxFill = boxFill;
+            this.backgroundFill = backgroundFill;
         }
         return { paragraph, blocks };
     }
@@ -10018,7 +10034,7 @@ class DocxParser {
             const edges = this.paragraphBorderEdges(style.paragraph, own, table);
             // Not a paragraph Word's Accept All removes, which isn't written
             if (!removed && (Object.values(edges).some(Boolean) || shading)) {
-                const box = { edges, shading: shading || null, example: shortExample(paragraphText(paragraph)), location: copyLocation(this.location), written: false };
+                const box = { edges, shading: shading || null, shadingShows: this.shadingShows(shading), example: shortExample(paragraphText(paragraph)), location: copyLocation(this.location), written: false };
                 // Only a paragraph of the body itself can have a table around it
                 if (pageOfItsOwn && !inTableCell(para) && !paragraph.numbering && !this.parsingNote) {
                     this.paragraphBoxes.set(paragraph, box);
@@ -11232,12 +11248,24 @@ class DocxParser {
     }
 
     /**
+     * Whether a paragraph's shading can be seen where the paragraph being parsed stands: white, as text
+     * pasted from web pages has it, shows only over a text box's or cell's own fill or a page color
+     * @param {string|null|undefined} shading - '#RRGGBB', or nothing without one
+     * @returns {boolean}
+     */
+    shadingShows(shading) {
+        if (!shading) return false;
+        const isWhite = color => color.toUpperCase() === '#FFFFFF';
+        return !isWhite(shading) || (this.backgroundFill ? !isWhite(this.backgroundFill) : this.pageColorShown);
+    }
+
+    /**
      * Report the borders and shading of a paragraph that is written without them
      * @param {Object} box - See writeParagraphBoxes
      */
     reportLostBox(box) {
         if (Object.values(box.edges).some(Boolean)) this.addFinding('paragraphBorders', box.example, box.location);
-        if (box.shading) this.addFinding('paragraphShading', box.example, box.location);
+        if (box.shadingShows) this.addFinding('paragraphShading', box.example, box.location);
     }
 
     /**
@@ -12741,7 +12769,7 @@ class DocxParser {
             const style = this.resolvedTableStyle(tblPr);
             table.placement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr));
         }
-        const narrow = this.settleColumns(table, tblGrid, tblPr, rowProperties, cellElements);
+        const { narrow, width } = this.settleColumns(table, tblGrid, tblPr, rowProperties, cellElements);
 
         // Each cell's table style formatting, conditional formats included: its shading where the
         // cell sets none of its own, and the run properties its paragraphs take
@@ -12779,6 +12807,7 @@ class DocxParser {
         this.tableRun = wholeTableRun;
         // A nested table's room is the cell it is in, less the cell's margins
         const outerSpace = this.tableSpace;
+        const outerFill = this.backgroundFill;
         const cellSpaces = table.rows.map(row => {
             let column = row.gridBefore;
             return row.cells.map(cell => {
@@ -12789,6 +12818,8 @@ class DocxParser {
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
         // The alignment the rows give the table together (see rowsAlignment)
         const rowsPlacement = this.rowsAlignment(rowProperties);
+        // How much of its room the table leaves free, which is how far its alignment can move it
+        const free = width === null ? null : outerSpace.width - width;
         try {
             table.rows.forEach((row, i) => {
                 reportOmitted(omittedRows[i]);
@@ -12802,6 +12833,7 @@ class DocxParser {
                     this.tableRun = tooDeep ? wholeTableRun : formats[i][j].run;
                     this.tableParagraph = tooDeep ? wholeTableParagraph : formats[i][j].paragraph;
                     this.tableSpace = cellSpaces[i][j];
+                    this.backgroundFill = cell.bgColor || outerFill;
                     try {
                         // Each w:tc's content, located at its own position. A cell joined by
                         // w:hMerge keeps a continuation's content after the first's, as Word's
@@ -12853,7 +12885,8 @@ class DocxParser {
                 // The exceptions the row's cells can't be written with, located at its first cell
                 if (!flattened) {
                     const written = row.cells.filter((cell, j) => !merges[i][j].joinsAbove);
-                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), rowsPlacement)) {
+                    const rowFree = row.gridBefore || row.gridAfter ? null : free;
+                    for (const code of this.rowExceptionsLost(tblPr, rowExceptions[i], rowProperties[i], cellElements[i].flat(), rowsPlacement, rowFree)) {
                         if (enterCell) enterCell(rowNumbers[i], 1);
                         this.addFinding(code, shortExample(firstText(written.flatMap(cell => cell.paragraphs))));
                     }
@@ -12878,7 +12911,7 @@ class DocxParser {
             };
             // A table written as a table that Word doesn't draw at the left margin, inline: the
             // <table> has no alignment, indent or position
-            if (!flattened && this.tableMoved(tblPr, rowsPlacement)) tableNote('tablePlacement');
+            if (!flattened && this.tableMoved(tblPr, rowsPlacement, free)) tableNote('tablePlacement');
             // A table clearly narrower than the room it has: its widths are written, but whether the
             // editor keeps the table's own width isn't known
             if (!flattened && narrow) tableNote('tableWidth');
@@ -12906,6 +12939,7 @@ class DocxParser {
             this.tableParagraph = outerParagraph;
             this.tableRun = outerRun;
             this.tableSpace = outerSpace;
+            this.backgroundFill = outerFill;
         }
 
         return table;
@@ -13365,19 +13399,35 @@ class DocxParser {
      * Whether Word draws a table somewhere other than at the left margin, inline with the text
      * (see tablePlacement): its alignment, resolved through its table style chain to its own
      * w:tblPr (see resolvedTableStyle), or the one all its rows set (see rowsAlignment), is center,
-     * right or end; its indent, resolved the same way, is a dxa width more than
+     * right or end and it doesn't fill its room (see alignmentMoves); its indent, resolved the same way, is a dxa width more than
      * TABLE_INDENT_TOLERANCE from 0 (nil is 0; pct and auto aren't read); it floats (w:tblpPr); or
      * its first column is the rightmost one (w:bidiVisual)
      * @param {Element|null} tblPr - The table's w:tblPr
      * @param {{jc?: string}} rowsPlacement - The alignment its rows set together
+     * @param {number|null} free - See alignmentMoves
      * @returns {boolean}
      */
-    tableMoved(tblPr, rowsPlacement) {
+    tableMoved(tblPr, rowsPlacement, free) {
         if (tblPr && childElement(tblPr, 'tblpPr')) return true;
         const style = this.resolvedTableStyle(tblPr);
         const { jc, ind, rightToLeft } = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
-        if (rightToLeft || MOVED_TABLE_ALIGNMENTS.includes(jc)) return true;
+        if (rightToLeft) return true;
+        if (MOVED_TABLE_ALIGNMENTS.includes(jc)) return this.alignmentMoves(jc, free);
         return Boolean(ind) && ind.type === 'dxa' && Math.abs(ind.w) > TABLE_INDENT_TOLERANCE;
+    }
+
+    /**
+     * Whether an alignment puts a table's left edge more than TABLE_INDENT_TOLERANCE from the left margin,
+     * on either side: a centred table as wide as the text stands where a left-aligned one does, and one
+     * wider than the text hangs out into the margin
+     * @param {string|undefined} jc - Its w:jc
+     * @param {number|null} free - The width of its room it leaves free, in points, below 0 for a table
+     *   wider than that; null when it isn't known, and any such alignment then counts
+     * @returns {boolean}
+     */
+    alignmentMoves(jc, free) {
+        if (!MOVED_TABLE_ALIGNMENTS.includes(jc)) return false;
+        return free === null || Math.abs(jc === 'center' ? free / 2 : free) * 20 > TABLE_INDENT_TOLERANCE;
     }
 
     /**
@@ -13556,7 +13606,8 @@ class DocxParser {
      * - tablePlacement: its w:jc (its w:trPr's over its exceptions') or w:tblInd moves the row from
      *   where its table is. The table's
      *   alignment and indent resolve as in tableMoved; the row's are those with its own over them.
-     *   Center differs from right or end, and either from left (start, both or none). Indents
+     *   Center differs from right or end, and either from left (start, both or none), unless the table
+     *   fills its room, where they are one place (see alignmentMoves). Indents
      *   are compared only between left-aligned rows, as dxa widths (nil is 0; pct and auto aren't
      *   read) more than TABLE_INDENT_TOLERANCE apart.
      * - cellLayout: its w:tblCellSpacing differs from the table's (its own, else its style
@@ -13570,9 +13621,10 @@ class DocxParser {
      * @param {Element|null} trPr - The row's w:trPr
      * @param {Array<Element>} tcs - The row's w:tc elements
      * @param {{jc?: string}} rowsPlacement - The alignment the table's rows set together (see rowsAlignment)
+     * @param {number|null} free - See alignmentMoves; null too for a row that skips grid columns
      * @returns {string[]} Finding codes
      */
-    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, rowsPlacement) {
+    rowExceptionsLost(tblPr, tblPrEx, trPr, tcs, rowsPlacement, free) {
         const codes = [];
         const style = this.resolvedTableStyle(tblPr);
 
@@ -13582,7 +13634,7 @@ class DocxParser {
         if (own.jc !== undefined || own.ind !== undefined) {
             const tablePlacement = Object.assign({}, style && style.placement, this.readTablePlacement(tblPr), rowsPlacement);
             const rowPlacement = Object.assign({}, tablePlacement, own);
-            const side = ({ jc }) => jc === 'center' ? 'center' : MOVED_TABLE_ALIGNMENTS.includes(jc) ? 'right' : 'left';
+            const side = ({ jc }) => !this.alignmentMoves(jc, free) ? 'left' : jc === 'center' ? 'center' : 'right';
             const indent = ({ ind }) => !ind ? 0 : ind.type === 'dxa' ? ind.w : ind.type === 'nil' ? 0 : undefined;
             const [tableIndent, rowIndent] = [indent(tablePlacement), indent(rowPlacement)];
             if (side(rowPlacement) !== side(tablePlacement) || (side(rowPlacement) === 'left' &&
@@ -13838,7 +13890,8 @@ class DocxParser {
      * @param {Element|null} tblPr - Its w:tblPr
      * @param {Array<Element|null>} rowProperties - Its rows' w:trPr
      * @param {Array<Array<Array<Element>>>} cellElements - The w:tc elements of each row's cells
-     * @returns {boolean} Whether the table is clearly narrower than the room it has (see tableWidth)
+     * @returns {{narrow: boolean, width: number|null}} Whether the table is clearly narrower than the room it
+     *   has (see tableWidth), and its width in points, or null when it or its room isn't known
      */
     settleColumns(table, tblGrid, tblPr, rowProperties, cellElements) {
         const { rows } = table;
@@ -13932,7 +13985,9 @@ class DocxParser {
         widths = widths.slice(0, columns);
         this.widenTextSlivers(table, widths, cellElements);
         table.columnWidths = widths.map(width => Math.round(width * 100) / 100);
-        return this.tableSpace.known && !guessed && total(widths) < this.tableSpace.width * NARROW_TABLE_SHARE;
+        // Token widths of a table that gives none of its own say nothing about how wide Word draws it
+        const width = this.tableSpace.known && !guessed && (tableWidth || !placeholder) ? total(widths) : null;
+        return { narrow: width !== null && width < this.tableSpace.width * NARROW_TABLE_SHARE, width };
     }
 
     /**
