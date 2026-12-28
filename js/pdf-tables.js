@@ -49,6 +49,7 @@ function joinDashes({ rules, dots, drawings }) {
 
     const used = new Set();
     const joined = [];
+    const sparse = [];
     for (const horizontal of [true, false]) {
         const own = pieces.map(({ source, x0, y0, x1, y1 }) => (horizontal
             ? { source, at: (y0 + y1) / 2, from: x0, to: x1, thickness: y1 - y0 }
@@ -63,22 +64,43 @@ function joinDashes({ rules, dots, drawings }) {
             }
             for (const line of alike.values()) {
                 let chain = [];
+                let evenly = false;
                 const close = () => {
                     const rule = dashedRule(chain, horizontal);
                     if (rule) {
                         joined.push(rule);
+                        if (evenly) sparse.push({ ...rule, pieces: chain.map(({ source }) => source), rule });
                         for (const { source } of chain) used.add(source);
                     }
                     chain = [];
+                    evenly = false;
                 };
-                for (const piece of line.sort((a, b) => a.from - b.from)) {
+                const sorted = line.sort((a, b) => a.from - b.from);
+                // Small dots far apart are a line only where many stand as far from each other
+                const pitches = sorted.slice(1).map((piece, i) => (piece.from - sorted[i].to <= 6 && Math.abs(piece.to - piece.from - sorted[i].to + sorted[i].from) < 0.2 ? piece.from - sorted[i].from : 0));
+                const isEven = new Set();
+                for (let i = 0; i < pitches.length;) {
+                    let end = i + 1;
+                    while (end < pitches.length && Math.abs(pitches[end] - pitches[i]) < 0.15) end++;
+                    if (pitches[i] > 0 && end - i >= 9) for (let k = i; k < end; k++) isEven.add(sorted[k + 1]);
+                    i = end;
+                }
+                for (const piece of sorted) {
                     const last = chain[chain.length - 1];
-                    if (last && piece.from - last.to > Math.max(1, Math.min(8, (last.to - last.from) * 2.2))) close();
+                    if (last && piece.from - last.to > Math.max(1, Math.min(8, (last.to - last.from) * 2.2))) {
+                        if (isEven.has(piece)) evenly = true;
+                        else close();
+                    }
                     chain.push(piece);
                 }
                 close();
             }
         }
+    }
+    // Rows of them close under each other are a pattern, not lines
+    for (const { rule, pieces } of sparse.filter(line => sparse.filter(other => other.horizontal === line.horizontal && Math.abs(other.at - line.at) < 9 && other.from < line.to && other.to > line.from).length > 2)) {
+        joined.splice(joined.indexOf(rule), 1);
+        for (const piece of pieces) used.delete(piece);
     }
     return { rules: [...rules.filter(rule => !used.has(rule)), ...joined], drawings: drawings.filter(drawing => !used.has(drawing)) };
 }

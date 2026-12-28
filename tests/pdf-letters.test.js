@@ -832,3 +832,49 @@ test('TeX\'s code page is used only for LaTeX\'s own fonts and those that show i
     parser.fixTexLetters([{ chars: texts.flat() }]);
     assert.deepEqual(texts.map(chars => chars.map(({ text }) => text).join('')), ['şirket ile yapılmış değil sözleşme', 'Depo 25°C ve «temiz»', 'sözleşme taşınmaz ağır']);
 });
+
+test('the marks LibreOffice writes with OpenSymbol are told by their width, for the font it stands in for', async () => {
+    // A tick and boxes of Wingdings, a ticked box of Wingdings 2, signs of Symbol
+    const marks = [[0xFC, 828, '✓'], [0xFE, 925, '☑'], [0x52, 925, '☑'], [0x61, 630, 'α'], [0xB3, 794, '≥'], [0xB7, 411, '•']];
+    const map = Object.fromEntries(marks.map(([code], i) => [300 + i, String.fromCharCode(0xF000 + code)]));
+    const widths = Object.fromEntries(marks.map(([, width], i) => [300 + i, width]));
+    const page = new PdfPage();
+    marks.forEach(([, , text], i) => page.codes(72, 100 + i * 30, [300 + i]).text(100, 100 + i * 30, `Seçenek ${i}`));
+    const write = async (name, more = {}) => {
+        const { font, objects } = compositeFont(map, { widths: { ...widths, ...more }, name });
+        return convert(page, { fonts: { C: font }, objects });
+    };
+    const result = await write('OpenSymbol');
+    marks.forEach(([, , mark], i) => assert.ok(texts(result).some(text => text.replace(/[→ ]/g, '') === `${mark}Seçenek${i}`), `${mark}: ${texts(result).join('|')}`));
+    assert.ok(!result.codes.includes('pdfSymbols'));
+    // A wrong mark is worse than none: one of another width, and a font of icons
+    const other = await write('OpenSymbol', { 301: 333 });
+    assert.ok(!texts(other).join('').includes('☑Seçenek1') && examples(other, 'pdfSymbols').some(text => text.includes('Seçenek 1')));
+    assert.ok((await write('Simgeler')).codes.includes('pdfSymbols'));
+});
+
+test('a font of drawn letters Ghostscript wrote at ten times its scale has the size it shows', async () => {
+    const glyph = (scale, em) => ({
+        fonts: { C: `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 ${em} ${em}] /FontMatrix [${scale} 0 0 ${scale} 0 0] /FirstChar 97 /LastChar 122 /Widths [${Array(26).fill(em / 2).join(' ')}] ` +
+            `/Encoding << /Differences [97 ${Array.from('abcdefghijklmnopqrstuvwxyz', letter => `/${letter}`).join(' ')}] >> /CharProcs << ${Array.from('abcdefghijklmnopqrstuvwxyz', letter => `/${letter} @glyph`).join(' ')} >> /Resources << >> >>` },
+        objects: { glyph: { dictionary: '', data: `${em / 2} 0 0 0 ${em / 2} ${em} d1 0 0 ${em / 3} ${em / 2} re f` } }
+    });
+    const page = size => new PdfPage().codes(72, 100, Array.from('dilekce', letter => letter.charCodeAt(0)), { bytes: 1, size });
+    for (const [scale, em, size] of [[1 / 2048, 2048, 12], [0.00488281, 2048, 1.2], [0.001, 1000, 12]]) {
+        const { parsed } = await convert(page(size), glyph(scale, em));
+        const run = parsed.elements.flatMap(({ runs }) => runs || []).find(({ text }) => text === 'dilekce');
+        assert.ok(run, String(scale));
+        assert.ok(Math.abs(run.fontSize - 12) <= 1, `${scale}: ${run.fontSize}`);
+    }
+});
+
+test('a sliver of the next page\'s letters at a page\'s foot isn\'t text, in a font of drawn letters either', async () => {
+    const letters = Array.from('abcdefghijklmnopqrstuvwxyz');
+    const fonts = { C: `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 2048 2048] /FontMatrix [${1 / 2048} 0 0 ${1 / 2048} 0 0] /FirstChar 97 /LastChar 122 /Widths [${Array(26).fill(1024).join(' ')}] ` +
+        `/Encoding << /Differences [97 ${letters.map(letter => `/${letter}`).join(' ')}] >> /CharProcs << ${letters.map(letter => `/${letter} @glyph`).join(' ')} >> /Resources << >> >>` };
+    const objects = { glyph: { dictionary: '', data: '1024 0 0 0 1024 2048 d1 0 0 700 1400 re f' } };
+    const page = baseline => new PdfPage().text(72, 100, 'Sayfanın tek satırı').raw(`q 0 ${841.89 - 700} 595 600 re W n`)
+        .codes(72, baseline, Array.from('baslik', letter => letter.charCodeAt(0)), { bytes: 1, size: 24 }).raw('Q');
+    assert.ok(!texts(await convert(page(716), { fonts, objects })).join().includes('baslik'));
+    assert.ok(texts(await convert(page(702), { fonts, objects })).join().includes('baslik'));
+});

@@ -32,7 +32,7 @@ const MAX_DRAWING_TRIES = 3;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
 const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfWhiteText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
-    'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
+    'pdfUnreadableLines', 'pdfCrossedText', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
     'pdfPicturePlacement', 'pdfVerticalText', 'pdfDropCaps', 'pdfFonts', 'pdfSubscript'];
@@ -117,6 +117,8 @@ const MOST_BOX_HEIGHT = 400;
 const MAX_SCAN_LETTERS = 60;
 // The share of a large picture that has to be writing of its own for the page to be a scan
 const MIN_SCAN_DETAIL = 0.015;
+// The same for any mark at all: a few squares of the sheet, more than specks of dust leave
+const MIN_MARK_DETAIL = 0.004;
 // The same for writing too faint to be told from a watermark otherwise, and the lines of text on a
 // page from which on it is typed rather than printed over a scan
 const MIN_FAINT_DETAIL = 0.1;
@@ -716,17 +718,17 @@ class PdfParser {
         joinShading(page);
         const barcodes = kind ? [] : this.barcodes(page);
         const drawn = [...barcodes, ...unread.boxes];
-        let symbols = 0;
+        let symbols = [];
         let pictures = [];
         if (!kind) {
             // Text the picture shows isn't written again beside it
             page.chars = page.chars.filter(char => !drawn.some(({ chars }) => chars.has(char)));
-            symbols = page.chars.filter(char => char.unread).length;
+            symbols = page.chars.filter(char => char.unread).map(char => textBeside(page, char));
             page.chars = page.chars.filter(char => !char.unread);
             takeCheckBoxes(page);
             takeBullets(page);
             takeThinPictures(page);
-            const { kept, left, text, isDrawing } = this.picturesToKeep(page, letters.length);
+            const { kept, left, text, crossed, isDrawing } = this.picturesToKeep(page, letters.length);
             if (isDrawing) {
                 kind = isDrawing;
             } else {
@@ -734,6 +736,7 @@ class PdfParser {
                 this.blackOutPictures(page, pictures);
                 for (let i = 0; i < left; i++) this.addFinding('pdfDrawings', '', number);
                 for (const label of text) this.addFinding('pdfFigureText', label, number);
+                for (const words of crossed) this.addFinding('pdfCrossedText', words, number);
             }
         }
         if (kind) {
@@ -742,7 +745,7 @@ class PdfParser {
             this.addFinding(kind, '', number);
             page.picture = { ...pageBox, data };
         } else {
-            for (let i = 0; i < symbols; i++) this.addFinding('pdfSymbols', '', number);
+            for (const words of symbols) this.addFinding('pdfSymbols', words, number);
             for (const { text } of barcodes) this.addFinding('pdfBarcodes', text, number);
             for (let i = 0; i < unread.boxes.length; i++) this.addFinding('pdfUnreadableLines', '', number);
             for (let i = 0; i < page.lost.length; i++) this.addFinding('pdfLostPictures', '', number);
@@ -973,11 +976,15 @@ class PdfParser {
      * doesn't is a letterhead or a background.
      */
     isScan(page, letters) {
-        const box = mergeTouchingBoxes(page.images, 1).sort((a, b) => boxArea(b) - boxArea(a))[0];
+        const box = joinPictures(page).sort((a, b) => boxArea(b) - boxArea(a))[0];
         if (!box || boxArea(box) <= page.width * page.height * 0.5) return letters.length === 0 && page.invisible > 0;
         if (letters.length <= MAX_SCAN_LETTERS || page.invisible > letters.length) return true;
         const outside = letters.length - lettersInBox(page, box).length;
-        return outside <= MAX_SCAN_LETTERS && this.holdsWriting(page, box);
+        if (outside <= MAX_SCAN_LETTERS && this.holdsWriting(page, box)) return true;
+        // With nothing typed on the sheet but a line at its edge, as an e-signature leaves, any mark on it
+        // counts: a signature, a few words in pencil
+        const isAtEdge = letters.every(({ y }) => y < page.height * 0.12 || y > page.height * 0.9);
+        return isAtEdge && rowsOf(letters) <= 2 && boxArea(box) > page.width * page.height * 0.9 && this.detailOf(page, box).faint >= MIN_MARK_DETAIL;
     }
 
     /**
@@ -986,10 +993,14 @@ class PdfParser {
      * emblem has some edges as well.
      */
     holdsWriting(page, box) {
-        // Asked twice of most pages, and slow to find out
-        const known = page.detail && page.detail.of === box.parts[0] ? page.detail : { of: box.parts[0], ...ownDetail(page, box.parts, box) };
-        page.detail = known;
+        const known = this.detailOf(page, box);
         return known.dark >= MIN_SCAN_DETAIL || (known.faint >= MIN_FAINT_DETAIL && rowsOf(lettersInBox(page, box)) < MIN_BODY_ROWS);
+    }
+
+    /** See ownDetail: asked twice of most pages, and slow to find out */
+    detailOf(page, box) {
+        if (!page.detail || page.detail.of !== box.parts[0]) page.detail = { of: box.parts[0], ...ownDetail(page, box.parts, box) };
+        return page.detail;
     }
 
     /**
@@ -1023,7 +1034,7 @@ class PdfParser {
             try {
                 data = await this.renderRegion(library, source, {
                     box: { x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }, dpi: limited / 2 ** tries, whole, rulings, isPage, written, blocks, layers: page.layers,
-                    rotation: page.rotation, skew: isPage ? 0 : page.skew, icons: page.annotations.icons, unprinted: page.annotations.unprinted
+                    rotation: page.rotation, skew: isPage ? 0 : page.skew, icons: page.annotations.icons, pens: page.annotations.pens, unprinted: page.annotations.unprinted
                 });
             } catch (error) {
                 // A browser short of memory can still draw it smaller
@@ -1069,13 +1080,13 @@ class PdfParser {
      * the text is written on its own, and a picture of an empty frame would only push it aside.
      * A chart or a stamp is kept with the labels in it, which are taken out of the text.
      * @param {number} letterCount - How many letters the page has, those only a picture will show included
-     * @returns {{kept: Array<Object>, left: number, text: Array<string>, isDrawing: ?string}} kept:
+     * @returns {{kept: Array<Object>, left: number, text: Array<string>, crossed: Array<string>, isDrawing: ?string}} kept:
      *   { box, dpi, rulings, whole }, see drawPicture; left: how many were left out; text: the labels
-     *   that are in a picture; isDrawing: for a page that is one drawing, or text drawn as shapes, the
-     *   note it is written as a picture with
+     *   that are in a picture; crossed: see takeCrossings; isDrawing: for a page that is one drawing, or
+     *   text drawn as shapes, the note it is written as a picture with
      */
     picturesToKeep(page, letterCount) {
-        const result = { kept: [], left: 0, text: [], isDrawing: null };
+        const result = { kept: [], left: 0, text: [], crossed: [], isDrawing: null };
         const pageArea = page.width * page.height;
         const keep = (box, dpi, rulings) => result.kept.push({ box, dpi, rulings, whole: false });
         const keepWhole = box => {
@@ -1086,7 +1097,7 @@ class PdfParser {
             page.chars = page.chars.filter(char => !gone.has(char));
         };
 
-        for (const box of mergeTouchingBoxes(page.images, 1)) {
+        for (const box of joinPictures(page)) {
             if (Math.min(boxWidth(box), boxHeight(box)) < MIN_PICTURE_SIDE) continue;
             const isBackground = boxArea(box) > pageArea * 0.4 && lettersInBox(page, box).length > MAX_SCAN_LETTERS &&
                 !this.holdsWriting(page, box);
@@ -1118,6 +1129,9 @@ class PdfParser {
         };
         const isInPicture = box => result.kept.some(({ box: picture }) => boxArea(intersectBoxes(picture, box)) > boxArea(box) * 0.8);
         // Frames around text are set aside, so what else is in them isn't taken for part of them
+        const crossings = takeCrossings(page, page.drawings);
+        page.drawings = crossings.left;
+        result.crossed = crossings.texts;
         const frames = page.drawings.filter(drawing => drawing.y1 - drawing.y0 > 12 && isFrame(drawing) && lettersInBox(page, drawing).length > 0);
         const loose = [...page.drawings.filter(drawing => !frames.includes(drawing) && !page.bars.has(drawing.order)), ...this.looseAreas(page, result)];
         const words = mergeTouchingBoxes(loose, 3).filter(box => !isInPicture(box) && !(isStrip(box) && box.parts.length > 8));
@@ -1132,11 +1146,30 @@ class PdfParser {
             if (drawings.length > MAX_SEPARATE_DRAWINGS) return { ...result, isDrawing: 'pdfUnreadableText' };
         }
         // Letters drawn as shapes: a "7" by itself is as small as a speck, and yet no one's to leave out
-        const lines = joinDrawnLetters(page, words);
+        const lines = joinDrawnLetters(page, words).filter(box => !tickTypedBox(page, box));
         const kept = lines.filter(isLarge);
         const beside = kept.filter(box => boxHeight(box) <= MAX_DRAWN_LETTER);
         for (const box of lines) {
-            if (isLarge(box) || !isDrawnLetter(box) || lettersInBox(page, box).length > 0) continue;
+            if (isLarge(box)) continue;
+            if (lettersInBox(page, box).length > 0) {
+                // A mark over a letter chooses it or takes it out
+                if (drawnMark(box) && box.parts.every(part => part.strokes)) kept.push(box);
+                continue;
+            }
+            if (!isDrawnLetter(box)) {
+                // An answer in a form can be a cross of two strokes. Two that make no mark are the arrow of
+                // a list to choose from.
+                const isOther = box.parts.some(({ curved }) => curved) || sum(box.parts.map(({ outline }) => outline.length - 1)) > 2;
+                const mark = isFormMark(page, box, lines) ? drawnMark(box) || isOther : false;
+                if (mark === true) {
+                    kept.push(box);
+                } else if (mark) {
+                    writeMark(page, box, mark);
+                } else if (box.parts.some(part => part.strokes && part.points.length > 0) && Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE) {
+                    result.left++;
+                }
+                continue;
+            }
             if (lineUnder(page, box) !== null || beside.some(other => isOnLineOf(box, other))) kept.push(box);
             // (A plain bar by itself is more likely a part of a form's boxes)
             else if (box.parts.some(part => part.points.length > 0)) result.left++;
@@ -1580,7 +1613,7 @@ class PdfParser {
     reportFaintText(page) {
         const words = [...page.lines, ...page.overlays].flatMap(line => line.words).map(({ chars }) => chars);
         // White on the white page: words of it, not a stray dot
-        const isWhite = word => word.filter(({ isBare, text }) => isBare && /[\p{L}\p{N}]/u.test(text)).length > 1;
+        const isWhite = word => word.filter(({ isBare, isPale, text }) => (isBare || isPale) && /[\p{L}\p{N}]/u.test(text)).length > 1;
         if (words.some(isWhite)) this.addFinding('pdfWhiteText', '', page.number);
         // Written darker than the page shows it
         const isFaint = ({ alpha }) => alpha < MIN_TEXT_OPACITY;

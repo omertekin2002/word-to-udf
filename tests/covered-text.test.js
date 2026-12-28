@@ -331,6 +331,14 @@ test('a list marker with a transparent fill stays unseen with its text', async (
     assert.equal(found(parsed, 'sameColorText').count, 1);
 });
 
+test('yellow too pale to be read on white is reported, a full yellow isn\'t', async () => {
+    const pale = await convertBody(p(r('Soluk ad', color('FFFFC0'))) + p(r('Son')));
+    assert.ok(pale.content.includes('Soluk ad'));
+    assert.equal(found(pale.parsed, 'sameColorText').count, 1);
+    const yellow = await convertBody(p(r('Sarı ad', color('FFFF00'))) + p(r('Son')));
+    assert.equal(found(yellow.parsed, 'sameColorText'), undefined);
+});
+
 test('words of 1 point or less are written in their size and reported without being quoted', async () => {
     const size = halves => `<w:sz w:val="${halves}"/><w:szCs w:val="${halves}"/>`;
     const tiny = p(r('Metin ') + r('Gizli ad', size(2)));
