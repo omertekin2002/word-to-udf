@@ -222,12 +222,12 @@ const behind = el => el.getAttribute('background') || (el.closest('cell') && el.
 test('white text on dark paragraph shading gets that color behind it; readable text gets nothing', async () => {
     const { doc, content } = await convertBody(
         p(r('BAŞLIK', WHITE), shaded('1F3864')) + p(r('Kırmızı', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('Beyaz', WHITE)) +
-        // A paragraph before a table isn't written as one, so its shading is behind the letters only
-        p(r('TABLO', WHITE), shaded('1F3864')) + p(r('Gri', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + TABLE);
+        // A paragraph right before a table isn't written as one, so its shading is behind the letters only
+        p(r('Gri', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('TABLO', WHITE), shaded('1F3864')) + TABLE);
     const runs = paragraphs(doc).map(paragraph => partsOf(paragraph, content)[0][1]);
-    assert.deepEqual(runs.slice(0, 5).map(el => el.getAttribute('background')), [null, null, null, '-14731164', null]);
+    assert.deepEqual(runs.slice(0, 5).map(el => el.getAttribute('background')), [null, null, null, null, '-14731164']);
     // The body's own shaded paragraphs stand in cells with that fill
-    assert.deepEqual(runs.slice(0, 5).map(behind), ['-14731164', '-855310', null, '-14731164', null]);
+    assert.deepEqual(runs.slice(0, 5).map(behind), ['-14731164', '-855310', null, '-855310', '-14731164']);
     assert.equal(runs[0].getAttribute('foreground'), '-1');
 });
 
