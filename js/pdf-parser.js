@@ -3825,9 +3825,10 @@ class PdfParser {
      * Where the text of some lines starts and wraps
      * @param {Array<Array<Object>>} pages - Each page's lines outside its tables
      * @param {Array<Object>} tables - The pages' tables
-     * @returns {{left: number, right: number, justified: boolean, middle: ?number, isSure: boolean, isApart: boolean}}
-     *   isSure: whether the lines show both edges; isApart: whether there are only short ones, in the
-     *   right part of the page, which end where they were ended
+     * @returns {{left: number, right: number, justified: boolean, middle: ?number, ragged: ?Object, isSure: boolean, isApart: boolean}}
+     *   ragged: from where to where the right edge may be, if only uneven lines show it; isSure: whether
+     *   the lines show both edges; isApart: whether there are only short ones, in the right part of the
+     *   page, which end where they were ended
      */
     measureEdges(pages, tables, width) {
         const lines = pages.flat();
@@ -3850,7 +3851,10 @@ class PdfParser {
             break;
         }
         const edges = pages.flatMap(own => own.map((line, i) => this.edgeAt(line, own[i + 1])).filter(Boolean));
-        const edge = this.commonEdge(edges);
+        // (Those that end far before the furthest are a first column's, or a narrow block's)
+        const reach = left + (most(long.map(line => line.x1), left + 1) - left) * 0.6;
+        const outward = edges.filter(({ from }) => from > reach);
+        const edge = this.commonEdge(outward);
         // The outermost place enough justified lines end at, else the edge the ragged lines show
         const ends = heaviestGroup(long.map(line => [line.x1, 1]), 1.5);
         const justified = this.isJustifiedAt(ends.value, long);
@@ -3866,7 +3870,7 @@ class PdfParser {
             // (Words too long for their lines run out of a text whose other lines all end level)
             const isLevel = long.filter(line => Math.abs(line.x1 - ends.value) <= 1.5).length >= long.length * 0.6 && !outer.some(at => at > ends.value + 1.5);
             right = [ends.value, ...outer.filter(at => at > ends.value)].find(isRare) || (isLevel ? ends.value : furthest);
-        } else if (edge.count >= 2 && edge.count >= edges.length * 0.6 && edge.from - left > width * 0.35 &&
+        } else if (edge.count >= 2 && edge.count >= outward.length * 0.6 && edge.from - left > width * 0.35 &&
             lines.filter(line => line.x1 > edge.to).length <= Math.max(1, lines.length * 0.1)) {
             // Anywhere up to where the next words would have fitted; equal margins are the likeliest
             // (How wide a space is wasn't always read exactly, so a line can end a little further out)
@@ -3902,7 +3906,9 @@ class PdfParser {
         }
         // Lines of uneven length don't show the right margin well; the middle of the page does as well
         const middle = !justified && Math.abs((left + right - width) / 2) < 12 ? width / 2 : null;
-        return { left, right, justified, middle, isSure, isApart };
+        // and so does any place between those where they may have ended
+        const ragged = isSure && !justified ? { left, right, from: Math.min(right, edge.from), to: Math.max(right, edge.to) } : null;
+        return { left, right, justified, middle, ragged, isSure, isApart };
     }
 
     /**
@@ -5176,7 +5182,12 @@ class PdfParser {
         if (this.isTopOfRows(stroke, line, lines)) return false;
         const before = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4);
         const depth = (stroke.at - line.y) / line.size;
-        return before.length > 0 && depth > -0.2 && depth < 0.9;
+        if (before.length === 0 || depth <= -0.2 || depth >= 0.9) return false;
+        // What stands far to the left of a text with a line under and past it is another column's, and the text a
+        // heading there, unless it says that something follows. (A line that ends with an amount is over a total)
+        const label = before[before.length - 1];
+        const over = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1).pop();
+        return !over || stroke.to - over.x1 <= line.size * 0.6 || /:$/.test(label.text) || stroke.from - label.x1 <= line.size * 1.2;
     }
 
     /** Find the few rows of a table at the foot of a page that only the next page shows to be one: see tableStart */
@@ -6505,13 +6516,13 @@ class PdfParser {
                 return middles.length === own.length && middles.every((x, k) => Math.abs(x - own[k]) <= SAME_POSITION);
             });
         });
-        // A line that starts where text after a tab does belongs to that column, wherever its middle is
-        const columns = lines.flatMap(line => line.words.filter(word => word.tab).map(word => word.x0));
+        // A line that starts where text after a tab near it does belongs to that column, wherever its middle is
+        const columns = lines.flatMap((line, i) => line.words.filter(word => word.tab).map(({ x0 }) => ({ x0, i })));
         for (const [i, line] of lines.entries()) {
             // But one in the middle of the page, over or under another that is, stands there by chance
             const isInMiddle = this.isMiddle(line, area) && [lines[i - 1], lines[i + 1]].some(other => other && this.isMiddle(other, area) &&
                 Math.abs(other.x0 - line.x0) > SAME_POSITION && !other.words.some(word => word.tab) && other.margin === line.margin);
-            line.inColumn = !isInMiddle && columns.some(x => Math.abs(x - line.x0) <= 1);
+            line.inColumn = !isInMiddle && columns.some(({ x0, i: at }) => Math.abs(x0 - line.x0) <= 1 && Math.abs(at - i) <= 12);
         }
         this.markItems(lines, area);
         this.markHanging(lines);
@@ -7101,9 +7112,12 @@ class PdfParser {
     }
 
     /** Whether a line's middle is the middle between an area's edges, or of the page */
-    isMiddle(line, { left, right, middle = null }) {
-        const isAt = x => Math.abs((line.x0 + line.x1) / 2 - x) <= Math.max(3, (right - left) * 0.008);
-        return isAt((left + right) / 2) || (middle !== null && isAt(middle));
+    isMiddle(line, { left, right, middle = null, ragged = null }) {
+        const isIn = (from, to) => isBetween((line.x0 + line.x1) / 2, from - Math.max(3, (right - left) * 0.008), to + Math.max(3, (right - left) * 0.008));
+        const isAt = x => isIn(x, x);
+        // (A column or a cell in the area has edges of its own)
+        const isRagged = ragged !== null && ragged.left === left && ragged.right === right;
+        return isAt((left + right) / 2) || (middle !== null && isAt(middle)) || (isRagged && isIn((left + ragged.from) / 2, (left + ragged.to) / 2));
     }
 
     /** Whether a line stands exactly in the middle and leaves only a few points on both sides, less than an indent */
