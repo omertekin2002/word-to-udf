@@ -1162,7 +1162,7 @@ const CONVERTIBLE_IMAGE_FORMATS = ['GIF', 'BMP', 'WebP', 'JPEG (CMYK)'];
 // loader doesn't, so the canvas pass writes it as an ordinary JPEG
 const CMYK_JPEG = 'JPEG (CMYK)';
 
-// The edges of a DrawingML picture's crop (a:srcRect, ECMA-376 Part 4, ST_Percentage), as
+// The edges of a DrawingML picture's crop (a:srcRect) and of a picture fill's offsets (a:fillRect), ECMA-376 Part 4, ST_Percentage, as
 // either integer thousandths of a percent (r="50000") or a percentage string (r="50%"), both
 // hiding the picture's right half
 const CROP_EDGES = [['left', 'l'], ['top', 't'], ['right', 'r'], ['bottom', 'b']];
@@ -1211,20 +1211,41 @@ const NO_TURN = Object.freeze({ rotation: 0, flipH: false, flipV: false });
 const QUARTER_TURN_COS_SIN = { 0: [1, 0], 90: [0, 1], 180: [-1, 0], 270: [0, -1] };
 
 /**
- * The crop a DrawingML picture shows: the a:srcRect beside its a:blip, as fractions of the
- * source picture cut off each edge
+ * The edges of an a:srcRect or a:fillRect, as fractions; one that is missing or unreadable is 0
+ * @param {Element|undefined} rect
+ * @returns {{left: number, top: number, right: number, bottom: number}}
+ */
+function relativeRect(rect) {
+    const edges = {};
+    for (const [edge, attribute] of CROP_EDGES) {
+        const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec(((rect && rect.getAttribute(attribute)) || '').trim());
+        edges[edge] = match ? (Number(match[1]) / (match[2] ? 100 : CROP_UNITS)) || 0 : 0;
+    }
+    return edges;
+}
+
+/**
+ * The crop a DrawingML picture shows, as fractions of the source picture cut off each edge: the
+ * a:srcRect beside its a:blip, and what of that a stretched picture fill with negative offsets (a:fillRect in
+ * a:stretch) puts outside its shape, which cuts it off. A positive offset only leaves room beside the picture.
  * @param {Element} blip - The picture's a:blip
  * @returns {{left: number, top: number, right: number, bottom: number}|null} null when the
- *   picture isn't cropped: no a:srcRect, or every edge 0. An edge that is missing or unreadable is 0.
+ *   picture isn't cropped: no a:srcRect or offset, or every edge 0
  */
 function pictureCrop(blip) {
-    const srcRect = Array.from(blip.parentElement ? blip.parentElement.children : [])
-        .find(el => el.namespaceURI === DRAWING_NS && el.localName === 'srcRect');
-    if (!srcRect) return null;
-    const crop = {};
-    for (const [edge, attribute] of CROP_EDGES) {
-        const match = /^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(%?)$/.exec((srcRect.getAttribute(attribute) || '').trim());
-        crop[edge] = match ? (Number(match[1]) / (match[2] ? 100 : CROP_UNITS)) || 0 : 0;
+    const beside = name => Array.from(blip.parentElement ? blip.parentElement.children : [])
+        .find(el => el.namespaceURI === DRAWING_NS && el.localName === name);
+    const crop = relativeRect(beside('srcRect'));
+    const stretch = beside('stretch');
+    const offsets = relativeRect((stretch && childElement(stretch, 'fillRect', DRAWING_NS)) || undefined);
+    for (const [first, last] of [['left', 'right'], ['top', 'bottom']]) {
+        // The part of the source that is stretched, and how many times the shape's size it is drawn at
+        const source = 1 - crop[first] - crop[last];
+        const drawn = 1 - offsets[first] - offsets[last];
+        if (!(source > 0 && drawn > 0)) continue;
+        for (const edge of [first, last]) {
+            if (offsets[edge] < 0) crop[edge] += source * -offsets[edge] / drawn;
+        }
     }
     return CROP_EDGES.some(([edge]) => crop[edge] !== 0) ? crop : null;
 }
