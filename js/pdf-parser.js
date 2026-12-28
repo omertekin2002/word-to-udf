@@ -7192,7 +7192,7 @@ class PdfParser {
             : !vowel.test(start) ? start === text && /^[lnr].$/.test(start) && start !== 'lt'
                 : /^[^aeıioöuüâîû]{2}/.test(start) && !/^(?:s|.[lr])/.test(start));
         // Short words that stand on a line of their own: "Baba" and "adı"
-        const isOwnWord = text => /^(?:ad[ıi]|ve|veya|ya|da|de|ile|no|için|gün|ay|yıl|var|yok|tel|hk|vb|vs)$/.test(text);
+        const isOwnWord = text => /^(?:ad[ıi]|ve|veya|ile|no|için|gün|ay|yıl|var|yok|tel|hk|vb|vs)$/.test(text);
         // Where a word that ends a line has its space with it, one without it goes on
         const showsSpaces = Boolean(this.vocabulary && this.vocabulary.endsSpaces) || cells.some(({ lines }) => lines.slice(0, -1).some(endsWithSpace));
         const candidates = [];

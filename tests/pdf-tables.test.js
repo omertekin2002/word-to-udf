@@ -694,6 +694,7 @@ test('lines of their own in a narrow cell aren\'t joined to one word, amount or 
     };
     assert.deepEqual(await firstOf([['Başvuru', 'tarihi'], ['Sicil', 'kaydı']]), ['Başvuru tarihi', 'Sicil kaydı']);
     assert.deepEqual(await firstOf([['Müvekkil', 'adı'], ['Vekil', 'no']]).then(rows => rows[0]), 'Müvekkil adı');
+    assert.deepEqual(await firstOf([['Dos', 'ya'], ['Tar', 'af']]), ['Dosya', 'Taraf']);
     // Not either where another word of the column is broken
     assert.deepEqual(await firstOf([['Tale', 'p'], ['Kira', 'yeri']]), ['Talep', 'Kira yeri']);
     // Abbreviations and units have no vowel, as the rest of a word can have none
