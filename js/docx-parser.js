@@ -12508,8 +12508,8 @@ class DocxParser {
      * edge the last one's, with the between line, if any, in between. Different boxes with a space
      * between them are tables of their own, as the space would else fill or widen one of them. Run once
      * the paragraphs' spaces are settled. A paragraph a cell can't hold as the body does (see boxFits) stays as it is, and so
-     * does a whole box (see boxGroups) that would touch a table of the document or break a line at a tab (see
-     * tabbedLinesFit); they are reported as before.
+     * does a whole box (see boxGroups) that would touch a table of the document or has a tab a cell sets
+     * otherwise (see tabStopsFit, tabbedLinesFit); they are reported as before.
      * @param {Array<Object>} elements - The body's paragraphs, tables and page breaks
      * @returns {Array<Object>} The elements to write
      */
@@ -12519,7 +12519,7 @@ class DocxParser {
         const drawn = new Set();
         for (const { paragraphs, previous, next } of this.boxGroups(elements)) {
             const touchesTable = [previous, next].some(element => element && element.type === 'table');
-            if (!touchesTable && paragraphs.every(paragraph => this.tabbedLinesFit(paragraph))) paragraphs.forEach(paragraph => drawn.add(paragraph));
+            if (!touchesTable && paragraphs.every(paragraph => this.tabStopsFit(paragraph) && this.tabbedLinesFit(paragraph))) paragraphs.forEach(paragraph => drawn.add(paragraph));
         }
         // A page break at the document's end isn't written
         let end = elements.length;
@@ -12573,6 +12573,16 @@ class DocxParser {
     }
 
     /**
+     * Whether a cell has a paragraph's tab stops as the body does: none beyond its text, and no decimal one,
+     * which lines up a cell's text without a tab in it
+     * @param {Object} paragraph - A parsed body paragraph
+     * @returns {boolean}
+     */
+    tabStopsFit({ tabStops = [] }) {
+        return tabStops.every(({ position, alignment }) => position <= this.textWidth - NO_ROOM_COLUMN && alignment !== TAB_ALIGNMENTS.decimal);
+    }
+
+    /**
      * Whether each line with a tab that Word shows as one stays one in a cell, whose margins leave it less
      * room than the page: the end of a line at the right margin, such as a date or a number
      * after a tab, would else drop to a line of its own at the left. Where the text ends is only estimated, so
@@ -12582,16 +12592,17 @@ class DocxParser {
      */
     tabbedLinesFit(paragraph) {
         if (!paragraph.runs.some(item => item.type === 'tab')) return true;
-        // Whether each stretch up to a line break takes more than one line; half a point is rounding
+        // Whether each stretch up to a line break has a tab and takes more than one line; half a point is rounding
         const wraps = (width, measure) => {
-            const stretches = [false];
-            let begins = true;
-            for (const { ends } of paragraphLines(paragraph, 0, width + 0.5, this.tabInterval, this.floatingImages, measure)) {
-                if (!begins) stretches[stretches.length - 1] = true;
-                begins = ends !== '';
-                if (begins) stretches.push(false);
+            const stretches = [];
+            let lines = [];
+            for (const line of paragraphLines(paragraph, 0, width + 0.5, this.tabInterval, this.floatingImages, measure)) {
+                lines.push(line);
+                if (line.ends === '') continue;
+                stretches.push(lines);
+                lines = [];
             }
-            return stretches;
+            return [...stretches, lines].map(stretch => stretch.length > 1 && stretch.some(({ tabbed }) => tabbed));
         };
         const onPage = wraps(this.textWidth, ({ least }) => least);
         const inCell = wraps(this.textWidth - NO_ROOM_COLUMN, ({ most }) => most);
@@ -12600,8 +12611,8 @@ class DocxParser {
 
     /**
      * Whether a paragraph has borders or shading that a table cell around it can draw, and the cell can
-     * hold it as the body does: no page break in it, no tab stop, picture or bar beyond the cell's
-     * text, and not so long or high that a row that doesn't break across pages would leave much of one empty.
+     * hold it as the body does (but for its tabs, see tabStopsFit and tabbedLinesFit): no page break in it, no picture
+     * or bar beyond the cell's text, and not so long or high that a row that doesn't break across pages would leave much of one empty.
      * White shading alone shows nothing on the page.
      * @param {Object} paragraph - A parsed body paragraph
      * @returns {boolean}
@@ -12612,9 +12623,7 @@ class DocxParser {
         if (!Object.values(box.edges).some(Boolean) && (!box.shading || box.shading.toUpperCase() === '#FFFFFF')) return false;
         const room = this.textWidth - NO_ROOM_COLUMN;
         const line = room - (paragraph.leftIndent || 0) - (paragraph.rightIndent || 0);
-        // A decimal stop lines up a cell's text without a tab in it
-        const stopFits = stop => stop.position <= room && stop.alignment !== TAB_ALIGNMENTS.decimal;
-        return line >= MIN_TEXT_COLUMN && (paragraph.tabStops || []).every(stopFits) &&
+        return line >= MIN_TEXT_COLUMN &&
             paragraph.runs.every(item => item.type !== 'pageBreak' && !(item.type === 'image' && item.width > line)) &&
             paragraphText(paragraph).length <= MAX_BOX_TEXT && paragraphHeight(paragraph, line) <= MAX_BOX_HEIGHT;
     }

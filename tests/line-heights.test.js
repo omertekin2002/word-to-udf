@@ -100,6 +100,10 @@ test('a picture much higher than its exactly spaced line, which Word cuts down t
     assert.deepEqual(await clipped(p(r('Kaşe ') + inline(14.5), 12, 'exact')), []);
     assert.deepEqual(await clipped(p(r('Kaşe ') + anchored(90), 12, 'exact')), []);
 
+    // In a footnote too
+    const note = { footnotes: { 1: p(inline(90), 12, 'exact') }, footnoteRels: { rId_image1: 'media/image1.png' } };
+    assert.equal((await clipped(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>', 12, 'auto'), note)).length, 1);
+
     // Once where the row that holds it cuts off text as well
     const row = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300" w:hRule="exact"/></w:trPr><w:tc>` +
         `${p(r('Bir ') + inline(90) + '<w:r><w:br/></w:r>' + r('İki') + '<w:r><w:br/></w:r>' + r('Üç'), 12, 'exact')}</w:tc></w:tr></w:tbl>${p(r('Son'), 12, 'auto')}`;

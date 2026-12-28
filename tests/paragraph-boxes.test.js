@@ -208,8 +208,17 @@ test('a line with a tab that ends at the right margin keeps its place on it, as 
     // Any of its lines counts; prose that goes on over more lines may take one more
     assert.deepEqual(await codes(p(r('Üst satır') + '<w:r><w:br/></w:r>' + r('Tarih') + TAB.repeat(11) + r('05.06.2026'), LINE_UNDER)), [['paragraphBorders', 1]]);
     assert.deepEqual(await codes(p(r('Konu:') + TAB + r('uzun bir açıklama '.repeat(20)), BOX)), [['paragraphBoxes', 1]]);
+    // A line without a tab may break, as in a paragraph without any
+    const full = r('KONU: kısa') + '<w:r><w:br/></w:r>' + r('x'.repeat(74));
+    assert.deepEqual(await codes(p(full, BOX)), [['paragraphBoxes', 1]]);
+    assert.deepEqual(await codes(p(r('KONU') + TAB + full, BOX)), [['paragraphBoxes', 1]]);
     // One frame around several paragraphs isn't drawn in part
     assert.deepEqual(await codes(p(r('A'), BOX) + row(372, BOX) + p(r('B'), BOX) + p(r('C'), GREY)), [['paragraphBorders', 3], ['paragraphBoxes', 1]]);
+    // Nor around a stop at the margin; a line under all three would else stand under the first, too
+    const atMargin = look => p(r('Esas 1') + TAB + r('Karar 2'), `${look}<w:tabs><w:tab w:val="right" w:pos="9070"/></w:tabs>`);
+    for (const look of [BOX, LINE_UNDER]) {
+        assert.deepEqual(await codes(p(r('A'), look) + atMargin(look) + p(r('B'), look)), [['paragraphBorders', 3]]);
+    }
 });
 
 test('beside a table only the box that would touch it isn\'t drawn', async () => {
