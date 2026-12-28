@@ -74,6 +74,240 @@ test('the line over a footer is one, on a page of small type as on the others', 
     assert.equal(texts(parsed.footer).length, 2);
 });
 
+test('a header and footer that only the second of two pages shows are out of the sentence that runs over the page', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const words = prose('Başlangıç', 600).split(' ');
+    run(first, words, 86, 760);
+    second.text(72, 40, 'ÖRNEK BAROSU', { size: 9 }).text(480, 40, 'GİZLİ', { size: 9 });
+    run(second, words, 86, 760);
+    second.line(72, 790, 523, 790).text(72, 803, 'Örnek Cad. No: 5', { size: 9 }).text(517, 803, '2', { size: 9 });
+    const { parsed } = await convertPdf(buildPdf([first, second]));
+    assert.deepEqual(texts(parsed.elements), [prose('Başlangıç', 600)]);
+    assert.deepEqual(texts(parsed.header), ['ÖRNEK BAROSU→GİZLİ']);
+    assert.match(texts(parsed.footer)[0], /^_{60,}$/);
+    assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Cad. No: 5']);
+    assert.ok(parsed.pageNumber);
+    assert.ok(codes(parsed).includes('pdfPageNumberWritten') && examples(parsed, 'pdfVaryingHeaders').some(text => text.startsWith('ÖRNEK BAROSU')));
+});
+
+test('the first page of two keeps what only it shows, and the second a heading at its text\'s own margin', async () => {
+    const draw = (firstTop, atTop, y) => {
+        const [first, second] = [new PdfPage(), new PdfPage()];
+        run(first, prose('Başlangıç', 400).split(' '), firstTop, 760);
+        second.text(72, y, atTop);
+        run(second, prose('Devam', 100).split(' '), y + 40, 760);
+        return convertPdf(buildPdf([first, second]));
+    };
+    // One that starts lower down, as after empty lines, and the next with a heading at the top
+    for (const top of [86, 140]) {
+        const { parsed } = await draw(top, 'DELİLLER', 84);
+        assert.equal(parsed.header, null);
+        assert.ok(texts(parsed.elements).includes('DELİLLER'));
+    }
+    const letterhead = new PdfPage().text(72, 40, 'Örnek Hukuk Bürosu', { size: 9 });
+    const words = prose('Başlangıç', 600).split(' ');
+    run(letterhead, words, 86, 760);
+    const next = new PdfPage();
+    run(next, words, 86, 760);
+    const { parsed } = await convertPdf(buildPdf([letterhead, next]));
+    assert.equal(parsed.header, null);
+    assert.equal(texts(parsed.elements)[0], 'Örnek Hukuk Bürosu');
+});
+
+test('the first line of a page whose top margin is narrower than its side margins is no header', async () => {
+    const isKept = async (pages, first, what) => {
+        const { parsed } = await convertPdf(buildPdf(pages));
+        assert.equal(parsed.header, null, what);
+        assert.ok(texts(parsed.elements).includes(first), what);
+        assert.ok(!codes(parsed).includes('pdfHeadersFooters'), what);
+    };
+    // The first page's title comes after an empty line or some space, the second begins with a short paragraph
+    for (const [y, left] of [[47, 85], [54, 85], [67, 71]]) {
+        for (const line of ['DELİLLER', 'Gereğini saygıyla arz ederim.', '5. Belgeler dosyadadır.']) {
+            for (const space of [28, 34, 52]) {
+                const [first, second] = [new PdfPage(), new PdfPage()];
+                let at = y + 26;
+                for (const name of ['Bir', 'İki', 'Üç', 'Dört']) at = run(first, prose(name, 90).split(' '), at, 760, { left, right: 595 - left }) + 12;
+                run(second, prose('Devam', 80).split(' '), y + space, 760, { left, right: 595 - left });
+                await isKept([first, second.text(left, y, line)], line, `${y} ${left} ${line} ${space}`);
+            }
+        }
+    }
+    // Small type that the text follows as closely as a quotation
+    const words = prose('Başlangıç', 600).split(' ');
+    const pages = [new PdfPage(), new PdfPage().text(72, 62, 'Örnek alıntı küçük harfle.', { size: 9.5 })];
+    for (const page of pages) run(page, words, 86, 760);
+    await isKept(pages, 'Örnek alıntı küçük harfle.', 'small');
+    // An item or a clause, however near to the edge, and a note under the text
+    for (const line of ['MADDE 5 - Süre', '2. Tanık dinlenmesini,', 'b) Bilirkişi incelemesini']) {
+        const own = prose('Başlangıç', 600).split(' ');
+        const both = [new PdfPage(), new PdfPage().text(72, 45, line, { size: 11 })];
+        for (const page of both) run(page, own, 86, 760);
+        assert.equal((await convertPdf(buildPdf(both))).parsed.header, null, line);
+    }
+    const noted = new PdfPage().text(72, 803, '(*) Karar kesinleşmemiştir.', { size: 9 });
+    run(noted, prose('Başlangıç', 150).split(' '), 86, 760);
+    assert.equal((await convertPdf(buildPdf([noted]))).parsed.footer, null);
+    // A date or a mark in small type at the top of a petition
+    for (const [y, left] of [[52, 71], [65, 71], [65, 85]]) {
+        const page = new PdfPage().right(595 - left, y, 'Tarih: 01.02.2024', { size: 9 }).centered(y + 45, 'SULH HUKUK MAHKEMESİNE', { font: 'B' });
+        run(page, prose('Başlangıç', 150).split(' '), y + 80, 760, { left, right: 595 - left });
+        await isKept([page], 'Tarih: 01.02.2024', `${y} ${left}`);
+    }
+});
+
+test('a header of two lines at the usual place is one on a single page, and on the second of two', async () => {
+    const header = page => page.text(72, 44, 'Örnek Hukuk Bürosu', { size: 9 }).text(72, 55, 'Örnek Cad. No: 5', { size: 9 });
+    const single = header(new PdfPage());
+    run(single, prose('Başlangıç', 150).split(' '), 86, 760);
+    const words = prose('Başlangıç', 600).split(' ');
+    const [first, second] = [new PdfPage(), header(new PdfPage())];
+    run(first, words, 86, 760);
+    run(second, words, 86, 760);
+    // Very small type, a little further from the edge than any other
+    const low = new PdfPage();
+    run(low, prose('Başlangıç', 150).split(' '), 110, 700);
+    const { parsed: address } = await convertPdf(buildPdf([low.text(72, 801.7, 'Örnek Cad. No: 5', { size: 7.5 })]));
+    assert.deepEqual(texts(address.footer), ['Örnek Cad. No: 5']);
+    for (const pages of [[single], [first, second]]) {
+        const { parsed } = await convertPdf(buildPdf(pages));
+        assert.equal(texts(parsed.header).join(' '), 'Örnek Hukuk Bürosu Örnek Cad. No: 5');
+        assert.equal(texts(parsed.elements).length, 1);
+    }
+});
+
+test('the rest of a paragraph on a second page that begins further up than the first is no header', async () => {
+    for (const rest of ['sözleşmenin tarafları arasında kurulan bu ilişki uyarınca tüm bedelin en geç ay sonunda ödenmesi gerekir.',
+        'Örnek Şirketi, Örnek Limited Şirketi, Örnek Anonim Şirketi ve bunların kurduğu Örnek Ortaklığı arasında imzalanmıştır.', 'Örnek Ortaklığı arasında.']) {
+        const [first, second] = [new PdfPage(), new PdfPage()];
+        // (Ends in a full line, in the middle of its sentence)
+        const words = prose('Başlangıç', 900).split(' ');
+        run(first, words, 90, 760);
+        run(second, prose('Devam', 100).split(' '), run(second, rest.split(' '), 42, 760) + 14, 760);
+        const { parsed } = await convertPdf(buildPdf([first, second]));
+        assert.equal(parsed.header, null, rest);
+        assert.equal(texts(parsed.elements)[0], [...prose('Başlangıç', 900).split(' ').slice(0, -words.length), rest].join(' '));
+    }
+});
+
+test('a last line at the foot of the second page, where the first ends a little earlier, is no footer', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const words = prose('Başlangıç', 1500).split(' ');
+    const set = { left: 85, right: 510 };
+    run(first, words, 72, 740, set);
+    const y = run(second, words, 76, 750, set);
+    second.text(85, y + 14, 'Gereğini saygıyla arz ederim.');
+    const { parsed } = await convertPdf(buildPdf([first, second]));
+    assert.equal(parsed.footer, null);
+    assert.equal(texts(parsed.elements).pop(), 'Gereğini saygıyla arz ederim.');
+});
+
+test('what stands outside the margins of a file\'s only page is its header and footer', async () => {
+    const page = (header, footer) => {
+        const own = new PdfPage();
+        header(own);
+        own.text(200, 90, 'SULH HUKUK MAHKEMESİNE', { font: 'B' });
+        const y = run(own, prose('Başlangıç', 120).split(' '), 130, 700);
+        own.text(400, y + 30, 'Av. Örnek Ad');
+        footer(own);
+        return convertPdf(buildPdf([own]));
+    };
+    const { parsed } = await page(own => own.text(72, 40, 'Dosya: 2024/15', { size: 9 }),
+        own => own.line(72, 790, 523, 790).text(72, 803, 'Tel: 0(000) 111 22 33', { size: 9 }).text(517, 803, '1', { size: 9 }));
+    assert.deepEqual(texts(parsed.header), ['Dosya: 2024/15']);
+    assert.deepEqual(texts(parsed.footer).slice(1), ['Tel: 0(000) 111 22 33']);
+    assert.ok(parsed.pageNumber);
+    assert.deepEqual(texts(parsed.elements).slice(-1), ['Av. Örnek Ad']);
+    assert.ok(!codes(parsed).includes('pdfVaryingHeaders'));
+    // A name in bold may be a title; a note under the text isn't a footer, nor is a date at the text's own margin
+    const { parsed: plain } = await page(own => own.text(230, 45, 'ÖRNEK HUKUK BÜROSU', { font: 'B' }),
+        own => own.line(72, 770, 200, 770).text(72, 785, '1 Örnek Yazar, Örnek Eser, s. 5.', { size: 9 }));
+    assert.equal(plain.header, null);
+    assert.equal(plain.footer, null);
+    const { parsed: dated } = await page(own => own.text(440, 60, '01.02.2024'), own => own.text(72, 760, 'Ekler: 3 adet'));
+    assert.equal(dated.header, null);
+    assert.equal(dated.footer, null);
+});
+
+test('a number that counts the pages leaves the text where footnotes come close to it', async () => {
+    const pages = [1, 2].map(number => {
+        const page = new PdfPage();
+        run(page, prose(`Metin${number}`, 700).split(' '), 86, 690, { size: 10, leading: 18 });
+        return page.line(72, 772, 216, 772).text(72, 785, `${number} Örnek Yazar, Örnek Eser, s. ${number + 4}.`, { size: 8 }).text(72, 806.2, String(number), { size: 10 });
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(parsed.pageNumber);
+    assert.ok(!texts(parsed.elements).some(text => /^\d$/.test(text)));
+});
+
+test('the line under a heading of one column is no blank after it, however little text follows', async () => {
+    const draw = heading => {
+        const page = new PdfPage();
+        page.paragraph(80, `${prose('Soldaki', 60)} ${prose('Devam', 60)}`, { left: 72, right: 280, justify: true });
+        page.paragraph(80, prose('Sağdaki', 50), { left: 315, right: 523, justify: true });
+        // Level with a line of the left column, and with one line under it
+        page.text(315, 296, heading, { font: 'B' }).line(315, 300, 523, 300);
+        return convertPdf(buildPdf([page.text(315, 326, 'Bu süre bir yıldır.')]));
+    };
+    const { parsed } = await draw('Sözleşmenin Süresi');
+    const own = texts(parsed.elements);
+    assert.ok(own.includes('Sözleşmenin Süresi'), own.map(text => text.slice(0, 60)).join('\n'));
+    assert.ok(!own.some(text => text.includes('_')) && codes(parsed).includes('pdfDrawings'));
+});
+
+test('the lines of a list item that hang under its text stay one, though they end as much earlier as they are set in', async () => {
+    const page = new PdfPage();
+    let y = run(page, prose('Başlangıç', 60).split(' '), 90, 760);
+    // Words that take the width between two places as nearly as they can, with their ordinary spaces
+    const fill = (start, width) => {
+        const line = [start];
+        while (widthOf([...line, 'sözleşmenin'].join(' '), 12) < width) line.push(WORDS[line.length % 9]);
+        const last = WORDS.concat(WORDS.map(word => `${word}lar`)).sort((a, b) => Math.abs(widthOf([...line, a].join(' '), 12) - width) - Math.abs(widthOf([...line, b].join(' '), 12) - width))[0];
+        return [...line, last].join(' ');
+    };
+    const items = [['a)', fill('Örnek', 394), fill('kargo', 381), 'dosyadadır.'], ['b)', fill('Karşı', 394), fill('ihtar', 381), 'açıktır.']];
+    for (const [marker, ...own] of items) {
+        page.text(92, y, `${marker} `);
+        for (const text of own) page.text(107, (y += 16) - 16, text);
+        y += 8;
+    }
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements).slice(1).map(text => text.replace(/[→ ]+/g, ' ')), items.map(item => item.join(' ')));
+});
+
+test('a page that is one table from its edge on doesn\'t keep the header of the others in the text', async () => {
+    const header = page => page.text(72, 26, 'Av. Örnek Ad', { size: 9 }).text(440, 26, 'Hukuk Bürosu', { size: 9 });
+    const pages = runningPages(3, header, { top: 72, length: 1500 });
+    const last = header(new PdfPage());
+    for (let y = 12; y <= 780; y += 24) last.line(60, y, 535, y);
+    for (const x of [60, 300, 535]) last.line(x, 12, x, 780);
+    for (let y = 52; y < 780; y += 24) last.text(66, y, `Kayıt ${y}`).text(306, y, `Tutar ${y * 3}`);
+    const { parsed } = await convertPdf(buildPdf([...pages, last]));
+    assert.deepEqual(texts(parsed.header), ['Av. Örnek Ad→Hukuk Bürosu']);
+    assert.ok(texts(parsed.elements)[0].startsWith('Başlangıç'));
+    assert.equal(texts(parsed.elements).filter(text => text.includes('Hukuk Bürosu')).length, 1);
+});
+
+test('a number between dashes at the top of both pages is the page\'s, though the text stands no further from it than its lines', async () => {
+    const pages = [1, 2].map(number => {
+        const page = new PdfPage().centered(33, `- ${number} -`);
+        run(page, prose(`Metin${number}`, 500).split(' '), 53.5, 760, { leading: 25 });
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(parsed.pageNumber);
+    assert.ok(!texts(parsed.elements).some(text => text.includes('- 1 -') || text.includes('- 2 -')));
+});
+
+test('a line over the whole width makes the text beyond it the footer of a file\'s only page', async () => {
+    const page = new PdfPage();
+    run(page, prose('Başlangıç', 120).split(' '), 90, 700);
+    page.line(72, 790, 523, 790).text(72, 804, 'Örnek Hukuk Bürosu', { size: 12 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Hukuk Bürosu']);
+    assert.equal(texts(parsed.elements).length, 1);
+});
+
 test('lines to sign on, alike on the pages of a form, stay over the names', async () => {
     const pages = [1, 2].map(i => {
         const page = new PdfPage();
@@ -1289,4 +1523,70 @@ test('the last line of a second column goes on over the page, however far it is 
     for (let i = 1; i < 25; i++) row(i + 40).forEach((text, k) => second.text(k ? 313 : 72, 90 + i * 22, text, { size: 11 }));
     const all = texts((await convertPdf(buildPdf([first, second]))).parsed.elements).join(' ');
     assert.ok(all.includes('bedeli 30 için gündeme'), all.slice(-2200, -900));
+});
+
+test('a heading in the middle of the tables under it is centered, where nothing else shows the right margin', async () => {
+    const page = new PdfPage();
+    // Margins of 45 and 78 points
+    page.text(281 - widthOf('EK-1 LİSTE', 12) / 2, 60, 'EK-1 LİSTE', { font: 'B' });
+    for (const top of [90, 200]) {
+        for (let r = 0; r <= 3; r++) page.line(45, top + r * 22, 517, top + r * 22);
+        for (const x of [45, 281, 517]) page.line(x, top, x, top + 66);
+        for (let r = 0; r < 3; r++) page.text(50, top + 15 + r * 22, `Kayıt ${r}`).text(286, top + 15 + r * 22, `Tutar ${r}`);
+    }
+    page.text(45, 185, '1. Tanımlar').text(45, 300, '2. Süreler');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [heading] = parsed.elements;
+    assert.deepEqual([textOf(heading), heading.alignment, heading.leftIndent || 0], ['EK-1 LİSTE', 'center', 0]);
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - 78) < 2, String(parsed.pageSetup.rightMargin));
+});
+
+test('a title in the middle over the line of a footer is centered, though the margins differ and the line left the text', async () => {
+    const short = page => ['Birinci kısa paragraf burada biter.', 'İkinci paragraf biraz daha uzundur ama o da kısa kalır.', 'Üçüncü paragraf.']
+        .forEach((text, i) => page.text(50, 110 + i * 34, text));
+    // Lines that wrapped fit the margin that mirrors the left one as well: they end up to 10 points before it
+    const ragged = page => {
+        for (let i = 0; i < 4; i++) page.text(50, 110 + i * 16, 'o'.repeat(20) + ' ' + 'o'.repeat(20) + ' ' + 'o'.repeat([41, 40, 39, 9][i]));
+    };
+    // No line of text shows the right margin
+    for (const [body, right] of [[short, 80], [ragged, 40]]) {
+        const page = new PdfPage();
+        const middle = (50 + 595.28 - right) / 2;
+        page.text(middle - widthOf('ÖRNEK BEYAN BAŞLIĞI', 12) / 2, 70, 'ÖRNEK BEYAN BAŞLIĞI', { font: 'B' });
+        body(page);
+        page.line(50, 800, 595.28 - right, 800).text(50, 812, 'Örnek Cad. No: 5', { size: 9 });
+        const { parsed } = await convertPdf(buildPdf([page]));
+        const [title] = parsed.elements;
+        assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Cad. No: 5']);
+        assert.deepEqual([textOf(title), title.alignment, title.leftIndent || 0], ['ÖRNEK BEYAN BAŞLIĞI', 'center', 0], String(right));
+        assert.ok(Math.abs(parsed.pageSetup.rightMargin - right) < 2, String(parsed.pageSetup.rightMargin));
+    }
+});
+
+test('a title in the middle over a footer with a text at each end is centered, though the margins differ', async () => {
+    const page = new PdfPage();
+    // Margins of 50 and 40 points; the text ends further from the edge
+    const middle = (50 + 555.28) / 2;
+    page.text(middle - widthOf('ÖRNEK BEYAN BAŞLIĞI', 12) / 2, 70, 'ÖRNEK BEYAN BAŞLIĞI', { font: 'B' });
+    ['Birinci kısa paragraf burada biter.', 'İkinci paragraf biraz daha uzundur ama o da kısa kalır.', 'Üçüncü paragraf.'].forEach((text, i) => page.text(50, 110 + i * 34, text));
+    page.text(50, 815, 'İmza', { size: 9 }).text(555.28 - widthOf('İmza', 9), 815, 'İmza', { size: 9 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [title] = parsed.elements;
+    assert.equal(parsed.footer.length, 1);
+    assert.deepEqual([textOf(title), title.alignment, title.leftIndent || 0], ['ÖRNEK BEYAN BAŞLIĞI', 'center', 0]);
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - 40) < 2, String(parsed.pageSetup.rightMargin));
+});
+
+test('a sentence alone on its page that ends as far from the edge as it is indented is indented like those of the other pages', async () => {
+    const pages = [new PdfPage(), new PdfPage()];
+    // The text goes from 50 to 545, by its longest lines
+    const wide = 'Aynı gün taraflar yerinde bir araya gelerek ölçüm sonuçlarını';
+    for (let i = 0; i < 4; i++) pages[0].text(71, 80 + i * 60, wide, { size: 474 / widthOf(wide, 1) }).text(50, 96 + i * 60, 'birlikte imzalamıştır.', { size: 474 / widthOf(wide, 1) });
+    const text = 'Aynı gün taraflar yerinde yeniden bir araya gelmiştir.';
+    pages[1].text(71, 80, text, { size: 453 / widthOf(text, 1) });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    const last = parsed.elements.findLast(({ type }) => type === 'paragraph');
+    assert.equal(textOf(last), text);
+    assert.notEqual(last.alignment, 'center');
+    assert.ok(Math.abs((last.leftIndent || 0) + (last.firstLineIndent || 0) - 21) < 2);
 });

@@ -143,6 +143,21 @@ test('text cut off at the edge of a cell is reported, not text drawn again besid
     assert.ok(!strips.codes.includes('pdfCutText'));
 });
 
+test('a number cut off at the page\'s edge is reported, also where only the text given for it names its digits', async () => {
+    const up = y => 841.89 - y;
+    // Browsers draw a list's "01-" so: the glyphs of a digit have no names of their own, but the text they stand for
+    const { font, objects } = compositeFont({ [numberOf('-')]: '-' });
+    const given = text => Array.from(text, digit => `/Span << /ActualText (${digit}) >> BDC <${numberOf(digit).toString(16).padStart(4, '0')}> Tj EMC`).join(' ');
+    const item = page => page.raw(`BT /C 12 Tf 65 ${up(200)} Td ${given('02')} <${numberOf('-').toString(16).padStart(4, '0')}> Tj ET`).text(92, 200, 'Fikri haklar saklıdır.');
+    const inside = async x0 => convert(page => { page.raw(`q ${x0} ${up(400)} 400 300 re W n`); item(page); page.raw('Q'); }, { fonts: { C: font }, objects });
+    const cut = await inside(72.5);
+    assert.ok(texts(cut).some(text => /^2-.*Fikri/.test(text)), texts(cut).join('|'));
+    assert.ok(cut.codes.includes('pdfCutText'), cut.codes.join(' '));
+    const whole = await inside(60);
+    assert.ok(texts(whole).some(text => /^02-.*Fikri/.test(text)), texts(whole).join('|'));
+    assert.ok(!whole.codes.includes('pdfCutText'));
+});
+
 test('text a transparency mask surely hides is left out; what one may hide is written and reported', async () => {
     const masked = (group, more = '') => ({
         objects: { mask: { dictionary: '/Type /XObject /Subtype /Form /BBox [0 0 596 842] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Shading << /Fade << /ShadingType 2 /ColorSpace /DeviceGray ' +
