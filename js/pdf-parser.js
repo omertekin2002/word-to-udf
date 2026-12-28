@@ -2078,6 +2078,11 @@ class PdfParser {
         const between = this.spacesBetween(letters, gaps, spaces, size, overlap);
         const thresholds = this.wordGaps(gaps, between, size, letters);
 
+        // The text after an item's number that all but fills the room up to its tab stop: "10)" and "İcra"
+        const closing = letters.slice(0, 8).findIndex(({ text }) => text === ')');
+        const isAfterNumber = closing > 0 && closing + 1 < letters.length && /^\(?(?:\d{1,3}|\p{Ll}|[ivxlc]{1,6})\)$/u.test(letters.slice(0, closing + 1).map(({ text }) => text).join('')) &&
+            letters[closing + 1].show !== letters[closing].show && gaps[closing] >= 0 && /^["“\p{Lu}\d]/u.test(letters[closing + 1].text);
+
         const words = [];
         letters.forEach((char, i) => {
             const previous = letters[i - 1];
@@ -2088,7 +2093,7 @@ class PdfParser {
                 const { count, width, isTied } = previous ? between[i - 1] : { count: 0, width: 0, isTied: false };
                 // A check box, a bar or a small picture is a word of its own unless it touches the next one
                 const isBesideMark = Boolean(previous) && (char.isMark || previous.isMark) && gaps[i - 1] > size * 0.05;
-                Object.assign(char, { startsWord: !previous || count > 0 || Boolean(char.startsColumn) || isBesideMark || gaps[i - 1] > thresholds[i - 1], spacesBefore: count, spacesWidth: width, isTied });
+                Object.assign(char, { startsWord: !previous || count > 0 || Boolean(char.startsColumn) || isBesideMark || (isAfterNumber && i === closing + 1) || gaps[i - 1] > thresholds[i - 1], spacesBefore: count, spacesWidth: width, isTied });
             }
             const drawn = [char, ...(marks.get(char) || [])];
             if (!previous || char.startsWord) {
@@ -6620,13 +6625,16 @@ class PdfParser {
         const orders = marked.map(line => markerOrder(line.words[0].text));
         marked.forEach((line, i) => {
             const { text } = line.words[0];
+            // (Centered texts that start level are as wide as each other)
+            const isAt = other => Math.abs(other.x0 - line.x0) <= SAME_POSITION;
+            const isAlike = other => other !== line && isAt(other) && (!this.isMiddle(other, area) || Math.abs(other.x1 - line.x1) > SAME_POSITION * 2);
+            if (BULLET.test(text)) line.isListed = marked.some(other => isAlike(other) && other.words[0].text === text);
             if (line.hasTab || BULLET.test(text)) return;
             const isOrdinal = /^\d+\.$/.test(text) && /^\p{Ll}/u.test(line.words[1].text);
-            const isAt = other => Math.abs(other.x0 - line.x0) <= SAME_POSITION;
             line.inSequence = !isOrdinal && (marked.some((other, k) => k < i && isAt(other) && isNextMarker(orders[k], orders[i])) ||
                 marked.some((other, k) => k > i && isAt(other) && isNextMarker(orders[i], orders[k])));
             line.isFirst = Boolean(orders[i]) && !isOrdinal && orders[i].values.some(value => value === 1 || value === 0 || value === -1);
-            line.isListed = line.inSequence && !this.isMiddle(line, area) || marked.some(other => other !== line && isAt(other) && !this.isMiddle(other, area));
+            line.isListed = line.inSequence && !this.isMiddle(line, area) || marked.some(isAlike);
         });
         // Whether the list's next item stands at most a few lines below, at the same place
         for (const [i, line] of marked.entries()) {

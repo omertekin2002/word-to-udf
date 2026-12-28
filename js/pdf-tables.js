@@ -1234,6 +1234,31 @@ function splitByText(table, page) {
     return result;
 }
 
+/** Whether every line has a text in each column, and those of two columns are whole amounts */
+function hasAmountsInEach(lines, xs) {
+    const columns = [0, ...xs].map((x, k) => lines.map(({ spans }) => spans.filter(({ from }) => (k === 0 || from >= x - 1) && !(from >= xs[k] - 1))));
+    return columns.every(own => own.every(spans => spans.length === 1)) &&
+        columns.slice(1).filter(own => own.every(([{ words }]) => WHOLE_VALUE.test(words.map(({ text }) => text).join(' ')))).length > 1;
+}
+
+/**
+ * The heading rows over a ruled table's lines of text: one all in bold with a text for each column over
+ * others, or one with a text over several columns and their names under it
+ * @returns {{heading: Array<Array<Object>>, body: Array<Object>}}
+ */
+function headedLines(lines, xs) {
+    const isBold = ({ spans }) => spans.every(({ words }) => words.every(({ chars }) => chars.every(char => char.bold)));
+    const [first, second, third] = lines;
+    if (!isBold(first) || !third) return { heading: [], body: lines };
+    const isAcross = first.spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1));
+    if (isAcross) {
+        const isNames = isBold(second) && second.spans.length > 1 && second.spans[0].from >= xs[0] - 1 && !isBold(third);
+        return isNames && first.spans[0].from < xs[0] ? { heading: [[first], [second]], body: lines.slice(2) } : { heading: [], body: lines };
+    }
+    const columns = new Set(first.spans.map(({ from }) => xs.filter(x => from >= x - 1).length));
+    return columns.size === xs.length + 1 && !second.spans.some(span => isBold({ spans: [span] })) ? { heading: [[first]], body: lines.slice(1) } : { heading: [], body: lines };
+}
+
 /**
  * Give a table with lines down it the rows that have none between them: where three or more lines of
  * text stand between two of its lines across, in all of its columns
@@ -1246,13 +1271,18 @@ function addTextRows(table, page) {
         const isClosed = xs.slice(1).every((x, i) => [row, row + 1].every(at => at === 0 || at === ys.length - 1 || table.has(true, at, xs[i], x)));
         // (The wide spaces of justified text part no columns, as the lines tell where these are)
         const lines = isClosed ? joinCells(cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs), xs.slice(1, -1)) : [];
-        if (lines.length < 3 || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
+        if (lines.length < 3) return [];
+        const inner = xs.slice(1, -1);
+        const { heading, body } = headedLines(lines, inner);
+        if (body.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
         // (Labels, each of a row of its own, can fill their column as prose does)
-        const rows = (areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true)) || labelRows(lines, xs.slice(1, -1)) || proseRows(lines, xs.slice(1, -1));
+        const found = body.length < 2 ? null : (areProse(body, inner) ? null : tableRows(body, inner, true)) || labelRows(body, inner) || proseRows(body, inner) ||
+            (heading.length > 0 ? valueRows(body, inner) : null) || (hasAmountsInEach(body, inner) ? body.map(line => [line]) : null);
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
         const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;
-        if (rows && rows.filter(isShort).length < rows.length * 0.75) return [];
-        return rows ? rows.slice(1).map(([first], i) => rowLine(rows[i], first, table)) : [];
+        if (found && found.filter(isShort).length < found.length * 0.75) return [];
+        const rows = [...heading, ...(found || [body])];
+        return rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
     });
     if (added.length === 0) return table;
     return Object.assign(makeTable([...table.across, ...added].sort((a, b) => a.at - b.at), table.down), { rules: table.rules, inner });
@@ -1674,7 +1704,7 @@ function shadedTables(fills, rules, page, letters) {
         const isRow = isRowOf(split.xs.slice(1, -1));
         // Such a row ends at its line, if it has one
         const wide = rules.filter(rule => rule.horizontal && Math.abs(rule.from - split.x0) <= RULE_JOIN && Math.abs(rule.to - split.x1) <= RULE_JOIN).map(({ at }) => at);
-        const edgeFrom = (at, step) => wide.find(y => (y - at) * step > height * 0.6 && (y - at) * step < height * 2) || at + step * height;
+        const edgeFrom = (at, step) => [...wide].sort((a, b) => (a - b) * step).find(y => (y - at) * step > height * 0.6 && (y - at) * step < height * 2) || at + step * height;
         const isLined = at => wide.some(y => Math.abs(y - at) <= RULE_JOIN);
         // Without one, it is as high as its text, however high the others are
         const rowEdge = (grid, step) => {
