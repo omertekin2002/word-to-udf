@@ -1351,7 +1351,7 @@ test('a text as wide as its cell and more hides the margin of none of the others
 
 test('a column whose texts begin nearer to its line than the others\' gets no negative indent', async () => {
     const target = page().table([72, 297, 522], levels(3), []);
-    ['A payı yüksektir', 'B payı', 'C azdır'].forEach((text, i) => target.text(72.5, 133 + i * 18, text).text(303, 133 + i * 18, ['Bir', 'İkinci', 'Üç'][i]));
+    ['A payı yüksektir', 'B payı', 'C azdır'].forEach((text, i) => target.text(72.2, 133 + i * 18, text).text(304, 133 + i * 18, ['Bir', 'İkinci', 'Üç'][i]));
     const [table] = tablesOf(await convert(target));
     assert.ok(table.rows.every(({ cells }) => cells.every(cell => blocksOf(cell).every(block => block.alignment === 'left' && !(block.firstLineIndent < 0) && !(block.leftIndent < 0)))));
 });
