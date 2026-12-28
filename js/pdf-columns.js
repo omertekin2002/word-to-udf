@@ -258,8 +258,9 @@ function topOfColumn(stretches, from, floor, next, edge) {
  * with a line for each; lines or shades run over all of a row, or a row of headings stands over them.
  * A program evens out the columns of a text, or fills the first one to the foot of the page.
  * @param {Array<Object>} [grids] - Gets the rows and columns of each such table, see gridOfRows
+ * @param {Object} [before] - The page before this one
  */
-function withoutTableRows(found, loose, stretches, page, tables, grids = []) {
+function withoutTableRows(found, loose, stretches, page, tables, grids = [], before = null) {
     // (Several rows show better than each alone what they are)
     const sets = [...found, ...loose.filter(own => !found.some(({ from, to }) => own.from < to && own.to > from))].sort((a, b) => a.from - b.from);
     const countOf = ({ sides }) => most(sides.map(side => rowsOfStretches(side).length));
@@ -309,13 +310,16 @@ function withoutTableRows(found, loose, stretches, page, tables, grids = []) {
             if (most(counts.slice(1)) < counts[0] * 0.5 && counts[0] < 8) return false;
             return (i === run.length - 1 && ends[0] > page.height * 0.75) || Math.abs(ends[0] - most(ends.slice(1))) <= Math.max(size * (run.length > 1 ? 3 : 4.5), (ends[0] - top0) * 0.25);
         };
+        // (The text before it can be longer than all of the first column's)
+        const startsAt = own => own.table === null && partsOfStretch(own).some((part, i) => i > 0 && Math.abs(part.from - to) <= 1);
         // A row over or under it whose texts stand on one line, one starting where the second column does, or
         // centered over it as headings are
         const hasRow = (at, step, isHeads = false) => {
-            for (let last = null; stretches[at] && isClear(stretches[at], from, to); at += step) {
+            for (let last = null; stretches[at] && (isClear(stretches[at], from, to) || startsAt(stretches[at])); at += step) {
                 const own = stretches[at];
                 const gap = last ? Math.abs(own.y - last.y) : own.y0 > top ? own.y0 - bottom : top - own.y;
                 if (gap > size * 4 || own.size < size - 0.5) return false;
+                if (startsAt(own)) return true;
                 if (hasBoth(own)) return isHeads || own.chars.some(char => Math.abs(char.x0 - to) <= 1);
                 last = own;
             }
@@ -327,6 +331,10 @@ function withoutTableRows(found, loose, stretches, page, tables, grids = []) {
         if (run.some((own, i) => i > 0 && !isHeading(own) && stretches.slice(run[i - 1].to, own.from).every(({ chars }) => chars.length < 4))) return true;
         return rows > 1 || hasHeads || run.length > 3 || !run.every(isEven) || stretches.slice(run[0].from, run[run.length - 1].to).some(hasBoth);
     };
+    // A row at the top of a page, parted where the table at the foot of the one before is, goes on with it
+    const last = before && before.width === page.width && (before.grids || []).filter(({ ys, column }) => !column && ys[ys.length - 1] > before.height * 0.75).pop();
+    const isNextRow = ({ sides }, gaps) => Boolean(last) && gaps.length === last.gaps.length && gaps.every((gap, i) => Math.abs(gap.to - last.gaps[i].to) <= 1) &&
+        Math.abs(least(sides[0].map(({ x0 }) => x0)) - last.left) <= 1.5 && least(sides.flat().map(({ y0 }) => y0)) < page.height * 0.25;
     const kept = [];
     for (let from = 0, to; from < sets.length; from = to) {
         to = from + 1;
@@ -334,11 +342,11 @@ function withoutTableRows(found, loose, stretches, page, tables, grids = []) {
         for (let shared; to < sets.length && (shared = sharedGaps(gaps, sets[from], sets[to])).length > 0; to++) gaps = shared;
         const run = sets.slice(from, to);
         // (Several texts side by side under each other are rows, too, though each alone may be labels)
-        if (!isTable(run, gaps) && run.some(({ isLoose }) => !isLoose)) {
+        if (!isTable(run, gaps) && !isNextRow(run[0], gaps) && run.some(({ isLoose }) => !isLoose)) {
             kept.push(...run.filter(({ isLoose }) => !isLoose));
             continue;
         }
-        const grid = gridOfRows(run, stretches);
+        const grid = gridOfRows(run, stretches, page.rules);
         if (grid) grids.push(grid);
     }
     return kept;
@@ -354,7 +362,7 @@ function withoutTableRows(found, loose, stretches, page, tables, grids = []) {
  *   chars: Set<Object>}} xs and ys: the edges of the columns and rows; gaps: { from, to } of the strips between the columns' texts;
  *   rows: { y0, y1 } of theirs; or null
  */
-function gridOfRows(run, stretches) {
+function gridOfRows(run, stretches, rules) {
     let [from, to] = [run[0].from, run[run.length - 1].to];
     const gaps = gapsOf(stretches.slice(from, to));
     if (gaps.length === 0 || gaps.length >= MAX_TABLE_COLUMNS || stretches.slice(from, to).some(({ table }) => table)) return null;
@@ -366,6 +374,12 @@ function gridOfRows(run, stretches) {
     for (let next; (next = stretches[from - 1]) && isOne(next) && next.y <= top && top - next.y < next.size * 2; from--) top = next.y0;
     for (let next; (next = stretches[to]) && isOne(next) && next.y0 >= bottom && next.y0 - bottom < next.size * 2; to++) bottom = next.y;
 
+    // A line drawn along a whole column, past its texts at both ends, parts what stands over it from what is under it
+    const edges = [left, ...gaps.flatMap(gap => [gap.from, gap.to]), right];
+    const lines = levelRules(rules.filter(rule => rule.horizontal), 1).filter(line => gaps.concat(null).some((_, i) =>
+        coveredLength(line, edges[i * 2] - 1.5, edges[i * 2 + 1] + 1.5) > edges[i * 2 + 1] - edges[i * 2] + 2.5)).map(line => line[0].at);
+    const isParted = (y0, y1) => lines.some(at => at > y0 && at < y1);
+
     const rows = [];
     for (let i = from; i < to; i++) {
         const set = run.find(own => i >= own.from && i < own.to);
@@ -373,7 +387,7 @@ function gridOfRows(run, stretches) {
         const row = rows[rows.length - 1];
         const columns = columnsOf(stretches[i]);
         // Outside the sets a row starts where its first cell does, whose text can go on alone
-        const goesOn = row && !set && !row.set && (!columns.has(0) || (columns.size === 1 && row.cells.size === 1 && stretches[i].y - row.y < stretches[i].size * 1.8));
+        const goesOn = row && !set && !row.set && !isParted(row.y - 1, stretches[i].y0 + 1) && (!columns.has(0) || (columns.size === 1 && row.cells.size === 1 && stretches[i].y - row.y < stretches[i].size * 1.8));
         // (The first lines of a long cell stand over the others of its row, where those are in its middle: as far
         // from its next line as that from the one after it, or over the line that the other cells reach above)
         const isUnder = row && set && !row.set && row.cells.size === 1 && row.cells.has(0) && columns.has(0);
@@ -405,14 +419,14 @@ function gridOfRows(run, stretches) {
     const isSentence = ({ goesOn, wraps: count }, i) => goesOn > 0 && count > 1 && count === rowsOfStretches(run[0].sides[i]).length - 1;
     const isLabelled = !isSure && (run.length > 1 ? rows.some(({ cells }) => cells.size > 1 && [...cells.values()].some(isText)) : wraps.some(isSentence));
     if (!isSure && !isLabelled) return null;
-    if (rows.length === 0 || rows.some((row, i) => i > 0 && row.y0 < rows[i - 1].y)) return null;
+    if (rows.length === 0 || rows.some((row, i) => (i > 0 && row.y0 < rows[i - 1].y) || isParted(row.y0 + 3, row.y - 3))) return null;
     [top, bottom] = [rows[0].y0, rows[rows.length - 1].y];
     const own = stretches.filter(({ y0, y }) => y > top && y0 < bottom);
     if (!own.every(isOne)) return null;
     return {
         xs: [left - 5.4, ...gaps.map(gap => (gap.from + gap.to) / 2), right + 5.4],
         ys: [top - 2, ...rows.slice(1).map((row, i) => (rows[i].y + row.y0) / 2 + 1), bottom + own[0].size * 0.4],
-        isLabelled, gaps, rows: rows.map(({ y0, y }) => ({ y0, y1: y })),
+        isLabelled, gaps, left, rows: rows.map(({ y0, y }) => ({ y0, y1: y })),
         chars: new Set(own.flatMap(({ chars }) => chars))
     };
 }
@@ -477,13 +491,14 @@ function withGrids(tables, { grids = [], rules }) {
  * @param {Object} page - Its letters, before they are put into lines
  * @param {Array<Object>} tables - Those its drawn lines show
  * @param {Array<Object>} grids - Gets the tables it shows, see gridOfRows
+ * @param {Object} [before] - The page before this one
  * @returns {Array<Object>} In drawing order
  */
-function findColumns(page, tables, grids) {
+function findColumns(page, tables, grids, before = null) {
     const letters = page.chars.filter(char => char.text !== ' ' && !char.isMark).sort((a, b) => a.order - b.order);
     const stretches = drawnStretches(letters, tables);
     const loose = [];
-    const sets = withoutTableRows(parseColumns(stretches, 0, stretches.length, loose), loose, stretches, page, tables, grids).map(({ sides }, i) => {
+    const sets = withoutTableRows(parseColumns(stretches, 0, stretches.length, loose), loose, stretches, page, tables, grids, before).map(({ sides }, i) => {
         const set = {};
         set.columns = sides.map((stretches, k) => {
             const [left, right] = [least(stretches.map(({ x0 }) => x0)), most(stretches.map(({ x1 }) => x1))];

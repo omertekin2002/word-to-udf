@@ -1508,7 +1508,7 @@ class PdfParser {
             if (await isStopped()) return null;
             this.keepLightText(page);
             page.grids = [];
-            page.sets = findColumns(page, this.tablesOf(page), page.grids);
+            page.sets = findColumns(page, this.tablesOf(page), page.grids, written[i - 1]);
             this.writeFractions(page);
             for (const part of columnParts(page)) this.levelRows(part);
             this.markTableStart(page, written[i + 1]);
@@ -6041,7 +6041,9 @@ class PdfParser {
         if (own.length < 2 || letters.some(char => char.show !== undefined && !chars.has(char)) || lines.some(line => isLevel(line) && !own.includes(line))) return all;
         // (The rows of the page before can go on here. A table that has only some of the rows leaves the others mixed)
         const isWhole = ({ table }) => table && hasRowsOf(table, grid);
-        const isShown = (this.rowsOver && this.rowsOver.page === page.number - 1) || this.quietly(() => this.splitColumns(lines, area, page)
+        const before = this.rowsOver;
+        const isGoingOn = before && before.page === page.number - 1 && before.of === area && this.quietly(() => this.restOfRows(lines, before, page)) !== null;
+        const isShown = isGoingOn || this.quietly(() => this.splitColumns(lines, area, page)
             .flatMap(region => (region.columns ? [region] : this.withOpenTables(region, page))).some(region => region.lines.some(isWhole)));
         if (isShown) return all;
         if (grid.isLabelled) {

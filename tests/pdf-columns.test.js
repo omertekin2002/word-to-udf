@@ -415,3 +415,103 @@ test('the text of a cell beside one at its foot is not cut where the other one s
     const found = texts((await convert(page)).elements);
     assert.deepEqual([cell, beside].filter(text => !found.includes(text)), []);
 });
+
+const cellsOf = table => Array.from(table.rows, row => Array.from(row.cells, cell => texts(cell.blocks || cell.paragraphs).join('|')));
+
+test('lines drawn between the texts beside a cell over several rows part them', async () => {
+    const page = new PdfPage();
+    const size = 10;
+    const groups = [['Davacı', [['Vekaletname sureti ve ekleri', 'Bekleniyor'], ['Tapu kaydının tasdikli örneği', 'Sunuldu'], ['İhtarname sureti', 'Bekleniyor'], ['Ticaret sicil gazetesi ilanı', 'Sunuldu']]],
+        ['Müdahil taraf', [['İhtarname sureti', 'Celp edilecek'], ['Epikriz raporu', 'Bekleniyor']]]];
+    page.line(72, 100, 430, 100, 2).text(76, 113, 'Taraf', { size }).text(155, 113, 'Delil', { size }).text(332, 113, 'Durum', { size }).line(72, 120, 430, 120);
+    let y = 120;
+    for (const [name, rows] of groups) {
+        page.text(76, y + rows.length * 10 + 3, name, { size });
+        rows.forEach(([left, right], i) => {
+            page.text(155, y + 13 + i * 20, left, { size }).text(332, y + 13 + i * 20, right, { size });
+            page.line(i === rows.length - 1 ? 72 : 151, y + 20 + i * 20, 430, y + 20 + i * 20);
+        });
+        y += rows.length * 20;
+    }
+    const cells = tablesOf((await convert(page)).elements).flatMap(cellsOf).flat();
+    assert.deepEqual(groups.flatMap(([, rows]) => rows.flat()).filter(text => !cells.includes(text)), []);
+});
+
+/** Two pages of one table without upright lines; its last rows stand on the second one */
+function tableOverPages(layout, rows, from) {
+    const [size, leading] = [10, 13];
+    const pages = [new PdfPage(), new PdfPage()];
+    const height = row => Math.max(...row.map(lines => lines.length)) * leading + 10;
+    const drawRow = (page, y, row) => row.forEach((lines, k) => lines.forEach((line, i) => page.text(k === 0 ? 72 : 310, y + i * leading, line, { size })));
+    const drawn = rows.map(row => row.map(text => layout.linesOf(text, 200, size)));
+    let y = pages[0].height - 60 - drawn.slice(0, from).reduce((sum, row) => sum + height(row), 0);
+    for (const row of drawn.slice(0, from)) {
+        drawRow(pages[0], y, row);
+        y += height(row);
+    }
+    y = 80;
+    for (const row of drawn.slice(from)) {
+        drawRow(pages[1], y, row);
+        y += height(row);
+    }
+    pages[1].paragraph(y + 40, layout.sentence(40), { size, leading });
+    return pages;
+}
+
+test('a row alone at the top of the next page goes on with the table', async () => {
+    const layout = new Layout(11);
+    const rows = [[40, 30], [22, 14], [35, 26], [44, 38]].map(counts => counts.map(count => layout.sentence(count)));
+    const { elements } = await convert(tableOverPages(layout, rows, 3));
+    assert.deepEqual(tablesOf(elements).flatMap(cellsOf).slice(-1), [rows[3]]);
+});
+
+test('the rest of a cell cut by the page stands under the heading repeated there, never in it', async () => {
+    const [size, leading] = [10, 15];
+    const layout = new Layout(12);
+    const pages = [new PdfPage(), new PdfPage()];
+    const drawRow = (page, y, texts) => texts.forEach((lines, k) => lines.forEach((line, i) => page.text(k === 0 ? 77 : 278, y + i * leading, line, { size })));
+    const heads = (page, y) => {
+        for (const at of [y - 14, y + 6]) page.line(71, at, 473, at);
+        page.text(158, y, 'İddia', { size, font: 'B' }).text(355, y, 'Yanıt', { size, font: 'B' });
+    };
+    const rows = [[24, 30], [28, 20], [16, 40], [36, 26], [20, 14]].map(counts => counts.map(count => layout.linesOf(layout.sentence(count), 188, size)));
+    const heightOf = row => Math.max(...row.map(lines => lines.length)) * leading + 12;
+    const cut = rows[2][1].length - 2;
+    let y = pages[0].height - 60 - (heightOf(rows[0]) + heightOf(rows[1]) + cut * leading);
+    heads(pages[0], y - 24);
+    for (const row of rows.slice(0, 3)) {
+        drawRow(pages[0], y, row === rows[2] ? [row[0], row[1].slice(0, cut)] : row);
+        y += heightOf(row);
+    }
+    heads(pages[1], 57);
+    drawRow(pages[1], 74, [[], rows[2][1].slice(cut)]);
+    y = 74 + 2 * leading + 5;
+    for (const row of rows.slice(3)) {
+        drawRow(pages[1], y, row);
+        y += heightOf(row);
+    }
+    const cells = tablesOf((await convert(pages)).elements).flatMap(cellsOf);
+    assert.deepEqual(cells.filter(row => row.some(text => /İddia|Yanıt/.test(text))).filter(row => row.join() !== 'İddia,Yanıt'), []);
+    assert.deepEqual(rows.slice(3).map(row => row.map(lines => lines.join(' '))).filter(row => !cells.some(own => own.join() === row.join())), []);
+});
+
+test('a row whose label is shorter than the one above it stays in their table', async () => {
+    for (let seed = 1; seed <= 12; seed++) {
+        const layout = new Layout(seed);
+        const page = new PdfPage();
+        const [size, leading] = [10, 12.5];
+        const rows = [[['Sigorta Yükümlülüğü'], layout.sentence(24)], [['Kişisel Verilerin', 'Korunması'], layout.sentence(24)]];
+        let y = page.paragraph(100, layout.sentence(50), { size, leading: 20 }) + 20;
+        page.text(76, y - 5, 'Başlık', { size, font: 'B' }).text(206, y - 5, 'Değerlendirme', { size, font: 'B' }).line(72, y, 520, y);
+        for (const [labels, text] of rows) {
+            const lines = layout.linesOf(text, 310, size);
+            labels.forEach((line, i) => page.text(76, y + 13 + i * leading, line, { size }));
+            lines.forEach((line, i) => page.text(206, y + 13 + i * leading, line, { size }));
+            y += lines.length * leading + 5;
+            page.line(72, y, 520, y);
+        }
+        page.paragraph(y + 25, layout.sentence(60), { size, leading: 20 });
+        const cells = tablesOf((await convert(page)).elements).flatMap(cellsOf).map(own => own.join().replace(/\|/g, ' '));
+        assert.deepEqual(rows.map(([labels, text]) => `${labels.join(' ')},${text}`).filter(row => !cells.includes(row)), [], `seed ${seed}`);
+    }
+});
