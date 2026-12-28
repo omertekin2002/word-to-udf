@@ -53,6 +53,20 @@ test('it holds in a table cell, a text box, the header and a footnote', async ()
     }
 });
 
+test('a content control around either paragraph changes nothing, in a footnote as in the body', async () => {
+    const control = inner => `<w:sdt><w:sdtPr/><w:sdtContent>${inner}</w:sdtContent></w:sdt>`;
+    const pairs = name => [spaced(`${name} bir`, 120, 120), spaced(`${name} iki`, 160, 120)];
+    for (const wrap of [([one, two]) => control(one) + control(two), ([one, two]) => control(one) + two, ([one, two]) => one + control(two), ([one, two]) => control(one + two)]) {
+        const result = await convertBody(wrap(pairs('Gövde')) + p('<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: wrap(pairs('Dipnot')) } });
+        for (const name of ['Gövde', 'Dipnot']) assert.deepEqual(spaces(result, [`${name} bir`, `${name} iki`]), [[6, 6], [2, 6]], `${name}: ${wrap}`);
+    }
+    // A table between two controls still parts them
+    const parted = await convertBody(p('<w:r><w:footnoteReference w:id="1"/></w:r>'), {
+        footnotes: { 1: control(spaced('Dipnot bir', 120, 120)) + tbl(p(r('Hücre'))) + control(spaced('Dipnot iki', 160, 120)) }
+    });
+    assert.deepEqual(spaces(parted, ['Dipnot iki']), [[8, 6]]);
+});
+
 test('a table, a text box\'s text or a page break between two paragraphs keeps both spaces', async () => {
     const result = await convertBody(
         spaced('Önce', 0, 240) + tbl(p(r('Hücre'))) + spaced('Tablodan sonra', 240, 240) +

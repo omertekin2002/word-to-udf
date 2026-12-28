@@ -954,6 +954,10 @@ const MAX_BOX_HEIGHT = 400;
 // a smaller one stays inside the box
 const MIN_BOX_INDENT = 18;
 
+// The font size of the empty paragraph that keeps a space beside such a table where no paragraph of the
+// document can hold it (see boxSpacer): small, as its own line is part of the space
+const SPACER_SIZE = 2;
+
 // Drop cap styles (w:framePr w:dropCap, ST_DropCap, ECMA-376 Part 1, 17.18.20) that make a paragraph a
 // drop cap: its letter shown large at the start of the paragraph after it. A frame with any other
 // w:dropCap, none, or none at all, is a text frame.
@@ -5634,17 +5638,6 @@ function nextBlockIndex(children, from) {
 }
 
 /**
- * The block just before a paragraph in its container, past range markup such as bookmarks
- * @param {Element} para - The w:p element
- * @returns {Element|null}
- */
-function blockBefore(para) {
-    let block = para.previousElementSibling;
-    while (block && JOIN_TRANSPARENT_ELEMENTS.includes(block.localName)) block = block.previousElementSibling;
-    return block;
-}
-
-/**
  * Whether Accept All removes this row and its contents (w:trPr/w:del)
  */
 function tableRowDeleted(trPr) {
@@ -5670,6 +5663,22 @@ function nothingLeft(items) {
  */
 function showsNothing(items) {
     return items.every(item => item.type === 'text' && item.text === '');
+}
+
+/**
+ * Whether a written paragraph has a line that can be seen, and so could break in another place: text, a
+ * picture or another object, a list marker, or a line drawn by blanks or tabs
+ * @param {Array<Object>} items - Its items (see parseRun)
+ * @param {{tabStops?: Array<Object>, numbering?: Object}} layout - Its tab stops and its list numbering
+ * @returns {boolean}
+ */
+function showsLines(items, { tabStops = [], numbering }) {
+    if (numbering && listMarkerShown(numbering)) return true;
+    return items.some(item => {
+        if (item.type === 'text') return item.text.trim() !== '' || Boolean(item.text && (item.underline || item.strike || item.background));
+        if (item.type === 'tab') return isDrawnTab(item) || tabStops.some(({ leader }) => leader !== 0);
+        return item.type !== 'break' && item.type !== 'pageBreak';
+    });
 }
 
 /**
@@ -8262,11 +8271,11 @@ class DocxParser {
                 const positional = items.some(item => item.type === 'tab' && item.positional);
                 if (positional) positionalParagraphs.push({ items, layout, lostTabStops, measurable });
                 else if (lostTabStops) layoutFindings.push(['tabStops', example()]);
-                if (marginIndents) layoutFindings.push(['marginIndents', example()]);
+                if (marginIndents && showsLines(items, { ...layout, numbering })) layoutFindings.push(['marginIndents', example()]);
                 if (rightToLeft && example()) layoutFindings.push(['rightToLeft', example()]);
                 if (items.some(isDrawnTab)) layoutFindings.push(['underlinedTabs', example()]);
                 // Between two paragraphs of the note the larger space counts, as in the body (see collapseSpacing)
-                const above = this.htmlAutoSpacing && last && blockBefore(para) === last.para ? last.layout.spaceAfter : 0;
+                const above = this.htmlAutoSpacing && last && this.nextBlockParagraph(last.para) === para ? last.layout.spaceAfter : 0;
                 if (above && layout.spaceBefore) layout.spaceBefore = spaceOver(layout.spaceBefore, above);
                 last = { para, layout };
                 paragraphs.push(numbering ? { items, layout, numbering, place } : { items, layout });
@@ -9892,12 +9901,14 @@ class DocxParser {
      * @param {Object} paragraph - The parsed paragraph as written
      */
     reportMarginIndents(paragraph) {
-        const location = this.marginIndentNotes.get(paragraph);
-        if (!location) return;
+        const note = this.marginIndentNotes.get(paragraph);
+        if (!note) return;
         this.marginIndentNotes.delete(paragraph);
+        // An empty line reaches nowhere, unless its borders or shading are drawn there or a page number is on it
+        if (!note.boxed && !this.pageNumberParagraphs.has(paragraph) && !showsLines(paragraph.runs, paragraph)) return;
         // In a header's or footer's table, written as lines, it only reaches into the cell's own margin
         if (this.tablesAsLines && this.tableDepth > 0) return;
-        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), location);
+        this.addFinding('marginIndents', shortExample(paragraphText(paragraph)), note.location);
     }
 
     /**
@@ -10608,7 +10619,7 @@ class DocxParser {
             // Reported once the paragraph is known to keep its own layout: Accept All may remove it,
             // or a hidden mark before it join it to a paragraph whose layout is written (see reportMarginIndents)
             if (inMargin && !this.inDiscardedCell) {
-                this.marginIndentNotes.set(paragraph, copyLocation(this.location));
+                this.marginIndentNotes.set(paragraph, { location: copyLocation(this.location), boxed: Object.values(edges).some(Boolean) || this.shadingShows(shading) });
             }
         }
 
@@ -11826,8 +11837,9 @@ class DocxParser {
      * and a fill: each run of such paragraphs becomes one table with a row per paragraph, so that a long
      * one can run over pages. Consecutive paragraphs with the same borders and indents share one box,
      * as Word draws them (ECMA-376 Part 1, 17.3.1.24): its top edge is the first one's, its bottom
-     * edge the last one's, with the between line, if any, in between. Run once the paragraphs' spaces
-     * are settled. A run next to a table of the document stays as it is, as the two would touch, and
+     * edge the last one's, with the between line, if any, in between. Different boxes with a space
+     * between them are tables of their own, as the space would else fill or widen one of them. Run once
+     * the paragraphs' spaces are settled. A run next to a table of the document stays as it is, as the two would touch, and
      * so does a paragraph a cell can't hold as the body does (see boxFits); they are reported as before.
      * @param {Array<Object>} elements - The body's paragraphs, tables and page breaks
      * @returns {Array<Object>} The elements to write
@@ -11853,8 +11865,9 @@ class DocxParser {
                 append(written, run);
                 continue;
             }
-            this.spaceAroundBox(previous, run, next);
-            written.push(this.boxTable(run));
+            append(written, this.spaceBeforeBox(previous, run[0]));
+            this.spaceAfterBox(run[run.length - 1], next);
+            append(written, this.boxTables(run));
             // A document can't end in a table: Word always has a paragraph after one
             if (i + 1 >= end) written.push({ type: 'paragraph', alignment: 'left', runs: [], markRun: { ...run[run.length - 1].markRun } });
         }
@@ -11887,25 +11900,97 @@ class DocxParser {
     }
 
     /**
-     * Move the space before and after a run of boxed paragraphs out of its box, where Word leaves it, to
-     * the paragraphs around it; with no paragraph there, it stays in the box
+     * Move the space before a run of boxed paragraphs out of its box, where Word leaves it: to the
+     * paragraph before it, or on a new page, which has none, to an empty one
      * @param {Object|undefined} previous - The element written before the run
-     * @param {Array<Object>} run - The paragraphs
+     * @param {Object} first - The run's first paragraph
+     * @returns {Array<Object>} The empty paragraph to write before the box, if any
+     */
+    spaceBeforeBox(previous, first) {
+        const space = first.spaceBefore || 0;
+        delete first.spaceBefore;
+        const endsPage = paragraph => paragraph.runs.length > 0 && paragraph.runs[paragraph.runs.length - 1].type === 'pageBreak';
+        if (!previous || previous.type !== 'paragraph' || endsPage(previous)) return this.boxSpacer(space);
+        if (space) previous.spaceAfter = Math.round(((previous.spaceAfter || 0) + space) * 10) / 10;
+        return [];
+    }
+
+    /**
+     * Move the space after a run of boxed paragraphs out of its box, to the paragraph after it. At the
+     * end of a page or of the document it shows nothing, and is left out.
+     * @param {Object} last - The run's last paragraph
      * @param {Object|undefined} next - The element after it
      */
-    spaceAroundBox(previous, run, next) {
-        const add = (space, more) => Math.round(((space || 0) + more) * 10) / 10;
-        const endsPage = paragraph => paragraph.runs.length > 0 && paragraph.runs[paragraph.runs.length - 1].type === 'pageBreak';
-        const first = run[0];
-        const last = run[run.length - 1];
-        if (first.spaceBefore && previous && previous.type === 'paragraph' && !endsPage(previous)) {
-            previous.spaceAfter = add(previous.spaceAfter, first.spaceBefore);
-            delete first.spaceBefore;
+    spaceAfterBox(last, next) {
+        const space = last.spaceAfter || 0;
+        delete last.spaceAfter;
+        if (space && next && next.type === 'paragraph' && !(next.runs[0] && next.runs[0].type === 'pageBreak')) {
+            next.spaceBefore = Math.round(((next.spaceBefore || 0) + space) * 10) / 10;
         }
-        if (last.spaceAfter && next && next.type === 'paragraph' && !(next.runs[0] && next.runs[0].type === 'pageBreak')) {
-            next.spaceBefore = add(next.spaceBefore, last.spaceAfter);
-            delete last.spaceAfter;
+    }
+
+    /**
+     * An empty paragraph as high as a space beside a box, its small line included
+     * @param {number} space - In points
+     * @returns {Array<Object>} None for a space no higher than that line
+     */
+    boxSpacer(space) {
+        const line = SPACER_SIZE * USUAL_SINGLE_LINE_SHARE;
+        if (space <= line) return [];
+        return [{ type: 'paragraph', alignment: 'left', runs: [], spaceAfter: Math.round((space - line) * 10) / 10, markRun: { fontFamily: 'Times New Roman', fontSize: SPACER_SIZE } }];
+    }
+
+    /**
+     * The tables that draw a run of boxed paragraphs, parted where two different boxes have a space
+     * between them (see writeParagraphBoxes), with the empty paragraphs that keep those spaces
+     * @param {Array<Object>} run - The paragraphs
+     * @returns {Array<Object>}
+     */
+    boxTables(run) {
+        const keys = this.boxKeys(run);
+        const written = [];
+        let from = 0;
+        for (let i = 1; i <= run.length; i++) {
+            let spacer = [];
+            if (i < run.length) {
+                const [above, below] = [run[i - 1], run[i]];
+                const { edges, shading } = this.paragraphBoxes.get(above);
+                // Shading alone makes one area of paragraphs only where its color is the same
+                const same = keys[i] === keys[i - 1] &&
+                    (Object.values(edges).some(Boolean) || shading === this.paragraphBoxes.get(below).shading);
+                if (same) continue;
+                spacer = this.boxSpacer((above.spaceAfter || 0) + (below.spaceBefore || 0));
+                delete above.spaceAfter;
+                delete below.spaceBefore;
+                // With hardly any space between them, they stay rows of one table
+                if (spacer.length === 0) continue;
+            }
+            written.push(this.boxTable(run.slice(from, i)), ...spacer);
+            from = i;
         }
+        return written;
+    }
+
+    /**
+     * How far a boxed paragraph's box is from the text's left and right edges, in points: it starts at
+     * the first line where that hangs to the left of the others
+     * @param {Object} paragraph
+     * @returns {Array<number>}
+     */
+    boxSides({ leftIndent, rightIndent, firstLineIndent }) {
+        return [Math.max(0, (leftIndent || 0) + Math.min(0, firstLineIndent || 0)), rightIndent || 0];
+    }
+
+    /**
+     * What Word goes by to draw paragraphs in one box: their borders and indents
+     * @param {Array<Object>} run - The paragraphs
+     * @returns {Array<string>} The same for two that share one
+     */
+    boxKeys(run) {
+        return run.map(paragraph => {
+            const { edges } = this.paragraphBoxes.get(paragraph);
+            return JSON.stringify([PARAGRAPH_BORDER_EDGES.map(edge => edges[edge] || null), this.boxSides(paragraph)]);
+        });
     }
 
     /**
@@ -11917,11 +12002,8 @@ class DocxParser {
      */
     boxTable(run) {
         const boxes = run.map(paragraph => this.paragraphBoxes.get(paragraph));
-        // The box starts at the first line where that hangs to the left of the others
-        const sides = run.map(paragraph => [
-            Math.max(0, (paragraph.leftIndent || 0) + Math.min(0, paragraph.firstLineIndent || 0)), paragraph.rightIndent || 0
-        ]);
-        const keys = boxes.map((box, i) => JSON.stringify([PARAGRAPH_BORDER_EDGES.map(edge => box.edges[edge] || null), sides[i]]));
+        const sides = run.map(paragraph => this.boxSides(paragraph));
+        const keys = this.boxKeys(run);
         // Tab stops count from the text's left edge, so a paragraph with a tab keeps its indent in the box
         const tabbed = run.some(paragraph => paragraph.runs.some(item => item.type === 'tab'));
         const [left, right] = sides[0].map((side, k) =>

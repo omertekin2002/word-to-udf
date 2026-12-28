@@ -396,6 +396,32 @@ function pdfExample(text) {
     return flat.length > MAX_EXAMPLE_LENGTH ? `${flat.slice(0, MAX_EXAMPLE_LENGTH - 1).trimEnd()}…` : flat;
 }
 
+/**
+ * Whether a link's text is its address, whole and not as part of another: compared without a scheme
+ * (see LINK_SCHEME), a leading www., an e-mail's subject and the last slashes, in either case.
+ * Spaces in the text say nothing, as a long address is broken over lines anywhere.
+ * @param {string} text - The link's letters
+ * @param {string} address - Where it links to
+ */
+function linkTextIsAddress(text, address) {
+    // Escapes of letters that aren't UTF-8 stay as they are
+    const plain = value => value.replace(/(?:%[0-9a-f]{2})+/gi, escapes => {
+        try {
+            return decodeURIComponent(escapes);
+        } catch (error) {
+            return escapes;
+        }
+    }).normalize('NFKC').replace(/[\u00AD\u2010\u2011]/g, '-').toLowerCase();
+    const bare = address.trim().replace(/^(mailto:[^?]*)\?subject=[^&]*$/i, '$1').replace(LINK_SCHEME, '').replace(/^www\./i, '').replace(/\/+$/, '');
+    const letters = Array.from(plain(bare).replace(/\s+/g, ''));
+    const shown = plain(text);
+    if (letters.length > shown.length) return false;
+    const spaced = value => Array.from(value, letter => letter.replace(/[\\^$.*+?()[\]{}|/]/, '\\$&')).join('\\s*');
+    // Not at the end of another address, nor in its path or query, nor going on as a longer one
+    const [before, after] = ['(?<![\\p{L}\\p{N}_@.-])(?<!\\.[\\p{L}\\p{N}]+/\\S*)', '(?![/?&=#@._:~+%-]*[\\p{L}\\p{N}])'];
+    return new RegExp(`${before}(?:${spaced('www.')}\\s*)?${spaced(letters)}${after}`, 'u').test(shown);
+}
+
 class PdfParser {
     /**
      * @param {Object} [options]
@@ -620,7 +646,6 @@ class PdfParser {
             if (page.isBlank) return this.lostPage(number);
             this.addFinding('pdfDamagedPages', '', number);
         }
-        for (const address of page.annotations.links) this.addFinding('pdfLinks', address, number);
         for (const remark of page.annotations.remarks) this.addFinding('pdfComments', remark, number);
         for (const name of page.annotations.files) this.addFinding('pdfAttachments', name, number);
 
@@ -668,7 +693,7 @@ class PdfParser {
         }
         if (kind) {
             const data = await draw(pageBox, this.pageDpi(page), { whole: true, isPage: true });
-            if (data === undefined) return this.lostPage(number, true);
+            if (data === undefined) return { ...this.lostPage(number, true), annotations: page.annotations };
             this.addFinding(kind, '', number);
             page.picture = { ...pageBox, data };
         } else {
@@ -1248,6 +1273,7 @@ class PdfParser {
             this.writeFractions(page);
             this.writeBlanks(page);
             this.layLines(page);
+            this.markLinks(page);
             // With its lines known, tables that lines close only in part can be told too
             page.tables = null;
             page.strokes = null;
@@ -1280,6 +1306,7 @@ class PdfParser {
         const parted = this.partTallBoxes(elements);
 
         this.reportFonts(written);
+        this.reportLinks(pages);
         const pageSetup = this.pageSetup(pages, header, footer);
         const finish = list => list.map(element => this.finishElement(element, pageSetup));
         const document = {
@@ -3871,13 +3898,32 @@ class PdfParser {
         if (blanks.length > 0) page.chars.push(...blanks);
     }
 
-    /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are as wide */
+    /**
+     * How wide a letter that draws a blank, an underscore, a dot or an underlined space, is at most: the
+     * editor may draw each letter a whole number of points wide (see editorWidth)
+     * @returns {?number} null for a font whose letters aren't known
+     */
+    blankWidth(text, { font, size, bold }) {
+        const item = { text, fontFamily: font.family, fontSize: halfPoint(size), bold };
+        const { letters, known } = fontWidths(item);
+        return known ? Math.max(letters.get(text) * item.fontSize, wholePointWidth(item)) : null;
+    }
+
+    /** How wide an underscore, or a dot, of a blank is at most, in any font */
+    underscoreWidth(text, char) {
+        const known = this.blankWidth(text, char);
+        if (known !== null) return known;
+        const width = text === '.' ? 0.25 : /^(?:Cambria|Garamond)/.test(char.font.family) ? 0.5 : 0.556;
+        return Math.max(width * char.size, Math.round(width * halfPoint(char.size)));
+    }
+
+    /** A letter standing for a blank drawn as a line: as many underscores, or dots, as are surely no wider */
     blankLetter(page, stroke, { from, to }, { y, size, font }, isBetween = false) {
-        const isDotted = isBetween && stroke.isDotted;
-        const width = (isDotted ? 0.25 : /^(?:Times|Calibri|Cambria|Garamond)/.test(font.family) ? 0.5 : 0.556) * size;
+        const letter = isBetween && stroke.isDotted ? '.' : '_';
+        const width = this.underscoreWidth(letter, { font, size });
         const color = isPrintedBlack(stroke.color) ? null : stroke.color;
         return markLetter(page, {
-            text: (isDotted ? '.' : '_').repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
+            text: letter.repeat(Math.max(2, Math.floor((to - from) / width + 0.1))), isBlank: true, x0: from, x1: to, y, size,
             color, solid: color, font: { id: 'mark', family: font.family, known: true }
         });
     }
@@ -3922,13 +3968,27 @@ class PdfParser {
         return isNote;
     }
 
-    /** Cut the blanks that go on past the text's right edge, where they would wrap */
+    /**
+     * Cut the blanks that go on past the text's right edge, or as far as there once the editor has drawn
+     * the text before them, where they would wrap. One that would keep less than half its length goes on
+     * the next line rather than nearly disappear.
+     */
     fitBlanks(lines, area) {
         for (const line of lines) {
             const word = line.words[line.words.length - 1];
             const blank = word.chars[word.chars.length - 1];
             const right = area.right + SAME_POSITION;
-            if (!blank.isBlank || blank.x1 <= right || blank.x0 >= right - line.size) continue;
+            if (!blank.isBlank || blank.x0 >= right - line.size) continue;
+            if (blank.x1 <= right) {
+                const room = area.left + Math.floor(area.right - area.left) - 0.5 - Math.max(blank.x0, this.writtenEnd(line));
+                const count = Math.max(2, Math.floor(room / this.underscoreWidth(blank.text[0], blank)));
+                if (count >= blank.text.length || count < blank.text.length / 2) continue;
+                // It stays as wide as it is drawn for all that goes by its place
+                word.chars = [...word.chars.slice(0, -1), { ...blank, text: blank.text.slice(0, count) }];
+                word.text = word.chars.map(char => char.text).join('');
+                line.text = line.words.map(({ text }) => text).join(' ');
+                continue;
+            }
             const start = Math.max(blank.x0, line.words.length === 1 ? area.left : blank.x0);
             const count = Math.max(2, Math.floor(blank.text.length * (area.right - start) / (blank.x1 - blank.x0)));
             const cut = { ...blank, text: blank.text.slice(0, count), x0: start, x1: area.right };
@@ -3938,6 +3998,19 @@ class PdfParser {
             word.text = word.chars.map(char => char.text).join('');
             Object.assign(line, { x0: line.words[0].x0, x1: area.right, text: line.words.map(({ text }) => text).join(' ') });
         }
+    }
+
+    /** Where a line's text before the blank at its end reaches in an editor that draws letters whole points wide */
+    writtenEnd(line) {
+        const last = line.words[line.words.length - 1];
+        const widthOf = (text, { font, size, bold }) => wholePointWidth({ text, fontFamily: font.family, fontSize: halfPoint(size), bold });
+        let x = line.x0;
+        line.words.forEach((word, i) => {
+            if (word.tab) x = word.x0;
+            else if (i > 0) x += widthOf(' '.repeat(word.ruled ? this.blankSpaces(word, line) : this.spacesBefore(word, line)), word.chars[0]);
+            for (const char of word === last ? word.chars.slice(0, -1) : word.chars) x += widthOf(char.text, char);
+        });
+        return x;
     }
 
     /**
@@ -5089,6 +5162,7 @@ class PdfParser {
     runsOf(positioned, page) {
         const isRightToLeft = positioned.some(line => RIGHT_TO_LEFT.test(line.text)) && this.readsRightToLeft(positioned, page);
         const lines = positioned.map(line => this.readLine(line, page, isRightToLeft));
+        this.joinLinks(positioned);
         this.reportSubscript(positioned, page);
         this.reportLetterOrder(positioned, page);
         const runs = [];
@@ -5113,7 +5187,7 @@ class PdfParser {
                         // A space is underlined or struck only when the words on both sides are
                         const next = this.formatOf(word.chars[0], line, raised);
                         const between = format.key === next.key ? format : this.plain(next);
-                        if (i > 0 && word.ruled) push(' '.repeat(this.spacesBefore(word, line)), this.underlined(between));
+                        if (i > 0 && word.ruled) push(' '.repeat(this.blankSpaces(word, line)), this.underlined(between));
                         else push(' '.repeat(i > 0 ? this.spacesBefore(word, line) : 1), between);
                     } else if (!hyphen) {
                         const run = runs[runs.length - 1];
@@ -5134,6 +5208,95 @@ class PdfParser {
             run.type === 'text' ? { ...run, text: run.text.normalize('NFC') } : run));
     }
 
+    /**
+     * Mark the letters each of a page's links is over, and give the link their text
+     */
+    markLinks(page) {
+        const { links } = page.annotations;
+        if (links.length === 0) return;
+        for (const link of links) link.text = '';
+        for (const line of [...page.lines, ...page.overlays]) {
+            const near = links.filter(({ boxes }) => boxes.some(box => box.y1 > line.y - line.size * 1.5 && box.y0 < line.y + line.size / 2));
+            if (near.length === 0) continue;
+            const met = new Set();
+            for (const word of line.words) {
+                const inWord = new Set();
+                for (const char of word.chars) {
+                    // By its own size: a line can hold a large name and a small address
+                    const link = near.find(({ boxes }) => boxes.some(box => isInBox(box, (char.x0 + char.x1) / 2, char.y - char.size / 3)));
+                    if (!link) continue;
+                    if (!inWord.has(link)) link.text += met.has(link) ? ' ' : '\n';
+                    met.add(link);
+                    inWord.add(link);
+                    link.text += char.text;
+                    char.link = link;
+                }
+            }
+        }
+    }
+
+    /**
+     * Put the parts of a link together again, as a PDF has one for each line, and for each format, the
+     * link is in: those to one address that follow each other in a paragraph without a letter between.
+     * On one line they touch, too: two links have at least a space between them.
+     * @param {Array<Object>} lines - A paragraph's
+     */
+    joinLinks(lines) {
+        let last = null;
+        for (const [index, line] of lines.entries()) {
+            for (const char of line.words.flatMap(word => word.chars)) {
+                const { link = null } = char;
+                if (link && last && link !== last.link && link.address === last.link.address && (index !== last.index || this.isTouching(last.link, link))) {
+                    if (!link.follows) link.follows = last.link;
+                }
+                last = link && { link, index };
+            }
+        }
+    }
+
+    /** Whether two links' areas meet side by side */
+    isTouching(before, after) {
+        return before.boxes.some(a => after.boxes.some(b => boxesTouch(a, b, 1)));
+    }
+
+    /**
+     * Report the links whose text isn't their address, which the UDF doesn't hold. One at the same place
+     * on several pages, as in a header, is one link.
+     */
+    reportLinks(pages) {
+        const placeOf = ({ address, boxes, text }) => [address, text, ...boxes.flatMap(({ x0, y0, x1, y1 }) => [x0, y0, x1, y1]).map(Math.round)].join(' ');
+        // A header or footer is read as a paragraph on one page only, so what its links' parts belong
+        // to is known by their place
+        const parts = new Map();
+        for (const page of pages) {
+            const links = page.annotations ? page.annotations.links : [];
+            for (const link of links) {
+                const { address, text = '' } = link;
+                // An area over a space belongs to the link it is in the middle or at the end of
+                const follows = link.follows || (text === '' && links.find(other => other.text && other.address === address && this.isTouching(other, link)));
+                const place = placeOf({ ...link, text });
+                const part = parts.get(place);
+                if (!part) parts.set(place, { address, text, page: page.number, follows: follows ? placeOf(follows) : null });
+                else if (!part.follows && follows) part.follows = placeOf(follows);
+            }
+        }
+        const wholes = new Map();
+        for (const [place, part] of parts) {
+            const seen = new Set([place]);
+            let first = place;
+            for (let next = part.follows; next && parts.has(next) && !seen.has(next); next = parts.get(next).follows) {
+                seen.add(next);
+                first = next;
+            }
+            if (!wholes.has(first)) wholes.set(first, []);
+            wholes.get(first).push({ ...part, at: seen.size });
+        }
+        for (const own of wholes.values()) {
+            const [{ address, page }] = own.sort((a, b) => a.at - b.at);
+            if (!linkTextIsAddress(own.map(({ text }) => text).join(''), address)) this.addFinding('pdfLinks', address, page);
+        }
+    }
+
     /** How many spaces part a word from the one before it: blanks and spread-out names have more than one */
     spacesBefore(word, line) {
         // Some programs stretch a justified line by adding spaces, most of its gaps alike
@@ -5148,6 +5311,20 @@ class PdfParser {
         // Without space characters the gap tells
         const usual = Math.max(line.usualGap || 0, line.size * 0.25);
         return word.gap >= usual * 1.8 ? Math.min(Math.round(word.gap / usual), MAX_SPACES) : 1;
+    }
+
+    /**
+     * How many underlined spaces draw the blank before a word: no more than surely fit in it, as the
+     * editor may draw each a whole number of points wide (see editorWidth), and the text after it
+     * would move or wrap
+     */
+    blankSpaces(word, line) {
+        const spaces = this.spacesBefore(word, line);
+        if (spaces <= 5) return spaces;
+        // In a font whose space isn't known, the gap tells how wide it is
+        const average = word.gap / spaces;
+        const width = this.blankWidth(' ', word.chars[0]) ?? Math.max(average, Math.round(average));
+        return Math.min(spaces, Math.max(5, Math.floor(word.gap / width + 0.1)));
     }
 
     /**
