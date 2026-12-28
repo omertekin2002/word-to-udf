@@ -440,6 +440,19 @@ function joinSpans(spans, gap) {
     return result;
 }
 
+/** The lines with the texts of each column as one: a space beside other rows' gaps can part a text too */
+function joinCells(lines, xs) {
+    return lines.map(line => {
+        const spans = [];
+        for (const span of line.spans) {
+            const last = spans[spans.length - 1];
+            if (last && !xs.some(x => last.from < x - 1 && span.from >= x - 1)) spans[spans.length - 1] = { from: last.from, to: span.to, words: [...last.words, ...span.words] };
+            else spans.push(span);
+        }
+        return { ...line, spans };
+    });
+}
+
 /**
  * Which lines of a table's text only carry on the ones above them, in cells too narrow for these:
  * each of their texts stands under one its first word had no room beside, even in a cell no wider
@@ -628,7 +641,7 @@ function splitByText(table, page) {
         if (own.length < 2) return null;
         columns = columns || textColumns(own.map(line => [line]));
         if (!columns || (columns.xs.length > 0 && areProse(own, columns.xs))) return null;
-        const begins = textRows(own, down.length > 2 ? table.xs.slice(1, -1) : columns.xs, down.length > 2);
+        const begins = textRows(down.length > 2 ? own : joinCells(own, columns.xs), down.length > 2 ? table.xs.slice(1, -1) : columns.xs, down.length > 2);
         rows = begins.map((from, i) => own.slice(from, begins[i + 1]));
         const added = rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         lines = [across[0], ...added, across[1]];
@@ -640,6 +653,7 @@ function splitByText(table, page) {
         // Under a ruled heading, several rows can stand between two lines
         columns = textColumns(rows) || textColumns(rows.flat().map(line => [line]));
         if (!columns) return null;
+        rows = rows.map(own => joinCells(own, columns.xs));
         const parts = rows.map(own => (own.length > 2 ? tableRows(own, columns.xs) : null) || [own]);
         // Several rows that can't be told apart are better left as lines than put into one
         const isMixed = own => own.length > 2 && !areProse(own, columns.xs) && carriedOn(own, columns.xs)

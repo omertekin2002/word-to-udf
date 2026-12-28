@@ -583,6 +583,19 @@ test('a text of two lines in one cell leaves the rows without lines between them
     assert.deepEqual(viewOf(table), view);
 });
 
+test('a space between two words where the other rows have their gap doesn\'t part a cell', async () => {
+    const target = page();
+    const lines = [['Konu', 'Tespit', 'Tutar'], ['Yıllık izin (Aralık 2019', 'Bordroda gösterilmiştir.', '7.031,79'], ['dönemi, Eskişehir şubesi)'],
+        ['Tatil günü', 'Tanıkla sabittir; belge', '813,69'], ['', 'sunulmamış, karşı taraf itiraz'], ['', 'etmemiştir.'],
+        ['Fazla mesai', 'Puantaja göre hesaplanmıştır.', '20.056,27']];
+    const ys = lines.map((line, i) => 133 + i * 14 + (i > 0 ? 4 : 0));
+    lines.forEach((cells, i) => cells.forEach((text, j) => text && (j === 2 ? target.right(519, ys[i], text) : target.text([76, 240][j], ys[i], text))));
+    const [table] = tablesOf(await convert(across(target, [120, 138, 226], [71, 524])));
+    assert.deepEqual(viewOf(table), ['Konu · Tespit · Tutar', 'Yıllık izin (Aralık 2019 dönemi, Eskişehir şubesi) · Bordroda gösterilmiştir. · 7.031,79',
+        'Tatil günü · Tanıkla sabittir; belge sunulmamış, karşı taraf itiraz etmemiştir. · 813,69',
+        'Fazla mesai · Puantaja göre hesaplanmıştır. · 20.056,27']);
+});
+
 test('a date or an amount broken between two digits in a narrow cell is whole again', async () => {
     const rows = [['17.10.201', '5', '80.066,6', '2'], ['27.11.202', '4', '60.085,2', '4']];
     const [xs, ys] = [[72, 132, 190], [120, 156, 192, 228]];
