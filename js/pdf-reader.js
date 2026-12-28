@@ -594,6 +594,25 @@ async function givenTexts(OPS, { fnArray, argsArray }, readMarks) {
 }
 
 /**
+ * About how wide a letter is, in ems, for a font that isn't in the file and whose letters the file gives
+ * no width
+ */
+function usualWidth(text, isMonospaced) {
+    if (isMonospaced) return 0.6;
+    const widths = Array.from(text, sign => (/[iıjl.,:;'|!’‘·]/.test(sign) ? 0.28 : /[Iİrtf()[\]{}\-/\\"“”°]/.test(sign) ? 0.36 : /[mwMW%@—]/.test(sign) ? 0.85 : /[A-ZÇĞÖŞÜ&]/.test(sign) ? 0.68 : 0.5));
+    return widths.reduce((all, width) => all + width, 0);
+}
+
+/** End letters whose width was guessed (see usualWidth) where the next one on their line starts */
+function trimGuessedWidths(chars) {
+    chars.forEach((char, i) => {
+        const next = chars[i + 1];
+        if (!char.isGuessed || !next || next.angle !== char.angle || Math.abs(next.y - char.y) > char.size * 0.1) return;
+        if (next.x0 < char.x1 && next.x0 >= char.x0) char.x1 = next.x0;
+    });
+}
+
+/**
  * Take the text the file gives for a letter or two (see givenTexts) for those letters: a font that draws
  * two characters alike has one of them in its map, and the file says so where it means the other. Its
  * accent, drawn on its own, is part of it. For more than that the given text can be anything, so the
@@ -1552,12 +1571,15 @@ class PdfPageInterpreter {
             }
             const spacing = (glyph.isSpace ? state.wordSpacing : 0) + state.charSpacing;
             const width = font.vertical ? 0 : glyph.width * advance;
+            // Without a width in the file it moves nothing on, and yet it takes up room on the page
+            const isGuessed = glyph.width === 0 && !font.vertical && !font.embedded && !font.isType3 && !font.failed && /^(?![\p{M}\p{Lm}\p{Sk}\p{C}\p{Z}])./u.test(glyph.unicode || '');
+            const seen = isGuessed ? usualWidth(glyph.unicode, font.family === 'Courier New') * fontSize : width;
             // Vertical text goes down from its position, each letter's middle under it
             const [x0, y0] = font.vertical ? mapPoint(text, state.x, state.y + state.rise - x) : mapPoint(text, state.x + x * hScale, state.y + state.rise);
-            const [x1, y1] = font.vertical ? [x0, y0] : mapPoint(text, state.x + (x + width) * hScale, state.y + state.rise);
+            const [x1, y1] = font.vertical ? [x0, y0] : mapPoint(text, state.x + (x + seen) * hScale, state.y + state.rise);
             const middle = [(x0 + x1) / 2, (y0 + y1) / 2 - size / 3];
             // Up the middle of the letter: from just above its baseline to the height of small letters
-            const [across, down, heights] = font.vertical ? [0, x, [-0.7, -0.5, -0.3]] : [(x + width / 2) * hScale, 0, [0.08, 0.25, 0.42]];
+            const [across, down, heights] = font.vertical ? [0, x, [-0.7, -0.5, -0.3]] : [(x + seen / 2) * hScale, 0, [0.08, 0.25, 0.42]];
             const body = heights.map(share => mapPoint(text, state.x + across, state.y + state.rise - down + fontSize * font.height * share));
             if (font.vertical) x += (glyph.vmetric ? -glyph.vmetric[0] : 1 / font.matrix[0]) * advance - spacing * state.direction;
             else x += width + spacing * state.direction;
@@ -1577,7 +1599,7 @@ class PdfPageInterpreter {
             if (Math.min(to, state.clip.y1) - Math.max(from, state.clip.y0) < (Math.abs(angle) <= 2 && !font.isType3 ? size / 6 : 0)) continue;
             if (state.clipShapes.length > 0 && !this.isInClip([-0.15, 0.05, 0.25, 0.45, 0.7].flatMap(up => [0.05, 0.3, 0.5, 0.7, 0.95].map(along => (font.vertical
                 ? mapPoint(text, state.x + (along - 0.5) * fontSize, state.y + state.rise - down + fontSize * font.height * (up - 0.8))
-                : mapPoint(text, state.x + across + width * hScale * (along - 0.5), state.y + state.rise + fontSize * font.height * up)))))) {
+                : mapPoint(text, state.x + across + seen * hScale * (along - 0.5), state.y + state.rise + fontSize * font.height * up)))))) {
                 cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
                 continue;
             }
@@ -1585,7 +1607,7 @@ class PdfPageInterpreter {
             if (!font.codes.has(code)) {
                 font.codes.set(code, {
                     text: glyph.unicode || '', raw: glyph.unicode === String.fromCharCode(code), // As pdf.js makes it
-                    width: glyph.width * font.matrix[0], unread: string === null
+                    width: isGuessed ? seen / fontSize : glyph.width * font.matrix[0], unread: string === null
                 });
             }
             const char = {
@@ -1599,7 +1621,7 @@ class PdfPageInterpreter {
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
                 color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid,
-                isOutline: usesStroke, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+                ...(isGuessed ? { isGuessed } : {}), isOutline: usesStroke, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
                 this.maskStack[this.maskStack.length - 1].push(char);
@@ -1627,7 +1649,7 @@ class PdfPageInterpreter {
                     char.isBar = Boolean(solidBox) && !share && isBlockShaped(solidBox, font.matrix);
                     const at = (along, up) => mapPoint(text, state.x + (x - width - spacing * state.direction + along) * hScale, state.y + state.rise + up);
                     const [left, bottom, right, top] = solidBox ? solidBox.map((value, i) => value * font.matrix[i % 2 ? 3 : 0] * fontSize)
-                        : share.map((value, i) => value * (i % 2 ? fontSize : width));
+                        : share.map((value, i) => value * (i % 2 ? fontSize : seen));
                     if (Math.abs(angle) <= 2) this.addCover({ ...boxAround([at(left, bottom), at(right, top)]), glyph: char, paint: state.fill }, blendColor(state.fill, this.opacity()), this.hiding(state.fill));
                 }
             }
@@ -2042,6 +2064,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     if (skew !== 0) result = interpret(result.rotation, skew);
 
     const { interpreter, viewport, rotation } = result;
+    trimGuessedWidths(interpreter.chars);
     interpreter.chars = writeGivenLetters(interpreter.chars);
     // One can also be drawn on the page itself, its field left empty over it
     const isOnPage = ({ value, rect }) => {

@@ -763,3 +763,18 @@ test('a font\'s map with a range that never ends is read in no time', async () =
     assert.deepEqual(texts(await convert(new PdfPage().codes(72, 100, [5, 5, 5]), { fonts: { C: font }, objects })), ['aaa']);
     assert.ok(Date.now() - start < 5000);
 });
+
+test('letters the file gives no width stay together as words', async () => {
+    const fonts = { N: '<< /Type /Font /Subtype /TrueType /BaseFont /Arial /FirstChar 32 /LastChar 32 /Widths [278] /Encoding /WinAnsiEncoding >>' };
+    const widths = { K: 667, r: 333, i: 222, l: 222, t: 278, m: 833, s: 500, ' ': 278, '.': 278 };
+    const page = new PdfPage();
+    page.paragraph(260, SENTENCE);
+    const line = 'Kiralanan depo teslim edildi.';
+    let x = 72;
+    for (const letter of line) {
+        page.codes(x, 200, [letter.charCodeAt(0)], { font: 'N', bytes: 1 });
+        x += (widths[letter] || 556) * 0.012;
+    }
+    const result = await convert(page, { fonts });
+    assert.ok(result.content.includes(line), result.content);
+});
