@@ -887,6 +887,10 @@ const FINDING_CODES = ['damagedParts', 'headersFooters', 'pageNumbers', 'headerF
     'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
     'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'emptyFields', 'boundControls', 'underlinedTabs', 'phoneticGuides', 'unrecognizedContent'];
 
+// Those whose examples name a file format, a paper size or a part of the file, not the document's words: they are never
+// cut short because a hidden text happens to have the same word or number
+const NAMING_CODES = ['damagedParts', 'unsupportedImage', 'paperSize'];
+
 // What a legacy check box form field (FORMCHECKBOX) is written as, checked and unchecked
 const CHECKED_BOX = '\u2612';
 const UNCHECKED_BOX = '\u2610';
@@ -2999,7 +3003,7 @@ function settleTextFill(formatting) {
  * Give text that Word squeezes until its letters can't be told apart the size of text too small to be seen, which it
  * is written in: scaled to a hundredth of its width, fitted into a hair's breadth, or with its letters on top of each other
  * @param {Object} formatting - Merged run properties, changed in place
- * @param {number} letters - How many letters the run has
+ * @param {number} letters - How many letters and digits the run has: a condensed line of dots is still a line
  */
 function settleSqueezedText(formatting, letters) {
     const { fontSize, textScale, letterSpacing = 0, fitWidth, fitText } = formatting;
@@ -7000,6 +7004,8 @@ class DocxParser {
         this.backdrops = null;
         // The main section's page in points: its size, margins and the header's distance from the edge
         this.page = null;
+        // And each section's (see readSectionPages)
+        this.sectionPages = [];
         this.pageColorShown = false; // See showsPageColor
         // The floating drawings met (see meetFloating), the pictures of them, which take no room in Word, and where
         // each parsed paragraph is (see addFinding)
@@ -7117,6 +7123,7 @@ class DocxParser {
             this.letterheads = new Map();
             this.backdrops = null;
             this.page = null;
+            this.sectionPages = [];
             this.floating = [];
             this.floatingImages = new WeakSet();
             this.paragraphPlaces = new WeakMap();
@@ -7180,6 +7187,7 @@ class DocxParser {
             this.paperEdge = this.textWidth + pageSetup.rightMargin;
             for (const section of this.sections) Object.assign(section, await this.sectionLines(section.sectPr));
             this.page = this.pageGeometry(sectPr, pageSetup);
+            this.sectionPages = this.readSectionPages();
             const pgMar = sectPr && childElement(sectPr, 'pgMar');
             const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
             this.tableSpace = { width: this.textWidth, known };
@@ -7653,6 +7661,7 @@ class DocxParser {
      */
     listFindings() {
         const quote = example => this.unseenWords.quote(example);
+        const quoteOf = code => (NAMING_CODES.includes(code) ? example => example : quote);
         // Two that differed in unseen words only
         const onlyOnce = occurrences => {
             const met = new Set();
@@ -7666,8 +7675,8 @@ class DocxParser {
         return FINDING_CODES.filter(code => this.findings[code]).map(code => ({
             code,
             count: this.findings[code].count,
-            examples: [...new Set(this.findings[code].examples.map(quote))].filter(Boolean),
-            occurrences: onlyOnce(this.findings[code].occurrences.map(({ example, location }) => ({ example: quote(example), location: place(location) })))
+            examples: [...new Set(this.findings[code].examples.map(quoteOf(code)))].filter(Boolean),
+            occurrences: onlyOnce(this.findings[code].occurrences.map(({ example, location }) => ({ example: quoteOf(code)(example), location: place(location) })))
         }));
     }
 
@@ -9081,7 +9090,7 @@ class DocxParser {
                 }
                 // A note paragraph in a table or text box isn't as wide as the text (see placePositionalTabs)
                 resolved.measurable = !this.noteTable(para, note) && !this.isInTextBox(para, note);
-                resolved.away = this.standsOffPage(resolved.stands, items, null);
+                resolved.away = this.standsOffPage(resolved.stands, items, para, false);
                 // Joined items keep the layout of the paragraph they started in. A removed paragraph
                 // carries only what was joined to it, so its own layout is never shown.
                 const shape = before ? before.shape : resolved;
@@ -11596,7 +11605,7 @@ class DocxParser {
         }
 
         const isOwnColumn = !inTableCell(para) && !this.isInTextBox(para, null);
-        if (!removed && !this.inDiscardedCell && !this.parsingNote && frame !== 'dropCap' && this.standsOffPage(stands, paragraph.runs, isOwnColumn ? this.page : null)) {
+        if (!removed && !this.inDiscardedCell && !this.parsingNote && frame !== 'dropCap' && this.standsOffPage(stands, paragraph.runs, para, isOwnColumn)) {
             this.outOfSight.push({ blocks: [paragraph], location: copyLocation(this.location) });
         }
 
@@ -14093,7 +14102,7 @@ class DocxParser {
         for (const key of [...Object.keys(COMPLEX_SCRIPT_PROPERTIES), 'rightToLeft', 'complexScript']) delete formatting[key];
         settleTextFill(formatting);
         if (formatting.textScale > 0 || formatting.letterSpacing < 0 || formatting.fitText) {
-            settleSqueezedText(formatting, [WORD_NS, MATH_NS].flatMap(ns => childElements(run, 't', ns)).reduce((sum, t) => sum + t.textContent.trim().length, 0));
+            settleSqueezedText(formatting, [WORD_NS, MATH_NS].flatMap(ns => childElements(run, 't', ns)).reduce((sum, t) => sum + (t.textContent.match(/[\p{L}\p{N}]/gu) || []).length, 0));
         } else {
             delete formatting.fitWidth;
         }
@@ -14357,10 +14366,52 @@ class DocxParser {
         const drawing = outer && this.page ? (outer.localName === 'drawing' ? this.floatingDrawing(outer) : this.floatingShape(outer)) : null;
         const member = drawing && drawing.at && drawing.members.find(({ element }) => element.contains(textBox));
         if (!member) return false;
-        const { width, height } = this.page;
-        const { left, top, beside } = drawing.at(this.page);
-        const isPast = (from, length, side) => from + length <= EDGE_SLACK || from >= side - EDGE_SLACK;
-        return isPast(left + member.box.left, member.box.width, width) || (!beside && isPast(top + member.box.top, member.box.height, height));
+        return this.pagesAround(textBox).every(page => {
+            const { left, top, beside } = drawing.at(page);
+            const isPast = (from, length, side, drift) => from + length + drift <= EDGE_SLACK || from >= side - EDGE_SLACK;
+            return isPast(left + member.box.left, member.box.width, page.width, this.columnDrift(textBox, page)) ||
+                (!beside && isPast(top + member.box.top, member.box.height, page.height, 0));
+        });
+    }
+
+    /**
+     * The pages something may stand on: its own section's, or every section's for what a header, footer or note holds
+     * @param {Element} element
+     * @returns {Array<Object>} See pageGeometry
+     */
+    pagesAround(element) {
+        const all = this.sectionPages;
+        const own = all.length > 1 && element.ownerDocument === this.document
+            ? all.find(({ sectPr }) => element.compareDocumentPosition(sectPr) & 4) : null;
+        return own ? [own.page] : all.length > 0 ? all.map(({ page }) => page) : [this.page];
+    }
+
+    /**
+     * The page of each section, in document order
+     * @returns {Array<{sectPr: Element, page: Object}>} See pageGeometry; what a section doesn't say is the main one's
+     */
+    readSectionPages() {
+        return this.bodySections().filter(Boolean).map(sectPr => {
+            const read = (name, attribute) => {
+                const holder = childElement(sectPr, name);
+                return holder && this.measureToPoints(holder.getAttribute(`w:${attribute}`));
+            };
+            const [width, height] = ['w', 'h'].map(side => read('pgSz', side));
+            const page = { ...this.page, ...(width > 0 && height > 0 && { width, height }), hasColumns: hasColumns(sectPr) };
+            for (const side of ['left', 'right', 'top', 'bottom']) page[side] = read('pgMar', side) ?? page[side];
+            return { sectPr, page };
+        });
+    }
+
+    /**
+     * How much farther to the right than the text's left edge the column something stands in may begin, in points: a
+     * table's cell or one of several columns of text may be anywhere across the page
+     * @param {Element} element
+     * @param {Object} page - See pagesAround
+     * @returns {number}
+     */
+    columnDrift(element, page) {
+        return inTableCell(element) || page.hasColumns ? Math.max(0, page.width - page.left - page.right) : 0;
     }
 
     /**
@@ -14411,23 +14462,30 @@ class DocxParser {
      * Whether a paragraph's words stand past the edges of the page, moved there by its indents or its frame
      * @param {Object} stands - Its indents as the document gives them (see givenIndents), its alignment and its frame's place
      * @param {Array<Object>} items - Its parsed items
-     * @param {Object|null} page - The page its column is on (see pageGeometry), null for a column that may be anywhere on it
+     * @param {Element} para - Its w:p element
+     * @param {boolean} isOwnColumn - Whether its column is the page's, not a cell's or a text box's that may be anywhere on it
      * @returns {boolean}
      */
-    standsOffPage({ framePlace, ...layout }, items, page) {
-        if (!this.page || !items.some(item => item.type === 'text' && HAS_WORDS.test(item.text))) return false;
-        const { width, height, left, top } = this.page;
-        if (framePlace) {
-            const { x, y, across, down } = framePlace;
-            const start = x + (across === 'page' ? 0 : left);
-            return start >= width - EDGE_SLACK || start + (framePlace.width || width) <= EDGE_SLACK || y + (down === 'margin' ? top : 0) >= height - EDGE_SLACK;
-        }
+    standsOffPage({ framePlace, ...layout }, items, para, isOwnColumn) {
         const { leftIndent, rightIndent, firstLineIndent } = layout;
-        if (Math.min(leftIndent, rightIndent, leftIndent + firstLineIndent) >= 0) return false;
-        const column = page ? width - left - page.right : this.tableSpace.width;
+        if (!this.page || (!framePlace && Math.min(leftIndent, rightIndent, leftIndent + firstLineIndent) >= 0) ||
+            !items.some(item => item.type === 'text' && HAS_WORDS.test(item.text))) return false;
+        return this.pagesAround(para).every(page => (framePlace ? this.isFramePast(framePlace, page, this.columnDrift(para, page))
+            : this.isIndentedPast(layout, items, page, isOwnColumn && !page.hasColumns)));
+    }
+
+    /** Whether a frame (see framePlace) stands past the edges of a page */
+    isFramePast({ x, y, across, down, width }, page, drift) {
+        const start = x + (across === 'page' ? 0 : page.left);
+        return start >= page.width - EDGE_SLACK || start + (width || page.width) + drift <= EDGE_SLACK || y + (down === 'margin' ? page.top : 0) >= page.height - EDGE_SLACK;
+    }
+
+    /** Whether a line of a paragraph stands past the edges of a page by its indents (see standsOffPage) */
+    isIndentedPast(layout, items, { width, left, right }, isOwnColumn) {
+        const column = isOwnColumn ? width - left - right : this.tableSpace.width;
         // Text in the margin is seen, and how far a cell or text box is from the page's edges isn't known
-        const from = page ? -left : -width;
-        const to = page ? width - left : width;
+        const from = isOwnColumn ? -left : -width;
+        const to = isOwnColumn ? width - left : width;
         const lines = paragraphLines({ ...layout, runs: items }, 0, column, this.tabInterval || DEFAULT_TAB_INTERVAL, this.floatingImages);
         return lines.some(({ spans }) => spans.some(([start, end]) => end > start && (start < from - EDGE_SLACK || start > to - EDGE_SLACK)));
     }

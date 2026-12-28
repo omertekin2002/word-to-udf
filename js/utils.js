@@ -805,11 +805,12 @@ class UnseenWords {
     for (let i = 1; i < found.length; i++) {
       if (only(pairs, `${found[i - 1].word} ${found[i].word}`)) secret[i - 1] = secret[i] = true;
     }
-    const last = found[found.length - 1];
-    if (last && example.slice(last.end) === '\u2026' && !words.seen.has(last.word)) {
-      const starts = word => word.startsWith(last.word);
-      if ([...words.unseen].some(starts) && ![...words.seen].some(starts)) secret[found.length - 1] = true;
-    }
+    // Cut short, also in front of an arrow
+    found.forEach(({ word, end }, i) => {
+      if (example[end] !== '\u2026' || words.seen.has(word)) return;
+      const starts = other => other.startsWith(word);
+      if ([...words.unseen].some(starts) && ![...words.seen].some(starts)) secret[i] = true;
+    });
     if (!secret.includes(true)) return example;
     let rest = '';
     let at = 0;

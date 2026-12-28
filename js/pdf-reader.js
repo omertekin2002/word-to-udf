@@ -2493,13 +2493,14 @@ async function readPdfPage(library, page, fonts, layers, letters) {
 /**
  * Mark the letters that are squeezed until none can be made out: scaled to a hair's breadth, or all of a piece of text, three
  * and more, on top of each other. (Two can be one struck through or over another, a script's marks belong over their letter,
- * and narrow ones of condensed text come close to it among others that don't.)
+ * and narrow ones of condensed text come close to it among others that don't. Letters that are narrow themselves are as near
+ * to each other without lying on top, so the steps are measured by their size sideways.)
  * @param {Array<Object>} chars - In the order they are drawn in; isSqueezed is set on them
  */
 function markSqueezed(chars) {
     let piece = [];
     const close = () => {
-        const steps = piece.slice(1).map((char, i) => Math.hypot(char.x0 - piece[i].x0, char.y - piece[i].y) / char.size);
+        const steps = piece.slice(1).map((char, i) => Math.hypot(char.x0 - piece[i].x0, char.y - piece[i].y) / Math.min(char.size, char.breadth));
         if (new Set(piece.map(char => char.text)).size > 2 && sum(steps) < steps.length * 0.08) for (const char of piece) char.isSqueezed = true;
         piece = [];
     };

@@ -6,8 +6,8 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { convertBody } = require('./helpers');
-const { convertPdf } = require('./helpers/pdf');
+const { convertBody, loadConverter } = require('./helpers');
+const { convertPdf, PdfPage, buildPdf } = require('./helpers/pdf');
 const { shownIn } = require('./helpers/visibility');
 const docx = require('./helpers/hidden-docx');
 const pdf = require('./helpers/hidden-pdf');
@@ -94,4 +94,67 @@ test('the reading over a word that is left out is quoted only if it can be seen'
     const quoted = async rPr => Array.from((await convertBody(p(guide(rPr)))).parsed.findings).find(({ code }) => code === 'phoneticGuides').examples[0];
     assert.equal(await quoted(''), 'Temel → Perihan');
     for (const rPr of ['<w:vanish/>', '<w:color w:val="FFFFFF"/>', '<w:sz w:val="2"/>']) assert.doesNotMatch(await quoted(rPr), /Perihan/, rPr);
+});
+
+const long = Array.from({ length: 12 }, (_, i) => p(r(`Davacı vekili ${i + 1} sayılı dilekçesini süresinde mahkemeye sunmuştur ve belgelerin incelenmesini istemiştir.`))).join('');
+const paper = (width, height, more = '') => `<w:pgSz w:w="${width}" w:h="${height}"/><w:pgMar w:top="1417" w:right="1417" w:bottom="1417" w:left="1417" w:header="708" w:footer="708" w:gutter="0"/>${more}`;
+const section = sectPr => `<w:p><w:pPr><w:sectPr>${sectPr}</w:sectPr></w:pPr></w:p>`;
+const PORTRAIT = paper(11906, 16838);
+const LANDSCAPE = paper(16838, 11906);
+const boxAt = (x, width, from = 'page') => p(r('Ek') + `<w:r><w:pict><v:shape style="position:absolute;margin-left:${x}pt;margin-top:100pt;width:${width}pt;height:40pt;` +
+    `mso-position-horizontal-relative:${from};mso-position-vertical-relative:page" filled="f"><v:textbox><w:txbxContent>${p(r('Perihan'))}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
+const frameAt = x => p(r('Perihan'), `<w:framePr w:w="2400" w:wrap="around" w:vAnchor="page" w:hAnchor="page" w:x="${x}" w:y="2000"/>`);
+
+test('what is off the page is told by the page of its own section', async () => {
+    const isOff = async (body, sectPr) => Array.from((await convertBody(body, { sectPr })).parsed.findings, ({ code }) => code).includes('clippedText');
+    for (const [name, off] of [['box', boxAt(640, 120)], ['frame', frameAt(12800)]]) {
+        assert.equal(await isOff(long + section(PORTRAIT) + off + p(r('Son')), LANDSCAPE), false, `${name} on a landscape annex`);
+        assert.equal(await isOff(long + section(LANDSCAPE) + off + p(r('Son')), PORTRAIT), true, `${name} on a portrait annex`);
+        assert.equal(await isOff(off + long, PORTRAIT), true, `${name} on a portrait page`);
+    }
+});
+
+test('a box to the left of a cell or column that may be at the right of the page isn\'t off it', async () => {
+    const isOff = async (body, sectPr) => Array.from((await convertBody(body, { sectPr })).parsed.findings, ({ code }) => code).includes('clippedText');
+    const inCell = inner => `<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="6000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc><w:tcPr/>${p(r('Sol'))}</w:tc><w:tc><w:tcPr/>${inner}</w:tc></w:tr></w:tbl>`;
+    const near = boxAt(-250, 100, 'text');
+    assert.equal(await isOff(long + inCell(near), PORTRAIT), false);
+    assert.equal(await isOff(long + near, paper(11906, 16838, '<w:cols w:num="2"/>')), false);
+    assert.equal(await isOff(long + near, PORTRAIT), true);
+    assert.equal(await isOff(long + inCell(boxAt(-900, 100, 'text')), PORTRAIT), true);
+});
+
+test('a condensed line of dots or dashes keeps its size', async () => {
+    for (const line of ['..............', '____________']) {
+        const { xml } = await convertBody(p(r('İmza ') + r(line, '<w:spacing w:val="-120"/><w:sz w:val="24"/>')));
+        assert.doesNotMatch(xml, /size="1"/, line);
+    }
+});
+
+test('letters of a PDF that are narrow themselves aren\'t taken for a pile', async () => {
+    const converted = async operators => {
+        const page = new PdfPage();
+        page.text(72, 100, 'Davacı vekili dilekçesini süresinde mahkemeye sunmuştur.');
+        page.raw(`q ${operators}`).text(72, 130, 'Tanık Perihan dinlendi').raw('Q');
+        return convertPdf(buildPdf([page]));
+    };
+    const narrow = await converted('12 Tz');
+    assert.match(narrow.content, /Perihan/);
+    assert.ok(!narrow.codes.includes('pdfTinyText'));
+    const piled = await converted('-6 Tc');
+    assert.doesNotMatch(piled.content, /Perihan/);
+    assert.ok(piled.codes.includes('pdfTinyText'));
+});
+
+test('a page size and a word cut short are quoted by what they are', async () => {
+    const page = new PdfPage({ size: [842, 1191] });
+    page.text(72, 100, 'Davacı vekili dilekçesini süresinde mahkemeye sunmuştur.').text(72, 130, 'kat 297 daire', { size: 0.8 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(Array.from(parsed.findings.find(({ code }) => code === 'pdfPageSetup').examples), ['297 × 420 mm']);
+
+    const { UnseenWords } = loadConverter();
+    const words = new UnseenWords();
+    words.read([{ text: 'Perihan Kaya', isSeen: false }]);
+    words.read([{ text: 'Temel', isSeen: true }]);
+    assert.equal(words.quote('Temel Peri\u2026 → Temel'), 'Temel \u2026 → Temel');
 });

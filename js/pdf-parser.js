@@ -36,6 +36,9 @@ const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfUncountedPages', 'p
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
     'pdfPicturePlacement', 'pdfVerticalText', 'pdfDropCaps', 'pdfFonts', 'pdfSubscript'];
+// Those whose examples name a font, a page size or one letter, not the document's words: they are never cut short
+// because an unseen text happens to have the same word or number
+const PDF_NAMING_CODES = ['pdfTurkishLetters', 'pdfPageSetup', 'pdfFonts'];
 
 // Turkish letters as they come out of a font that names them by their Windows-1254 codes but is
 // read as Windows-1252: the six letters the two code pages differ in
@@ -1587,7 +1590,7 @@ class PdfParser {
             findings: []
         };
         const quote = example => this.unseenWords.quote(example);
-        document.findings = PDF_FINDING_CODES.filter(code => this.findings.has(code)).map(code => this.findings.get(code)).map(finding => ({
+        document.findings = PDF_FINDING_CODES.filter(code => this.findings.has(code)).map(code => this.findings.get(code)).map(finding => (PDF_NAMING_CODES.includes(finding.code) ? finding : {
             ...finding,
             examples: [...new Set(finding.examples.map(quote))].filter(Boolean),
             occurrences: finding.occurrences.map(({ example, location }) => ({ example: quote(example), location }))
