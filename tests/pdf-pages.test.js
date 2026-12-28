@@ -428,6 +428,37 @@ test('names blacked out in and beside shaded cells stay blacked out', async () =
     assert.ok(codes(parsed).includes('pdfCoveredText'));
 });
 
+test('bars painted with an outline of their own color, with nothing left under them, are no tables', async () => {
+    const bar = (page, x0, x1, y, color = '0 0 0') => page.raw(`${color} RG ${color} rg 1 w ${x0} ${page.height - y - 3.5} ${x1 - x0} 13.5 re B`);
+    const drawn = label => {
+        const page = new PdfPage().text(72, 80, 'Davacı').text(200, 80, 'duvarı yıkıldığını söylemiştir.');
+        bar(page, 112, 190, 80);
+        page.text(72, 98, 'Tanık').text(170, 98, 've').text(260, 98, 'bunu doğrulamıştır.');
+        bar(page, 104, 164, 98);
+        bar(page, 188, 254, 98);
+        if (label) page.text(114, 79, 'SAN', { size: 6.5, color: '1 1 1' });
+        page.paragraph(130, prose('Metin'));
+        return page;
+    };
+    const { parsed, content } = await convertPdf(buildPdf([drawn(false)]));
+    assert.equal(tablesIn(parsed).length, 0);
+    assert.match(content, /Davacı █+ +duvarı yıkıldığını söylemiştir\.\s*Tanık █+ ve █+ bunu/);
+    const labelled = await convertPdf(buildPdf([drawn(true)]));
+    assert.equal(tablesIn(labelled.parsed).length, 0);
+    assert.match(labelled.content, /Davacı\s+SAN█+ +duvarı/);
+    // Dark cells with a heading stay a table's
+    const xs = [72, 200, 330, 460];
+    const page = new PdfPage().text(72, 60, 'Örnek liste');
+    [0, 1, 2].forEach(i => {
+        page.raw(`0 0 0 RG 0 0 0 rg 1 w ${xs[i]} ${page.height - 120} 128 20 re B`);
+        if (i < 2) page.text(xs[i] + 4, 114, ['Ad', 'Pay'][i], { color: '1 1 1' });
+    });
+    page.table(xs, [120, 140, 160], [['Bir', '1', 'a'], ['İki', '2', 'b']]);
+    const table = await convertPdf(buildPdf([page]));
+    assert.deepEqual(rowsIn(tablesIn(table.parsed)), ['Ad | Pay | ', 'Bir | 1 | a', 'İki | 2 | b']);
+    assert.ok(!table.content.includes('█'));
+});
+
 test('a bar right under another with a label on it still blacks out its words', async () => {
     const page = new PdfPage();
     for (const [i, y] of [100, 116, 132].entries()) {

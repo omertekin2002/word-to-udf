@@ -1135,9 +1135,25 @@ class PdfParser {
             covered.set(cover, (covered.get(cover) || 0) + (char.x1 - char.x0) * char.size);
         }
         const bars = [...covered].filter(([cover, area]) => area > boxArea(cover) * 0.25).map(([cover]) => cover);
-        page.bars = new Set(bars.map(({ order }) => order));
         // Outlined in the same step, or in the one right after
-        const isOutline = rule => bars.some(bar => rule.order >= bar.order && rule.order <= bar.order + 6 && isWithin(ruleBox(rule), growBox(bar, 2)));
+        const isOutlineOf = (rule, bar) => rule.order >= bar.order && rule.order <= bar.order + 6 && isWithin(ruleBox(rule), growBox(bar, 2));
+        // Nothing is left under a bar where the text was taken out of the file. Outlined in its own
+        // color, it would look like a table's cell, but it stands in a line of text, away from all lines.
+        for (const fill of page.rules.length > 0 ? page.fills : []) {
+            if (fill.isClear || bars.includes(fill) || boxWidth(fill) < boxHeight(fill) * 1.2) continue;
+            const near = page.rules.filter(rule => boxesTouch(ruleBox(rule), growBox(fill, 2)));
+            const isOwn = near.length > 3 && near.every(rule => rule.color === fill.color && isOutlineOf(rule, fill));
+            // (Its own label, or that of the bar next to it, isn't the line's text)
+            const beside = { ...page, chars: page.chars.filter(char => !page.fills.some(other => other.color === fill.color && isInBox(other, (char.x0 + char.x1) / 2, char.y - char.size / 3))) };
+            // (A label as large as the text, with no words before it on the line, is a dark heading's)
+            const label = isOwn ? lettersInBox(page, fill).filter(char => char.text !== ' ') : [];
+            const word = label.length > 0 && this.letterBeside(beside, fill);
+            if (word && most(label.map(char => char.size)) > word.size * 0.85 &&
+                !beside.chars.some(char => char.text !== ' ' && Math.abs(char.y - word.y) < 1 && char.x1 <= fill.x0 + 1)) continue;
+            if (isOwn && this.isBar(beside, fill) && !page.fills.some(other => other !== fill && other.color !== fill.color && boxesTouch(other, fill, 1))) bars.push(fill);
+        }
+        page.bars = new Set(bars.map(({ order }) => order));
+        const isOutline = rule => bars.some(bar => isOutlineOf(rule, bar));
         if (bars.length > 0) page.rules = page.rules.filter(rule => !isOutline(rule));
     }
 
@@ -1197,6 +1213,14 @@ class PdfParser {
                 return !char || Math.max(char.x0 - fill.x1, fill.x0 - char.x1) > char.size * 0.75 || page.fills.some(other => other.color === fill.color && isWithin({ x0: char.x0, x1: char.x1, y0: char.y - char.size / 3, y1: char.y - char.size / 3 }, other));
             };
             for (const fill of page.fills) {
+                // A short label written on a bar has the rest of the bar beside it
+                const label = page.bars.has(fill.order) ? lettersInBox(page, fill).filter(char => char.text !== ' ') : [];
+                if (label.length > 0 && label.every(char => char.order === undefined || brightness(char.solid || '#000000') > 200)) {
+                    const beside = this.letterBeside({ ...page, chars: page.chars.filter(char => !label.includes(char) && char.size >= label[0].size) }, fill);
+                    const sides = [{ ...fill, x1: least(label.map(char => char.x0)) }, { ...fill, x0: most(label.map(char => char.x1)) }];
+                    for (const side of beside ? sides : []) if (boxWidth(side) > beside.size * 0.5) place(side, fill.color, beside);
+                    continue;
+                }
                 if (fill.isClear || fill.isCell || isPart(fill) || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill) ||
                     page.pictures.some(picture => boxArea(intersectBoxes(picture, fill)) > boxArea(fill) * 0.5)) continue;
                 place(fill, fill.color, this.letterBeside(page, fill));
