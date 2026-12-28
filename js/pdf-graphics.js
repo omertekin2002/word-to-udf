@@ -217,7 +217,8 @@ function textPieces(letters) {
         const piece = pieces[pieces.length - 1];
         const box = { x0: char.x0, y0: char.y - char.size * 0.75, x1: char.x1, y1: char.y + char.size * 0.2 };
         const last = piece && piece.chars[piece.chars.length - 1];
-        if (last && Math.abs(last.y - char.y) < char.size * 0.3 && char.x0 - last.x1 < char.size) {
+        // (one a hair higher, at the end of the line, comes before the line's first)
+        if (last && Math.abs(last.y - char.y) < char.size * 0.3 && Math.abs(char.x0 - last.x1) < char.size) {
             piece.chars.push(char);
             Object.assign(piece, unionBoxes(piece, box));
         } else {

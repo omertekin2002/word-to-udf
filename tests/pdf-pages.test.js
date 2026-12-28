@@ -189,9 +189,10 @@ test('a footer goes from a page whose text ends close to it, too', async () => {
 });
 
 test('a page number in the margin beside the text doesn\'t cut the line level with it', async () => {
-    for (const place of [() => 552, i => (i % 2 ? 36 : 552)]) {
+    // Between two lines, and a hair above the one that ends there
+    for (const y of [420, 424.8]) for (const place of [() => 552, i => (i % 2 ? 36 : 552)]) {
         const { parsed } = await convertPdf(buildPdf(runningPages(4, (page, i) => {
-            page.text(place(i), 420, String(i + 1), { size: 9 }).line(place(i) - 4, 425, place(i) + 20, 425);
+            page.text(place(i), y, String(i + 1), { size: 9 }).line(place(i) - 4, y + 5, place(i) + 20, y + 5);
         }, { length: 1700 })));
         const [text, ...more] = texts(parsed.elements);
         assert.deepEqual(more, []);
