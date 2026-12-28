@@ -3515,13 +3515,70 @@ class PdfParser {
     }
 
     /**
+     * Put labels that stand at the middle of a value of several lines before its first line, as forms
+     * without lines have them: there they would be read inside the value's sentence. Other labels under
+     * or over each other, with their values beside them, tell what is one; where any of them stands at
+     * the first of several lines, they all do.
+     */
+    raiseLabels(lines) {
+        const isNear = (a, b) => Math.abs(a - b) <= 1.5;
+        const labelled = lines.map(line => {
+            const at = line.words.findIndex((word, i) => i > 0 && word.x0 - line.words[i - 1].x1 > line.size * 1.2);
+            return at > 0 && at <= 5 ? { label: line.words.slice(0, at), x: line.x0, start: line.words[at].x0 } : null;
+        });
+        const starts = labelled.filter(own => own && labelled.filter(other => other && isNear(other.x, own.x) && isNear(other.start, own.start)).length > 1);
+        const found = [];
+        for (const { x, start } of starts.filter((own, i) => starts.findIndex(other => isNear(other.x, own.x) && isNear(other.start, own.start)) === i)) {
+            const isValue = line => line && isNear(line.x0, start);
+            const isAlone = line => isNear(line.x0, x) && line.x1 < start - line.size && line.words.length <= 5;
+            const right = most(lines.filter((line, i) => isValue(line) || (labelled[i] && isNear(labelled[i].start, start))).map(line => line.x1));
+            const own = [];
+            let isAtTop = false;
+            lines.forEach((line, i) => {
+                const isBeside = labelled[i] && isNear(labelled[i].x, x) && isNear(labelled[i].start, start);
+                if (!isBeside && !isAlone(line)) return;
+                // The value's lines, one step apart
+                const near = isBeside ? [line] : [lines[i - 1], lines[i + 1]].filter(isValue);
+                if (near.length === 0 || (!isBeside && near.length < 2)) return;
+                let [from, to] = isBeside ? [i, i] : [i - 1, i + 1];
+                const steps = [[lines[i - 1], line], [line, lines[i + 1]]].filter(pair => pair.every(Boolean) && pair.some(isValue)).map(([a, b]) => b.y - a.y);
+                const pitch = isBeside ? least(steps) : near[1].y - near[0].y;
+                // Each line but the last is full: the text goes on beside the label
+                const goesOn = (a, b) => {
+                    const above = lines[a];
+                    const first = isBeside && b === i ? line.words[labelled[i].label.length] : lines[b].words[0];
+                    return lines[b].y - above.y <= pitch * 1.1 && above.x1 + above.size * 0.2 + first.x1 - first.x0 > right - 1.5;
+                };
+                if (!isBeside && !goesOn(from, to)) return;
+                while (isValue(lines[from - 1]) && goesOn(from - 1, from)) from--;
+                while (isValue(lines[to + 1]) && goesOn(to, to + 1)) to++;
+                if (from === to) return;
+                if (from === i) isAtTop = true;
+                const value = lines.slice(from, to + 1).filter(other => other !== line || isBeside);
+                const isMiddle = Math.abs((value[0].y + value[value.length - 1].y) / 2 - (isBeside ? this.partOf(line, labelled[i].label) : line).y) <= pitch * 0.15;
+                if (from < i && isMiddle) own.push({ line, first: lines[from], value: value.slice(1), label: isBeside ? labelled[i].label : line.words, rest: isBeside ? line.words.slice(labelled[i].label.length) : [] });
+            });
+            if (!isAtTop) found.push(...own);
+        }
+        if (found.length === 0) return lines;
+        return lines.map(line => {
+            const [lowered, raised] = [found.find(own => own.line === line), found.find(own => own.first === line)];
+            if (lowered) return lowered.rest.length > 0 ? { ...this.partOf(line, lowered.rest), isWrapped: true } : null;
+            if (!raised) return found.some(({ value }) => value.includes(line)) ? { ...line, isWrapped: true } : line;
+            const label = raised.label.map(word => ({ ...word, chars: word.chars.map(char => ({ ...char, y: line.y })) }));
+            const [first, ...rest] = line.words;
+            return { ...line, ...this.lineOf([...label, { ...first, gap: first.x0 - label[label.length - 1].x1 }, ...rest], line.y, line.size) };
+        }).filter(Boolean);
+    }
+
+    /**
      * The paragraphs and tables of a region. A table parts the text over it from the text under it,
      * and a label beside it goes before or after it. A paragraph that runs around a table is kept
      * whole, and the table goes after it, as UDF has no text beside a table.
      */
     textAndTables({ lines: all, area }, parsed, page) {
         const middleOf = line => line.y - line.size / 3;
-        const lines = all.filter(line => !line.table && !line.picture);
+        const lines = this.raiseLabels(all.filter(line => !line.table && !line.picture));
         const blocks = [];
         // The lines from one table's edge to the next, with the room they have beside it
         let from = 0;
@@ -4795,6 +4852,8 @@ class PdfParser {
         const last = group[group.length - 1];
         const first = group[0];
         if (line.startsNote || last.margin !== line.margin || TYPED_RULE.test(last.text) || TYPED_RULE.test(line.text)) return false;
+        // Known from the label beside it, see raiseLabels
+        if (line.isWrapped) return true;
         // The last line of a page shows no edge of its own, but the paragraph's next one may
         const isSameBlock = acrossPages && line.isInset && !last.isInset && Math.abs(line.x0 - last.x0) <= SAME_POSITION;
         const { right = area.right } = isSameBlock ? line : last;
@@ -5778,7 +5837,10 @@ class PdfParser {
         const filled = pairs.filter(({ cell }) => this.cellText(cell) !== '');
         // Text that fills one line of its cell on both pages can be two rows of a narrow column
         const isLong = ({ cell, other }) => [cell, other].some(({ blocks }) => blocks.some(({ lines }) => lines && lines.length > 1));
-        const isCut = written.length > 0 && written.every(carriesOn) && written.some(isLong);
+        // (A sentence that goes on is a row's rest too where its label isn't written again)
+        const isUnlabelled = filled.includes(pairs[0]) && !written.includes(pairs[0]) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue &&
+            written.every(({ cell }) => cell.blocks[cell.blocks.length - 1].lines && cell.blocks[cell.blocks.length - 1].lines[0].words.length > 2);
+        const isCut = written.length > 0 && written.every(carriesOn) && (isUnlabelled || written.some(isLong));
         // Without a line at the page's end, the rows' other lines tell that a row goes on, if its
         // first text isn't followed by another one
         const isOpen = table.isOpenAtFoot && next.isOpenAtTop && !table.hasOpenRows && !next.hasOpenRows && written.length > 0 && written.every(pair => filled.includes(pair)) &&

@@ -753,3 +753,90 @@ test('labels beside values and signatures on a wide page are no two pages', asyn
     rows.forEach((row, i) => row.forEach((own, j) => target.text([54, 475][j], 80 + 18 * i, own)));
     assert.deepEqual(outline(await convert(target)).filter(own => /\p{L}/u.test(own)), rows.map(row => row.join('→')));
 });
+
+test('the heading over a table whose rows are colored in turn is its first row', async () => {
+    const xs = [72, 298, 378, 522];
+    const rows = [['Kalem', 'Miktar', 'Tutar'], ['Nakliye', '4', '1.250,00'], ['Depolama', '31', '840,50'], ['Sigorta', '2', '96.300,00'], ['Boya', '17', '7.410,00']];
+    for (const isRuled of [true, false]) {
+        const target = page();
+        // Every other row under the first one has a color, cell by cell
+        for (const y of [133, 159]) xs.slice(1).forEach((x, i) => target.fill(xs[i], y, x, y + 13, '0.9 0.9 0.9'));
+        if (isRuled) target.line(72, 107, 522, 107).line(72, 120, 522, 120);
+        rows.forEach((row, i) => row.forEach((text, j) => target.text(xs[j] + 5, 117 + i * 13, text, { size: 11, ...(i === 0 && { font: 'B' }) })));
+        assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), rows.map(row => row.join(' · ')));
+    }
+    // A label and its value over it are none
+    const target = page();
+    for (const y of [133, 159]) xs.slice(1).forEach((x, i) => target.fill(xs[i], y, x, y + 13, '0.9 0.9 0.9'));
+    [['Dosya No:', '2024/1 Esas', ''], ...rows.slice(1)].forEach((row, i) => row.forEach((text, j) => target.text(xs[j] + (j > 0 && i === 0 ? 12 : 5), 117 + i * 13, text, { size: 11, ...(i === 0 && { font: 'B' }) })));
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), rows.slice(1).map(row => row.join(' · ')));
+});
+
+test('rows under one label at the left stay rows, with lines between them or without', async () => {
+    const xs = [72, 200, 345, 408];
+    const rows = [['Grup', 'Kalem', 'Birim', 'Bedel'], ['Taşınma', 'Nakliye', 'adet', '1.250,00'], ['', 'Depolama', 'gün', '840,50'], ['', 'Sigorta', 'saat', '96.300,00'], ['Onarım', 'Boya', 'm²', '7.410,00'], ['', 'Tesisat', 'adet', '15.020,75']];
+    for (const isRuled of [true, false]) {
+        const target = page();
+        rows.forEach((row, i) => row.forEach((text, j) => text && (j === 3 && i > 0 ? target.right(517, 115 + i * 19, text, { size: 11 }) : target.text(xs[j] + 5, 115 + i * 19, text, { size: 11 }))));
+        for (const y of [102, 121, 216]) target.line(72, y, 522, y);
+        if (isRuled) target.line(200, 140, 522, 140).line(200, 159, 522, 159).line(72, 178, 522, 178).line(200, 197, 522, 197);
+        const [table] = tablesOf(await convert(target));
+        assert.deepEqual(viewOf(table).map(row => row.replace('^', '')), rows.map(row => row.join(' · ')));
+        assert.equal(edgesOf(table.rows[1].cells[1]), isRuled ? 'tb' : 't');
+        assert.equal(edgesOf(table.rows[1].cells[0]), isRuled ? 'tb' : 't');
+    }
+});
+
+test('the rest of a row the page\'s end cuts goes back to it where its label isn\'t written again', async () => {
+    const xs = [72, 208, 522];
+    const [first, second] = [page({ after: 0 }), new PdfPage()];
+    for (let y = 100; y < 690; y += 18) first.text(72, y, 'Boş satır.');
+    first.table(xs, [700, 716, 746, 762], []);
+    [['Bölüm', 'İçerik'], ['Usul', 'Süresinde itiraz edilmiştir.']].forEach((row, i) => row.forEach((text, j) => first.text(xs[j] + 5, 712 + i * 16, text, { size: 11, ...(i === 0 && { font: 'B' }) })));
+    first.text(77, 758, 'Zarar', { size: 11 }).text(213, 758, 'Kiracı aylık aidat borcunu makul bir süre tanıyarak yetkili makama ibraz', { size: 10.5 });
+    second.table(xs, [70, 86, 118, 134], []).text(77, 82, 'Bölüm', { size: 11, font: 'B' }).text(213, 82, 'İçerik', { size: 11, font: 'B' })
+        .text(213, 98, 'etmiştir, dosyada buna ilişkin belge yoktur.', { size: 10.5 }).text(213, 113, 'Servis formu', { size: 10.5 })
+        .text(77, 130, 'Sonuç', { size: 11 }).text(213, 130, 'Ret', { size: 11 });
+    const tables = tablesOf(await convert([first, second]));
+    assert.equal(tables.length, 1);
+    assert.deepEqual(viewOf(tables[0]).slice(-2), ['Zarar · Kiracı aylık aidat borcunu makul bir süre tanıyarak yetkili makama ibraz etmiştir, dosyada buna ilişkin belge yoktur.|Servis formu', 'Sonuç · Ret']);
+});
+
+test('two rows of values between two lines, and labels that had room beside them, stay rows', async () => {
+    const xs = [72, 162, 252, 342];
+    const head = ['Dönem', 'Brüt', 'Net'];
+    for (const rows of [[['07/2015', '2.723.720,00', '25.434,00'], ['09/2016', '168,00', '856,00']], [['1', '2.613.404,70 TL', '10,00 TL'], ['2', '1.076.247,27 TL', '5,00 TL']]]) {
+        const target = page().line(72, 107, 342, 107).line(72, 120, 342, 120).line(72, 146, 342, 146).line(72, 107, 72, 146).line(342, 107, 342, 146);
+        [head, ...rows].forEach((row, i) => row.forEach((text, j) => (j > 0 && i > 0 ? target.right(xs[j + 1] - 5, 117 + i * 12.7, text, { size: 11 }) : target.text(xs[j] + 5, 117 + i * 12.7, text, { size: 11 }))));
+        assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), [head, ...rows].map(row => row.join(' · ')));
+    }
+    const target = page().line(72, 107, 522, 107).line(72, 160, 522, 160).line(72, 107, 72, 160).line(522, 107, 522, 160);
+    const form = [['Taraf', 'Örnek İnşaat Ltd. Şti.'], ['Düzenleme Tarihi', '23 Kasım 2018'], ['Teslim Alan', ''], ['Telefon', '0(000) 000 00 00']];
+    form.forEach((row, i) => row.forEach((text, j) => text && target.text([77, 222][j], 118 + i * 12.7, text, { size: 11 })));
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), form.map(row => row.join(' · ')));
+});
+
+test('a heading and a name over two lines stay in their cells in a frame without lines between its rows', async () => {
+    const xs = [77, 240, 330];
+    const target = page().line(72, 107, 402, 107).line(72, 136, 402, 136).line(72, 165, 402, 165).line(72, 107, 72, 165).line(402, 107, 402, 165);
+    [['Alacaklı', 'Ödeme', 'Tutar'], ['', 'Tarihi', '(TL)'], ['Örnek İnşaat Sanayi ve Ticaret', '01.02.2024', '12.500,00'], ['Limited Şirketi']].forEach((row, i) =>
+        row.forEach((text, j) => text && target.text(xs[j], 118 + i * 12.7 + (i > 1 ? 3 : 0), text, { size: 11 })));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).map(row => row.replace(/\|/g, ' ')), ['Alacaklı · Ödeme Tarihi · Tutar (TL)', 'Örnek İnşaat Sanayi ve Ticaret Limited Şirketi · 01.02.2024 · 12.500,00']);
+});
+
+test('a label at the middle of its value is written before it, one at its top stays there', async () => {
+    const value = ['Kiracı kira bedelini her ayın beşinci gününe kadar', 'yatırır. Onarımlar on beş gün içinde yapılır, ama', 'bunları kiradan düşer.'];
+    const long = ['Örnek Mahallesi, Uzun Cadde, Kısa Sokak, No: 14 Daire', '9, Örnekkent'];
+    const expected = ['Yer→Örnek Mah. 108. Sok.', `Açıklama→${value.join(' ')}`, `Adres→${long.join(' ')}`, 'Tarih→07/02/2017'];
+    for (const isMiddle of [true, false]) {
+        const target = page({ after: 300 });
+        let y = 118;
+        for (const [label, lines] of [['Yer', ['Örnek Mah. 108. Sok.']], ['Açıklama', value], ['Adres', long], ['Tarih', ['07/02/2017']]]) {
+            target.text(77, y + (isMiddle ? (lines.length - 1) * 6.3 : 0), label, { size: 11, font: 'B' });
+            lines.forEach((text, i) => target.text(222, y + i * 12.6, text, { size: 11 }));
+            y += lines.length * 12.6 + 2;
+        }
+        assert.deepEqual(outline(await convert(target)).slice(1, -1), expected, isMiddle ? 'middle' : 'top');
+    }
+});
