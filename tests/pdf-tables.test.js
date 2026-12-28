@@ -1527,5 +1527,6 @@ test('a heading too wide for its narrow column doesn\'t move the edge the texts 
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(alignedOf(table).slice(1), ['ccc', 'ccc', 'ccc', 'ccc']);
     const total = table.columnWidths.reduce((sum, width) => sum + width, 0);
-    assert.deepEqual(Array.from(table.columnWidths, width => Math.round(width / total * 100)), [20, 40, 40]);
+    // (Widths are written in whole numbers)
+    [40.5, 80, 80].forEach((width, i) => assert.ok(Math.abs(table.columnWidths[i] / total - width / 200.5) < 0.01, String(table.columnWidths)));
 });
