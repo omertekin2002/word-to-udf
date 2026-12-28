@@ -1513,3 +1513,19 @@ test('a centered text stays whole in its box though two of its lines happen to b
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(Array.from(blocksOf(table.rows[0].cells[0]), block => `${block.alignment} ${textOf(block)}`), [`center ${lines.join(' ')}`]);
 });
+
+test('a heading too wide for its narrow column doesn\'t move the edge the texts of the others show', async () => {
+    const [from, first, second, to] = [72, 112.5, 192.5, 272.5];
+    const target = across(page(), levels(5), [from, to]);
+    const middle = (y, x0, x1, text) => target.text((x0 + x1 - widthOf(text, 10)) / 2, y, text, { size: 10 });
+    [['Taksit', 'Vade', 'Tutar'], ['1.', '17.01.2020', '930,16 TL'], ['2.', '15.02.2020', '3.513,51 TL'], ['3.', '13.03.2020', '842,68 TL'], ['4.', '13.04.2020', '54,90 TL']].forEach(([number, date, sum], i) => {
+        if (i === 0) target.text(82.5, 133, number, { size: 10 });
+        else middle(133 + i * 18, from, first, number);
+        middle(133 + i * 18, first, second, date);
+        middle(133 + i * 18, second, to, sum);
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(alignedOf(table).slice(1), ['ccc', 'ccc', 'ccc', 'ccc']);
+    const total = table.columnWidths.reduce((sum, width) => sum + width, 0);
+    assert.deepEqual(Array.from(table.columnWidths, width => Math.round(width / total * 100)), [20, 40, 40]);
+});

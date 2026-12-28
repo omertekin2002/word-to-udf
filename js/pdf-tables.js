@@ -1295,7 +1295,7 @@ function writtenEdges(rows, xs, { x0, x1 }, drawn) {
     const named = columns.flatMap(({ headings }) => headings.filter(({ shown }) => shown));
     if (named.length > 1 && named.every(({ shown }) => shown.alignment === 'center')) {
         for (const column of columns) {
-            if (column.middle === null && column.headings.length === 1) column.middle = (column.headings[0].text.x0 + column.headings[0].text.x1) / 2;
+            if (column.middle === null && column.headings.length === 1) column.named = (column.headings[0].text.x0 + column.headings[0].text.x1) / 2;
         }
     }
     const last = columns.length - 1;
@@ -1317,8 +1317,10 @@ function writtenEdges(rows, xs, { x0, x1 }, drawn) {
     columns.flatMap(({ left, right, count }, i) => [
         ...(i > 0 && left !== null ? [{ edge: i, at: left - margin, count }] : []), ...(i < last && right !== null ? [{ edge: i + 1, at: right + margin, count }] : [])
     ]).sort((a, b) => b.count - a.count).forEach(({ edge, at }) => place(edge, at));
-    for (let round = 0; round < last; round++) {
-        columns.forEach(({ middle }, i) => {
+    // (So does the middle several texts have, before that of a heading alone: it can be too wide for its column)
+    for (let round = 0; round < last * 2; round++) {
+        columns.forEach(({ middle: shared, named = null }, i) => {
+            const middle = shared === null && round >= last ? named : shared;
             if (middle === null || (edges[i] === null) === (edges[i + 1] === null)) return;
             if (edges[i] === null) place(i, middle * 2 - edges[i + 1]);
             else place(i + 1, middle * 2 - edges[i]);
