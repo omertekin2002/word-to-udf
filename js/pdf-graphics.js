@@ -106,15 +106,31 @@ function pointsAcross({ body }, reach, count) {
 /** A letter's width, that of one that doesn't stand upright taken as usual for its size */
 const letterWidth = char => (Math.abs(char.angle) <= 2 ? char.x1 - char.x0 : char.size * 0.5);
 
+/** How bright a color is to the eye, from 0 to 1 */
+function luminance(color) {
+    const [red, green, blue] = [1, 3, 5].map(i => {
+        const value = parseInt(color.substring(i, i + 2), 16) / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+    });
+    return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
+}
+
+/** The contrast of two colors, from 1 for none to 21 for black on white */
+function contrastOf(a, b) {
+    const [dark, light] = [luminance(a), luminance(b)].sort((one, other) => one - other);
+    return (light + 0.05) / (dark + 0.05);
+}
+
 /** Whether two colors look the same to a reader */
 const isSameColor = (a, b) => [1, 3, 5].every(i => Math.abs(parseInt(a.substring(i, i + 2), 16) - parseInt(b.substring(i, i + 2), 16)) <= 24);
 
 /**
  * What a page's covers do to its letters
  * @param {Array<Object>} covers - See PdfPageInterpreter.addCover, in painting order
+ * @param {Array<Object>} unclear - Boxes of what is painted without its colors being known, see there too
  * @returns {function(Object): ?Object} Gives the cover that hides a letter, or null
  */
-function coverFinder(covers) {
+function coverFinder(covers, unclear) {
     // By strips of the page, so a letter is compared only with what is near it
     const strip = 24;
     const strips = new Map();
@@ -125,12 +141,14 @@ function coverFinder(covers) {
         }
     }
     const near = y => strips.get(Math.floor(y / strip)) || [];
+    // Letters typed as blocks, twice or half over one another, don't hide each other
+    const isOver = (cover, char) => cover.order > char.painted && !(cover.glyph && char.isBlock);
     // Several that each let some of it through hide it together
     const coverAt = (char, [x, y]) => {
         const candidates = near(y);
         let [seen, top] = [1, null];
         for (let i = candidates.length - 1; i >= 0 && candidates[i].order > char.painted; i--) {
-            if (!coversPoint(candidates[i], x, y)) continue;
+            if (!isOver(candidates[i], char) || !coversPoint(candidates[i], x, y)) continue;
             top = top || candidates[i];
             seen *= 1 - candidates[i].opacity;
             if (seen <= 1 - OPAQUE + 1e-6) return top;
@@ -153,13 +171,48 @@ function coverFinder(covers) {
         const isPlain = !middle.contains && middle.clips.length === 0 && !isSeeThrough(middle);
         return isPlain || pointsAcross(char, char.size * 0.8, 21).filter(point => coverAt(char, point)).length >= 9 ? middle : null;
     };
-    // Black letters typed on a black area: as unreadable as under it
+    // The color a letter's ink stands on at a point, seen through what lets some of it through:
+    // { color, cover }, the latest thing painted there or none on bare paper; null if it isn't known
+    const groundAt = (char, [x, y], takesPictures) => {
+        const candidates = near(y);
+        const layers = [];
+        const blend = color => layers.reduceRight((under, { paint, opacity }) => blendColor(paint, opacity, under), color);
+        let top = null;
+        for (let i = candidates.length - 1; i >= 0; i--) {
+            const cover = candidates[i];
+            if (cover.order >= char.painted || (cover.glyph && char.isBlock) || !coversPoint(cover, x, y)) continue;
+            let { paint, opacity } = cover;
+            if (cover.image) {
+                if (cover.sample === undefined) cover.sample = pictureSampler(cover.image);
+                const seen = takesPictures && cover.sample ? cover.sample(x, y) : null;
+                if (!seen) return null;
+                paint = `#${Math.round(seen[0]).toString(16).padStart(2, '0').repeat(3)}`;
+                opacity *= seen[1] / 255;
+            }
+            if (!paint) return null;
+            top = top || cover;
+            layers.push({ paint, opacity });
+            if (opacity >= OPAQUE) return { color: blend(paint), cover: top, order: cover.order };
+        }
+        return { color: blend('#FFFFFF'), cover: top, order: -1 };
+    };
+    // Letters typed in the color they stand on are as unreadable as under it
     const underIt = char => {
-        if (!char.solid || brightness(char.solid) > DARK_BAR) return null;
-        const under = ([x, y]) => near(y).findLast(cover => cover.order < char.painted && coversPoint(cover, x, y));
-        const cover = under(char.body[1]);
-        if (!cover || !cover.color || cover.isThin || cover.opacity < OPAQUE || !isSameColor(cover.color, char.solid)) return null;
-        return [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 3)].every(point => under(point) === cover) ? cover : null;
+        if (!char.solid || char.faint || char.isBlock) return null;
+        const isLight = brightness(char.solid) > DARK_BAR;
+        const groundOf = point => {
+            const ground = groundAt(char, point, isLight);
+            if (!ground || !isSameColor(ground.color, char.solid) || (isLight && contrastOf(ground.color, char.solid) >= 1.15)) return null;
+            const isUnclear = unclear.some(box => box.order < char.painted && box.order > ground.order && isInBox(box, ...point));
+            return isUnclear ? null : ground;
+        };
+        const middle = groundOf(char.body[1]);
+        if (!middle) return null;
+        const points = [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 5)];
+        if (!points.every(point => groundOf(point))) return null;
+        // White on bare paper is white in the document too
+        char.isBare = middle.cover === null;
+        return middle.cover && !middle.cover.isThin ? middle.cover : null;
     };
     return char => overIt(char) || underIt(char);
 }
@@ -174,10 +227,10 @@ function coverFinder(covers) {
  *   those that show all the same, as they are painted again on top
  */
 function takeHiddenLetters(interpreter) {
-    const { chars, covers, repeated } = interpreter;
-    if (covers.length === 0 || chars.length + repeated.length === 0) return [];
+    const { chars, covers, unclear, repeated } = interpreter;
+    if (chars.length + repeated.length === 0) return [];
     const hidden = [];
-    const coverOf = coverFinder(covers);
+    const coverOf = coverFinder(covers, unclear);
     // Text of a pattern is only quoted in a note, so what covers it leaves no bar in a line
     interpreter.repeated = repeated.map(own => own.filter(char => {
         const cover = coverOf(char);

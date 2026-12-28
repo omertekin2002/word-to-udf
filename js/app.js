@@ -130,7 +130,10 @@ const FINDING_KEYS = {
     pdfDamagedPages: 'notes.pdfDamagedPages',
     pdfMissingText: 'notes.pdfMissingText',
     pdfLostPictures: 'notes.pdfLostPictures',
+    pdfFormFields: 'notes.pdfFormFields',
     pdfCoveredText: 'notes.pdfCoveredText',
+    pdfCutText: 'notes.pdfCutText',
+    pdfFadedText: 'notes.pdfFadedText',
     pdfScannedPages: 'notes.pdfScannedPages',
     pdfUnreadableText: 'notes.pdfUnreadableText',
     pdfUnreadableLines: 'notes.pdfUnreadableLines',
@@ -260,7 +263,10 @@ const FINDING_TIERS = {
     pdfDamagedPages: 'content',
     pdfMissingText: 'content',
     pdfLostPictures: 'content',
+    pdfFormFields: 'content',
     pdfCoveredText: 'content',
+    pdfCutText: 'content',
+    pdfFadedText: 'content',
     pdfScannedPages: 'content',
     pdfUnreadableText: 'content',
     pdfUnreadableLines: 'content',
@@ -323,7 +329,7 @@ const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'm
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
-    'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
+    'pdfFormFields', 'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

@@ -919,6 +919,25 @@ function isUprightRectangle(outline) {
     });
 }
 
+/**
+ * The boxes of outlines that are all upright rectangles apart from each other, as thick as a bar if
+ * there are more than one: a table's thin lines, drawn together, aren't. None for other shapes.
+ */
+function separateRectangles(outlines) {
+    if (outlines.length > 1000 || !outlines.every(outline => isUprightRectangle(outline))) return [];
+    const boxes = outlines.map(boxAround);
+    if (boxes.length === 1) return boxes;
+    if (boxes.some(box => Math.min(boxWidth(box), boxHeight(box)) <= MAX_RULE_THICKNESS)) return [];
+    boxes.sort((a, b) => a.x0 - b.x0);
+    const isApart = (box, i) => {
+        for (let k = i + 1; k < boxes.length && boxes[k].x0 < box.x1 - 0.1; k++) {
+            if (Math.min(box.y1, boxes[k].y1) - Math.max(box.y0, boxes[k].y0) > 0.1) return false;
+        }
+        return true;
+    };
+    return boxes.every(isApart) ? boxes : [];
+}
+
 /** Whether a point is inside the area some closed outlines enclose together */
 function isInside(outlines, evenOdd, x, y) {
     let winding = 0;
@@ -951,6 +970,42 @@ function blendColor(color, alpha, under = '#FFFFFF') {
     if (color === null || alpha >= 1) return color;
     const mixed = [1, 3, 5].map(i => Math.round(parseInt(color.substring(i, i + 2), 16) * alpha + parseInt(under.substring(i, i + 2), 16) * (1 - alpha)));
     return `#${mixed.map(value => value.toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
+// The part of its width and of the letter size a character typed as a solid block fills, as
+// [left, bottom, right, top]. Fonts differ a little; that much is filled in all of them
+const BLOCKS = {
+    '█': [0, -0.2, 1, 0.8], '▀': [0, 0.35, 1, 0.8], '▄': [0, -0.2, 1, 0.3], '▌': [0, -0.2, 0.5, 0.8], '▐': [0.5, -0.2, 1, 0.8],
+    '■': [0.1, 0.02, 0.9, 0.5], '⬛': [0.1, 0, 0.9, 0.7]
+};
+
+/** Whether a rectangle drawn as a letter is about as high as one, and no upright stroke */
+function isBlockShaped([x0, y0, x1, y1], matrix) {
+    const [width, height] = [Math.abs((x1 - x0) * matrix[0]), Math.abs((y1 - y0) * matrix[3])];
+    return height > 0.6 && height < 2 && width > height * 0.4;
+}
+
+// How a pattern's tile fills its area, by its operators: see PdfPageInterpreter.tile
+const TILES = new WeakMap();
+
+/**
+ * How much of a box a transparency mask lets through
+ * @param {Object} mask - What it is painted with, see PdfPageInterpreter.beginGroup
+ * @returns {?number} 0 for nothing, 1 for all, or null where it isn't certain
+ */
+function shownThroughMask({ paints, letters, ground }, box) {
+    if (ground === null || letters.some(letter => boxesTouch({ ...letter, y0: letter.y - letter.size, y1: letter.y + letter.size * 0.3 }, box))) return null;
+    let isPartly = false;
+    for (let i = paints.length - 1; i >= 0; i--) {
+        const { isLight, isDark, isPlain } = paints[i];
+        if (!boxesTouch(paints[i], box, 0.5)) continue;
+        if (isPlain && isWithin(box, growBox(paints[i], 0.5))) {
+            if (isDark) return isPartly ? null : 0;
+            return isLight && !isPartly ? 1 : null;
+        }
+        isPartly = isPartly || !isDark;
+    }
+    return isPartly ? null : ground > 245 ? 1 : ground < 8 ? 0 : null;
 }
 
 /**
@@ -989,6 +1044,7 @@ class PdfPageInterpreter {
         this.images = [];   // Pictures' boxes
         this.drawings = []; // Curves' and slanted lines' boxes
         this.covers = [];   // What hides what was painted before it: see addCover
+        this.unclear = [];  // What is painted in colors that can't be told: see there too
         this.shapes = [];   // Small painted shapes, which check boxes are made of
         this.absent = [];   // The places of pictures pdf.js left out, as the file doesn't have them
         this.shows = 0;     // How many pieces of text were drawn, for `show`
@@ -996,6 +1052,11 @@ class PdfPageInterpreter {
         this.paths = 0;     // How many paths were drawn in it: see pathKey
         this.drawn = 0;     // How many letters were drawn, for a letter's `order`
         this.repeated = []; // Text repeated all over an area: the letters of each, once
+        this.masked = [];   // Letters a transparency mask hides altogether
+        this.faded = 0;     // Letters one may fade or hide: how much isn't certain
+        this.veils = [];    // Patterns with gaps that cover most of an area
+        this.cut = [];      // Letters outside the area text is clipped to, as at the edge of a table's cell
+        this.drawnIn = new Set(); // The annotations that have text
         this.missing = 0;   // Pieces of text that show on the page but can't be read or drawn at all
 
         this.stack = [];
@@ -1003,6 +1064,8 @@ class PdfPageInterpreter {
         this.groupStack = [];
         this.maskStack = [];  // The letters of the transparency masks being drawn
         this.maskLetters = []; // Those of the last one drawn, which SMask then puts to use
+        this.maskPaints = []; // What those masks are painted with, see paintMask
+        this.lastMask = null;
         this.contentStack = [];
         this.resetState();
     }
@@ -1012,10 +1075,10 @@ class PdfPageInterpreter {
             ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1, dash: null,
             alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false,
             // The transparency of the groups this is drawn in, which they are painted with as a whole
-            group: { alpha: 1, blend: 'source-over', masked: false },
+            group: { alpha: 1, blend: 'source-over', masked: false, masks: [] },
             // What a fill shows only through: a mask's letters (null without a mask), the letters clipped
             // to; and the operators of a pattern with text in it
-            mask: null, clipLetters: [], pattern: null,
+            mask: null, softMask: null, clipLetters: [], pattern: null, tile: null,
             font: null, fontSize: 0, direction: 1, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, mode: 0,
             textMatrix: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0
         };
@@ -1046,12 +1109,51 @@ class PdfPageInterpreter {
     /** How much what is painted now in a color hides what is under it: 0 to 1 */
     hiding(color, isStroke = false) {
         const { blend, masked, group, isTiled } = this.state;
-        if ((color === null && isTiled && !isStroke) || masked || group.masked) return 0;
+        if (masked || group.masked || (color === null && isTiled && !isStroke && !this.tile().isWhole)) return 0;
         const modes = [blend, group.blend].filter(mode => mode !== 'source-over');
         if (modes.length === 0) return this.opacity(isStroke);
         // Multiplied with what is under it, only a dark color hides it; a highlight doesn't
         const isDark = color !== null && brightness(color) < 128 && modes.every(mode => mode === 'multiply' || mode === 'darken');
         return isDark ? this.opacity(isStroke) * (1 - brightness(color) / 255) : 0;
+    }
+
+    /**
+     * How the pattern areas are filled with now covers them, seen on a grid of points of one tile
+     * @returns {{isWhole: boolean, color: ?string, share: number}} isWhole: it leaves no gaps; color:
+     *   its color, if it has only one; share: how much of the area it covers
+     */
+    tile() {
+        const none = { isWhole: false, color: null, share: 0 };
+        const [, color, operators, matrix, bbox, xStep, yStep] = this.state.tile || [];
+        if (!operators || !operators.fnArray || operators.fnArray.length > 20000 || !bbox || !xStep || !yStep) return none;
+        if (!TILES.has(operators)) TILES.set(operators, new Map());
+        const known = TILES.get(operators);
+        const key = color ? pdfColor(color) : '';
+        if (known.has(key)) return known.get(key);
+        known.set(key, none); // A pattern of itself
+        const scale = matrix ? Math.hypot(matrix[0], matrix[1]) || 1 : 1;
+        const [width, height] = [(bbox[2] - bbox[0]) * scale, (bbox[3] - bbox[1]) * scale];
+        const cell = new PdfPageInterpreter(this.library, this.objects, { width, height }, this.fonts, this.layers, [scale, 0, 0, scale, -bbox[0] * scale, -bbox[1] * scale]);
+        if (key) cell.state.fill = cell.state.stroke = key;
+        cell.run(operators);
+        const colors = new Set();
+        let count = 0;
+        const steps = 16;
+        const covers = cell.covers.filter(({ opacity }) => opacity >= OPAQUE);
+        const hasPictures = covers.some(({ image }) => image); // Which can be transparent in places
+        for (let i = 0; i < steps * steps; i++) {
+            const [x, y] = [(i % steps + 0.5) / steps * width, (Math.floor(i / steps) + 0.5) / steps * height];
+            const cover = covers.reduce((top, cover) => (x >= cover.x0 && x <= cover.x1 && y >= cover.y0 && y <= cover.y1 && (!cover.contains || cover.contains(x, y)) &&
+                cover.clips.every(({ outlines, evenOdd }) => isInside(outlines, evenOdd, x, y)) ? cover : top), null);
+            if (!cover) continue;
+            count++;
+            colors.add(cover.color);
+        }
+        const isClose = bbox[2] - bbox[0] >= Math.abs(xStep) * 0.99 && bbox[3] - bbox[1] >= Math.abs(yStep) * 0.99;
+        const share = count / (steps * steps) * Math.min(1, (bbox[2] - bbox[0]) / Math.abs(xStep)) * Math.min(1, (bbox[3] - bbox[1]) / Math.abs(yStep));
+        const found = { isWhole: isClose && !hasPictures && count === steps * steps, color: colors.size === 1 ? [...colors][0] : null, share };
+        known.set(key, found);
+        return found;
     }
 
     /** Whether what is painted now in a color hides what is under it by itself */
@@ -1065,14 +1167,17 @@ class PdfPageInterpreter {
      * kept too: a marker drawn over a name again and again hides it in the end.
      * @param {Object} cover - { x0, y0, x1, y1 } with contains(x, y), for a shape that doesn't fill
      *   its box, isThin, for a line, and image, for a picture that may be transparent in places
-     * @param {number} opacity - See hiding
+     *   glyph, a letter typed to cover others; paint, its ink where that isn't its color on white
+     * @param {number} opacity - See hiding. What hides nothing, seen through a mask or mixed with what
+     *   is under it, is only noted: letters on it can stand on any color
      */
     addCover(cover, color, opacity) {
         // One seen only through letters hides no more than they do
-        if (opacity < 0.05 || this.state.clipLetters.length > 0) return;
+        if (this.state.clipLetters.length > 0) return;
         const box = intersectBoxes(cover, this.state.clip);
         if (boxWidth(box) <= 0 || boxHeight(box) <= 0) return;
-        this.covers.push({ ...cover, ...box, color, opacity, order: this.order, clips: this.state.clipShapes });
+        if (opacity < 0.05) this.unclear.push({ ...box, order: this.order });
+        else this.covers.push({ paint: color, ...cover, ...box, color, opacity, order: this.order, clips: this.state.clipShapes });
     }
 
     /** Whether what is drawn now shows: not in a hidden layer, nor part of a transparency mask */
@@ -1096,23 +1201,49 @@ class PdfPageInterpreter {
         // What a group holds is drawn on its own first, then all of it with the opacity set outside
         const { group: outer, blend, masked } = this.state;
         this.state.group = {
-            alpha: this.opacity(), masked: outer.masked || masked, blend: blend === 'source-over' ? outer.blend : blend
+            alpha: this.opacity(), masked: outer.masked || masked, blend: blend === 'source-over' ? outer.blend : blend,
+            masks: masked && this.state.softMask ? [...outer.masks, this.state.softMask] : outer.masks
         };
-        Object.assign(this.state, { alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false });
+        Object.assign(this.state, { alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false, softMask: null });
         const mask = Boolean(group && group.smask);
         this.groupStack.push(mask);
         if (mask) {
             this.hiddenDepth++;
+            // One made of brightness starts out black, unless it says otherwise
+            const { subtype, backdrop, transferMap } = group.smask;
+            const isAlpha = subtype === 'Alpha';
+            const ground = isAlpha || !backdrop ? 0 : typeof backdrop === 'string' ? brightness(backdrop) : null;
+            // What each brightness counts as, where the mask changes it
+            const levelOf = value => (transferMap ? transferMap[Math.round(value)] : value);
             this.maskStack.push([]);
-            this.state.group = { alpha: 1, blend: 'source-over', masked: false };
+            this.maskPaints.push({ paints: [], letters: [], isAlpha, levelOf, ground: ground === null ? null : levelOf(ground) });
+            this.state.group = { alpha: 1, blend: 'source-over', masked: false, masks: [] };
         }
     }
     endGroup() {
         if (this.groupStack.pop()) {
             this.hiddenDepth--;
             this.maskLetters = this.maskStack.pop();
+            this.lastMask = { ...this.maskPaints.pop(), letters: this.maskLetters };
         }
         this.restore();
+    }
+
+    /**
+     * Keep what is painted into a transparency mask: it shows, or hides, what is drawn through it
+     * @param {?string} color - Null for a picture or a gradient
+     * @param {boolean} isPlain - Whether it fills the box
+     */
+    paintMask(box, color, isPlain) {
+        const mask = this.maskPaints[this.maskPaints.length - 1];
+        const opacity = this.opacity();
+        const shown = intersectBoxes(box, this.state.clip);
+        if (!mask || opacity === 0 || boxWidth(shown) <= 0 || boxHeight(shown) <= 0) return;
+        const isSolid = opacity >= 0.95 && this.state.blend === 'source-over' && !this.state.masked && this.state.clipShapes.length === 0;
+        const level = isSolid && color !== null ? mask.levelOf(mask.isAlpha ? 255 : brightness(color)) : null;
+        mask.paints.push({
+            ...shown, isPlain: isPlain && isSolid, isLight: level !== null && level > 245, isDark: level !== null && level < 8
+        });
     }
 
     beginMarkedContent() { this.contentStack.push(true); }
@@ -1157,6 +1288,7 @@ class PdfPageInterpreter {
         this.state.fill = null;
         // Whether a tile leaves gaps isn't known
         this.state.isTiled = pattern[0] === 'TilingPattern';
+        this.state.tile = this.state.isTiled ? pattern : null;
         const operators = this.state.isTiled && pattern[2];
         this.state.pattern = operators && operators.fnArray && operators.fnArray.includes(this.library.OPS.showText) ? pattern : null;
     }
@@ -1168,7 +1300,7 @@ class PdfPageInterpreter {
             else if (key === 'ca') this.state.alpha = value;
             else if (key === 'CA') this.state.strokeAlpha = value;
             else if (key === 'BM') this.state.blend = value;
-            else if (key === 'SMask') Object.assign(this.state, { masked: Boolean(value), mask: value ? this.maskLetters : null });
+            else if (key === 'SMask') Object.assign(this.state, { masked: Boolean(value), mask: value ? this.maskLetters : null, softMask: value ? this.lastMask : null });
             else if (key === 'Font') this.setFont(value[0], value[1]);
         }
     }
@@ -1231,10 +1363,42 @@ class PdfPageInterpreter {
                 barcode: Boolean(font && ((font.data && BARCODE_FONT.test(description.name.toLowerCase().replace(/[\s_-]/g, ''))) ||
                     (font.isType3Font && drawsBars(this.library, font)))),
                 key: `${font && font.composite ? 'composite' : 'simple'} ${(font && font.name) || ''}`, // As PdfFile.fonts has it
+                solidBox: this.solidGlyphs(font),
                 codes: new Map() // Every code drawn: { text, raw, width, unread }, see markUnidentified
             });
         }
         return this.fonts.get(id);
+    }
+
+    /** Gives the box a glyph of a font that draws its letters itself (Type 3) fills, if it is one plain rectangle, else null */
+    solidGlyphs(font) {
+        const drawn = font && font.isType3Font ? font.charProcOperatorList : null;
+        const boxes = new Map();
+        return ({ operatorListId: id }) => {
+            if (!drawn || !id) return null;
+            if (!boxes.has(id)) {
+                boxes.set(id, null);
+                const operators = typeof drawn.get === 'function' ? drawn.get(id) : drawn[id];
+                if (operators && operators.fnArray && operators.fnArray.length < 30) {
+                    const glyph = new PdfPageInterpreter(this.library, this.objects, { width: 1e6, height: 1e6 }, this.fonts, this.layers, [1, 0, 0, 1, 5e5, 5e5]);
+                    glyph.run(operators);
+                    const { x0, y0, x1, y1, contains, clips, isThin } = glyph.covers[0] || {};
+                    if (glyph.covers.length === 1 && !contains && !isThin && clips.length === 0 && glyph.chars.length + glyph.images.length === 0) {
+                        boxes.set(id, [x0 - 5e5, y0 - 5e5, x1 - 5e5, y1 - 5e5]);
+                    }
+                }
+            }
+            return boxes.get(id);
+        };
+    }
+
+    /** Whether some of a letter shows through the shapes it is clipped to: its points are given */
+    isInClip(points) {
+        const { clipShapes } = this.state;
+        // An outline of very many points is no plain shape; the letter is kept
+        if (clipShapes.reduce((count, { outlines }) => count + outlines.reduce((all, { length }) => all + length, 0), 0) > 3000) return true;
+        return points.some(([x, y]) => clipShapes.every(({ outlines, evenOdd }) =>
+            isInside(outlines, evenOdd, x, y) || isOnOutline(outlines.map(outline => ({ outline, closed: true })), 1, x, y)));
     }
 
     showText(glyphs) {
@@ -1270,6 +1434,13 @@ class PdfPageInterpreter {
         const scale = Math.hypot(text[0], text[1]) * Math.abs(hScale);
         const startX = mapPoint(text, state.x, state.y + state.rise)[0];
         const clipped = [];
+        const masks = state.masked && state.softMask ? [...state.group.masks, state.softMask] : state.group.masks;
+        // A letter cut off at the side of an area narrower than the page is noted, if the rest of its line is written
+        const isCut = state.clip.x0 > 0 || state.clip.x1 < this.pageBox.x1 || state.clipShapes.length > 0;
+        const clipSides = `${state.clip.x0.toFixed(1)} ${state.clip.x1.toFixed(1)}`;
+        const cutOff = (string, middle, letter) => {
+            if (string && string !== ' ' && !isMask && !invisible && isInBox(this.pageBox, ...middle)) this.cut.push({ text: string, ...letter });
+        };
         let x = 0;
         for (const glyph of glyphs) {
             if (typeof glyph === 'number') {
@@ -1288,13 +1459,24 @@ class PdfPageInterpreter {
             if (font.vertical) x += (glyph.vmetric ? -glyph.vmetric[0] : 1 / font.matrix[0]) * advance - spacing * state.direction;
             else x += width + spacing * state.direction;
 
-            if (hidden || middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) continue;
+            if (hidden) continue;
+            const string = glyphText(glyph, font);
+            if (string === '') continue;
+            const place = isCut ? `${Math.round(y0)} ${clipSides}` : null;
+            if (middle[0] < state.clip.x0 - 1 || middle[0] > state.clip.x1 + 1) {
+                if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
+                continue;
+            }
             // Of an upright letter, a third of its small letters' height has to show. A Type 3 font's
             // size, and how high a turned letter reaches, are less certain
             const [from, to] = Math.abs(angle) <= 2 && !font.isType3 ? [y0 - size / 2, y0] : [middle[1] - size, middle[1] + size];
             if (Math.min(to, state.clip.y1) - Math.max(from, state.clip.y0) < (Math.abs(angle) <= 2 && !font.isType3 ? size / 6 : 0)) continue;
-            const string = glyphText(glyph, font);
-            if (string === '') continue;
+            if (state.clipShapes.length > 0 && !this.isInClip([-0.15, 0.05, 0.25, 0.45, 0.7].flatMap(up => [0.05, 0.3, 0.5, 0.7, 0.95].map(along => (font.vertical
+                ? mapPoint(text, state.x + (along - 0.5) * fontSize, state.y + state.rise - down + fontSize * font.height * (up - 0.8))
+                : mapPoint(text, state.x + across + width * hScale * (along - 0.5), state.y + state.rise + fontSize * font.height * up)))))) {
+                cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
+                continue;
+            }
             const code = glyph.originalCharCode;
             if (!font.codes.has(code)) {
                 font.codes.set(code, {
@@ -1313,7 +1495,7 @@ class PdfPageInterpreter {
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
                 color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid,
-                faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
+                isOutline: usesStroke, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
                 this.maskStack[this.maskStack.length - 1].push(char);
@@ -1324,7 +1506,26 @@ class PdfPageInterpreter {
                 }
                 if (state.mode === 7) clipped.push(char);
             } else {
+                const shown = masks.map(mask => shownThroughMask(mask, { x0: char.x0, x1: char.x1, y0: middle[1] - size / 6, y1: middle[1] + size / 6 }));
+                if (shown.includes(0)) {
+                    if (string !== ' ') this.masked.push(char);
+                    continue;
+                }
+                if (shown.includes(null) && string !== ' ') this.faded++;
+                if (isCut) char.place = place;
                 this.chars.push(char);
+                if (string !== ' ' && this.scope) this.drawnIn.add(this.scope);
+                // A character that is a solid block hides what it is typed over
+                const share = BLOCKS[string];
+                const solidBox = font.isType3 ? font.solidBox(glyph) : null;
+                if ((share || solidBox) && !isOutline && !font.vertical) {
+                    char.isBlock = true;
+                    char.isBar = Boolean(solidBox) && !share && isBlockShaped(solidBox, font.matrix);
+                    const at = (along, up) => mapPoint(text, state.x + (x - width - spacing * state.direction + along) * hScale, state.y + state.rise + up);
+                    const [left, bottom, right, top] = solidBox ? solidBox.map((value, i) => value * font.matrix[i % 2 ? 3 : 0] * fontSize)
+                        : share.map((value, i) => value * (i % 2 ? fontSize : width));
+                    if (Math.abs(angle) <= 2) this.addCover({ ...boxAround([at(left, bottom), at(right, top)]), glyph: char, paint: state.fill }, blendColor(state.fill, this.opacity()), this.hiding(state.fill));
+                }
             }
         }
         // A new list: the ones saved with `q` are clipped to only their own letters
@@ -1358,7 +1559,7 @@ class PdfPageInterpreter {
         const [, color, operators, matrix, bbox, xStep, yStep] = this.state.pattern;
         let repeats = false;
         const { stack, state, order, paths } = this;
-        const counts = [this.rules, this.fills, this.backdrops, this.images, this.drawings, this.covers, this.shapes, this.absent].map(list => [list, list.length]);
+        const counts = [this.rules, this.fills, this.backdrops, this.images, this.drawings, this.covers, this.unclear, this.veils, this.shapes, this.absent].map(list => [list, list.length]);
         const letters = this.chars.length;
         const group = { ...state.group, alpha: this.opacity() };
         const { clip } = state;
@@ -1400,6 +1601,11 @@ class PdfPageInterpreter {
         this.paths++;
         const paints = this.visible && bounds && data && data[0] && operation !== 'endPath';
         if (paints) this.paintPath(operation, data[0]);
+        else if (this.maskPaints.length > 0 && bounds && data && data[0] && /fill|stroke/i.test(operation)) {
+            const isFill = /fill/i.test(operation);
+            const outlines = isFill ? readSubpaths(data[0], state.ctm).map(({ outline }) => outline) : [];
+            this.paintMask(growBox(mapBox(state.ctm, ...bounds), isFill ? 0 : state.lineWidth), isFill ? state.fill : state.stroke, outlines.length === 1 && isUprightRectangle(outlines[0]));
+        }
         if (this.pendingClip) {
             if (bounds) {
                 const box = mapBox(state.ctm, bounds[0], bounds[1], bounds[2], bounds[3]);
@@ -1439,12 +1645,20 @@ class PdfPageInterpreter {
         if (fills && this.opacity() < 1) color.fill = blendColor(color.fill, this.opacity(), this.colorUnder(whole));
         if (fills) {
             const hiding = this.hiding(this.state.fill);
-            const isPlain = outlines.length === 1 && isUprightRectangle(outlines[0]);
-            this.addCover({ ...whole, contains: isPlain ? null : (x, y) => isInside(outlines, evenOdd, x, y) }, color.fill, hiding);
+            const tile = this.state.isTiled && this.state.fill === null && !mask ? this.tile() : null;
+            const paint = mask ? null : tile && tile.isWhole ? tile.color : this.state.fill;
+            const seen = tile ? paint : color.fill;
+            if (tile && !tile.isWhole && tile.share >= 0.5 && this.opacity() >= 0.5) {
+                this.veils.push({ ...intersectBoxes(whole, clip), order: this.order, contains: (x, y) => isInside(outlines, evenOdd, x, y), clips: this.state.clipShapes });
+            }
+            // Each of several bars drawn at once hides what is under it as one alone does
+            const bars = separateRectangles(outlines);
+            for (const bar of bars) this.addCover({ ...bar, paint }, seen, hiding);
+            if (bars.length === 0) this.addCover({ ...whole, paint, contains: (x, y) => isInside(outlines, evenOdd, x, y) }, seen, hiding);
         }
         if (strokes && width >= 1) {
             const reach = { x0: whole.x0 - width / 2, y0: whole.y0 - width / 2, x1: whole.x1 + width / 2, y1: whole.y1 + width / 2 };
-            this.addCover({ ...reach, isThin: width <= MAX_RULE_THICKNESS, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) },
+            this.addCover({ ...reach, paint: mask ? null : this.state.stroke, isThin: width <= MAX_RULE_THICKNESS, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) },
                 color.stroke, this.hiding(this.state.stroke, true));
         }
         this.addShapes(subpaths, { fills, strokes, evenOdd, width, color });
@@ -1557,6 +1771,7 @@ class PdfPageInterpreter {
 
     /** A gradient, over all of the clip */
     shadingFill() {
+        if (this.maskPaints.length > 0) this.paintMask(this.state.clip, null, false);
         if (!this.visible || this.opacity() === 0 || this.showThrough(this.state.clip, null)) return;
         this.addFill(this.state.clip, null);
         this.addCover({ ...this.state.clip }, null, this.hiding(null));
@@ -1579,6 +1794,7 @@ class PdfPageInterpreter {
      * @param {?Object} pixels - Them, for a picture that comes with them
      */
     addImage(width, height, id = null, pixels = null, isMask = false) {
+        if (this.maskPaints.length > 0) this.paintMask(mapBox(this.state.ctm, 0, 0, 1, 1), null, false);
         if (!this.visible || this.opacity() === 0) return;
         const ctm = this.state.ctm;
         const full = mapBox(ctm, 0, 0, 1, 1);
@@ -1604,6 +1820,7 @@ class PdfPageInterpreter {
     }
     paintSolidColorImageMask() {
         // One pixel stretched over an area: a filled rectangle, or a line
+        if (this.maskPaints.length > 0) this.paintMask(mapBox(this.state.ctm, 0, 0, 1, 1), this.state.fill, true);
         if (!this.visible) return;
         const color = blendColor(this.state.fill, this.opacity());
         const box = mapBox(this.state.ctm, 0, 0, 1, 1);
@@ -1611,7 +1828,7 @@ class PdfPageInterpreter {
         const thickness = Math.min(boxWidth(box), boxHeight(box));
         if (thickness <= MAX_RULE_THICKNESS) this.addRule(box, color, thickness);
         else {
-            this.addCover(box, color, this.hiding(this.state.fill));
+            this.addCover({ ...box, paint: this.state.fill }, color, this.hiding(this.state.fill));
             this.addFill(intersectBoxes(box, this.state.clip), color);
         }
     }
@@ -1667,6 +1884,22 @@ function levelingMatrix(skew, { width, height }) {
     return [cos, -sin, sin, cos, x - x * cos - y * sin, y + x * sin - y * cos];
 }
 
+/** Whether a letter is among some others at its place, a point up or down */
+function writtenPlaces(chars) {
+    const spot = (text, x, y) => `${text} ${x} ${y}`;
+    const written = new Set(chars.map(char => spot(char.text, Math.round(char.x0), Math.round(char.y))));
+    return ({ text, x0, y }) => [-1, 0, 1].some(dx => [-1, 0, 1].some(dy => written.has(spot(text, Math.round(x0) + dx, Math.round(y) + dy))));
+}
+
+/**
+ * How many lines lost letters to the edge of a cell or another area their text is clipped to: a
+ * part of the line is written, and the letters cut off aren't written anywhere in their place
+ */
+function cutLines({ cut, chars }, isWritten) {
+    const shown = new Set(chars.filter(char => char.place && char.text !== ' ').map(char => char.place));
+    return new Set(cut.filter(letter => shown.has(letter.place) && !isWritten(letter)).map(({ place }) => place)).size;
+}
+
 /**
  * Read one page: what it draws, turned so its text reads upright, and its annotations
  * @param {Object} library - pdf.js
@@ -1678,10 +1911,9 @@ function levelingMatrix(skew, { width, height }) {
  *   chars without the letters something later is painted over, which are in hidden (see
  *   takeHiddenLetters); lost: the places of the pictures that can't be read, and absent how many of
  *   them the file doesn't hold; turned: text that doesn't run left to right, as { text, chars } per
- *   line; slanted: how many of its letters stand askew,
- *   not along an edge of the page or in a pale watermark; repeated: text of a pattern; repaired: see
- *   markUnidentified; width,
- *   height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
+ *   line; slanted: how many of its letters stand askew, not along an edge of the page or in a pale
+ *   watermark; repeated: text of a pattern; repaired: see markUnidentified; masked and faded: how many
+ *   letters a mask hides, or may; cut: see cutLines; width, height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
  *   annotations: see readPdfAnnotations
  */
 async function readPdfPage(library, page, fonts, layers, letters) {
@@ -1703,14 +1935,22 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     if (skew !== 0) result = interpret(result.rotation, skew);
 
     const { interpreter, viewport, rotation } = result;
+    annotations.fields = annotations.fields.filter(({ id }) => !interpreter.drawnIn.has(id)).map(({ text }) => text);
     for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
     const repaired = markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
     const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));
     const lost = [...interpreter.images.filter(isLost), ...interpreter.absent];
     interpreter.images = interpreter.images.filter(image => !lost.includes(image) && !isTransparent(image));
+    interpreter.unclear.push(...lost);
     interpreter.covers = interpreter.covers.filter(({ image }) => !image || !lost.includes(image));
     const hidden = takeHiddenLetters(interpreter);
+    const isWritten = writtenPlaces(interpreter.chars);
+    const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
+    const faded = interpreter.faded + (interpreter.veils.length > 0 ? interpreter.chars.filter(char => char.text !== ' ' && isVeiled(char)).length : 0);
+    // What a font calls a block it covers others with is no letter: the page shows a bar
+    const typedOver = new Set(hidden.filter(({ cover }) => cover.glyph && cover.glyph.isBar).map(({ cover: { glyph } }) => `${glyph.font.id} ${glyph.code}`));
+    for (const char of interpreter.chars) if (char.isBar && typedOver.has(`${char.font.id} ${char.code}`)) char.text = '█';
     const upright = interpreter.chars.filter(char => Math.abs(char.angle) <= 2);
     const turned = new Map();
     for (const char of interpreter.chars) {
@@ -1729,6 +1969,9 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         repeated: [...new Set(interpreter.repeated.map(chars => drawnWords(chars).map(word => word.map(char => char.text).join('')).join(' ')))].filter(Boolean),
         repaired,
         invisible: interpreter.invisible,
+        masked: interpreter.masked.filter(char => !isWritten(char)).length,
+        faded,
+        cut: cutLines(interpreter, isWritten),
         missing: interpreter.missing,
         rules: interpreter.rules,
         dots: interpreter.dots,
@@ -1782,14 +2025,16 @@ function copyBitmap(bitmap) {
 }
 
 /**
- * What a page's annotations hold that the UDF can't: links' addresses, remarks and attached files
+ * What a page's annotations hold that the UDF can't: links' addresses, remarks, attached files and
+ * the values of form fields
  * @param {Object} page - pdf.js's page
- * @returns {Promise<{links: Array<string>, remarks: Array<string>, files: Array<string>, unprinted: boolean, icons: Set<string>}>}
+ * @returns {Promise<{links: Array<string>, remarks: Array<string>, files: Array<string>, fields: Array<{id: string, text: string}>,
+ *   unprinted: boolean, icons: Set<string>}>}
  *   files: their names, or what the PDF says of one without; unprinted: whether an annotation shows on
  *   screen but never prints; icons: the annotations that only show an icon on the page, by pdf.js's ids
  */
 async function readPdfAnnotations(page) {
-    const result = { links: [], remarks: [], files: [], unprinted: false, icons: new Set() };
+    const result = { links: [], remarks: [], files: [], fields: [], unprinted: false, icons: new Set() };
     let annotations = [];
     try {
         annotations = await page.getAnnotations();
@@ -1822,6 +2067,13 @@ async function readPdfAnnotations(page) {
         if ((subtype === 'FreeText' || subtype === 'Stamp') && !annotation.hasAppearance && !((annotation.annotationFlags || 0) & ANNOTATION_HIDDEN_FLAGS)) {
             result.remarks.push(text || (subtype === 'Stamp' ? 'Stamp' : ''));
             continue;
+        }
+        if (subtype === 'Widget' && ['Tx', 'Ch'].includes(annotation.fieldType) && !annotation.password && !((annotation.annotationFlags || 0) & ANNOTATION_HIDDEN_FLAGS)) {
+            // A choice is stored by a value of its own, shown by its name
+            const nameOf = value => ((annotation.options || []).find(({ exportValue }) => exportValue === value) || { displayValue: value }).displayValue;
+            const value = [annotation.fieldValue].flat().filter(one => typeof one === 'string').map(nameOf).join(', ').replace(/\s+/g, ' ').trim();
+            const label = String(annotation.alternativeText || annotation.fieldName || '').trim();
+            if (value) result.fields.push({ id: String(annotation.id), text: label ? `${label}: ${value}` : value });
         }
         if (!((annotation.annotationFlags || 0) & ANNOTATION_PRINT_FLAG)) result.unprinted = true;
     }

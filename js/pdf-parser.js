@@ -31,7 +31,7 @@ const MAX_CANVAS_AREA = 4096 * 4096;
 const MAX_DRAWING_TRIES = 3;
 
 // The notes a PDF conversion can have, in the order they are listed within a tier (see app.js)
-const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfCoveredText', 'pdfScannedPages', 'pdfUnreadableText',
+const PDF_FINDING_CODES = ['pdfXfaForm', 'pdfLostPages', 'pdfDamagedPages', 'pdfMissingText', 'pdfLostPictures', 'pdfFormFields', 'pdfCoveredText', 'pdfCutText', 'pdfFadedText', 'pdfScannedPages', 'pdfUnreadableText',
     'pdfUnreadableLines', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfTurkishLetters', 'pdfLetterOrder', 'pdfSignature',
     'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfDrawings', 'pdfComments', 'pdfAttachments', 'pdfLinks', 'pdfHyphenation',
     'pdfFractions', 'pdfLineNumbers', 'pdfLayout', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfBlankPages', 'pdfFootnotes', 'pdfColumns', 'pdfPageSetup', 'pdfTables',
@@ -180,9 +180,16 @@ function pdfFailure(code) {
  */
 const maxWorkTime = () => (typeof document !== 'undefined' && document.hidden ? 2000 : 50);
 
+/**
+ * Whether a letter printed twice in one color looks bold: a hair beside itself, or once filled and
+ * once outlined. At the very same place, as when a line is sent twice, the second changes nothing.
+ */
+const isThickened = (a, b) => a.solid === b.solid &&
+    (Boolean(a.isOutline) !== Boolean(b.isOutline) || Math.max(Math.abs(a.x0 - b.x0), Math.abs(a.y - b.y)) >= Math.max(0.1, a.size * 0.01));
+
 /** Whether nothing at all is on a page */
 const isBareSheet = page => ['chars', 'images', 'lost', 'drawings', 'fills', 'rules', 'turned', 'repeated', 'hidden'].every(name => page[name].length === 0) &&
-    page.missing + page.invisible === 0;
+    page.missing + page.invisible + page.masked === 0;
 
 /** Whether a letter or word is in Turkish, by what it would be once its letters are put right */
 function looksTurkish(word) {
@@ -594,6 +601,7 @@ class PdfParser {
         for (const name of page.annotations.files) this.addFinding('pdfAttachments', name, number);
 
         if (page.missing > 0) this.addFinding('pdfMissingText', '', number);
+        for (const field of page.annotations.fields) this.addFinding('pdfFormFields', field, number);
         for (const letter of page.repaired) this.addFinding('pdfTurkishLetters', letter, number);
         this.dropTinyText(page);
         this.fixCodePages([page]);
@@ -1094,7 +1102,7 @@ class PdfParser {
     takeBars(page) {
         const covered = new Map();
         for (const { char, cover } of page.hidden) {
-            if (cover.color === null || brightness(cover.color) > DARK_BAR || Math.abs(char.angle) > 2) continue;
+            if (cover.color === null || brightness(cover.color) > DARK_FILL || Math.abs(char.angle) > 2) continue;
             covered.set(cover, (covered.get(cover) || 0) + (char.x1 - char.x0) * char.size);
         }
         const bars = [...covered].filter(([cover, area]) => area > boxArea(cover) * 0.25).map(([cover]) => cover);
@@ -1137,9 +1145,11 @@ class PdfParser {
             bars.push(markLetter(page, { text: '█'.repeat(Math.max(1, Math.round(boxWidth(box) / (size * 0.7)))), x0: area.x0, x1: area.x1, y, size, color, solid: color, font }));
         };
         const rows = new Map();
+        const numbers = new Map();
         for (const { char, cover } of page.hidden) {
-            if (Math.abs(char.angle) > 2 || cover.color === null || brightness(cover.color) > DARK_BAR) continue;
-            const key = `${cover.order} ${Math.round(char.y)}`;
+            if (Math.abs(char.angle) > 2 || cover.color === null || cover.glyph || brightness(cover.color) > DARK_FILL) continue;
+            if (!numbers.has(cover)) numbers.set(cover, numbers.size);
+            const key = `${numbers.get(cover)} ${Math.round(char.y)}`;
             if (!rows.has(key)) rows.set(key, { cover, chars: [] });
             rows.get(key).chars.push(char);
         }
@@ -1158,7 +1168,9 @@ class PdfParser {
         }
         page.chars = page.chars.concat(bars);
         // Once a page: how much is hidden is no one's business either
-        if (page.hidden.length > 0) this.addFinding('pdfCoveredText', '', page.number);
+        if (page.hidden.length + page.masked > 0) this.addFinding('pdfCoveredText', '', page.number);
+        for (let i = 0; i < page.cut; i++) this.addFinding('pdfCutText', '', page.number);
+        if (page.faded > 0) this.addFinding('pdfFadedText', '', page.number);
         page.hidden = [];
     }
 
@@ -1405,7 +1417,8 @@ class PdfParser {
                 places.delete(key);
                 seen = shown;
                 // Only a hair apart and in one color, they thicken the letters
-                if (Math.max(across, down) < size * 0.12 && piece.chars[0].solid === other.chars[0].solid) for (const char of seen.chars) char.bold = true;
+                if (Math.max(across, down) < size * 0.12 && isThickened(piece.chars[0], other.chars[0])) for (const char of seen.chars) char.bold = true;
+                else if (piece.chars[0].solid === other.chars[0].solid) seen.chars.forEach((char, k) => { char.bold = piece.chars[k].bold || other.chars[k].bold; });
             }
             places.set(`${Math.floor(seen.x0 / size)} ${Math.floor(seen.y / size)} ${text}`, seen);
         }
@@ -1436,7 +1449,7 @@ class PdfParser {
             if (twins.every(Boolean)) {
                 piece.chars.forEach((char, i) => {
                     const twin = twins[i];
-                    if (char.solid === twin.solid) twin.bold = true;
+                    if (char.solid === twin.solid) twin.bold = twin.bold || char.bold || isThickened(char, twin);
                     else if (seenCopy([twin, char]) === char) Object.assign(twin, { color: char.color, solid: char.solid, background: char.background });
                 });
                 continue;
@@ -1663,7 +1676,7 @@ class PdfParser {
             }
             if (!copies.has(twin)) copies.set(twin, [{ ...twin }]);
             copies.get(twin).push(char);
-            if (char.solid === copies.get(twin)[0].solid) twin.bold = true;
+            if (isThickened(char, copies.get(twin)[0])) twin.bold = true;
         }
         for (const [letter, drawn] of copies) {
             const seen = seenCopy(drawn);
@@ -3477,7 +3490,7 @@ class PdfParser {
     keepLightText(page) {
         for (const char of page.chars) {
             // Pale because it is half transparent isn't light: the ink counts
-            if (!char.color || brightness(char.solid) < 200) continue;
+            if (!char.color || brightness(char.solid) < 200 || char.isBare) continue;
             const [x, y] = [(char.x0 + char.x1) / 2, char.y - char.size / 3];
             const isBehind = box => isInBox(box, x, y) && (box.isClear || box.order < char.painted);
             const fill = page.fills.filter(box => isBehind(box) && brightness(char.solid) - brightness(box.color) > 50).pop();
