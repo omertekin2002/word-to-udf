@@ -265,6 +265,50 @@ test('a page that is one drawing, or whose text is drawn as shapes, is written a
     assert.equal(drawnText.drawn.length, 1);
 });
 
+/** A letter drawn as a shape on a baseline: a slanted sign as high as a capital, or a comma */
+const glyph = (page, x, y, { width = 5, height = 8 } = {}) => shape(page, [[x, y - height], [x + width, y - height], [x + width * 0.4, y], [x + width * 0.1, y]], { close: true, operator: 'f' });
+
+test('a digit drawn as a shape is written as a picture, alone and among words drawn so', async () => {
+    const alone = letterPage();
+    alone.text(72, 300, 'Kira bedeli:');
+    glyph(alone, 150, 300);
+    const [{ box }] = (await convert(alone)).drawn;
+    assert.ok(box.x0 <= 150 && box.x1 >= 155, JSON.stringify(box));
+    // "Madde 7 uyar," with an l at its end, which is as thin as a line
+    const line = letterPage();
+    for (const x of [72, 77, 82, 87, 95, 104, 109, 114]) glyph(line, x, 300);
+    glyph(line, 120, 302, { width: 1.5, height: 3 });
+    line.fill(124, 291, 125.2, 300, '0 0 0');
+    // Another line under it, and a column further on
+    for (const x of [72, 77, 82, 87, 200, 205, 210]) glyph(line, x, 316);
+    const { drawn, codes } = await convert(line);
+    assert.deepEqual(drawn.map(({ box: own }) => [Math.round(own.x0), Math.round(own.x1)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), [[72, 92], [72, 125], [200, 215]]);
+    assert.ok(!codes.includes('pdfDrawings'));
+});
+
+test('a shape the size of a letter that stands with no text is left out with a note', async () => {
+    const page = letterPage();
+    glyph(page, 300, 420.5);
+    const { drawn, codes } = await convert(page);
+    assert.equal(drawn.length, 0);
+    assert.ok(codes.includes('pdfDrawings'));
+});
+
+test('page numbers drawn as shapes leave the footer they are level with as it is', async () => {
+    const pages = [1, 2, 3].map(number => {
+        const page = new PdfPage();
+        page.paragraph(80, `${['Birinci', 'İkinci', 'Üçüncü'][number - 1]} sayfada anlatılan olay.`);
+        page.text(72, 800, 'Adres: Örnek Sokak 5 Ankara');
+        for (let i = 0; i <= number; i++) glyph(page, 300 + i * 5, 800);
+        return page;
+    });
+    // Each its own picture
+    const { parsed, codes } = await convert(pages, { drawAs: number => Buffer.from(`picture ${number}`).toString('base64') });
+    assert.ok(codes.includes('pdfHeadersFooters'));
+    assert.equal(texts(parsed.footer).join(''), 'Adres: Örnek Sokak 5 Ankara');
+    assert.equal(imagesOf(parsed.elements).length, 3);
+});
+
 test('a very detailed drawing doesn\'t take a signature elsewhere along', async () => {
     const page = letterPage();
     for (let i = 0; i < 5200; i++) {

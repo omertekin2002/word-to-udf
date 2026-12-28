@@ -14,6 +14,8 @@ const DARK_INK = 140;
 const DARK_FILL = 200;
 // A bar this dark, painted over text, blacks it out; under a paler one the place just looks empty
 const DARK_BAR = 160;
+// The most a letter drawn as a shape can be high, in points
+const MAX_DRAWN_LETTER = 40;
 // The most letters a chart or a stamp may hold and still be drawn with them, as one picture
 const MAX_LABEL_LETTERS = 60;
 
@@ -755,6 +757,51 @@ function growChart(page, box) {
     const labels = near.filter(piece => piece.chars.length <= 12 && boxesTouch(piece, grown, 14) &&
         ((piece.x0 > grown.x0 - 20 && piece.x1 < grown.x1 + 20) || (piece.y0 > grown.y0 - 10 && piece.y1 < grown.y1 + 10)));
     return growBox([grown, ...labels].reduce(unionBoxes), 1);
+}
+
+/** Whether a small drawing can be a letter or a digit: a dark filled shape higher than a comma or a dot */
+const isDrawnLetter = box => boxHeight(box) >= 4 && boxHeight(box) <= MAX_DRAWN_LETTER && boxWidth(box) >= 1.5 && boxWidth(box) <= boxHeight(box) * 1.6 &&
+    box.parts.every(part => part.fills && part.color && brightness(part.color) < DARK_FILL);
+
+/** Whether a drawing stands on the line another one does: as high up as its letters, or a part of them */
+const isOnLineOf = (box, other) => Math.min(box.y1, other.y1) - Math.max(box.y0, other.y0) >= Math.min(boxHeight(box), boxHeight(other)) * 0.7;
+
+/** Whether a drawing the size of a letter stands on a line of the page's text, as a letter of it would */
+function standsInLine(page, box) {
+    return page.chars.some(({ text, isMark, y, size }) => text !== ' ' && !isMark && Math.abs(box.y1 - y) <= size * 0.15 && boxHeight(box) >= size * 0.35 && boxHeight(box) <= size);
+}
+
+/**
+ * Join letters drawn as shapes to the lines they make: words a space apart, and the digits, commas and
+ * short words between them. Strokes that are straight, such as an l, are among the page's lines.
+ * @param {Array<Object>} boxes - Drawings, from mergeTouchingBoxes
+ * @returns {Array<Object>} The same, with those of one line as one
+ */
+function joinDrawnLetters(page, boxes) {
+    // A plain area can be an I or an E, if it isn't wide
+    const isPart = box => boxHeight(box) <= MAX_DRAWN_LETTER && (boxWidth(box) <= boxHeight(box) * 1.2 || box.parts.some(part => part.points.length > 0)) &&
+        box.parts.every(part => part.fills && part.color && brightness(part.color) < DARK_FILL) && lettersInBox(page, box).length === 0;
+    // (A map's thousands of shapes are no lines of text)
+    const letters = boxes.length > 5000 ? [] : boxes.filter(isPart);
+    if (letters.length === 0) return boxes;
+    const used = new Set(letters);
+    const strokes = page.rules.filter(rule => rule.isArea && rule.to - rule.from <= (rule.horizontal ? 8 : MAX_DRAWN_LETTER) && brightness(rule.color) < DARK_FILL)
+        .map(rule => ({ ...thickenRule(rule), rule }));
+    // As far to each side as half a space of its size reaches
+    const reach = box => ({ box, x0: box.x0 - boxHeight(box) * 0.4, x1: box.x1 + boxHeight(box) * 0.4, y0: box.y0, y1: box.y1 });
+    const joined = mergeTouchingBoxes(letters.map(reach), 0).flatMap(({ parts }) => {
+        const own = parts.map(({ box }) => box);
+        const whole = own.reduce(unionBoxes);
+        if (boxHeight(whole) > MAX_DRAWN_LETTER || lettersInBox(page, whole).length > 0) return own;
+        return [{ ...whole, dpi: 0, parts: own.flatMap(box => box.parts) }];
+    });
+    for (const line of joined) {
+        if (!line.parts.some(part => boxHeight(part) >= 4)) continue;
+        const near = strokes.filter(stroke => stroke.y0 >= line.y0 - 1 && stroke.y1 <= line.y1 + boxHeight(line) * 0.3).sort((a, b) => a.x0 - b.x0);
+        const isNext = stroke => boxesTouch(stroke, line, boxHeight(line) * 0.3) && !isWithin(stroke, line);
+        for (const stroke of [...near, ...[...near].reverse()]) if (isNext(stroke)) Object.assign(line, unionBoxes(line, stroke));
+    }
+    return [...boxes.filter(box => !used.has(box)), ...joined];
 }
 
 /** Join drawings close together, with nothing written between them: the letters of a name drawn as shapes */

@@ -1026,8 +1026,9 @@ class PdfParser {
         // Frames around text are set aside, so what else is in them isn't taken for part of them
         const frames = page.drawings.filter(drawing => drawing.y1 - drawing.y0 > 12 && isFrame(drawing) && lettersInBox(page, drawing).length > 0);
         const loose = [...page.drawings.filter(drawing => !frames.includes(drawing) && !page.bars.has(drawing.order)), ...this.looseAreas(page, result)];
-        const drawings = mergeTouchingBoxes(loose, 3).filter(box => Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE &&
-            Math.max(boxWidth(box), boxHeight(box)) >= 10 && !isInPicture(box) && !(isStrip(box) && box.parts.length > 8));
+        const words = mergeTouchingBoxes(loose, 3).filter(box => !isInPicture(box) && !(isStrip(box) && box.parts.length > 8));
+        const isLarge = box => Math.min(boxWidth(box), boxHeight(box)) >= MIN_PICTURE_SIDE && Math.max(boxWidth(box), boxHeight(box)) >= 10;
+        const drawings = words.filter(isLarge);
         result.left += frames.length;
 
         if (letterCount <= MAX_SCAN_LETTERS) {
@@ -1036,8 +1037,18 @@ class PdfParser {
             if (area > pageArea * 0.5) return { ...result, isDrawing: 'pdfScannedPages' };
             if (drawings.length > MAX_SEPARATE_DRAWINGS) return { ...result, isDrawing: 'pdfUnreadableText' };
         }
-        const tables = drawings.length > 0 ? this.tablesOf(page) : [];
-        for (const box of joinDrawings(page, drawings)) {
+        // Letters drawn as shapes: a "7" by itself is as small as a speck, and yet no one's to leave out
+        const lines = joinDrawnLetters(page, words);
+        const kept = lines.filter(isLarge);
+        const beside = kept.filter(box => boxHeight(box) <= MAX_DRAWN_LETTER);
+        for (const box of lines) {
+            if (isLarge(box) || !isDrawnLetter(box) || lettersInBox(page, box).length > 0) continue;
+            if (standsInLine(page, box) || beside.some(other => isOnLineOf(box, other))) kept.push(box);
+            // (A plain bar by itself is more likely a part of a form's boxes)
+            else if (box.parts.some(part => part.points.length > 0)) result.left++;
+        }
+        const tables = kept.length > 0 ? this.tablesOf(page) : [];
+        for (const box of joinDrawings(page, kept)) {
             const inside = lettersInBox(page, box);
             const kind = inside.length > 0 && !box.parts[0].parts ? kindOfDrawing(page, box, inside) : 'ink';
             const chart = hasAxes(page, box, tables) ? growChart(page, box) : null;
@@ -1079,10 +1090,11 @@ class PdfParser {
             }
             return true;
         });
+        const colorOf = parts => (parts && parts.every(({ color }) => color === parts[0].color) ? parts[0].color || null : null);
         // The blocks of one logo stand a little apart
         const logos = mergeTouchingBoxes(loose, 6).flatMap(box => (lettersInBox(page, box).length > 0 ? box.parts : [box]));
         return logos.filter(area => !isStrip(area)).map(area => ({ ...area, points: [], outline: [[area.x0, area.y0], [area.x1, area.y0], [area.x1, area.y1], [area.x0, area.y1]],
-            curved: false, closed: true, fills: true, strokes: false, color: area.color || null }));
+            curved: false, closed: true, fills: true, strokes: false, color: area.color || colorOf(area.parts) }));
     }
 
     /**
@@ -1225,6 +1237,36 @@ class PdfParser {
         });
     }
 
+    /**
+     * Take page numbers drawn as shapes, as the UYAP editor's PDFs have them, out of the lines of the
+     * header or footer they are level with: those lines are the same on each page, and the numbers aren't.
+     */
+    partDrawnNumbers(pages) {
+        const drawn = pages.flatMap(page => page.chars.filter(({ picture }) => picture && picture.outlines && (picture.y1 < page.height * 0.12 || picture.y0 > page.height * 0.88)).map(char => ({ page, char })));
+        for (const { page, char } of drawn) {
+            const { picture } = char;
+            const level = drawn.filter(other => other.page !== page && Math.abs(other.char.picture.y1 - picture.y1) <= SAME_POSITION * 2 && Math.abs(other.char.picture.x0 - picture.x0) <= 20);
+            if (level.some(other => isSamePicture(other.char.picture, picture))) continue;
+            const isFar = !page.chars.some(other => other !== char && other.text !== ' ' && Math.abs(other.y - char.y) < char.size * 0.5 && Math.max(other.x0 - char.x1, char.x0 - other.x1) < char.size * 3);
+            if (level.length === 0 && !(isFar && pages.length > 1)) continue;
+            page.chars = page.chars.filter(other => other !== char);
+            page.pictures.push(Object.assign(picture, { isParted: true }));
+        }
+    }
+
+    /**
+     * Bring the drawn page numbers whose header or footer was taken off their page next to its text: far
+     * below it they would make the text area as high as the paper.
+     */
+    placeDrawnNumbers(page) {
+        for (const picture of page.pictures.filter(({ isParted }) => isParted)) {
+            const isTop = picture.y1 < page.height / 2;
+            const next = page.lines.reduce((a, b) => (!a || (isTop ? b.y < a.y : b.y > a.y) ? b : a), null);
+            const at = next && (isTop ? next.y - next.size * 1.2 - boxHeight(picture) : next.y + next.size * 0.5);
+            if (next && (isTop ? at > picture.y0 : at < picture.y0)) Object.assign(picture, { y0: at, y1: at + boxHeight(picture) });
+        }
+    }
+
     // ---- The document --------------------------------------------------------------------------
 
     /**
@@ -1252,6 +1294,7 @@ class PdfParser {
         const written = pages.filter(page => !page.picture && !page.lost);
         this.noteRulePage = undefined; // See isNoteRule
         this.takeSideNumbers(written);
+        this.partDrawnNumbers(written);
         for (const page of written) {
             if (await isStopped()) return null;
             this.keepLightText(page);
@@ -2285,6 +2328,7 @@ class PdfParser {
             for (const { lines: own } of stretches) result[edge].push(...this.paragraphs(own, area, pages[0]));
         }
         for (const text of [...named.header, ...named.footer]) this.addFinding('pdfHeadersFooters', text);
+        for (const page of pages) this.placeDrawnNumbers(page);
         this.measureText(pages);
         // The same picture at the same place on most pages (a letterhead) belongs to them all. Different
         // ones there, such as each page's signature, are the pages' own.
