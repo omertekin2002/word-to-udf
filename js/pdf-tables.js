@@ -727,7 +727,8 @@ function textRows(lines, xs, isParted) {
         const isWrapped = carried[i] && lines[i].spans.length === 1;
         // A total can begin further in (between lines down, too, if its amount stands under another whole one)
         const [sum, amount] = [lines[i], lines[i - 1]].map(({ spans }) => spans[spans.length - 1]);
-        const isSum = i === lines.length - 1 && /^\p{Lu}/u.test(first.words[0].text) && sum.from < amount.to && sum.to > amount.from &&
+        // (There can be several, up to the last line)
+        const isSum = lines.slice(i).every(({ spans }) => spans.length > 1 && spans[0].from >= start) && /^\p{Lu}/u.test(first.words[0].text) && sum.from < amount.to && sum.to > amount.from &&
             [sum, amount].every(({ words }) => WHOLE_VALUE.test(words.map(({ text }) => text).join(' ')));
         const isTotal = (!isParted || isSum) && !isInFirst && lines[i].spans.length > 1 && !carried[i] && !isRest(lines[i], start);
         // A label with its value begins one at any step wider than the least, if it carries nothing on
@@ -766,6 +767,37 @@ function isFilledList(lines, xs) {
     if (xs.length < 2 || lines.length < 3 || columnOf(lines[0].spans[0]) > 0) return false;
     return !carriedOn(lines, xs).includes(true) && lines.every(({ spans }) => new Set(spans.map(columnOf).filter(column => column > 0)).size === xs.length &&
         !spans.some(({ words }) => /^\p{Ll}/u.test(words[0].text)));
+}
+
+/** Whether some lines stand less than a line apart: those of a cell in the middle of its row beside those of another */
+const standBetween = lines => lines.some((line, i) => i > 0 && line.y - lines[i - 1].y < line.size * 0.9);
+
+/**
+ * The rows of a table whose cells are centered from top to bottom, where labels take several lines too: as
+ * many as there can be with the labels and the values of each on one middle, and more room between two
+ * than between the lines of one text
+ * @returns {?Array<Array<Object>>} Null where several ways are as good
+ */
+function middleRows(lines, [start]) {
+    const texts = [lines.filter(({ spans }) => spans[0].from < start), lines.filter(({ spans }) => spans.some(({ from }) => from >= start))];
+    const pitch = least(texts.flatMap(own => own.slice(1).map((line, i) => line.y - own[i].y)));
+    const middleOf = own => (own[0].y + own[own.length - 1].y) / 2;
+    const isRow = own => {
+        const [labels, values] = texts.map(some => own.filter(line => some.includes(line)));
+        return labels.length > 0 && (values.length === 0 || Math.abs(middleOf(labels) - middleOf(values)) <= own[0].size * 0.15);
+    };
+    // From the last line on: the rows of what follows a line
+    const best = [...lines.map(() => null), { rows: [], ways: 1 }];
+    for (let from = lines.length - 1; from >= 0; from--) {
+        for (let to = from + 1; to <= lines.length; to++) {
+            const isApart = to === lines.length || lines[to].y - lines[to - 1].y > pitch * 1.1;
+            if (!best[to] || !isApart || !isRow(lines.slice(from, to))) continue;
+            const count = best[to].rows.length + 1;
+            if (!best[from] || count > best[from].rows.length) best[from] = { rows: [lines.slice(from, to), ...best[to].rows], ways: best[to].ways };
+            else if (count === best[from].rows.length) best[from].ways += best[to].ways;
+        }
+    }
+    return best[0] && best[0].ways === 1 && best[0].rows.length > 1 ? best[0].rows : null;
 }
 
 /**
@@ -1527,7 +1559,7 @@ function addTextRows(table, page) {
         const { heading, body } = headedLines(lines, inner);
         if (body.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
         // (Labels, each of a row of its own, can fill their column as prose does)
-        const found = body.length < 2 ? null : dateRows(body, inner) || (areProse(body, inner) ? null : tableRows(body, inner, true)) || labelRows(body, inner) || proseRows(body, inner) ||
+        const found = body.length < 2 ? null : (standBetween(body) && middleRows(body, inner)) || dateRows(body, inner) || (areProse(body, inner) ? null : tableRows(body, inner, true)) || (!standBetween(body) && labelRows(body, inner)) || proseRows(body, inner) ||
             (heading.length > 0 ? valueRows(body, inner) : null) || (areRowsOfOneLine(body, xs) ? body.map(line => [line]) : null);
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
         const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;

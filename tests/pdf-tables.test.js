@@ -1915,3 +1915,29 @@ test('a ruled table whose heading has names over two columns each is one table, 
     });
     assert.deepEqual(tablesOf(await convert(target)).map(table => table.rows.length), [11]);
 });
+
+test('in a frame with a line down it, labels in the middle of their rows keep their own values', async () => {
+    const target = page();
+    target.line(72, 120, 522, 120).line(72, 330, 522, 330).line(72, 120, 72, 330).line(180, 120, 180, 330).line(522, 120, 522, 330);
+    const label = (y, text) => target.text(77, y, text, { font: 'B' });
+    const value = (y, text) => target.text(186, y, text);
+    label(138, 'Teminat'); value(138, '81.143,90 TL');
+    label(164, 'Ek Koşullar');
+    value(190, 'Örnek Ambalaj San. ve Tic. A.Ş.'); label(198.3, 'Taraflar'); value(206.6, 'Deneme Seramik A.Ş.');
+    label(233, 'Sözleşme'); value(241.3, '06.07.2016'); label(249.6, 'Tarihi');
+    value(276, 'Örnek yönetim uyarı levhasını toplantıda onarmıştır. Deneme'); value(292.6, 'günü encümen projeye aykırı bölümü tek taraflı olarak kayda'); value(309.2, 'geçirmiştir.'); label(292.6, 'Kapsam');
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).map(row => row.replace(/\s+/g, ' ').slice(0, 45)), [
+        'Teminat · 81.143,90 TL', 'Ek Koşullar · ', 'Taraflar · Örnek Ambalaj San. ve Tic. A.Ş.|Den', 'Sözleşme|Tarihi · 06.07.2016', 'Kapsam · Örnek yönetim uyarı levhasını toplan'
+    ].map(row => row.slice(0, 45)));
+});
+
+test('under a colored heading without lines, each of several totals further in is a row of its own', async () => {
+    const target = page();
+    const xs = [72, 225, 331, 437, 552];
+    const rows = [['Hizmet Kalemi', 'Miktar', 'Birim Fiyat', 'Tutar'], ['Nakliye işi', '182', '312,69 TL', '5.902,57 TL'], ['Yemek yardımı', '141', '810,40 TL', '515,70 TL'], ['', '', 'Ara Toplam', '6.418,27 TL'], ['', '', 'KDV (%20)', '1.283,65 TL'], ['', '', 'Genel Toplam', '7.701,92 TL']];
+    xs.slice(1).forEach((x, i) => target.fill(xs[i], 120, x, 136, '0.85 0.89 0.95'));
+    rows.forEach((cells, i) => cells.forEach((text, j) => text && target.text(xs[j] + 5, 132 + i * 16, text, { size: 10 })));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rows.map(cells => cells.join(' · ')));
+});
