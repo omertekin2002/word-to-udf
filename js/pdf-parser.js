@@ -5644,7 +5644,7 @@ class PdfParser {
             const isBefore = line => line.y <= top || (line.y < bottom && Boolean(line.words) && line.words[0].chars[0].order < first);
             const over = rest.filter(line => !line.column && isBefore(line));
             if (over.length > 0) regions.push(...this.stripRegions(over, area, page));
-            regions.push(...this.columnRegions(own.filter(list => list.length > 0), area));
+            regions.push(...this.columnRegions(own.filter(list => list.length > 0), area, page));
             this.addFinding('pdfColumns', (own[1].find(line => line.text) || { text: '' }).text, page.number);
             rest = rest.filter(line => !over.includes(line) && !own.some(list => list.includes(line)));
         }
@@ -5655,10 +5655,15 @@ class PdfParser {
     }
 
     /** The regions of a set of columns, one for each */
-    columnRegions(parts, area) {
+    columnRegions(parts, area, page) {
         const texts = parts.map(lines => lines.filter(line => !line.table && !line.picture));
         texts.forEach(text => this.takeInHanging(text));
         const [lefts, ends] = [parts.map(lines => least(lines.map(({ x0 }) => x0))), parts.map(lines => most(lines.map(({ x1 }) => x1)))];
+        // Those of the page before go on where they were, though only a list's items or short lines are left in them
+        const { page: last, areas: before = [] } = this.columns || {};
+        if (last === page.number - 1 && before.length === parts.length && before.every(({ left, right }, i) => left < lefts[i] + 3 && right > ends[i] - 3)) {
+            before.forEach(({ left, right }, i) => [lefts[i], ends[i]] = [Math.min(left, lefts[i]), Math.max(right, ends[i])]);
+        }
         // Columns are as wide as each other, if one has only short lines, too
         const width = most(ends.map((end, i) => end - lefts[i]));
         const areas = parts.map((lines, i) => {

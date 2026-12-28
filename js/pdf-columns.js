@@ -166,8 +166,10 @@ function parseColumns(stretches, start = 0, stop = stretches.length, loose = [],
         let { from } = whole;
         const left = stretches.slice(from, i);
         let to = i;
-        // (A page's number can stand right of the first column's edge as well: well under the second, and out of its line)
-        const isNumber = k => stretches[k].chars.length <= 4 && stretches[k].y - stretches[k - 1].y > next.size * 3 && stretches[k].x0 < least(stretches.slice(i, k).map(({ x0 }) => x0)) - 1;
+        // (A page's number can stand right of the first column's edge as well: well under the second, and out of
+        // its line; one with a word, or another footer, is the last of the text)
+        const isShort = k => stretches[k].chars.length <= (k + 1 === stretches.length || isNew(k + 1) ? 40 : 4);
+        const isNumber = k => isShort(k) && stretches[k].y - stretches[k - 1].y > next.size * 3 && stretches[k].x0 < least(stretches.slice(i, k).map(({ x0 }) => x0)) - 1;
         // (and a header drawn after the text: well over both of them)
         const top = Math.min(next.y0, least(left.map(({ y0 }) => y0)));
         const isOver = k => top - stretches[k].y > next.size * 3;
@@ -261,18 +263,19 @@ function withoutTableRows(found, loose, stretches, page, tables) {
             if (most(counts.slice(1)) < counts[0] * 0.5 && counts[0] < 8) return false;
             return (i === run.length - 1 && ends[0] > page.height * 0.75) || Math.abs(ends[0] - most(ends.slice(1))) <= Math.max(size * (run.length > 1 ? 3 : 4.5), (ends[0] - top0) * 0.25);
         };
-        // A row over or under it whose texts stand on one line, one starting where the second column does
-        const hasRow = (at, step) => {
+        // A row over or under it whose texts stand on one line, one starting where the second column does, or
+        // centered over it as headings are
+        const hasRow = (at, step, isHeads = false) => {
             for (let last = null; stretches[at] && isClear(stretches[at], from, to); at += step) {
                 const own = stretches[at];
                 const gap = last ? Math.abs(own.y - last.y) : own.y0 > top ? own.y0 - bottom : top - own.y;
                 if (gap > size * 4 || own.size < size - 0.5) return false;
-                if (hasBoth(own)) return own.chars.some(char => Math.abs(char.x0 - to) <= 1);
+                if (hasBoth(own)) return isHeads || own.chars.some(char => Math.abs(char.x0 - to) <= 1);
                 last = own;
             }
             return false;
         };
-        if (run.length === 1) return (rows > 0 && (hasHeads || !isEven(run[0], 0))) || hasRow(run[0].from - 1, -1) || hasRow(run[0].to, 1);
+        if (run.length === 1) return (rows > 0 && (hasHeads || hasRow(run[0].from - 1, -1, true) || !isEven(run[0], 0))) || hasRow(run[0].from - 1, -1) || hasRow(run[0].to, 1);
         // With nothing between them they are rows, unless a heading stands over the second one
         const isHeading = ({ sides: [[first, second]] }) => first.chars.every(char => char.bold || char.font.bold) || Boolean(second && first.size > second.size + 0.5);
         if (run.some((own, i) => i > 0 && !isHeading(own) && stretches.slice(run[i - 1].to, own.from).every(({ chars }) => chars.length < 4))) return true;

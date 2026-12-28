@@ -135,7 +135,7 @@ function drawLayout(layout) {
     }
     // Programs draw a page's header and its number after its text, too
     if (layout.random() < 0.5) layout.page.text(layout.random() < 0.5 ? 72 : 440, 40, 'Örnek Bülten', { size: 9 });
-    if (layout.random() < 0.5) layout.page.text(layout.random() < 0.5 ? 294 : 510, 800, '7', { size: 9 });
+    if (layout.random() < 0.5) layout.page.text(layout.random() < 0.5 ? 284 : 490, 800, layout.random() < 0.5 ? '7' : 'Sayfa: 7', { size: 9 });
     return layout;
 }
 
@@ -271,4 +271,22 @@ test('a heading shaded beside a shaded table heads no row of it', async () => {
     page.fill(315, 56, 523, 72, '0.9 0.9 0.9').text(315, 68, 'Yıllık İzin', { size, font: 'B' });
     page.paragraph(92, prose[1], { size, leading: 21, left: 315, indent: 42, justify: true });
     assert.deepEqual(misplaced([prose[0], 'Yıllık İzin', prose[1]], texts((await convert(page)).elements)), []);
+});
+
+test('an item that goes on in the next column stays one where the page has only items left in its columns', async () => {
+    const [size, leading] = [11, 15];
+    const prose = 'Taraflar arasındaki yazışmalarda bu hususlar ayrıntılı olarak ele alınmış, belgelerin birer örneği karşı tarafa gönderilmiş ve süresi içinde cevap verilmesi istenmiştir. ';
+    const first = new PdfPage();
+    for (const left of [72, 315]) first.paragraph(90, `${prose.repeat(8).trim()}`, { size, leading, left, right: left + 208 });
+    const second = new PdfPage();
+    const item = '5. Yüklenici tarafından ödenen bedel yönünden kusur davalıdadır. Bu nedenle yapılan inceleme sonunda düzenlenen raporda işin süresinde bitirilmediği, eksiklerin giderilmediği ve bunların bedelinin istenebileceği ' +
+        'belirtilmiştir; karşı taraf ise bunu kabul etmemiş, yeni bir inceleme yapılmasını istemiştir ve buna ilişkin yazısını da dosyaya koymuştur.';
+    const lines = new Layout(1).linesOf(item, 145, size);
+    lines.forEach((line, i) => {
+        const [left, k] = i < lines.length / 2 ? [109, i] : [352, i - Math.ceil(lines.length / 2)];
+        second.text(left + (i === 0 ? 0 : 12), 90 + k * leading, line, { size });
+    });
+    second.paragraph(300, prose.repeat(2).trim(), { size, leading });
+    const found = texts((await convert([first, second])).elements).map(lettersOf);
+    assert.ok(found.some(text => lettersOf(item).endsWith(text) && text.length > item.length * 0.7), found.join(' | '));
 });
