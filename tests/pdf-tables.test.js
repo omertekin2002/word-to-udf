@@ -1321,6 +1321,22 @@ test('a sentence the page\'s end cuts before a capital goes back to its cell whe
         'Belediye arsa payını düzeltmiştir. · Bu husus kabul edilmiştir.']);
 });
 
+test('a row without a label on top of a page stays a row where other rows have none either', async () => {
+    const xs = [72, 162, 522];
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const entry = (target, y, date, lines) => lines.reduce((own, text, k) => own.text(167, y + 14 + k * 14, text), target.text(77, y + 14, date));
+    first.table(xs, [654, 690, 726, 762], []);
+    entry(first, 654, '03.02.2024', ['Tanık beyanları alınmış ve dosyanın bilirkişi heyetine', 'gönderilmesine oy birliğiyle karar verilmiştir']);
+    entry(first, 690, '', ['Bilirkişi raporu dosyaya ibraz edilmiş ve taraf vekillerine', 'usulüne uygun biçimde tebliğ olunmuştur']);
+    entry(first, 726, '05.06.2024', ['Mahkemece ek rapor alınmasına karar verilmiş ve duruşma', 'bilirkişinin başvurusu üzerine ileri bir tarihe bırakılmış']);
+    second.table(xs, [72, 108, 144], []);
+    entry(second, 72, '', ['Davalı vekili rapora karşı itirazlarını sunmuş ve yeniden', 'inceleme yapılmasını talep etmiştir']);
+    entry(second, 108, '09.09.2024', ['Taraflara son beyanları için iki haftalık süre verilmiş', 've dosya karar için incelemeye alınmıştır']);
+    second.paragraph(220, BODY);
+    const [table] = tablesOf(await convert([first, second]));
+    assert.deepEqual(viewOf(table).map(row => row.split(' ').slice(0, 3).join(' ')), ['03.02.2024 · Tanık', ' · Bilirkişi', '05.06.2024 · Mahkemece', ' · Davalı', '09.09.2024 · Taraflara']);
+});
+
 test('a row the page\'s end cuts stays whole in a table with one line down and none at its sides', async () => {
     const [first, second] = [new PdfPage(), new PdfPage()];
     for (const y of [690, 708, 726]) first.line(72, y, 522, y);

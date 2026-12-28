@@ -8128,11 +8128,12 @@ class PdfParser {
         // A new sentence goes on there too, where every other row has a label
         const isProse = text => text.split(/\s+/).length > 4;
         const others = [...table.rows, ...next.rows].filter(row => row !== below);
-        const isOnlyRest = others.length > 2 && others.every(({ cells: [cell] }) => cell.vMergeContinue || this.cellText(cell) !== '') && filled.includes(pairs[0]) &&
-            !written.includes(pairs[0]) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart &&
+        const isAlwaysFilled = k => others.length > 2 && filled.includes(pairs[k]) && !written.includes(pairs[k]) &&
+            others.every(({ cells }) => !cells[k] || cells[k].vMergeContinue || this.cellText(cells[k]) !== '');
+        const isOnlyRest = isAlwaysFilled(0) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart &&
             written.every(({ cell, text }) => isProse(text) && isProse(this.cellText(cell)));
-        // Nor is a row begun where a sentence of several lines has no end yet and the other cells are done
-        const isUnfinished = written.length < filled.length && written.every(({ cell, other, text }) => {
+        // Nor is a row begun where a sentence of several lines has no end yet and a cell that all others fill is done
+        const isUnfinished = pairs.some((_, k) => isAlwaysFilled(k)) && written.every(({ cell, other, text }) => {
             const { lines, runs } = cell.blocks[cell.blocks.length - 1];
             return Boolean(lines) && lines.length > 1 && lines[0].words.length > 2 && /[\p{L},]\s*$/u.test(runs.map(run => run.text || '').join('')) &&
                 isProse(text) && this.runsOnInto(cell.blocks[cell.blocks.length - 1], other.blocks[0]);
