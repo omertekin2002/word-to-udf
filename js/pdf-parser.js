@@ -7903,17 +7903,18 @@ class PdfParser {
             // different widths are, exactly
             const places = [
                 ['left', ({ lines: [line] }) => line.x0, () => true],
-                ['center', middleOf, own => { const { before, after } = slackOf(own); return Math.abs(before - after) <= Math.max(4, (before + after) * 0.1); }],
+                // (The more the widths of texts on one middle differ, the surer it is)
+                ['center', middleOf, (own, spread) => { const { before, after } = slackOf(own); return Math.abs(before - after) <= Math.max(4, (before + after) * 0.1, spread * 0.5); }],
                 ['right', ({ lines: [line] }) => line.x1, own => slackOf(own).after <= slackOf(own).before + 1]
             ].map(([alignment, placeOf, isPlausible]) => {
                 const best = heaviestGroup(paragraphs.map(paragraph => [placeOf(paragraph), 1]), 0.6);
                 const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.6);
-                const isVaried = texts => {
+                const spreadOf = texts => {
                     const widths = texts.map(({ lines: [line] }) => line.x1 - line.x0);
-                    return most(widths) - least(widths) > 1.6;
+                    return most(widths) - least(widths);
                 };
                 // (Between lines drawn at its sides, a text has to stand in its cell that way)
-                return { alignment, own, isInValues: isVaried(own.filter(paragraph => cellOf.get(paragraph).row > 0)), isShown: isVaried(own) && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph)) };
+                return { alignment, own, isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 1.6, isShown: spreadOf(own) > 1.6 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, spreadOf(own))) };
             });
             // (A heading is often set another way than what is under it)
             const [shown] = places.filter(({ isShown }) => isShown).sort((a, b) => b.isInValues - a.isInValues || b.own.length - a.own.length);
