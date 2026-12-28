@@ -1102,7 +1102,7 @@ function splitByText(table, page) {
         // Under a ruled heading, several rows can stand between two lines
         columns = textColumns(rows) || textColumns(rows.flat().map(line => [line]));
         const under = rows.length > 1 ? columnsUnder(rows) : null;
-        if (under && (!columns || under.xs.length > columns.xs.length || (under.groups && under.xs.length === columns.xs.length))) columns = under;
+        if (under && under.xs.length > (columns ? columns.xs.length : 0)) columns = under;
         if (!columns) return null;
         const { groups } = columns;
         if (groups) {
