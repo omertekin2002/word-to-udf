@@ -141,6 +141,7 @@ const FINDING_KEYS = {
     pdfScannedPages: 'notes.pdfScannedPages',
     pdfUnreadableText: 'notes.pdfUnreadableText',
     pdfUnreadableLines: 'notes.pdfUnreadableLines',
+    pdfCrossedText: 'notes.pdfCrossedText',
     pdfFigureText: 'notes.pdfFigureText',
     pdfSymbols: 'notes.pdfSymbols',
     pdfTinyText: 'notes.pdfTinyText',
@@ -279,6 +280,7 @@ const FINDING_TIERS = {
     pdfScannedPages: 'content',
     pdfUnreadableText: 'content',
     pdfUnreadableLines: 'content',
+    pdfCrossedText: 'content',
     pdfFigureText: 'content',
     pdfSymbols: 'content',
     pdfTinyText: 'content',
@@ -338,7 +340,7 @@ const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'm
     'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
     'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
     'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
-    'pdfFormFields', 'pdfFigureText', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
+    'pdfFormFields', 'pdfCrossedText', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';

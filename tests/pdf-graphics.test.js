@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PdfPage, buildPdf, compositeFont, convertPdf, numberOf, numbersOf } = require('./helpers/pdf');
+const { PdfPage, buildPdf, compositeFont, convertPdf, numberOf, numbersOf, widthOf } = require('./helpers/pdf');
 
 // What a PDF page shows, and what it hides: the order things are painted in, scans with text printed
 // over them, drawings, check boxes and damaged pictures
@@ -655,4 +655,114 @@ test('blocks typed over a picture are drawn on it, and only there unless they ar
     for (const draw of [page => page.codes(110, 280, blocks).picture(100, 200, 300, 350, grey), page => page.picture(100, 200, 300, 350, grey).codes(320, 280, blocks)]) {
         assert.equal((await typed(draw)).drawn[0].blocks.length, 0);
     }
+});
+
+test('text crossed out by hand is struck through; what a line only passes, or a ring goes around, is reported', async () => {
+    const pen = (page, ...points) => shape(page, points, { operator: 'S', color: '1 0 0 RG' });
+    const struck = async draw => {
+        const page = letterPage();
+        page.text(72, 200, 'Talep edilen bedel: 4500 TL kabul edildi');
+        draw(page);
+        const result = await convert(page);
+        return { ...result, struck: result.parsed.elements.flatMap(({ runs }) => runs || []).filter(({ strike }) => strike).map(({ text }) => text).join(''), images: imagesOf(result.parsed.elements).length };
+    };
+    // '4500 TL' stands from 180 to 219
+    const from = 72 + widthOf('Talep edilen bedel: ', 12);
+    const to = from + widthOf('4500 TL', 12);
+    const crossed = {
+        'nearly level': page => pen(page, [from - 1, 197], [to + 1, 195.5]),
+        slanted: page => pen(page, [from - 1, 201], [to + 1, 191]),
+        cross: page => pen(pen(page, [from, 202], [to, 190]), [from, 190], [to, 202]),
+        zigzag: page => pen(page, ...Array.from({ length: 9 }, (_, i) => [from + (to - from) * i / 8, i % 2 ? 192 : 200]))
+    };
+    for (const [name, draw] of Object.entries(crossed)) {
+        const result = await struck(draw);
+        assert.equal(result.struck.trim(), '4500 TL', name);
+        assert.equal(result.images, 0, name);
+        assert.deepEqual(Array.from(result.parsed.findings.find(({ code }) => code === 'pdfCrossedText').examples), ['4500 TL'], name);
+    }
+    const ring = await struck(page => page.raw(`q 1 0 0 RG 1 w ${from - 6} ${page.height - 196} m ${from - 6} ${page.height - 182} ${to + 6} ${page.height - 182} ${to + 6} ${page.height - 196} c ` +
+        `${to + 6} ${page.height - 210} ${from - 6} ${page.height - 210} ${from - 6} ${page.height - 196} c S Q`));
+    assert.equal(ring.struck, '');
+    assert.equal(ring.images, 1);
+    assert.deepEqual(Array.from(ring.parsed.findings.find(({ code }) => code === 'pdfCrossedText').examples), ['4500 TL']);
+});
+
+test('a signature over a name, a line under it, one of a chart and the diagonal of an empty cell cross nothing out', async () => {
+    const cases = {
+        signature: page => page.raw(`q 0 0 0.6 RG 1 w 70 ${page.height - 205} m 90 ${page.height - 170} 100 ${page.height - 230} 120 ${page.height - 190} c 130 ${page.height - 180} 140 ${page.height - 215} 165 ${page.height - 192} c S Q`),
+        // As signature pads write it, each straight piece a path of its own
+        pieces: page => Array.from({ length: 14 }, (_, i) => [70 + i * 7, 196 + (i % 2 ? -9 : 6)])
+            .forEach((point, i, points) => i > 0 && shape(page, [points[i - 1], point], { operator: 'S' })),
+        chart: page => shape(page.text(250, 200, '100').text(350, 199, '110'), [[240, 197], [420, 194]], { operator: 'S' }),
+        under: page => shape(page, [[72, 203.5], [140, 202.5]], { operator: 'S' }),
+        diagonal: page => shape(page.table([72, 250, 450], [240, 280], [['Ad', '']]), [[250, 240], [450, 280]], { operator: 'S' })
+    };
+    for (const [name, draw] of Object.entries(cases)) {
+        const page = letterPage();
+        page.text(72, 200, 'Selin Denemeci');
+        draw(page);
+        const { parsed, content, codes } = await convert(page);
+        assert.ok(content.includes('Selin Denemeci'), name);
+        assert.equal(codes.includes('pdfCrossedText'), name === 'chart', name);
+        assert.ok(!parsed.elements.some(({ runs }) => (runs || []).some(({ strike }) => strike)), name);
+    }
+});
+
+const ROW_EDGES = [150, 180, 210];
+const cellTexts = parsed => Array.from(parsed.elements.find(({ type }) => type === 'table').rows, row => Array.from(row.cells, cell => texts(cell.paragraphs || cell.content).join('').replace(/→/g, '')));
+
+test('a small cross or tick of two strokes in a form is written as a character', async () => {
+    const page = letterPage().table([72, 300, 380, 460], ROW_EDGES, [['Belge eklendi', '', ''], ['Harç yatırıldı', '', '']]);
+    shape(shape(page, [[336, 161], [344, 169]], { operator: 'S' }), [[336, 169], [344, 161]], { operator: 'S' });
+    shape(page, [[416, 195], [418, 198], [423, 190]], { operator: 'S' });
+    // Specks and an arrow's head away from all text are no marks
+    shape(shape(page, [[300, 400], [305, 405]], { operator: 'S' }), [[300, 405], [305, 400]], { operator: 'S' });
+    const { parsed, codes } = await convert(page);
+    assert.deepEqual(cellTexts(parsed), [['Belge eklendi', 'X', ''], ['Harç yatırıldı', '', '✓']]);
+    assert.ok(codes.includes('pdfDrawings'));
+});
+
+test('oblong check boxes in a table\'s cells are read, empty and crossed; fields and digit boxes aren\'t', async () => {
+    const oblong = (page, x, y, width = 22, height = 12) => shape(page, [[x, y], [x + width, y], [x + width, y + height], [x, y + height]], { close: true, operator: 'S', width: 0.7 });
+    const form = () => letterPage().table([72, 300, 380, 460], ROW_EDGES, [['Belge eklendi', '', ''], ['Harç yatırıldı', '', '']]);
+    const page = form();
+    for (const y of [159, 189]) oblong(oblong(page, 329, y), 409, y);
+    shape(shape(page, [[336, 161], [344, 169]], { operator: 'S' }), [[336, 169], [344, 161]], { operator: 'S' });
+    assert.deepEqual(cellTexts((await convert(page)).parsed), [['Belge eklendi', '☒', '☐'], ['Harç yatırıldı', '☐', '☐']]);
+    const single = await convert(oblong(form(), 329, 159));
+    assert.ok(!single.content.includes('☐'));
+    const digits = form();
+    for (const x of [306, 328, 350]) oblong(oblong(digits, x, 159), x, 189);
+    assert.ok(!(await convert(digits)).content.includes('☐'));
+});
+
+test('photos in the rows of a table stay apart; the strips of a scan are one picture', async () => {
+    const photo = tone => ({ columns: 30, rows: 30, gray: (x, y) => (tone + x * 3 + y * 2) % 256 });
+    const page = letterPage().table([72, 280, 480], [200, 300.5, 401, 501.5], [['', ''], ['', ''], ['', '']]);
+    for (const [row, tone] of [20, 90, 160].entries()) page.picture(80, 200.3 + row * 100.5, 270, 300.2 + row * 100.5, photo(tone));
+    const rows = (await convert(page)).parsed.elements.find(({ type }) => type === 'table').rows;
+    assert.deepEqual(Array.from(rows, ({ cells }) => imagesOf(cells[0].paragraphs || cells[0].content).length), [1, 1, 1]);
+    // Without lines between them, by what they show
+    const loose = letterPage();
+    for (const row of [0, 1, 2]) loose.picture(80, 200 + row * 100.05, 270, 300 + row * 100.05, { columns: 30, rows: 30, gray: (x, y) => (y < 15 ? 30 : 230) });
+    assert.equal((await convert(loose)).drawn.length, 3);
+    const strips = letterPage();
+    for (let i = 0; i < 6; i++) strips.picture(80, 200 + i * 20, 270, 220 + i * 20, { columns: 60, rows: 10, gray: (x, y) => 60 + x + i * 10 + y });
+    assert.equal((await convert(strips)).drawn.length, 1);
+});
+
+test('a scanned sheet with only a signature on it stays a picture under a printed line at its edge', async () => {
+    const signed = (dark, line = 812) => {
+        const page = new PdfPage();
+        const stroke = (column, row) => (row > 90 && row < 98 && column > 60 && column < 90 && (column + row) % 4 === 0 ? dark : 250);
+        page.picture(0, 0, page.width, page.height, { columns: 120, rows: 170, gray: stroke });
+        return page.text(60, line, 'Bu belge güvenli elektronik imza ile imzalanmıştır. Kod: AB12-CD34-EF56-GH78', { size: 9 });
+    };
+    for (const dark of [40, 190]) {
+        const { codes, drawn } = await convert(signed(dark));
+        assert.ok(codes.includes('pdfScannedPages') && drawn[0].isPage, String(dark));
+    }
+    // An empty sheet, and a line that is no margin's
+    for (const page of [signed(250), signed(190, 300)]) assert.ok(!(await convert(page)).codes.includes('pdfScannedPages'));
 });

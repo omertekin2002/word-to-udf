@@ -64,6 +64,8 @@ const REMARK_ANNOTATIONS = ['Text', 'Popup', 'Highlight', 'Underline', 'Squiggly
 // Those that only show an icon where the remark is, and those that mark the text itself
 const ICON_ANNOTATIONS = ['Text', 'Popup', 'Caret'];
 const MARKUP_ANNOTATIONS = ['Highlight', 'Underline', 'Squiggly', 'StrikeOut'];
+// Those that are lines and shapes, which pdf.js draws itself where the file doesn't say how they look
+const DRAWN_ANNOTATIONS = ['Ink', 'Line', 'PolyLine', 'Polygon', 'Square', 'Circle'];
 // Annotation flags that keep one off the page (PDF 32000-1, 12.5.3, bits 2 and 6)
 const ANNOTATION_HIDDEN_FLAGS = 2 | 32;
 // The annotation flag that lets an annotation print (PDF 32000-1, 12.5.3, bit 3)
@@ -124,6 +126,43 @@ for (let code = 0x21; code <= 0xFE; code++) {
     else if (code >= 0x80 && code <= 0x8D) ZAPF_DINGBATS[code] = String.fromCharCode(0x2768 + code - 0x80);
     else ZAPF_DINGBATS[code] = String.fromCharCode((code < 0x80 ? 0x26E0 : 0x26C0) + code);
 }
+
+// LibreOffice draws the marks of Symbol, Wingdings and Wingdings 2 with a font of its own where they
+// aren't installed, and keeps their codes in the PDF's letter map without saying which of the three a
+// code is from: F0A3 can be ≤, ○ or □. The width tells, as each mark drawn has its own: these are its widths
+// in thousandths of the size, from the first code given on, 0 for what it only draws a box for.
+const STAND_IN_FONT = /^(?:open|star)symbol/;
+const STAND_IN_WIDTHS = {
+    'wingdings': [
+        [0x21, 1029, 960], [0x28, 1051, 0, 965, 977], [0x3C, 811, 811, 0, 929, 929], [0x4A, 843, 843, 843, 0, 648, 0,
+        0, 790, 855, 0, 817, 733, 711, 0, 701, 803], [0x5D, 896], [0x6C, 1000, 952, 762, 903, 928, 900, 878, 491,
+        1000, 1000, 915, 608, 605, 0, 0, 932, 902, 542, 508, 0, 891, 891, 884, 911, 903, 881, 898, 879, 872, 875, 886,
+        889, 908, 898, 908, 896, 896, 908, 901, 940, 884, 891], [0x9E, 261, 355, 345, 891, 891, 891, 0, 0, 952, 461,
+        890, 0, 1000, 901, 869, 911, 898, 911, 911, 920, 898, 898, 953, 915, 902, 1000], [0xC3, 1000, 881, 1000, 908,
+        908, 908, 908, 908], [0xD7, 807, 796, 796, 796, 885, 885, 877, 877, 1000, 1000, 896, 894, 776, 781, 811, 745,
+        1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 1000, 815, 815, 869, 778, 842, 476,
+        386, 683, 828, 919, 925]
+    ],
+    'wingdings 2': [
+        [0x24, 1029, 960, 960, 0, 425], [0x3E, 994, 994, 771, 771, 994, 994, 771, 771, 994, 994, 771, 771, 994, 994,
+        771, 771, 0, 479, 787, 919, 925, 919, 919], [0x69, 891, 891, 884, 911, 903, 881, 898, 879, 872, 875, 886, 889,
+        891, 891, 891, 891, 891, 891, 891, 891, 891, 891, 0, 0, 794], [0x85, 711, 711], [0x97, 1000, 958, 891, 891,
+        891, 891, 0, 0, 345, 461, 792, 996, 890], [0xAB, 384, 560, 0, 656], [0xB4, 467, 561, 655, 905, 0, 0, 437,
+        437], [0xBF, 768], [0xF3, 911]
+    ],
+    'symbol': [
+        [0x21, 295, 714, 555, 656, 832, 777, 438, 389, 389, 507, 583, 250, 332, 250, 277, 500, 500, 500, 500, 500,
+        500, 500, 500, 500, 500, 277, 277, 583, 794, 583, 443, 794, 767, 675, 722, 611, 632, 763, 625, 741, 333, 552,
+        760, 699, 903, 732, 722, 785, 741, 556, 591, 610, 689, 438, 768, 645, 794, 640, 281, 862, 281, 698, 500, 0,
+        630, 548, 548, 494, 433, 520, 564, 603, 329, 603, 548, 548, 576, 520, 548, 548, 520, 548, 603, 438, 576, 712,
+        686, 493, 686, 494, 381, 396, 381, 794], [0xA0, 764, 620, 332, 794, 166, 751, 500, 775, 575, 693, 625, 1015,
+        811, 407, 811, 401, 259, 794, 467, 794, 794, 712, 532, 0, 794, 794, 794, 794, 1000, 0, 0, 800, 822, 685, 794,
+        834, 794, 794, 794, 794, 794, 794, 794, 794, 794, 794, 712, 712, 768, 819, 790, 790, 1000, 880, 532, 577, 648,
+        332, 332, 927, 809, 602, 797, 602, 494, 332, 735, 735, 1000, 695], [0xF1, 334, 577, 577, 0, 577]
+    ]
+};
+// Its bullet, which it also draws for some codes it doesn't know
+const STAND_IN_BULLET = 411;
 
 let pdfLibrary = null;
 
@@ -285,9 +324,10 @@ function growAcross({ x0, y0, x1, y1 }, half) {
 
 /**
  * Merge boxes that touch, until none do: strips of one picture, strokes of one drawing
+ * @param {?function(Object, Object): boolean} [areApart] - Whether two items that touch belong to different ones
  * @returns {Array<Object>} The merged boxes, each with the items in it as `parts`
  */
-function mergeTouchingBoxes(items, gap) {
+function mergeTouchingBoxes(items, gap, areApart = null) {
     let boxes = items.map(item => ({ x0: item.x0, y0: item.y0, x1: item.x1, y1: item.y1, dpi: item.dpi || 0, parts: [item] }));
     for (;;) {
         const merged = [];
@@ -296,7 +336,12 @@ function mergeTouchingBoxes(items, gap) {
         let open = [];
         for (const box of boxes.sort((a, b) => a.y0 - b.y0)) {
             open = open.filter(other => other.y1 + gap >= box.y0);
-            const other = open.find(candidate => boxesTouch(candidate, box, gap));
+            const other = open.find(candidate => {
+                if (!boxesTouch(candidate, box, gap)) return false;
+                if (!areApart) return true;
+                const pairs = candidate.parts.flatMap(part => box.parts.filter(own => boxesTouch(part, own, gap)).map(own => [part, own]));
+                return pairs.length === 0 || pairs.some(([part, own]) => !areApart(part, own));
+            });
             if (!other) {
                 merged.push(box);
                 open.push(box);
@@ -361,14 +406,15 @@ function readFontStyle(data) {
 /**
  * The font text is written in: its family as the UYAP editor would know it, and its style
  * @param {Object} font - pdf.js's font object
- * @returns {{name: string, family: string, known: boolean, usual: boolean, bold: boolean, italic: boolean, symbol: ?string}}
+ * @returns {{name: string, family: string, known: boolean, usual: boolean, bold: boolean, italic: boolean, symbol: ?string, standsIn: boolean}}
  *   known is false when the PDF doesn't say which font it is and the family is a guess; usual is
  *   true for a font of PDF_FONT_FAMILIES. symbol names the SYMBOL_FONTS table that reads the
- *   characters of a symbol font, 'dingbats' for ZAPF_DINGBATS and 'other' for one without a table.
+ *   characters of a symbol font, 'dingbats' for ZAPF_DINGBATS and 'other' for one without a table; standsIn: see
+ *   STAND_IN_WIDTHS.
  */
 function describePdfFont(font) {
     const name = String((font && font.name) || '').replace(/^[A-Z]{6}\+/, '').replace(/#20/g, ' ');
-    const result = { name, family: 'Times New Roman', known: true, usual: false, bold: false, italic: false, symbol: null };
+    const result = { name, family: 'Times New Roman', known: true, usual: false, bold: false, italic: false, symbol: null, standsIn: false };
     const styled = value => ({
         bold: /bold|black|heavy|demi(?!light)|,b/i.test(value) || /[-,](?:bd|bdit|b|bi)$/i.test(value),
         italic: /italic|oblique|kursiv/i.test(value) || /[-,](?:it|bdit|i|bi)$/i.test(value)
@@ -393,6 +439,8 @@ function describePdfFont(font) {
     else if (/^symbol/.test(compact)) result.symbol = 'symbol';
     else if (/^(?:itc)?zapfdingbats|^dingbats|^d050000l/.test(compact)) result.symbol = 'dingbats';
 
+    result.standsIn = STAND_IN_FONT.test(compact);
+
     const family = PDF_FONT_FAMILIES.find(([pattern]) => pattern.test(compact));
     const base = source.replace(/[-,].*$/, '').replace(/(?:PS)?MT$/, '');
     const isSame = (a, b) => a.replace(/[\s_-]/g, '').toLowerCase() === b.replace(/[\s_-]/g, '').toLowerCase();
@@ -404,7 +452,9 @@ function describePdfFont(font) {
         result.known = false;
     } else if (result.symbol || source === '') {
         // Nothing names it: serif, sans-serif or monospaced, as pdf.js draws it
-        const fallback = (font && font.fallbackName) || 'serif';
+        // (All widths alike say nothing where there is only one letter)
+        const isLone = Boolean(font && font.isType3Font) && Object.keys(font.widths || {}).length === 1;
+        const fallback = (font && (isLone ? (font.isSerifFont ? 'serif' : 'sans-serif') : font.fallbackName)) || 'serif';
         result.family = fallback === 'monospace' ? 'Courier New' : (fallback === 'sans-serif' ? 'Arial' : 'Times New Roman');
         result.known = Boolean(result.symbol);
     } else if (own.family && isSame(own.family, base)) {
@@ -424,10 +474,25 @@ function symbolCharacter(table, code) {
 }
 
 /**
+ * The character of Symbol, Wingdings or Wingdings 2 a font standing in for them draws, see STAND_IN_WIDTHS
+ * @param {number} width - The glyph's, in thousandths of the size
+ * @returns {?string} Null where the width fits none of them, or two alike
+ */
+function standInCharacter(code, width) {
+    if (Math.abs(width - STAND_IN_BULLET) <= 1) return '•';
+    const fits = Object.entries(STAND_IN_WIDTHS).map(([table, runs]) => {
+        const run = runs.find(([start, ...widths]) => code >= start && code < start + widths.length);
+        return { symbol: symbolCharacter(table, code), off: run && run[code - run[0] + 1] ? Math.abs(run[code - run[0] + 1] - width) : Infinity };
+    }).filter(({ off }) => off <= 2).sort((a, b) => a.off - b.off);
+    if (fits.length === 0 || (fits[1] && fits[1].off === fits[0].off && fits[1].symbol !== fits[0].symbol)) return null;
+    return fits[0].symbol;
+}
+
+/**
  * The text a glyph stands for, or null when the PDF doesn't say: its font has no map to Unicode,
  * or maps it to a private code no symbol table knows
  * @param {Object} glyph - pdf.js's glyph
- * @param {{symbol: ?string, known: boolean, usual: boolean}} style - The font, see describePdfFont
+ * @param {{symbol: ?string, known: boolean, usual: boolean, standsIn: boolean}} style - The font, see describePdfFont
  * @returns {?string} '' for a character that shows nothing
  */
 function glyphText(glyph, style) {
@@ -447,7 +512,7 @@ function glyphText(glyph, style) {
             if (style.symbol) tables = [style.symbol];
             else if (low === 0xB7) tables = ['symbol'];
             else if (style.usual || !style.known) tables = ['wingdings', 'symbol'];
-            const symbol = tables.map(table => symbolCharacter(table, low)).find(Boolean);
+            const symbol = style.standsIn ? standInCharacter(low, glyph.width) : tables.map(table => symbolCharacter(table, low)).find(Boolean);
             if (!symbol) return null;
             result += symbol;
         } else if (code === 0x09 || code === 0x0A || code === 0x0D) {
@@ -1081,15 +1146,72 @@ function isInside(outlines, evenOdd, x, y) {
     return evenOdd ? crossings % 2 === 1 : winding !== 0;
 }
 
-/** Whether a point is within some distance of the lines of some subpaths */
-function isOnOutline(subpaths, distance, x, y) {
+// How a line ends (PDF 32000-1, 8.4.3.3): at its last point, half a circle past it, or half its width past it
+const [BUTT_CAP, ROUND_CAP] = [0, 1];
+
+/** Whether a point is within some distance of the lines of some subpaths, whose ends are as `cap` says */
+function isOnOutline(subpaths, distance, x, y, cap = ROUND_CAP) {
     return subpaths.some(({ outline, closed }) => outline.some(([ax, ay], i) => {
         const next = outline[i + 1] || (closed ? outline[0] : null);
         if (!next) return outline.length === 1 && Math.hypot(x - ax, y - ay) <= distance;
         const [dx, dy] = [next[0] - ax, next[1] - ay];
-        const along = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+        const length = Math.hypot(dx, dy);
+        const at = ((x - ax) * dx + (y - ay) * dy) / (length * length || 1);
+        // Between two of its lines there is no end, but a corner
+        const isFree = !closed && cap !== ROUND_CAP && length > 0 && ((i === 0 && at < 0) || (i === outline.length - 2 && at > 1));
+        if (isFree && (cap === BUTT_CAP || (at < 0 ? -at : at - 1) * length > distance)) return false;
+        const along = isFree ? at : Math.max(0, Math.min(1, at));
         return Math.hypot(x - ax - along * dx, y - ay - along * dy) <= distance;
     }));
+}
+
+/** The box around some lines painted as wide as twice `half`, up to where their ends are */
+function strokeBox(subpaths, half, cap) {
+    return boxAround(subpaths.flatMap(({ outline, closed }) => outline.flatMap(([ax, ay], i) => {
+        const next = outline[i + 1] || (closed ? outline[0] : null);
+        const isCorner = closed || (i > 0 && i < outline.length - 1);
+        const around = isCorner || !next || cap === ROUND_CAP ? [[ax - half, ay - half], [ax + half, ay + half]] : [];
+        if (!next) return cap === ROUND_CAP || closed || outline.length === 1 ? around : [];
+        const length = Math.hypot(next[0] - ax, next[1] - ay) || 1;
+        const [dx, dy] = [(next[0] - ax) / length * half, (next[1] - ay) / length * half];
+        const past = cap === BUTT_CAP ? 0 : 1;
+        const from = [ax - (i === 0 && !closed ? past * dx : 0), ay - (i === 0 && !closed ? past * dy : 0)];
+        const isLast = i === outline.length - 2 && !closed;
+        const to = [next[0] + (isLast ? past * dx : 0), next[1] + (isLast ? past * dy : 0)];
+        return [...around, ...[from, to].flatMap(([x, y]) => [[x - dy, y + dx], [x + dy, y - dx]])];
+    })));
+}
+
+/**
+ * The colors of a gradient along a line or between two circles, by the place on the page
+ * @param {?Array} shading - pdf.js's description of it
+ * @param {Array<number>} matrix - From its own coordinates to the page's
+ * @returns {?function(number, number): ?string} Gives a color, or null where it isn't known; null for other gradients
+ */
+function gradientColors(shading, matrix) {
+    const [name, kind, , stops, [x0, y0] = [], [x1, y1] = [], r0, r1] = Array.isArray(shading) ? shading : [];
+    const determinant = matrix[0] * matrix[3] - matrix[1] * matrix[2];
+    if (name !== 'RadialAxial' || !stops || stops.length < 2 || !determinant) return null;
+    const [dx, dy, dr] = [x1 - x0, y1 - y0, r1 - r0];
+    /** How far along a point is, from 0 at the start to 1 at the end */
+    const placeOf = (x, y) => {
+        if (kind === 'axial') return dx || dy ? (x * dx + y * dy) / (dx * dx + dy * dy) : null;
+        const [a, b, c] = [dx * dx + dy * dy - dr * dr, x * dx + y * dy + r0 * dr, x * x + y * y - r0 * r0];
+        const root = b * b - a * c;
+        const places = Math.abs(a) < 1e-9 ? [c / (2 * b)] : root < 0 ? [] : [(b + Math.sqrt(root)) / a, (b - Math.sqrt(root)) / a];
+        // The later circle lies over the earlier ones
+        const painted = places.filter(at => Number.isFinite(at) && r0 + at * dr >= 0);
+        return painted.length > 0 ? Math.max(...painted) : null;
+    };
+    return (px, py) => {
+        const [ox, oy] = [px - matrix[4], py - matrix[5]];
+        const at = placeOf((ox * matrix[3] - oy * matrix[2]) / determinant - x0, (oy * matrix[0] - ox * matrix[1]) / determinant - y0);
+        // One that ends has a stop of its own there, for what is past it
+        if (at === null || (at < 0 && stops[1][0] < 1e-4) || (at > 1 && stops[stops.length - 2][0] > 1 - 1e-4)) return null;
+        const next = Math.max(1, stops.findIndex(([offset]) => offset >= at) === -1 ? stops.length - 1 : stops.findIndex(([offset]) => offset >= at));
+        const [[from, start], [to, end]] = [stops[next - 1], stops[next]];
+        return pdfColor(start) && pdfColor(end) ? blendColor(pdfColor(end), Math.max(0, Math.min(1, (at - from) / (to - from || 1))), pdfColor(start)) : null;
+    };
 }
 
 /** A color painted at an opacity over another, white paper unless given */
@@ -1105,6 +1227,23 @@ const BLOCKS = {
     '█': [0, -0.2, 1, 0.8], '▀': [0, 0.35, 1, 0.8], '▄': [0, -0.2, 1, 0.3], '▌': [0, -0.2, 0.5, 0.8], '▐': [0.5, -0.2, 1, 0.8],
     '■': [0.1, 0.02, 0.9, 0.5], '⬛': [0.1, 0, 0.9, 0.7]
 };
+
+/**
+ * How high the letters of a font that draws them itself (Type 3) are, by the size they are set in. With a
+ * thousand units or two to the em, as other fonts have, the size is the letters' own. Programs that write a
+ * PDF again (Ghostscript) can scale such a font ten times up and its size as much down. At another scale (a
+ * bitmap font's) only the box around its letters tells.
+ * @returns {{height: number, isBoxed: boolean}} isBoxed: it is that box's
+ */
+function type3Height([, , , scale], box) {
+    const units = Math.abs(scale);
+    const isTenfold = value => Math.abs(value / 10 ** Math.round(Math.log10(value)) - 1) < 0.01;
+    const tall = box ? Math.abs(box[3] - box[1]) * units : 0;
+    if (isTenfold(units * 2048)) return { height: 10 ** Math.round(Math.log10(units * 2048)), isBoxed: false };
+    // A bitmap's pixels can be counted in hundredths too, and are then much smaller than that
+    if (isTenfold(units * 1000) && (units <= 1 / 200 || tall > units * 1000 * 0.4)) return { height: 10 ** Math.round(Math.log10(units * 1000)), isBoxed: false };
+    return { height: units > 1 / 200 && tall ? tall : 1, isBoxed: true };
+}
 
 /** Whether a rectangle drawn as a letter is about as high as one, and no upright stroke */
 function isBlockShaped([x0, y0, x1, y1], matrix) {
@@ -1148,9 +1287,11 @@ class PdfPageInterpreter {
      * @param {?Object} layers - The document's optional content (layers), or null
      * @param {Array<number>} [base] - The matrix the page is read with, if not the viewport's
      * @param {Set<string>} icons - The annotations that only show a remark's icon, which isn't read
+     * @param {Map<string, number>} pens - How wide some annotations' lines are, see readPdfAnnotations
      */
-    constructor(library, objects, viewport, fonts, layers, base = viewport.transform, icons = new Set()) {
+    constructor(library, objects, viewport, fonts, layers, base = viewport.transform, icons = new Set(), pens = new Map()) {
         this.icons = icons;
+        this.pens = pens;
         this.library = library;
         this.objects = objects;
         this.fonts = fonts;
@@ -1203,13 +1344,13 @@ class PdfPageInterpreter {
 
     resetState() {
         this.state = {
-            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1, dash: null,
+            ctm: this.base, clip: this.pageBox, clipShapes: [], fill: '#000000', stroke: '#000000', lineWidth: 1, lineCap: BUTT_CAP, dash: null,
             alpha: 1, strokeAlpha: 1, blend: 'source-over', masked: false,
             // The transparency of the groups this is drawn in, which they are painted with as a whole
             group: { alpha: 1, blend: 'source-over', masked: false, masks: [] },
             // What a fill shows only through: a mask's letters (null without a mask), the letters clipped
             // to; and the operators of a pattern with text in it
-            mask: null, softMask: null, clipLetters: [], pattern: null, tile: null,
+            mask: null, softMask: null, clipLetters: [], pattern: null, tile: null, shading: null,
             font: null, fontSize: 0, direction: 1, charSpacing: 0, wordSpacing: 0, hScale: 1, leading: 0, rise: 0, mode: 0,
             textMatrix: [1, 0, 0, 1, 0, 0], x: 0, y: 0, lineX: 0, lineY: 0
         };
@@ -1303,7 +1444,8 @@ class PdfPageInterpreter {
      * kept too: a marker drawn over a name again and again hides it in the end.
      * @param {Object} cover - { x0, y0, x1, y1 } with contains(x, y), for a shape that doesn't fill
      *   its box, isThin, for a line, and image, for a picture that may be transparent in places
-     *   glyph, a letter typed to cover others; paint, its ink where that isn't its color on white
+     *   glyph, a letter typed to cover others; paint, its ink where that isn't its color on white;
+     *   shading, the gradient it is painted with, by pdf.js's name for it, see readShadings
      * @param {number} opacity - See hiding. What hides nothing, seen through a mask or mixed with what
      *   is under it, is only noted: letters on it can stand on any color
      */
@@ -1403,7 +1545,8 @@ class PdfPageInterpreter {
         this.scope = String(id);
         this.paths = this.texts = 0;
         this.contentStack.push(!this.icons.has(this.scope));
-        if (rect) this.state.clip = intersectBoxes(this.pageBox, mapBox(this.state.ctm, ...rect));
+        // (Its rectangle can be as narrow as the line's middle)
+        if (rect) this.state.clip = intersectBoxes(this.pageBox, growBox(mapBox(this.state.ctm, ...rect), (this.pens.get(this.scope) || 0) / 2));
         if (transform) this.transform(...transform);
         if (matrix) this.transform(...matrix);
     }
@@ -1413,7 +1556,8 @@ class PdfPageInterpreter {
         this.resetState();
     }
 
-    setLineWidth(width) { this.state.lineWidth = width; }
+    setLineWidth(width) { this.state.lineWidth = this.pens.get(this.scope) || width; }
+    setLineCap(cap) { this.state.lineCap = cap; }
     setDash(lengths) { this.state.dash = lengths && lengths.length > 0 && lengths.some(length => length > 0) ? Array.from(lengths) : null; }
     setFillRGBColor(color) {
         this.state.fill = pdfColor(color);
@@ -1425,6 +1569,7 @@ class PdfPageInterpreter {
         // Whether a tile leaves gaps isn't known
         this.state.isTiled = pattern[0] === 'TilingPattern';
         this.state.tile = this.state.isTiled ? pattern : null;
+        this.state.shading = pattern[0] === 'Shading' ? { id: pattern[1], matrix: pattern[2] ? multiplyMatrix(this.base, pattern[2]) : this.base } : null;
         const operators = this.state.isTiled && pattern[2];
         this.state.pattern = operators && operators.fnArray && operators.fnArray.includes(this.library.OPS.showText) ? pattern : null;
     }
@@ -1432,6 +1577,7 @@ class PdfPageInterpreter {
     setGState(entries) {
         for (const [key, value] of entries) {
             if (key === 'LW') this.setLineWidth(value);
+            else if (key === 'LC') this.setLineCap(value);
             else if (key === 'D') this.setDash(value[0]);
             else if (key === 'ca') this.state.alpha = value;
             else if (key === 'CA') this.state.strokeAlpha = value;
@@ -1482,17 +1628,10 @@ class PdfPageInterpreter {
                 // A font pdf.js couldn't load
             }
             const matrix = (font && font.fontMatrix) || [0.001, 0, 0, 0.001, 0, 0];
-            // A Type 3 font draws its letters itself, at a scale of its own. With a thousand units or
-            // two to the em, as other fonts have, the size it is set in is the letters'; at another
-            // scale (a bitmap font's) only the box around its letters tells.
-            let height = 1;
-            if (font && font.isType3Font && Math.abs(matrix[3]) > 1 / 200) {
-                const box = font.bbox || [0, 0, 0, 0];
-                height = Math.abs(box[3] - box[1]) * Math.abs(matrix[3]) || 1;
-            }
+            const { height, isBoxed } = font && font.isType3Font ? type3Height(matrix, font.bbox) : { height: 1, isBoxed: false };
             const description = describePdfFont(font);
             this.fonts.set(id, {
-                id, ...description, matrix, height, vertical: Boolean(font && font.vertical), composite: Boolean(font && font.composite), isType3: Boolean(font && font.isType3Font),
+                id, ...description, matrix, height, isBoxed, vertical: Boolean(font && font.vertical), composite: Boolean(font && font.composite), isType3: Boolean(font && font.isType3Font),
                 // pdf.js gives a message instead of a font it can't use, and no letters for its text
                 embedded: Boolean(font && font.data),
                 failed: !font || typeof font !== 'object',
@@ -1568,6 +1707,8 @@ class PdfPageInterpreter {
         const text = multiplyMatrix(state.ctm, state.textMatrix);
         const advance = fontSize * font.matrix[0];
         const hScale = state.hScale * state.direction;
+        // How far up a share of the letters' height is: a negative size turns them upside down too
+        const rise = fontSize * font.height * state.direction;
         // The way the line runs, in degrees clockwise on the page
         const exactAngle = Math.atan2(text[1] * hScale, text[0] * hScale) * 180 / Math.PI + (font.vertical ? 90 : 0);
         const angle = Math.round(exactAngle);
@@ -1619,7 +1760,7 @@ class PdfPageInterpreter {
             const middle = [(x0 + x1) / 2, (y0 + y1) / 2 - size / 3];
             // Up the middle of the letter: from just above its baseline to the height of small letters
             const [across, down, heights] = font.vertical ? [0, x, [-0.7, -0.5, -0.3]] : [(x + seen / 2) * hScale, 0, [0.08, 0.25, 0.42]];
-            const body = heights.map(share => mapPoint(text, state.x + across, state.y + state.rise - down + fontSize * font.height * share));
+            const body = heights.map(share => mapPoint(text, state.x + across, state.y + state.rise - down + rise * share));
             if (font.vertical) x += (glyph.vmetric ? -glyph.vmetric[0] : 1 / font.matrix[0]) * advance - spacing * state.direction;
             else x += width + spacing * state.direction;
 
@@ -1633,13 +1774,14 @@ class PdfPageInterpreter {
                 if (isCut && y0 > state.clip.y0 && y0 - size / 3 < state.clip.y1) cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
                 continue;
             }
-            // Of an upright letter, a third of its small letters' height has to show. A Type 3 font's
-            // size, and how high a turned letter reaches, are less certain
-            const [from, to] = Math.abs(angle) <= 2 && !font.isType3 ? [y0 - size / 2, y0] : [middle[1] - size, middle[1] + size];
-            if (Math.min(to, state.clip.y1) - Math.max(from, state.clip.y0) < (Math.abs(angle) <= 2 && !font.isType3 ? size / 6 : 0)) continue;
+            // Of an upright letter, a third of its small letters' height has to show. The size of a font
+            // known only by the box around its letters, and how high a turned letter reaches, are less certain
+            const isSized = Math.abs(angle) <= 2 && !font.isBoxed;
+            const [from, to] = isSized ? [y0 - size / 2, y0] : [middle[1] - size, middle[1] + size];
+            if (Math.min(to, state.clip.y1) - Math.max(from, state.clip.y0) < (isSized ? size / 6 : 0)) continue;
             if (state.clipShapes.length > 0 && !this.isInClip([-0.15, 0.05, 0.25, 0.45, 0.7].flatMap(up => [0.05, 0.3, 0.5, 0.7, 0.95].map(along => (font.vertical
-                ? mapPoint(text, state.x + (along - 0.5) * fontSize, state.y + state.rise - down + fontSize * font.height * (up - 0.8))
-                : mapPoint(text, state.x + across + seen * hScale * (along - 0.5), state.y + state.rise + fontSize * font.height * up)))))) {
+                ? mapPoint(text, state.x + (along - 0.5) * fontSize, state.y + state.rise - down + rise * (up - 0.8))
+                : mapPoint(text, state.x + across + seen * hScale * (along - 0.5), state.y + state.rise + rise * up)))))) {
                 cutOff(string, middle, { x0: Math.min(x0, x1), y: y0, place });
                 continue;
             }
@@ -1660,7 +1802,7 @@ class PdfPageInterpreter {
                 // Letter spacing is part of the letter, so spaced-out letters stay one word
                 spaced: Math.max(0, spacing * scale), tracking: spacing * scale,
                 // As it looks on white; `solid` is the ink itself, for what stands on another ground
-                color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid,
+                color: blendColor(solid, Math.max(alpha, MIN_TEXT_OPACITY)), solid, modes: [state.blend, state.group.blend].filter(mode => mode !== 'source-over'),
                 ...(isGuessed ? { isGuessed } : {}), isOutline: usesStroke, alpha, faint: alpha < 0.5, bold: font.bold || outlined, italic: font.italic || (slant > 0.15 && slant < 0.6)
             };
             if (isMask) {
@@ -1687,7 +1829,7 @@ class PdfPageInterpreter {
                 if ((share || solidBox) && !isOutline && !font.vertical) {
                     char.isBlock = true;
                     char.isBar = Boolean(solidBox) && !share && isBlockShaped(solidBox, font.matrix);
-                    const at = (along, up) => mapPoint(text, state.x + (x - width - spacing * state.direction + along) * hScale, state.y + state.rise + up);
+                    const at = (along, up) => mapPoint(text, state.x + (x - width - spacing * state.direction + along) * hScale, state.y + state.rise + up * state.direction);
                     const [left, bottom, right, top] = solidBox ? solidBox.map((value, i) => value * font.matrix[i % 2 ? 3 : 0] * fontSize)
                         : share.map((value, i) => value * (i % 2 ? fontSize : seen));
                     const points = [at(left, bottom), at(right, bottom), at(right, top), at(left, top)];
@@ -1817,17 +1959,18 @@ class PdfPageInterpreter {
             const tile = this.state.isTiled && this.state.fill === null && !mask ? this.tile() : null;
             const paint = mask ? null : tile && tile.isWhole ? tile.color : this.state.fill;
             const seen = tile ? paint : color.fill;
+            const shading = this.state.fill === null && !mask ? this.state.shading : null;
             if (tile && !tile.isWhole && tile.share >= 0.5 && this.opacity() >= 0.5) {
                 this.veils.push({ ...intersectBoxes(whole, clip), order: this.order, contains: (x, y) => isInside(outlines, evenOdd, x, y), clips: this.state.clipShapes });
             }
             // Each of several bars drawn at once hides what is under it as one alone does
             const bars = separateRectangles(outlines);
-            for (const bar of bars) this.addCover({ ...bar, paint }, seen, hiding);
-            if (bars.length === 0) this.addCover({ ...whole, paint, contains: (x, y) => isInside(outlines, evenOdd, x, y) }, seen, hiding);
+            for (const bar of bars) this.addCover({ ...bar, paint, shading }, seen, hiding);
+            if (bars.length === 0) this.addCover({ ...whole, paint, shading, contains: (x, y) => isInside(outlines, evenOdd, x, y) }, seen, hiding);
         }
         if (strokes && width >= 1) {
-            const reach = { x0: whole.x0 - width / 2, y0: whole.y0 - width / 2, x1: whole.x1 + width / 2, y1: whole.y1 + width / 2 };
-            this.addCover({ ...reach, paint: mask ? null : this.state.stroke, isThin: width <= MAX_RULE_THICKNESS, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y) },
+            const { lineCap } = this.state;
+            this.addCover({ ...strokeBox(subpaths, width / 2, lineCap), paint: mask ? null : this.state.stroke, isThin: width <= MAX_RULE_THICKNESS, contains: (x, y) => isOnOutline(subpaths, width / 2, x, y, lineCap) },
                 color.stroke, this.hiding(this.state.stroke, true));
         }
         this.addShapes(subpaths, { fills, strokes, evenOdd, width, color });
@@ -1944,11 +2087,11 @@ class PdfPageInterpreter {
     }
 
     /** A gradient, over all of the clip */
-    shadingFill() {
+    shadingFill(id) {
         if (this.maskPaints.length > 0) this.paintMask(this.state.clip, null, false);
         if (!this.visible || this.opacity() === 0 || this.showThrough(this.state.clip, null)) return;
         this.addFill(this.state.clip, null);
-        this.addCover({ ...this.state.clip }, null, this.hiding(null));
+        this.addCover({ ...this.state.clip, shading: { id, matrix: this.state.ctm } }, null, this.hiding(null));
     }
 
     /** @param {Object} shape - What readSubpaths gives, with fills, strokes and color */
@@ -2011,7 +2154,7 @@ class PdfPageInterpreter {
 // The operators PdfPageInterpreter follows, by pdf.js's name: only these reach its methods
 const PDF_OPERATORS = new Set(['save', 'restore', 'transform', 'paintFormXObjectBegin', 'paintFormXObjectEnd',
     'beginGroup', 'endGroup', 'beginMarkedContent', 'beginMarkedContentProps', 'endMarkedContent', 'beginAnnotation',
-    'endAnnotation', 'setLineWidth', 'setDash', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
+    'endAnnotation', 'setLineWidth', 'setLineCap', 'setDash', 'setFillRGBColor', 'setStrokeRGBColor', 'setFillColorN', 'setStrokeColorN', 'setGState',
     'beginText', 'setCharSpacing', 'setWordSpacing', 'setHScale', 'setLeading', 'setTextRise', 'setTextRenderingMode',
     'setFont', 'moveText', 'setLeadingMoveText', 'setTextMatrix', 'nextLine', 'showText', 'clip', 'eoClip', 'constructPath', 'shadingFill',
     'paintImageXObject', 'paintInlineImageXObject', 'paintImageMaskXObject', 'paintSolidColorImageMask']);
@@ -2087,8 +2230,8 @@ function cutLines({ cut, chars }, isWritten) {
  *   takeHiddenLetters); lost: the places of the pictures that can't be read, and absent how many of
  *   them the file doesn't hold; turned: text that doesn't run left to right, as { text, chars } per
  *   line; slanted: how many of its letters stand askew, not along an edge of the page or in a pale
- *   watermark; repeated: text of a pattern; repaired: see markUnidentified; masked and faded: how many
- *   letters a mask hides, or may; cut: see cutLines; width, height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
+ *   watermark; repeated: text of a pattern; repaired: see markUnidentified; masked: how many letters a
+ *   mask hides; faded: how many it may, or something else covers in part; cut: see cutLines; width, height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
  *   annotations: see readPdfAnnotations; its links as { address, boxes }, where they are on the page
  */
 async function readPdfPage(library, page, fonts, layers, letters) {
@@ -2098,7 +2241,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     const interpret = (rotation, skew = 0) => {
         const viewport = page.getViewport({ scale: 1, rotation });
         const base = multiplyMatrix(levelingMatrix(skew, viewport), viewport.transform);
-        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers, base, annotations.icons);
+        const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers, base, annotations.icons, annotations.pens);
         interpreter.run(operators, given);
         return { interpreter, viewport, rotation, skew, base };
     };
@@ -2131,6 +2274,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     for (const font of new Set(interpreter.chars.map(char => char.font))) await learnLetters(font, letters);
     const repaired = markUnidentified(interpreter.chars);
     await readPixels(page, interpreter.images);
+    await readShadings(page, interpreter.covers);
     const isLost = image => !image.isMask && (image.pixels === null || isUndecoded(image, viewport));
     const lost = [...interpreter.images.filter(isLost), ...interpreter.absent];
     interpreter.images = interpreter.images.filter(image => !lost.includes(image) && !isTransparent(image));
@@ -2139,7 +2283,9 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     const hidden = takeHiddenLetters(interpreter);
     const isWritten = writtenPlaces(interpreter.chars);
     const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
-    const faded = interpreter.faded + (interpreter.veils.length > 0 ? interpreter.chars.filter(char => char.text !== ' ' && isVeiled(char)).length : 0);
+    // (One or two letters are those a cell's background runs over)
+    const partly = interpreter.chars.filter(char => char.isPartlyHidden && char.text !== ' ').length;
+    const faded = interpreter.faded + (partly > 2 ? partly : 0) + (interpreter.veils.length > 0 ? interpreter.chars.filter(char => char.text !== ' ' && isVeiled(char)).length : 0);
     // What a font calls a block it covers others with is no letter: the page shows a bar
     const typedOver = new Set(hidden.filter(({ cover }) => cover.glyph && cover.glyph.isBar).map(({ cover: { glyph } }) => `${glyph.font.id} ${glyph.code}`));
     for (const char of interpreter.chars) if (char.isBar && typedOver.has(`${char.font.id} ${char.code}`)) char.text = '█';
@@ -2186,6 +2332,15 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     };
 }
 
+/** Give each area painted with a gradient its colors: colorAt, see gradientColors */
+async function readShadings(page, covers) {
+    await Promise.all(covers.filter(({ shading }) => shading && shading.id).map(async cover => {
+        const objects = String(cover.shading.id).startsWith('g_') ? page.commonObjs : page.objs;
+        const shading = await new Promise(resolve => { objects.get(cover.shading.id, resolve, () => resolve(null)); });
+        cover.colorAt = gradientColors(shading, cover.shading.matrix);
+    }));
+}
+
 /**
  * Give each picture its pixels as pdf.js decoded them, or null for one it couldn't. They can still be
  * on their way when the page's operators are read.
@@ -2224,13 +2379,14 @@ function copyBitmap(bitmap) {
  * the values of form fields
  * @param {Object} page - pdf.js's page
  * @returns {Promise<{links: Array<{address: string, areas: Array<Array<number>>}>, remarks: Array<string>, files: Array<string>, fields: Array<{id: string, value: string, rect: Array<number>, text: string}>,
- *   unprinted: boolean, icons: Set<string>}>}
+ *   unprinted: boolean, icons: Set<string>, pens: Map<string, number>}>}
  *   areas: the rectangles a link is over, as the PDF has them (readPdfPage turns them into boxes);
  *   files: their names, or what the PDF says of one without; unprinted: whether an annotation shows on
- *   screen but never prints; icons: the annotations that only show an icon on the page, by pdf.js's ids
+ *   screen but never prints; icons: the annotations that only show an icon on the page, by pdf.js's ids;
+ *   pens: how wide the lines of those pdf.js draws itself are, where it takes them for 1 point
  */
 async function readPdfAnnotations(page) {
-    const result = { links: [], remarks: [], files: [], fields: [], unprinted: false, icons: new Set() };
+    const result = { links: [], remarks: [], files: [], fields: [], unprinted: false, icons: new Set(), pens: new Map() };
     let annotations = [];
     try {
         annotations = await page.getAnnotations();
@@ -2244,6 +2400,10 @@ async function readPdfAnnotations(page) {
         // picture would show what they hide
         if (!(flags & ANNOTATION_HIDDEN_FLAGS) && !(flags & ANNOTATION_PRINT_FLAG) && !['Link', 'FileAttachment', ...ICON_ANNOTATIONS].includes(subtype)) result.unprinted = true;
         const text = ((annotation.contentsObj && annotation.contentsObj.str) || '').replace(/\s+/g, ' ').trim();
+        // A line as wide as its rectangle is high passes for a mistake there. Other programs draw it as
+        // it says, and it can be the bar over a name.
+        const { width, rawWidth } = annotation.borderStyle || {};
+        if (DRAWN_ANNOTATIONS.includes(subtype) && !annotation.hasAppearance && width > 0 && rawWidth > width) result.pens.set(String(annotation.id), rawWidth);
         if (subtype === 'Link') {
             const address = annotation.unsafeUrl || annotation.url;
             // One over several lines can say which part of each it is on
@@ -2302,11 +2462,12 @@ async function readPdfAnnotations(page) {
  *   PdfPageInterpreter: the only text drawn when not everything is
  * @param {?Object} [options.layers] - The document's optional content as the page was read with it
  * @param {Set<string>} options.icons - The annotations left out, see readPdfAnnotations
+ * @param {Map<string, number>} [options.pens] - See there too
  * @param {boolean} options.unprinted - Whether the page has annotations that show but don't print
  * @param {boolean} [options.isPage] - The box is the whole page, which is a picture even if it is blank
  * @returns {Promise<?string>} A PNG or JPEG, whichever suits it, in Base64; null if nothing shows there
  */
-async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, whole, rulings, written, blocks = [], layers = null, icons, unprinted, isPage = false }) {
+async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, whole, rulings, written, blocks = [], layers = null, icons, pens = new Map(), unprinted, isPage = false }) {
     const scale = dpi / 72;
     const { OPS } = library;
     const viewport = page.getViewport({ scale, rotation, offsetX: -box.x0 * scale, offsetY: -box.y0 * scale });
@@ -2319,7 +2480,7 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
     canvas.width = Math.max(1, Math.round(boxWidth(box) * scale));
     canvas.height = Math.max(1, Math.round(boxHeight(box) * scale));
     const hasLayers = Boolean(layers && layers.getOrder());
-    const isDrawn = operatorFilter(OPS, { whole, written: rulings ? new Set() : written, icons, texts: new Set(blocks.filter(({ isAlone }) => isAlone).map(({ key }) => key)) });
+    const isDrawn = operatorFilter(OPS, { whole, written: rulings ? new Set() : written, icons, pens, texts: new Set(blocks.filter(({ isAlone }) => isAlone).map(({ key }) => key)) });
     try {
         const task = page.render({
             canvas,
@@ -2370,7 +2531,7 @@ async function renderPdfRegion(library, page, { box, rotation, skew = 0, dpi, wh
  * the paths are counted as PdfPageInterpreter does, so both name them alike.
  * @returns {function(number, {fnArray: Array<number>, argsArray: Array}): boolean}
  */
-function operatorFilter(OPS, { whole, written, icons, texts = new Set() }) {
+function operatorFilter(OPS, { whole, written, icons, pens = new Map(), texts = new Set() }) {
     let at = 0;
     let scope = '';
     let paths = 0;
@@ -2383,6 +2544,8 @@ function operatorFilter(OPS, { whole, written, icons, texts = new Set() }) {
             else if (fnArray[at] === OPS.showText) shows++;
         }
         const operator = fnArray[i];
+        // pdf.js reads its arguments after this
+        if (operator === OPS.setLineWidth && pens.has(scope)) argsArray[i] = [pens.get(scope)];
         const paints = operator === OPS.showText || operator === OPS.constructPath || operator === OPS.shadingFill ||
             operator === OPS.paintImageXObject || operator === OPS.paintInlineImageXObject || operator === OPS.paintImageMaskXObject;
         if (paints && icons.has(scope)) return false;

@@ -255,3 +255,74 @@ test('letters of a font that draws nothing for them aren\'t written', async () =
     const { content } = await convert(page => page.codes(72, 200, [97, 97, 97, 98, 98], { bytes: 1 }), { fonts: { C: font }, objects });
     assert.ok(content.includes('bb') && !content.includes('aa'), content);
 });
+
+test('a white area over text hides it though the feet of the letters show; one over their lower half doesn\'t', async () => {
+    const cover = (above, below) => page => page.text(72, 200, SECRET).fill(66, 200 - above, 300, 200 + below, '1 1 1');
+    // Drawn 1 and 2 points too high for the text
+    await without(cover(14, -1));
+    await without(cover(14, -2));
+    const half = await convert(cover(4, 6));
+    assert.ok(half.content.includes(SECRET));
+    assert.ok(half.codes.includes('pdfFadedText') && !half.codes.includes('pdfCoveredText'));
+    // The colored line below, which reaches up to the feet of this one, covers none of it
+    const near = await convert(cover(1.5, 12));
+    assert.ok(near.content.includes(SECRET) && !near.codes.includes('pdfFadedText') && !near.codes.includes('pdfCoveredText'));
+});
+
+test('text in the color its gradient has there is left out, other text on it isn\'t', async () => {
+    const gradient = (from, to) => ({
+        resources: `/Pattern << /G << /PatternType 2 /Shading << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [60 0 400 0] /Extend [true true] ` +
+            `/Function << /FunctionType 2 /Domain [0 1] /C0 [${from}] /C1 [${to}] /N 1 >> >> >> >>`
+    });
+    const on = color => page => page.raw(`/Pattern cs /G scn 60 ${page.height - 215} 340 35 re f`).text(72, 200, SECRET, { color });
+    await without(on('0 0 0.4'), gradient('0 0 0.4', '0 0 0.4'));
+    await without(on('1 1 1'), gradient('1 1 1', '0.98 0.98 0.98'));
+    const light = await convert(on('1 1 1'), gradient('0 0 0.4', '0 0.2 0.5'));
+    assert.ok(light.content.includes(SECRET) && !light.codes.includes('pdfCoveredText'));
+});
+
+test('text its blend mode makes the color of the page is left out', async () => {
+    const mixed = (mode, color, ground = null) => [page => {
+        if (ground) page.fill(60, 180, 300, 210, ground);
+        page.raw('q /Mix gs').text(72, 200, SECRET, { color }).raw('Q');
+    }, { resources: `/ExtGState << /Mix << /BM /${mode} >> >>` }];
+    await without(...mixed('Screen', '0 0 0'));
+    await without(...mixed('Multiply', '1 1 1', '0 0 0.4'));
+    // As printers lay black over what is there
+    for (const [mode, color, ground] of [['Multiply', '0 0 0'], ['Multiply', '0 0 0', '1 1 0.6'], ['Darken', '0.5 0 0'], ['Screen', '1 1 1', '0 0 0.4']]) {
+        const result = await convert(...mixed(mode, color, ground));
+        assert.ok(result.content.includes(SECRET), mode);
+        assert.ok(!result.codes.includes('pdfCoveredText') && !result.codes.includes('pdfFadedText'), mode);
+    }
+});
+
+test('yellow too pale to be read on white is reported, a full yellow isn\'t', async () => {
+    const pale = await convert(page => page.text(72, 200, SECRET, { color: '1 1 0.75' }));
+    assert.ok(pale.content.includes(SECRET) && pale.codes.includes('pdfWhiteText') && !pale.codes.includes('pdfCoveredText'));
+    const yellow = await convert(page => page.text(72, 200, SECRET, { color: '1 1 0' }));
+    assert.ok(yellow.content.includes(SECRET) && !yellow.codes.includes('pdfWhiteText'));
+});
+
+test('a thick line hides what is under it, not the letters past its flat ends', async () => {
+    const bar = cap => page => page.text(72, 200, 'Toplam 1250 Gizli TL').raw(`q ${cap} J 14 w 0 0 0 RG 138 ${page.height - 196} m 168 ${page.height - 196} l S Q`);
+    const flat = await without(bar(0));
+    assert.ok(texts(flat).some(text => /^Toplam 1250 █+ TL$/.test(text)), texts(flat).join('|'));
+    // Square ends reach half its width further
+    const square = await without(bar(2));
+    assert.ok(!square.content.includes('1250 '));
+});
+
+test('a font of negative size stands upright through its matrix, and is hidden where it shows', async () => {
+    const upside = 'BT /T -12 Tf 0 0 0 rg -1 0 0 -1 72 Y Tm (Gizli Tutar) Tj ET';
+    const draw = bar => page => page.raw(upside.replace('Y', page.height - 200)).fill(66, ...bar, '0 0 0');
+    await without(draw([189, 150, 203]));
+    const below = await convert(draw([203, 150, 214]));
+    assert.ok(below.content.includes('Gizli Tutar') && !below.codes.includes('pdfCoveredText'));
+});
+
+test('a thick line drawn as a remark without a look of its own blacks out the name under it', async () => {
+    const line = page => `/Subtype /Ink /Rect [66 ${page.height - 206} 180 ${page.height - 186}] /C [0 0 0] /BS << /W 14 >> /InkList [[72 ${page.height - 196} 170 ${page.height - 196}]] /F 4`;
+    const result = await convert(page => page.text(72, 200, SECRET).annotate(line(page)));
+    assert.ok(!result.content.includes('Gizli'), result.content);
+    assert.ok(result.codes.includes('pdfCoveredText'));
+});

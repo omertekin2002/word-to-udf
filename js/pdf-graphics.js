@@ -14,6 +14,8 @@ const DARK_INK = 140;
 const DARK_FILL = 200;
 // A bar this dark, painted over text, blacks it out; under a paler one the place just looks empty
 const DARK_BAR = 160;
+// The most contrast with white of a color that can hardly be made out on it, whatever its hue
+const PALE_CONTRAST = 1.04;
 // The most a letter drawn as a shape can be high, in points
 const MAX_DRAWN_LETTER = 40;
 // The most letters a chart or a stamp may hold and still be drawn with them, as one picture
@@ -57,6 +59,43 @@ function pictureSampler(image) {
         if (across < 0 || across >= 1 || up <= 0 || up > 1) return null;
         return read(Math.floor(across * pixels.width), Math.min(pixels.height - 1, Math.floor((1 - up) * pixels.height)));
     };
+}
+
+/**
+ * Join the strips and tiles one picture is cut into, but not pictures that only stand close, as in the
+ * rows of a table that are as high as the photos in them: those have the table's line between them, are the
+ * same picture twice, or don't go on in each other
+ * @returns {Array<Object>} See mergeTouchingBoxes
+ */
+function joinPictures(page) {
+    const { images, rules } = page;
+    const uses = new Map();
+    for (const { id } of images) uses.set(id, (uses.get(id) || 0) + 1);
+    const areApart = (a, b) => {
+        const isStacked = Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0);
+        const [start, end, near, far] = isStacked ? ['x0', 'x1', 'y0', 'y1'] : ['y0', 'y1', 'x0', 'x1'];
+        const [first, second] = a[near] <= b[near] ? [a, b] : [b, a];
+        const [from, to] = [Math.max(a[start], b[start]), Math.min(a[end], b[end])];
+        const gap = second[near] - first[far];
+        if (gap < -0.5 || to - from < MIN_PICTURE_SIDE) return false;
+        // A line under both shows only in a gap between them
+        const between = rules.filter(rule => rule.horizontal === isStacked && rule.at > first[far] - 1 && rule.at < second[near] + 1 &&
+            (gap > 0.1 || rule.order > Math.max(a.order, b.order)));
+        if (coveredLength(between, from, to) > (to - from) * 0.7) return true;
+        // Strips are cut much wider than high, or the other way around
+        const isWhole = image => Math.min(boxWidth(image), boxHeight(image)) >= 40 && (image[end] - image[start]) < (image[far] - image[near]) * 4;
+        if (gap < 0.02 || !isWhole(a) || !isWhole(b)) return false;
+        if (a.id !== null && a.id === b.id) return uses.get(a.id) < 12;
+        const samples = [first, second].map(pictureSampler);
+        if (!samples.every(Boolean)) return false;
+        const differences = Array.from({ length: 40 }, (_, i) => {
+            const along = from + (to - from) * (i + 0.5) / 40;
+            const [before, after] = [[samples[0], first[far] - 0.4], [samples[1], second[near] + 0.4]].map(([sample, at]) => (isStacked ? sample(along, at) : sample(at, along)));
+            return before && after ? Math.abs(before[0] - after[0]) : 0;
+        });
+        return sum(differences) / differences.length > 25;
+    };
+    return mergeTouchingBoxes(images, 1, areApart);
 }
 
 /** Whether nothing of a picture shows: all of it is transparent */
@@ -126,6 +165,26 @@ function contrastOf(a, b) {
 /** Whether two colors look the same to a reader */
 const isSameColor = (a, b) => [1, 3, 5].every(i => Math.abs(parseInt(a.substring(i, i + 2), 16) - parseInt(b.substring(i, i + 2), 16)) <= 24);
 
+/** Whether text in a color can hardly be read on white, though its hue tells it apart: a pale yellow */
+const isLostOnWhite = (color, ground) => contrastOf(ground, '#FFFFFF') < 1.1 && contrastOf(color, ground) <= PALE_CONTRAST;
+
+// What the blend modes that work on red, green and blue by themselves make of ink over a ground, 0 to 1 each
+const BLEND_MODES = {
+    multiply: (ink, ground) => ink * ground, screen: (ink, ground) => ink + ground - ink * ground,
+    darken: Math.min, lighten: Math.max, difference: (ink, ground) => Math.abs(ink - ground), exclusion: (ink, ground) => ink + ground - 2 * ink * ground,
+    'color-burn': (ink, ground) => (ground >= 1 ? 1 : ink <= 0 ? 0 : 1 - Math.min(1, (1 - ground) / ink)),
+    'color-dodge': (ink, ground) => (ground <= 0 ? 0 : ink >= 1 ? 1 : Math.min(1, ground / (1 - ink)))
+};
+
+/** The color ink has on a ground through some blend modes; null if one of them isn't known */
+function mixInk(color, modes, ground) {
+    const channels = value => [1, 3, 5].map(i => parseInt(value.substring(i, i + 2), 16) / 255);
+    if (!modes.every(mode => BLEND_MODES[mode])) return null;
+    const under = channels(ground);
+    const mixed = modes.reduce((ink, mode) => ink.map((value, i) => BLEND_MODES[mode](value, under[i])), channels(color));
+    return `#${mixed.map(value => Math.round(value * 255).toString(16).padStart(2, '0')).join('').toUpperCase()}`;
+}
+
 /**
  * What a page's covers do to its letters
  * @param {Array<Object>} covers - See PdfPageInterpreter.addCover, in painting order
@@ -163,11 +222,22 @@ function coverFinder(covers, unclear) {
         // All the way up its middle: a line through a word hides only a part. A dark bar drawn a
         // little too high or too low blacks out what is under it all the same.
         const [[x0, y0], , [x1, y1]] = char.body;
-        const found = [0, 1, 2, 3, 4, 5, 6].filter(i => coverAt(char, [x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * i / 6])).length;
-        const isBar = middle.color !== null && !middle.isThin && brightness(middle.color) <= DARK_BAR;
-        if (found < (isBar ? 5 : 7)) return null;
+        const covered = [0, 1, 2, 3, 4, 5, 6].map(i => Boolean(coverAt(char, [x0 + (x1 - x0) * i / 6, y0 + (y1 - y0) * i / 6])));
+        const found = covered.filter(Boolean).length;
+        const across = pointsAcross(char, letterWidth(char) * 0.4, 5).filter(point => coverAt(char, point)).length;
+        if (found < 7) {
+            const isArea = middle.color !== null && !middle.isThin;
+            // Under a pale area as well where only the letters' feet show. Where their upper half does, as
+            // when the next line's background reaches up over them, they can be read.
+            const top = [x0 + (x1 - x0) * 1.5, y0 + (y1 - y0) * 1.5]; // As high up as capitals reach, nearly
+            const isOnFeet = covered.indexOf(true) <= 2 && !covered.slice(covered.indexOf(true)).includes(false) && across === 5 && Boolean(coverAt(char, top));
+            if (!isArea || !(brightness(middle.color) <= DARK_BAR ? found >= 5 : isOnFeet)) {
+                char.isPartlyHidden = isArea && !middle.contains && !middle.glyph && across === 5 && (covered[0] || (covered[6] && Boolean(coverAt(char, top))));
+                return null;
+            }
+        }
         // And across it: a table's border can run down the middle of a letter
-        if (pointsAcross(char, letterWidth(char) * 0.4, 5).filter(point => coverAt(char, point)).length < 3) return null;
+        if (across < 3) return null;
         // What isn't a plain area has to be wider than the stroke of a signature, which can cover a
         // narrow letter whole and still leave the word readable
         const isPlain = !middle.contains && middle.clips.length === 0 && !isSeeThrough(middle);
@@ -193,6 +263,7 @@ function coverFinder(covers, unclear) {
                 paint = `#${Math.round(seen[0]).toString(16).padStart(2, '0').repeat(3)}`;
                 opacity *= seen[1] / 255;
             }
+            if (!paint) paint = cover.colorAt ? cover.colorAt(x, y) : null;
             if (!paint) return null;
             top = top || cover;
             layers.push({ paint, opacity });
@@ -213,22 +284,33 @@ function coverFinder(covers, unclear) {
     // Letters typed in the color they stand on, or so transparent that they look so, are as unreadable as under it
     const underIt = char => {
         if (!char.solid || char.isBlock) return null;
+        const inkOn = ground => (char.modes && char.modes.length > 0 ? mixInk(char.solid, char.modes, ground.color) || char.solid : char.solid);
+        const isMixed = Boolean(char.modes) && char.modes.some(mode => BLEND_MODES[mode]);
         const isLight = brightness(char.solid) > DARK_BAR;
+        const seemsAlike = (ground, ink) => (char.faint ? contrastOf(ground.color, blendColor(ink, char.alpha, ground.color)) < 1.1
+            : isSameColor(ground.color, ink) && !(brightness(ink) > DARK_BAR && contrastOf(ground.color, ink) >= 1.1));
         const groundOf = point => {
             const ground = groundAt(char, point);
-            if (!ground) return null;
-            const isAlike = char.faint ? contrastOf(ground.color, blendColor(char.solid, char.alpha, ground.color)) < 1.1
-                : isSameColor(ground.color, char.solid) && !(isLight && contrastOf(ground.color, char.solid) >= 1.1);
-            if (!isAlike) return null;
+            if (!ground || !seemsAlike(ground, inkOn(ground))) {
+                // Light ink multiplied with what isn't known, or dark ink laid over it as light: it may not show
+                if (!ground && isMixed) char.isPartlyHidden = isLight === char.modes.some(mode => mode === 'multiply' || mode === 'darken');
+                return null;
+            }
             const isUnclear = unclear.some(box => box.order < char.painted && box.order > ground.order && isInBox(box, ...point));
             return isUnclear ? null : ground;
         };
         const middle = groundOf(char.body[1]);
-        if (!middle) return null;
+        if (!middle) {
+            const ground = groundAt(char, char.body[1]);
+            if (ground && isLostOnWhite(inkOn(ground), ground.color)) char.isPale = true;
+            return null;
+        }
         const points = [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 5)];
         if (!points.every(point => groundOf(point))) return null;
         // It would be written darker than it is
         if (char.alpha < MIN_TEXT_OPACITY) return { image: null, ...middle.cover, color: null, glyph: null };
+        // Mixed with the paper or what is on it, its own color would show
+        if (isMixed && !seemsAlike(middle, char.solid)) return { image: null, ...middle.cover, color: null, glyph: null };
         // White on bare paper is white in the document too
         char.isBare = middle.cover === null;
         if (char.faint || (!isLight && middle.isPicture && !isAllDark(char, groundOf))) return null;
@@ -282,6 +364,20 @@ function lettersInBox(page, box) {
 
 /** The baselines some letters stand on, those nearly level taken as one */
 const rowsOf = letters => clusterPositions(letters.map(char => char.y), 3).length;
+
+/** Whether a letter can be seen, so a note may quote it: not white or nearly so on white */
+const isShown = char => !char.isBare && !char.isPale;
+
+/** The words that follow a mark on its line, or stand before it at its end, to find it by: at most a few */
+function textBeside(page, mark) {
+    const line = page.chars.filter(char => !char.unread && isShown(char) && Math.abs(char.y - mark.y) < mark.size * 0.4).sort((a, b) => a.x0 - b.x0);
+    const [before, after] = [line.filter(char => char.x0 < mark.x0), line.filter(char => char.x0 >= mark.x0)];
+    const isWritten = chars => chars.some(char => char.text !== ' ');
+    const near = isWritten(after) ? after.slice(0, 40) : before.slice(-40);
+    // These are in the order the page has them, which reads backwards in Hebrew and Arabic
+    if (near.some(char => /[\p{Script=Hebrew}\p{Script=Arabic}]/u.test(char.text))) return '';
+    return near.map((char, i) => (i > 0 && char.text !== ' ' && near[i - 1].text !== ' ' && char.x0 - near[i - 1].x1 > char.size * 0.2 ? ' ' : '') + char.text).join('').trim();
+}
 
 /** Letters near each other on one baseline, as pieces of text: { chars, x0, x1, y0, y1 } */
 function textPieces(letters) {
@@ -388,9 +484,9 @@ function edgeOutline({ outline }) {
     return { isAlong: isAlong && reaches && outline.length > 3, isRound: corner > 0.24 };
 }
 
-/** Squares of a check box's size that four of a page's lines close */
-function ruledSquares(rules) {
-    const short = rules.filter(rule => rule.to - rule.from >= 4.5 && rule.to - rule.from <= MAX_CHECK_BOX);
+/** Squares of a check box's size, or oblongs up to another, that four of a page's lines close */
+function ruledSquares(rules, longest = MAX_CHECK_BOX) {
+    const short = rules.filter(rule => rule.to - rule.from >= 4.5 && rule.to - rule.from <= longest);
     const across = short.filter(rule => rule.horizontal).sort((a, b) => a.at - b.at);
     const down = short.filter(rule => !rule.horizontal).sort((a, b) => a.at - b.at);
     const isNear = (a, b) => Math.abs(a - b) <= 1.6;
@@ -403,7 +499,7 @@ function ruledSquares(rules) {
         for (const { rule: bottom, i: k } of beginningNear(placeOf(top, i))) {
             if (k <= i || bottom.at - top.at > MAX_CHECK_BOX) continue;
             const [width, height] = [top.to - top.from, bottom.at - top.at];
-            if (!isNear(top.from, bottom.from) || !isNear(top.to, bottom.to) || height < 4.5 || height < width * 0.5 || height > width * 1.33) continue;
+            if (!isNear(top.from, bottom.from) || !isNear(top.to, bottom.to) || height < 4.5 || height < width * (longest > MAX_CHECK_BOX ? 0.45 : 0.5) || height > width * 1.33) continue;
             const sides = [top.from, top.to].map(x => downFrom({ x0: x, y0: top.at }).map(({ rule }) => rule)
                 .find(rule => isNear(rule.at, x) && isNear(rule.from, top.at) && isNear(rule.to, bottom.at)));
             if (sides.every(Boolean)) squares.push({ x0: sides[0].at, y0: top.at, x1: sides[1].at, y1: bottom.at, isRound: false });
@@ -459,12 +555,16 @@ function markIn(square, shapes) {
     // White on a dark square, as browsers draw theirs
     const isMark = share > 0.55 ? (x, y) => !dark[y][x] : (x, y) => dark[y][x];
     const third = Math.floor(count / 3);
-    const has = (fromX, fromY) => {
-        for (let x = fromX; x < fromX + third; x++) for (let y = fromY; y < fromY + third; y++) if (isMark(x, y)) return true;
-        return false;
-    };
-    const far = count - third;
-    return [[0, 0], [far, 0], [0, far], [far, far]].every(([x, y]) => has(x, y)) ? 'cross' : 'tick';
+    // In the corners of the mark, which an oblong box is wider than, unless it is only a dot: that one
+    // is dark in the middle of its edges as well
+    const [columns, lines] = [steps.map((_, x) => steps.some((_, y) => isMark(x, y))), steps.map((_, y) => steps.some((_, x) => isMark(x, y)))];
+    const [left0, top0, right0, bottom0] = [columns.indexOf(true), lines.indexOf(true), columns.lastIndexOf(true), lines.lastIndexOf(true)];
+    const isHollow = !isMark(Math.round((left0 + right0) / 2), top0) && !isMark(Math.round((left0 + right0) / 2), bottom0);
+    const isDrawn = isHollow ? right0 - left0 > 1 && bottom0 - top0 > 1 : right0 - left0 > third && bottom0 - top0 >= count * 0.6;
+    const [x0, y0, x1, y1] = isDrawn ? [left0, top0, right0, bottom0] : [0, 0, count - 1, count - 1];
+    const [wide, high] = [x1 - x0, y1 - y0].map(length => Math.min(third, Math.ceil((length + 1) / 3)));
+    const has = (fromX, fromY) => steps.some((_, x) => x >= fromX && x < fromX + wide && steps.some((__, y) => y >= fromY && y < fromY + high && isMark(x, y)));
+    return [y0, y1 - high + 1].every(y => [x0, x1 - wide + 1].every(x => has(x, y))) ? 'cross' : 'tick';
 }
 
 /**
@@ -500,6 +600,77 @@ function largeCheckBoxes(page) {
     return found.filter(shape => found.some(other => !boxesTouch(other, shape, 2) && isAlike(other, shape)));
 }
 
+/** The lines nearest around a box on all four sides, along all of it, as the edges of its table's cell; null without them */
+function cellAround(rules, box) {
+    const nearest = (horizontal, isBefore) => {
+        const [from, to, near, far] = horizontal ? [box.x0, box.x1, box.y0, box.y1] : [box.y0, box.y1, box.x0, box.x1];
+        const own = rules.filter(rule => rule.horizontal === horizontal && rule.from <= from - 1 && rule.to >= to + 1 && (isBefore ? rule.at <= near : rule.at >= far)).map(({ at }) => at);
+        return isBefore ? most(own) : least(own);
+    };
+    const cell = { x0: nearest(false, true), y0: nearest(true, true), x1: nearest(false, false), y1: nearest(true, false) };
+    return Object.values(cell).every(Number.isFinite) ? cell : null;
+}
+
+/**
+ * The oblong check boxes of forms made in a spreadsheet: closed on four sides, each alone in a cell of a
+ * table, clear of its lines, and two or more of a size
+ */
+function oblongCheckBoxes(page) {
+    const found = ruledSquares(page.rules, 30).filter(box => {
+        if (boxWidth(box) <= MAX_CHECK_BOX || boxHeight(box) < 10 || boxHeight(box) > 24) return false;
+        const cell = cellAround(page.rules.filter(rule => !isWithin(ruleBox(rule), growBox(box, 1.7))), box);
+        if (!cell || !isWithin(growBox(box, 1), cell) || lettersInBox(page, cell).length > lettersInBox(page, box).length) return false;
+        return !page.rules.some(rule => boxesTouch(ruleBox(rule), box, 1) && !isWithin(ruleBox(rule), growBox(box, 1.7)));
+    });
+    return found.filter(box => found.some(other => !boxesTouch(other, box, 2) && Math.abs(boxWidth(box) - boxWidth(other)) <= 1 && Math.abs(boxHeight(box) - boxHeight(other)) <= 1));
+}
+
+/**
+ * What a small drawing of straight strokes is: the mark someone made in a form
+ * @param {Object} box - From mergeTouchingBoxes, over drawings
+ * @returns {?string} 'X', '✓' or null for another
+ */
+function drawnMark(box) {
+    const segments = box.parts.flatMap(({ outline, closed }) => outline.slice(1).map((point, i) => [outline[i], point]).concat(closed && outline.length > 2 ? [[outline[outline.length - 1], outline[0]]] : []));
+    const lines = segments.map(([a, b]) => (a[0] <= b[0] ? [a, b] : [b, a]));
+    if (lines.length < 2 || lines.length > 4) return null;
+    const area = boxAround(lines.flat());
+    const reaches = ([a, b], isRising) => b[0] - a[0] > boxWidth(area) * 0.7 && (isRising ? a[1] - b[1] : b[1] - a[1]) > boxHeight(area) * 0.7;
+    if (lines.every(line => reaches(line, true) || reaches(line, false)) && [true, false].every(isRising => lines.some(line => reaches(line, isRising)))) return 'X';
+    if (lines.length !== 2) return null;
+    // Short and down, then long and up
+    const [[start, turn], [again, end]] = lines.sort((a, b) => a[0][0] - b[0][0]);
+    const isJoined = Math.hypot(turn[0] - again[0], turn[1] - again[1]) < 1;
+    return isJoined && turn[1] > start[1] && end[1] < start[1] && turn[1] - end[1] > (turn[1] - start[1]) * 1.3 ? '✓' : null;
+}
+
+/**
+ * Whether a small stroked drawing is a mark made in a form, not a speck, an arrow's head or a point of a
+ * chart: right beside text on its line, or alone in a cell of a table
+ * @param {Array<Object>} others - The boxes of the page's other drawings
+ */
+function isFormMark(page, box, others) {
+    if (!box.parts.every(part => part.strokes && !part.fills && part.color && brightness(part.color) < DARK_FILL)) return false;
+    if (Math.min(boxWidth(box), boxHeight(box)) < MIN_PICTURE_SIDE || page.rules.some(rule => boxesTouch(ruleBox(rule), box, 0.5))) return false;
+    const [, y] = boxCenter(box);
+    if (others.some(other => other !== box && boxesTouch(other, box, 14) && Math.max(boxWidth(other), boxHeight(other)) > Math.max(boxWidth(box), boxHeight(box)) * 1.5)) return false;
+    const isBeside = page.chars.some(char => char.text !== ' ' && y > char.y - char.size && y < char.y + char.size * 0.25 &&
+        (Math.abs(char.x0 - box.x1) < char.size * 2.5 || Math.abs(box.x0 - char.x1) < char.size * 2.5));
+    const cell = isBeside ? null : cellAround(page.rules, box);
+    return isBeside || Boolean(cell && lettersInBox(page, cell).length === 0 && !others.some(other => other !== box && boxesTouch(other, cell)));
+}
+
+/** Put a mark drawn with strokes among a page's letters */
+function writeMark(page, box, text) {
+    const [, y] = boxCenter(box);
+    const beside = page.chars.filter(char => char.text !== ' ' && y > char.y - char.size && y < char.y + char.size * 0.25)
+        .sort((a, b) => Math.abs(a.x0 - box.x1) - Math.abs(b.x0 - box.x1))[0];
+    const size = beside ? beside.size : Math.max(boxHeight(box) * 1.3, 8);
+    page.chars.push(markLetter(page, {
+        text, x0: box.x0, x1: box.x1, y: beside ? beside.y : box.y1, size, font: { id: 'mark', family: beside ? beside.font.family : 'Times New Roman', known: true }
+    }));
+}
+
 /**
  * Take the check boxes and round choice buttons drawn as shapes off a page, and put characters for
  * them among its letters: ☐, ☑ or ☒, ○ or ◉. Squares side by side are boxes for digits, and
@@ -514,7 +685,7 @@ function takeCheckBoxes(page) {
         .map(({ shape, isRound }) => ({ x0: shape.x0, y0: shape.y0, x1: shape.x1, y1: shape.y1, isRound }));
     const squares = [];
     // The outermost of those inside one another
-    for (const square of [...ruledSquares(page.rules), ...drawn].sort((a, b) => boxArea(b) - boxArea(a))) {
+    for (const square of [...ruledSquares(page.rules), ...oblongCheckBoxes(page), ...drawn].sort((a, b) => boxArea(b) - boxArea(a))) {
         const isInside = squares.some(other => isInBox(growBox(other, 0.5), ...boxCenter(square)) && boxArea(square) <= boxArea(other) * 1.05);
         if (!isInside) squares.push(square);
     }
@@ -857,6 +1028,157 @@ function joinDrawings(page, boxes) {
     };
     return [...boxes.filter(box => !small.includes(box)),
         ...joined.flatMap(box => (box.parts.length > 1 && lettersInBox(page, box).length === 0 && !areInLines(box.parts) ? [box] : box.parts))];
+}
+
+// Where a stroke over a letter crosses it out, in parts of its size above its foot: not under it, nor over it
+const CROSSED_BAND = [0.1, 0.6];
+// The most paths on a page to look for crossed out text in
+const MAX_PEN_STROKES = 500;
+
+/** Every straight stroke of a drawing's paths, from left to right */
+const segmentsOf = part => part.outline.slice(1).map((point, i) => (point[0] >= part.outline[i][0] ? [part.outline[i], point] : [point, part.outline[i]]));
+
+/** Letters by the lines of text they are on */
+function rowsOfLetters(letters) {
+    const rows = [];
+    for (const char of [...letters].sort((a, b) => a.y - b.y || a.x0 - b.x0)) {
+        const row = rows[rows.length - 1];
+        if (row && char.y - row[0].y < char.size * 0.3) row.push(char);
+        else rows.push([char]);
+    }
+    return rows;
+}
+
+/**
+ * The text someone crossed out with slanted strokes or put a ring around: a rule says so for lines that
+ * are level, but one drawn by hand rises. The letters under a line along them, under an X or a zigzag are
+ * marked as struck through, and the strokes are taken off the page's drawings; text that a longer line
+ * only passes, and the word in a ring, are written as they are and the drawing stays.
+ * (A signature over a name is neither: its strokes bend.)
+ * @param {Array<Object>} drawings - Paths, see PdfPageInterpreter
+ * @returns {{left: Array<Object>, texts: Array<string>}} The drawings to go on with, and the text concerned
+ */
+function takeCrossings(page, drawings) {
+    const letters = page.chars.filter(char => char.text !== ' ' && !char.isMark && !char.font.symbol && isShown(char));
+    const [texts, used] = [[], new Set()];
+    const report = chars => {
+        const text = rowsOfLetters(chars).map(row => row.sort((a, b) => a.x0 - b.x0)
+            .map((char, i) => (i > 0 && char.x0 - row[i - 1].x1 > char.size * 0.15 ? ' ' : '') + char.text).join('')).join(' ');
+        if (text) texts.push(text);
+    };
+    // Whole words, by where most of each is: a stroke seldom ends just where they do
+    const wordsOf = (chars, share) => {
+        const own = new Set(chars);
+        return rowsOfLetters(letters.filter(char => chars.some(({ y, size }) => Math.abs(char.y - y) < size * 0.3))).flatMap(row => {
+            const words = [];
+            for (const char of row.sort((a, b) => a.x0 - b.x0)) {
+                const word = words[words.length - 1];
+                if (word && char.x0 - word[word.length - 1].x1 < char.size * 0.15) word.push(char);
+                else words.push([char]);
+            }
+            return words.filter(word => word.filter(char => own.has(char)).length > word.length * share).flat();
+        });
+    };
+    const strike = (chars, parts) => {
+        const words = wordsOf(chars, 0.45);
+        if (words.length === 0) return;
+        for (const char of words) char.strike = true;
+        for (const part of parts) used.add(part);
+        report(words);
+    };
+    const sizeOf = chars => most(chars.map(({ size }) => size));
+    const widthOf = chars => sum(chars.map(char => char.x1 - char.x0));
+    const between = (from, to) => letters.filter(char => (char.x0 + char.x1) / 2 > from && (char.x0 + char.x1) / 2 < to);
+    const heightAt = ([[ax, ay], [bx, by]], x) => ay + (by - ay) * (x - ax) / ((bx - ax) || 1);
+    const isCrossed = (line, char) => {
+        const over = (char.y - heightAt(line, (char.x0 + char.x1) / 2)) / char.size;
+        return over > CROSSED_BAND[0] && over < CROSSED_BAND[1];
+    };
+    const inked = drawings.filter(({ strokes, fills, closed, outline }) => strokes && !fills && !closed && outline.length > 1);
+    // A map or a plan, not a few strokes of a pen
+    if (inked.length > MAX_PEN_STROKES) return { left: drawings, texts };
+    // A signature can have straight strokes too, also where a program writes each piece of it as a path
+    const endsOf = ({ outline }) => [outline[0], outline[outline.length - 1]];
+    const isInSignature = part => inked.some(other => other !== part && (other.curved ? boxesTouch(other, part)
+        : endsOf(part).some(([x, y]) => endsOf(other).some(([ox, oy]) => Math.hypot(ox - x, oy - y) < 0.7))));
+    const loose = inked.filter(part => !isInSignature(part));
+
+    // A line along a line of text, no steeper than from the foot of its first letter to the top of its last
+    const crossLine = part => {
+        const line = [part.outline[0], part.outline[part.outline.length - 1]].sort((a, b) => a[0] - b[0]);
+        const [length, rise] = [line[1][0] - line[0][0], Math.abs(line[1][1] - line[0][1])];
+        if (length < 8 || rise > length) return;
+        const near = between(line[0][0], line[1][0]);
+        const rows = rowsOfLetters(near).filter(row => row.some(char => isCrossed(line, char)));
+        const crossed = near.filter(char => isCrossed(line, char));
+        if (rows.length === 1) {
+            const [row] = rows;
+            const { size, y } = row[0];
+            const middle = (y - (line[0][1] + line[1][1]) / 2) / size;
+            const isAlong = rise <= size * 1.6 && rise <= length * 0.6 && middle > CROSSED_BAND[0] && middle < CROSSED_BAND[1] && row.length > 1;
+            // Most of what stands there: a line between two columns' values passes none of them
+            const covered = row.filter(char => crossed.includes(char)).length;
+            if (isAlong && covered >= row.length * 0.4 && widthOf(row) > length * 0.45) {
+                strike(row, [part]);
+                return;
+            }
+        }
+        if (crossed.length > 3 && widthOf(crossed) > sizeOf(crossed) * 1.5) report(rows.length === 1 ? rows[0] : wordsOf(crossed, 0));
+    };
+
+    // Two strokes across each other over the same text, or one path that makes both
+    const strokes = loose.filter(part => !part.curved && part.outline.length <= 5).flatMap(part => segmentsOf(part).map(line => ({ part, line, box: boxAround(line) })));
+    const isRising = ({ line }) => line[0][1] > line[1][1];
+    for (const first of strokes) {
+        if (used.has(first.part) || boxWidth(first.box) < 8 || boxHeight(first.box) < 2) continue;
+        const second = strokes.find(other => !used.has(other.part) && isRising(other) !== isRising(first) &&
+            boxWidth(intersectBoxes(first.box, other.box)) > Math.max(boxWidth(first.box), boxWidth(other.box)) * 0.7 &&
+            boxHeight(intersectBoxes(first.box, other.box)) > Math.max(boxHeight(first.box), boxHeight(other.box)) * 0.5);
+        if (!second) continue;
+        const box = unionBoxes(first.box, second.box);
+        const inside = letters.filter(char => isInBox(box, (char.x0 + char.x1) / 2, char.y - char.size * 0.3));
+        if (inside.length < 2 || !inside.some(char => isCrossed(first.line, char)) || !inside.some(char => isCrossed(second.line, char))) continue;
+        const rows = rowsOfLetters(inside);
+        // Over the text rather than in a drawing that some labels stand in
+        if (widthOf(inside) >= boxWidth(box) * rows.length * 0.35 && sizeOf(inside) * rows.length >= boxHeight(box) * 0.4) strike(inside, [first.part, second.part]);
+    }
+
+    for (const part of loose) {
+        if (used.has(part)) continue;
+        const { outline } = part;
+        const [start, end] = [outline[0], outline[outline.length - 1]];
+        const isRing = part.curved && Math.hypot(start[0] - end[0], start[1] - end[1]) < Math.max(boxWidth(part), boxHeight(part)) * 0.15;
+        if (isRing) continue;
+        if (outline.length === 2) {
+            crossLine(part);
+        } else if (!part.curved && outline.length > 4) {
+            // Up and down along the text, always onward
+            const isZigzag = outline.slice(2).every((point, i) => (point[1] - outline[i + 1][1]) * (outline[i + 1][1] - outline[i][1]) < 0) &&
+                (outline.slice(1).every((point, i) => point[0] >= outline[i][0]) || outline.slice(1).every((point, i) => point[0] <= outline[i][0]));
+            const rows = rowsOfLetters(between(part.x0, part.x1)).filter(([{ y, size }]) => part.y0 < y - size * 0.3 && part.y1 > y - size * 0.3);
+            if (!isZigzag || rows.length !== 1) continue;
+            const [row] = rows;
+            const { y, size } = row[0];
+            const middle = (y - (part.y0 + part.y1) / 2) / size;
+            if (middle > CROSSED_BAND[0] && middle < CROSSED_BAND[1] && boxHeight(part) < size * 1.6 && row.length > 1 && widthOf(row) > boxWidth(part) * 0.45) strike(row, [part]);
+        }
+    }
+
+    // A ring around a word that others stand beside
+    for (const part of drawings) {
+        const { outline, strokes: isStroked, fills, curved } = part;
+        if (!isStroked || fills || !curved || outline.length < 8) continue;
+        const [start, end] = [outline[0], outline[outline.length - 1]];
+        if (Math.hypot(start[0] - end[0], start[1] - end[1]) > Math.max(boxWidth(part), boxHeight(part)) * 0.15) continue;
+        const inside = letters.filter(char => isInside([outline], false, (char.x0 + char.x1) / 2, char.y - char.size * 0.3));
+        if (inside.length === 0 || inside.length > 60 || rowsOfLetters(inside).length !== 1 || boxHeight(part) > inside[0].size * 3) continue;
+        if (edgeOutline(part).isAlong && !edgeOutline(part).isRound) continue;
+        const { y } = inside[0];
+        const beside = letters.some(char => Math.abs(char.y - y) < char.size * 0.3 && !inside.includes(char) && !isInBox(part, (char.x0 + char.x1) / 2, char.y - char.size * 0.3) &&
+            Math.abs(char.x0 - part.x1) < 200);
+        if (beside) report(inside);
+    }
+    return { left: drawings.filter(part => !used.has(part)), texts };
 }
 
 /** Whether a box is as thin as a line: many dots or dashes in one are a dotted line, not a picture */
