@@ -346,6 +346,16 @@ const CELL_BORDER_STYLE_WEIGHTS = new Map([
   ['borderStyle-double', 4]
 ]);
 
+// The number Word weighs a border style by where two cells' lines meet (MS-OI29500, 17.4.66), in the order
+// that decides between equal weights. Dotted and dashed lines always weigh 1.
+const BORDER_NUMBERS = new Map([
+  ['single', 1], ['thick', 2], ['double', 3], ['dotted', 0], ['dashed', 0], ['dotDash', 8], ['dotDotDash', 9], ['triple', 10],
+  ['thinThickSmallGap', 11], ['thickThinSmallGap', 12], ['thinThickThinSmallGap', 13], ['thinThickMediumGap', 14],
+  ['thickThinMediumGap', 15], ['thinThickThinMediumGap', 16], ['thinThickLargeGap', 17], ['thickThinLargeGap', 18],
+  ['thinThickThinLargeGap', 19], ['wave', 20], ['doubleWave', 21], ['dashSmallGap', 22], ['dashDotStroked', 23],
+  ['threeDEmboss', 24], ['threeDEngrave', 25], ['outset', 26], ['inset', 27]
+]);
+
 // Word's default table line: single, ½ pt (4 eighths of a point), automatic (black) color
 const DEFAULT_BORDER_LINE = Object.freeze({ val: 'single', size: 4, color: 'auto' });
 
@@ -380,9 +390,41 @@ function isDefaultBorderLine(line) {
 }
 
 /**
+ * How a border line ranks against another where they meet: its weight (its width in eighths of a point
+ * times its style's number), the place of its style, last for one Word doesn't list, and how
+ * dark its color is, in the three measures Word compares in turn
+ * @param {{val: string, size: number, color: string}} line - A parsed border line
+ * @returns {number[]} The higher first number that differs wins
+ */
+function borderLineRank({ val, size, color }) {
+  const styles = [...BORDER_NUMBERS.keys()];
+  const number = BORDER_NUMBERS.get(val) ?? 1;
+  const [red, green, blue] = (color === 'auto' ? ['00', '00', '00'] : color.match(/../g)).map(hex => parseInt(hex, 16));
+  const place = styles.indexOf(val);
+  return [number ? size * number : 1, -(place < 0 ? styles.length : place), -(red + blue + 2 * green), -(blue + 2 * green), -green];
+}
+
+/**
+ * The line Word shows of two that meet at an edge: the heavier one, else the one it prefers by style, else the
+ * darker one, else the first (MS-OI29500, 17.4.66; see borderLineRank). Either may be null or
+ * undefined (no line).
+ * @param {Object|null|undefined} a - A parsed border line
+ * @param {Object|null|undefined} b - A parsed border line
+ * @returns {Object|null} The line that wins, or null when neither draws one
+ */
+function winningBorderLine(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const [first, second] = [borderLineRank(a), borderLineRank(b)];
+  const differs = first.findIndex((value, i) => value !== second[i]);
+  return differs >= 0 && second[differs] > first[differs] ? b : a;
+}
+
+/**
  * The heavier of two border lines: the wider one, else the one whose <cell borderStyle> is
- * heavier (double > solid > dashed > dotted), else the first. A simplified form of Word's
- * conflict rule for a shared edge. Either may be null or undefined (no line).
+ * heavier (double > solid > dashed > dotted), else the first. For the one line a cell can have;
+ * where two cells' lines meet, Word's rule decides (see winningBorderLine). Either may be null or
+ * undefined (no line).
  * @param {Object|null|undefined} a - A parsed border line
  * @param {Object|null|undefined} b - A parsed border line
  * @returns {Object|null} The heavier line, or null when neither draws one
@@ -737,6 +779,92 @@ async function isUnreadableFile(file) {
     return false;
   } catch (error) {
     return true;
+  }
+}
+
+/**
+ * The words of the document that no finding may quote: those a reader can't see, unless they stand elsewhere where they
+ * can be seen. All findings go through quote() last (see listFindings in js/docx-parser.js and buildDocument in js/pdf-parser.js), however they came by their example.
+ */
+class UnseenWords {
+  constructor() {
+    this.words = { seen: new Set(), unseen: new Set() };
+    // Two words in a row: a hidden sentence may be made of words that each stand elsewhere too
+    this.pairs = { seen: new Set(), unseen: new Set() };
+    // What shows of the words that are unseen in part
+    this.shares = new Map();
+  }
+
+  /** The words of a text, spelled one way: small letters, a dotted and a dotless i alike */
+  static split(text) {
+    return Array.from(text.matchAll(/[\p{L}\p{N}]+/gu), ({ 0: word, index }) =>
+      ({ word: word.toLocaleLowerCase('tr').replaceAll('\u0131', 'i').normalize('NFC'), start: index, end: index + word.length }));
+  }
+
+  /**
+   * Take in a paragraph, or text that isn't written
+   * @param {Array<{text: string, isSeen: boolean}>} parts - Its pieces in order. A word with an unseen letter is unseen.
+   */
+  read(parts) {
+    const text = parts.map(part => part.text).join('');
+    const hidden = [];
+    let at = 0;
+    for (const { text: { length }, isSeen } of parts) {
+      if (!isSeen) hidden.push([at, at + length]);
+      at += length;
+    }
+    let k = 0;
+    let before = null;
+    for (const { word, start, end } of UnseenWords.split(text)) {
+      while (k < hidden.length && hidden[k][1] <= start) k++;
+      const kind = k < hidden.length && hidden[k][0] < end ? 'unseen' : 'seen';
+      this.words[kind].add(word);
+      if (kind === 'unseen') {
+        let share = '';
+        let from = start;
+        for (let i = k; i < hidden.length && hidden[i][0] < end; i++) {
+          share += text.slice(from, Math.max(from, hidden[i][0]));
+          from = hidden[i][1];
+        }
+        this.shares.set(word, share + text.slice(Math.min(from, end), end));
+      }
+      if (before && before.kind === kind) this.pairs[kind].add(`${before.word} ${word}`);
+      before = { word, kind };
+    }
+  }
+
+  /**
+   * An example without the words that mustn't be told
+   * @param {string} example - Cut short with an ellipsis, maybe in the middle of a word (see shortExample)
+   * @returns {string}
+   */
+  quote(example) {
+    if (!example || this.words.unseen.size === 0) return example;
+    const { words, pairs } = this;
+    const only = (kinds, key) => kinds.unseen.has(key) && !kinds.seen.has(key);
+    const found = UnseenWords.split(example);
+    const secret = found.map(({ word }) => only(words, word));
+    for (let i = 1; i < found.length; i++) {
+      if (only(pairs, `${found[i - 1].word} ${found[i].word}`)) secret[i - 1] = secret[i] = true;
+    }
+    // Cut short, also in front of an arrow
+    found.forEach(({ word, end }, i) => {
+      if (example[end] !== '\u2026' || words.seen.has(word)) return;
+      const starts = other => other.startsWith(word);
+      if ([...words.unseen].some(starts) && ![...words.seen].some(starts)) secret[i] = true;
+    });
+    if (!secret.includes(true)) return example;
+    let rest = '';
+    let at = 0;
+    found.forEach(({ start, end }, i) => {
+      if (!secret[i]) return;
+      // A sign before such a word goes with it, as the plus of an equation does
+      rest += (this.shares.get(found[i].word) ? example.slice(at, start) : example.slice(at, start).replace(/[^\s\p{L}\p{N}\p{P}]+$/u, '')) +
+        (words.unseen.has(found[i].word) ? this.shares.get(found[i].word) : '');
+      at = end;
+    });
+    rest = (rest + example.slice(at)).replace(/\s+/g, ' ').trim();
+    return /[\p{L}\p{N}]/u.test(rest) ? rest : '';
   }
 }
 

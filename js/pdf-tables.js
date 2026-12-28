@@ -345,8 +345,12 @@ function gridOf(rules, page, letters, reach = DOUBLE_LINE) {
     const open = at => ({ at, rules: [] });
     const agreeing = (values, at) => values.filter(value => Math.abs(value - at) <= RULE_JOIN).length;
     if (across.length >= 2) {
-        const [from, to] = [median(starts), median(ends)];
-        const isShared = (values, at) => agreeing(values, at) >= Math.max(2, across.length * 0.5);
+        // (Beside a cell over several rows most of them end at its side, but not the first and the last)
+        const last = across.length - 1;
+        const isClosed = values => Math.abs(values[0] - values[last]) <= RULE_JOIN;
+        const from = isClosed(starts) && last > 1 ? Math.min(starts[0], median(starts)) : median(starts);
+        const to = isClosed(ends) && last > 1 ? Math.max(ends[0], median(ends)) : median(ends);
+        const isShared = (values, at) => agreeing(values, at) >= Math.max(2, isClosed(values) && last > 1 ? 0 : across.length * 0.5);
         if (isShared(starts, from) && (down.length === 0 || from < down[0].at - 10)) down = [open(from), ...down];
         if (isShared(ends, to) && to > down[down.length - 1].at + 10) down = [...down, open(to)];
     }
@@ -358,7 +362,9 @@ function gridOf(rules, page, letters, reach = DOUBLE_LINE) {
             const values = upright.map(({ from, to }) => (isTop ? from : to));
             const at = heaviestGroup(values.map(value => [value, 1]), 2).value;
             const edge = across.length > 0 ? across[isTop ? 0 : across.length - 1].at : null;
-            if (agreeing(values, at) < Math.max(2, upright.length * 0.5) || (edge !== null && (isTop ? edge - at : at - edge) <= 5)) continue;
+            // (With none at its sides, the one between two columns tells it if several rows have a line)
+            const fewest = upright.length === 1 && across.length > 2 ? 1 : 2;
+            if (agreeing(values, at) < Math.max(fewest, upright.length * 0.5) || (edge !== null && (isTop ? edge - at : at - edge) <= 5)) continue;
             const strip = isTop ? { x0, x1, y0: at, y1: edge === null ? Infinity : edge } : { x0, x1, y0: edge === null ? at - 1 : edge, y1: at };
             if (edge !== null && letters.inBox(strip).length === 0) continue;
             across = isTop ? [open(at), ...across] : [...across, open(at)];
@@ -448,24 +454,45 @@ const ITEM_NUMBER = /^(?:[\p{L}\p{N}]{1,3}[.):-]+|\P{L}?)$/u;
 /**
  * Whether a space hardly wider than one between words parts two columns, as where the text of a cell
  * fills it: two other lines near have a wide space that starts or ends there, or begin there, or have
- * one just like it that isn't the space after an item's number
+ * one just like it that isn't the space after an item's number. One no wider than the margins of two
+ * cells can leave takes four lines of different words that have it at the very same place.
  */
 function isColumnGap(lines, line, from, to) {
     if (!columnEdges.has(lines)) {
         const edges = [];
         for (const { words, size, y } of lines) {
             edges.push({ y, from: -Infinity, to: words[0].x0, isWide: true, isMarker: false });
-            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.55) edges.push({ y, from: words[i].x1, to: word.x0, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: ITEM_NUMBER.test(words[i].text) }); });
+            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.4) edges.push({ y, from: words[i].x1, to: word.x0, texts: [words[i].text, word.text], isNarrow: word.x0 - words[i].x1 < size * 0.55, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: ITEM_NUMBER.test(words[i].text) }); });
         }
         columnEdges.set(lines, edges);
     }
     const near = columnEdges.get(lines).filter(edge => Math.abs(edge.y - line.y) > line.size * 0.5 && Math.abs(edge.y - line.y) < line.size * 20);
+    if (to - from < line.size * 0.55) {
+        const alike = near.filter(edge => !edge.isMarker && edge.texts && Math.abs(edge.from - from) <= 0.7 && Math.abs(edge.to - to) <= 0.7);
+        return alike.length > 2 && [0, 1].every(side => new Set(alike.map(({ texts }) => texts[side])).size > 1);
+    }
     const isAt = (a, b) => Math.abs(a - b) <= 1.5;
     // (Of an item's number, the lines under its first one begin there)
     const [marker] = line.words.filter(word => isAt(word.x1, from));
     const isItem = marker === line.words[0] && ITEM_NUMBER.test(marker.text);
     return near.filter(edge => edge.isWide && (edge.from > -Infinity || !isItem) && isAt(edge.to, to)).length > 1 || near.filter(edge => edge.isWide && isAt(edge.from, from)).length > 1 ||
-        near.filter(edge => !edge.isMarker && isAt(edge.from, from) && isAt(edge.to, to)).length > 1;
+        near.filter(edge => !edge.isMarker && !edge.isNarrow && isAt(edge.from, from) && isAt(edge.to, to)).length > 1;
+}
+
+/**
+ * A word as two where its letters change between bold and not at the very place at which two other
+ * lines near start again after a wide space: a label that fills its column, and touches the value beside it
+ */
+function columnWords(lines, line, word) {
+    const { chars } = word;
+    const at = chars ? chars.findIndex((char, i) => i > 0 && Boolean(char.bold) !== Boolean(chars[i - 1].bold)) : -1;
+    if (at < 0) return [word];
+    const { x0 } = chars[at];
+    const isStart = ({ y, size, words }) => Math.abs(y - line.y) > line.size * 0.5 && Math.abs(y - line.y) < line.size * 20 &&
+        words.some((other, i) => i > 0 && Math.abs(other.x0 - x0) <= 0.7 && other.x0 - words[i - 1].x1 >= size * 0.9);
+    if (lines.filter(isStart).length < 2) return [word];
+    const partOf = own => ({ ...word, chars: own, text: own.map(char => char.text).join(''), x0: own[0].x0, x1: most(own.map(char => char.x1)) });
+    return [partOf(chars.slice(0, at)), { ...partOf(chars.slice(at)), isParted: true }];
 }
 
 /**
@@ -481,15 +508,17 @@ function textSpans(lines, box, around = lines) {
         const y = line.y - line.size / 3;
         if (y <= box.y0 || y >= box.y1) continue;
         const spans = [];
-        for (const word of line.words) {
+        for (const word of line.words.flatMap(own => columnWords(around, line, own))) {
             const middle = (word.x0 + word.x1) / 2;
             if (middle <= box.x0 - 1 || middle >= box.x1 + 1) continue;
             const last = spans[spans.length - 1];
             const gap = last ? word.x0 - last.to : 0;
-            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.55 && isColumnGap(around, line, last.to, word.x0))) {
+            if (last && !word.isParted && gap < line.size * 0.9 && !(gap >= line.size * 0.4 && isColumnGap(around, line, last.to, word.x0))) {
                 last.to = Math.max(last.to, word.x1);
                 last.words.push(word);
             } else {
+                // (The columns are apart, though their texts are not)
+                if (word.isParted) last.to = Math.max(last.from, Math.min(last.to, word.x0 - line.size * 0.4));
                 spans.push({ from: word.x0, to: word.x1, words: [word] });
             }
         }
@@ -606,11 +635,26 @@ function joinLoneColumns(columns, rows) {
 function textColumns(rows) {
     const filled = rows.filter(lines => lines.length > 0);
     const size = median(filled.flatMap(lines => lines.map(line => line.size)));
-    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.55);
+    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.38);
     const spans = rows.map(spansOf);
     const parted = spans.filter(own => own.length > 1);
     if (parted.length < 2) return null;
-    const columns = joinLoneColumns(joinSpans(parted.flat(), size * 0.6), parted);
+    const columnsOf = own => joinLoneColumns(joinSpans(own.flat(), size * 0.38), own);
+    let columns = columnsOf(parted);
+    let gaps = null;
+    if (parted.length > 3) {
+        // The word before a total, at the end of a cell over several columns, can come close to the next one's heading
+        const last = parted[parted.length - 1];
+        const others = columnsOf(parted.slice(0, -1));
+        const isParted = (own, { from, to }) => !own.some(column => column.from < from && column.to > to);
+        if (others.length >= columns.length && last.length < others.length && others.some(({ to }, i) => i + 1 < others.length && !isParted(columns, { from: to, to: others[i + 1].from }))) {
+            columns = others;
+            gaps = columns.slice(1).map(({ from }, i) => ({
+                from: most(last.map(span => span.to).filter(at => isBetween(at, columns[i].to, from - 1)), columns[i].to),
+                to: least(last.map(span => span.from).filter(at => isBetween(at, columns[i].to + 1, from)), from)
+            }));
+        }
+    }
     if (columns.length < 2 || columns.length > MAX_TABLE_COLUMNS) return null;
     const isIn = (span, column) => span.from < column.to && span.to > column.from;
     // Every column has to have text in more than one row
@@ -623,7 +667,7 @@ function textColumns(rows) {
         const labels = first.filter(span => /:$/.test(last(span)) || (span.words.length === 1 && LIST_MARKER.test(last(span)))).length;
         if (labels > first.length * 0.4 || second.filter(({ words }) => words[0].text.startsWith(':')).length > second.length * 0.4) return null;
     }
-    const xs = columns.slice(1).map((column, i) => column.from - Math.min(5, (column.from - columns[i].to) / 2));
+    const xs = columns.slice(1).map((column, i) => (gaps ? gaps[i] : { from: columns[i].to, to: column.from })).map(({ from, to }) => to - Math.min(5, (to - from) / 2));
     // Single lines that only carry on a cell's text are no rows
     const carried = filled.every(lines => lines.length === 1) ? carriedOn(filled.flat(), xs).filter((isCarried, i) => isCarried && filled[i][0].spans.length === 1).length : 0;
     if (parted.length < (filled.length - carried) * 0.6) return null;
@@ -1019,17 +1063,82 @@ function valueRows(lines, xs) {
 }
 
 /**
+ * The two levels of a table's heading, where a text goes over several columns that are named under it.
+ * The other texts stand beside both, at any height. A line drawn under the first level tells them apart,
+ * or else that nothing stands over or under the others.
+ * @param {Array<Object>} lines - The heading's, see textSpans
+ * @param {Array<Object>} rules - The lines drawn in the heading, all at one height
+ * @returns {?{upper: Array<Object>, lower: Array<Object>, beside: Array<Object>}} Their spans
+ */
+function headingLevels(lines, rules) {
+    const isOver = (a, b) => a.from < b.to && a.to > b.from;
+    const all = lines.flatMap(({ y, size, spans }) => spans.map(span => ({ ...span, y: y - size / 3 })));
+    if (rules.length > 0) {
+        const own = all.filter(span => rules.some(rule => isOver(span, rule)));
+        const [upper, lower] = [own.filter(span => span.y < rules[0].at), own.filter(span => span.y > rules[0].at)];
+        return { upper, lower, beside: all.filter(span => !own.includes(span)) };
+    }
+    if (lines.length > 3) return null;
+    const isBeside = span => !all.some(other => other.y !== span.y && isOver(span, other));
+    const beside = all.filter(span => lines.length === 3 && span.y === lines[1].y - lines[1].size / 3);
+    const rest = all.filter(span => !beside.includes(span));
+    const levels = { upper: rest.filter(({ y }) => y === rest[0].y), lower: rest.filter(({ y }) => y !== rest[0].y), beside };
+    return beside.every(isBeside) ? levels : null;
+}
+
+/**
+ * Which columns each text of a heading's first level goes over: some next to each other for each, so that
+ * the texts stand over their middles or begin where they do
+ * @param {Array<Object>} texts - From left to right
+ * @param {Array<Object>} columns - All of the table's, { from, to }
+ * @param {Array<number>} named - Which of them have a name in the second level
+ * @param {Array<Object>} rules - The lines drawn between the levels: a text's columns are over one of them
+ * @returns {?Array<Array<number>>}
+ */
+function headingGroups(texts, columns, named, rules, { x0, x1 }) {
+    const startOf = i => (i === 0 ? x0 : (columns[i - 1].to + columns[i].from) / 2);
+    const endOf = i => (i === columns.length - 1 ? x1 : startOf(i + 1));
+    const ruleOf = i => rules.findIndex(rule => rule.from < columns[i].to && rule.to > columns[i].from);
+    const costOf = (text, own) => {
+        const [first, last] = [own[0], own[own.length - 1]];
+        if (last - first !== own.length - 1 || (rules.length > 0 && new Set(own.map(ruleOf)).size > 1)) return Infinity;
+        if (text.from < startOf(first) - 6 || text.to > endOf(last) + 6) return Infinity;
+        return Math.min(Math.abs(text.from + text.to - startOf(first) - endOf(last)) / 2, Math.abs(text.from - columns[first].from), Math.abs(text.to - columns[last].to));
+    };
+    // The best way to share out the columns from the k-th on to the texts from the i-th on
+    const known = new Map();
+    const share = (i, k) => {
+        const left = named.length - k;
+        if (i === texts.length) return left === 0 ? { cost: 0, groups: [] } : { cost: Infinity };
+        const key = `${i} ${k}`;
+        if (known.has(key)) return known.get(key);
+        let best = { cost: Infinity };
+        for (let count = 1; count <= left - (texts.length - i - 1); count++) {
+            const own = named.slice(k, k + count);
+            const cost = costOf(texts[i], own);
+            const rest = cost < best.cost ? share(i + 1, k + count) : { cost: Infinity };
+            if (cost + rest.cost < best.cost) best = { cost: cost + rest.cost, groups: [own, ...rest.groups] };
+        }
+        known.set(key, best);
+        return best;
+    };
+    return share(0, 0).groups || null;
+}
+
+/**
  * The columns of the rows under a table's heading, where the heading's texts hide the room between
  * them: set to the left over values set to the right, or over several columns at once, with each of
- * those named in the heading's last line
+ * those named under it
  * @param {Array<Array<Object>>} rows - Each row's lines, see textSpans; the first is the heading
+ * @param {Object} table
+ * @param {Array<Object>} drawn - The page's lines in the heading that go over a part of the table
  * @returns {?Object} See textColumns, with `heading`, its lines, and `groups`, the columns that each text
  *   of its first line goes over, where some go over several
  */
-function columnsUnder([cut, ...rows]) {
-    if (cut.length === 0 || cut.length > 2) return null;
+function columnsUnder([cut, ...rows], table, drawn) {
+    if (cut.length === 0) return null;
     // (The rows' columns can have parted a text at one of its spaces)
-    const heading = cut.map(line => ({
+    const lines = cut.map(line => ({
         ...line, spans: line.spans.reduce((all, span) => {
             const last = all[all.length - 1];
             if (last && span.from - last.to < line.size * 0.45) all[all.length - 1] = { from: last.from, to: span.to, words: [...last.words, ...span.words] };
@@ -1046,25 +1155,69 @@ function columnsUnder([cut, ...rows]) {
     });
     if (columns.includes(null)) return null;
     const widen = (i, { from, to }) => Object.assign(columns[i], { from: Math.min(columns[i].from, from), to: Math.max(columns[i].to, to) });
-    const over = line => line.spans.map(span => columns.map((_, i) => i).filter(i => span.from < columns[i].to && span.to > columns[i].from));
     let groups = null;
-    if (heading.length === 1) {
-        if (heading[0].spans.length !== columns.length) return null;
-        heading[0].spans.forEach((span, i) => widen(i, span));
+    let heading = lines;
+    if (lines.length === 1) {
+        if (lines[0].spans.length !== columns.length) return null;
+        lines[0].spans.forEach((span, i) => widen(i, span));
     } else {
-        const second = over(heading[1]);
-        if (!second.every(own => own.length === 1)) return null;
-        heading[1].spans.forEach((span, i) => widen(second[i][0], span));
-        const first = over(heading[0]);
-        const isNamed = own => own.length === 1 || (own.length > 1 && own.every(i => second.some(([under]) => under === i)));
-        const all = first.flat();
-        if (!first.some(own => own.length > 1) || !first.every(isNamed) || new Set(all).size !== all.length) return null;
-        heading[0].spans.forEach((span, i) => { if (first[i].length === 1) widen(first[i][0], span); });
-        groups = first;
+        const rules = drawn.filter(({ at }) => Math.abs(at - drawn[0].at) <= 1);
+        const levels = headingLevels(lines, rules);
+        if (!levels || levels.upper.length === 0 || drawn.length > rules.length) return null;
+        // Each column has one name: the texts of the first level furthest from any in the second are some too
+        const names = [...levels.lower, ...levels.beside];
+        const farFrom = span => least(levels.lower.map(({ from, to }) => Math.max(from - span.to, span.from - to)));
+        const count = columns.length - names.length;
+        const alone = count > 0 ? [...levels.upper].sort((a, b) => farFrom(b) - farFrom(a)).slice(0, count) : [];
+        if (count < 0 || alone.length < count || alone.some(span => farFrom(span) <= 0)) return null;
+        const single = [...names, ...alone].sort((a, b) => a.from - b.from);
+        const isIn = (span, column) => span.from < column.to && span.to > column.from;
+        if (single.some((span, i) => columns.some(column => isIn(span, column)) && !isIn(span, columns[i]))) return null;
+        single.forEach((span, i) => widen(i, span));
+        const placeOf = span => single.indexOf(span);
+        const upper = levels.upper.filter(span => !alone.includes(span));
+        const named = levels.lower.map(placeOf).sort((a, b) => a - b);
+        const shared = headingGroups(upper, columns, named, rules, table);
+        if (!shared || shared.every(own => own.length === 1)) return null;
+        const first = [...upper.map((span, i) => ({ span, own: shared[i] })), ...[...alone, ...levels.beside].map(span => ({ span, own: [placeOf(span)] }))]
+            .sort((a, b) => a.span.from - b.span.from);
+        // (One text alone over all columns can be the first line of a cell)
+        if (first.length < 2) return null;
+        groups = first.map(({ own }) => own);
+        const lineOf = own => ({ ...lines.find(({ y, size }) => y - size / 3 === own[0].y), spans: own });
+        heading = [{ ...lineOf(upper), spans: first.map(({ span }) => span) }, lineOf(levels.lower)];
     }
     if (columns.some((column, i) => i > 0 && column.from - columns[i - 1].to < 1.5)) return null;
     const xs = columns.slice(1).map((column, i) => column.from - Math.min(5, (column.from - columns[i].to) / 2));
     return { ...body, xs, groups, heading };
+}
+
+/**
+ * A heading's line whose texts stand closer to each other than columns do, parted where the rows under
+ * it are, if the widest spaces in it are there
+ */
+function partHeading(lines, xs) {
+    if (lines.length !== 1) return lines;
+    const [{ spans, size }] = lines;
+    return [{
+        ...lines[0], spans: spans.flatMap(span => {
+            const crossed = xs.filter(x => span.from < x - 1 && span.to > x + 1).length;
+            const gaps = span.words.slice(1).map((word, i) => ({ i: i + 1, gap: word.x0 - span.words[i].x1 })).sort((a, b) => b.gap - a.gap);
+            const [last, next] = [gaps[crossed - 1], gaps[crossed]];
+            if (!last || last.gap < size * 0.45 || (next && last.gap < next.gap * 1.3)) return [span];
+            const at = [0, ...gaps.slice(0, crossed).map(({ i }) => i).sort((a, b) => a - b)];
+            const parts = at.map((from, i) => span.words.slice(from, at[i + 1]));
+            // Each over a column of its own
+            const placeOf = ([first]) => xs.filter(x => first.x1 > x + 1 && first.x0 > x - size * 2).length;
+            if (new Set(parts.map(placeOf)).size < parts.length) return [span];
+            return parts.map(words => ({ from: words[0].x0, to: words[words.length - 1].x1, words }));
+        })
+    }];
+}
+
+/** A page's lines drawn across a part of a table between two of its own */
+function rulesIn(page, { x0, x1 }, top, bottom) {
+    return page.rules.filter(({ horizontal, at, from, to }) => horizontal && at > top + 3 && at < bottom - 3 && from > x0 - 3 && to < x1 + 3 && to - from < x1 - x0 - 6);
 }
 
 /** The line, not drawn, between a row of text and the first line of the next */
@@ -1078,26 +1231,108 @@ function rowLine(above, first, { x0, x1 }) {
 const virtualRule = (horizontal, at, from, to) => ({ horizontal, at, from, to, thickness: 0, color: null, virtual: true });
 
 /**
- * Where the columns of a table are written to part. Texts that end level but start anywhere stand at
- * their column's right edge, so it ends a cell's margin after them. How far to the left the first such
- * column reaches nothing shows: as far as makes it as wide as the next, if there is room.
- * @param {Array<Object>} spans - The table's texts
- * @param {Array<number>} xs - Places between the columns
+ * How texts one under the other are aligned, as they show it by what they have in common though they
+ * differ in width: where they begin, where they end or their middle. Texts all as wide show nothing.
+ * @param {Array<{x0: number, x1: number}>} texts - Those of a column, or the lines of a paragraph
+ * @returns {Array<?{alignment: string, count: number, isSure: boolean}>} For each text; count: how many
+ *   widths say so; isSure: whether those are three, or two of several texts each, which is no chance
  */
-function writtenEdges(spans, xs, { x0, x1 }) {
+function sharedAlignments(texts) {
+    const places = { left: ({ x0 }) => x0, right: ({ x1 }) => x1, center: ({ x0, x1 }) => (x0 + x1) / 2 };
+    // (In a long table many texts have the same place)
+    const known = new Map();
+    const sharedAt = (alignment, place, at) => {
+        const own = texts.filter(other => Math.abs(place(other) - at) <= 0.7);
+        const widths = [];
+        for (const width of own.map(({ x0, x1 }) => x1 - x0).sort((a, b) => a - b)) {
+            const last = widths[widths.length - 1];
+            if (last && width - last[0] <= 1.5) last.push(width);
+            else widths.push([width]);
+        }
+        const count = widths.length;
+        return { alignment, count, size: own.length, isSure: count > 2 || (count > 1 && widths.every(alike => alike.length > 1)), isUsual: own.length >= texts.length * 0.5 || count > 3 };
+    };
+    return texts.map(text => {
+        const found = Object.entries(places).map(([alignment, place]) => {
+            const key = `${alignment} ${place(text).toFixed(2)}`;
+            if (!known.has(key)) known.set(key, sharedAt(alignment, place, place(text)));
+            return known.get(key);
+        }).sort((a, b) => b.count - a.count || b.size - a.size);
+        const [{ alignment, count, size, isSure, isUsual }, second] = found;
+        return count > 1 && (count > second.count || size > second.size) && isUsual ? { alignment, count, isSure } : null;
+    });
+}
+
+/**
+ * Where the columns of a table are written to part, so that each text stands in its cell as it does on
+ * the page: texts at the left begin a cell's margin after an edge, those at the right end one before
+ * it, and centered ones have the edges as far away on both sides. What doesn't show stays in the space
+ * between the texts, but the first of some columns at the right is as wide as the next, if there is room.
+ * @param {Array<Array<Object>>} rows - Each row's lines, see textSpans; without the texts over several columns
+ * @param {Array<number>} xs - Places between the columns
+ * @param {Object} table
+ * @param {Array<Object>} drawn - The lines across it as they were drawn: often one for each cell
+ */
+function writtenEdges(rows, xs, { x0, x1 }, drawn) {
+    const spans = rows.flat(2).flatMap(line => line.spans);
+    const heading = new Set((rows[0] || []).flatMap(line => line.spans));
     const columns = [x0, ...xs].map((start, i) => {
         const own = spans.filter(({ from, to }) => from >= start - 1 && to <= (i < xs.length ? xs[i] : x1) + 1);
-        const spread = values => (values.length > 1 ? most(values) - least(values) : 0);
-        const [from, to] = [least(own.map(span => span.from)), most(own.map(span => span.to))];
-        return { from, to, isAtRight: spread(own.map(span => span.to)) <= 1 && spread(own.map(span => span.from)) > 1 };
+        const texts = own.map(({ from, to }) => ({ x0: from, x1: to }));
+        const shown = sharedAlignments(texts);
+        const placeOf = (alignment, place) => {
+            const at = texts.filter((_, k) => shown[k] && shown[k].alignment === alignment).map(place);
+            return at.length > 0 ? median(at) : null;
+        };
+        return {
+            count: most(shown.map(found => (found && found.alignment !== 'center' ? found.count : 0)), 0),
+            from: least(texts.map(text => text.x0)), to: most(texts.map(text => text.x1)),
+            left: placeOf('left', text => text.x0), right: placeOf('right', text => text.x1), middle: placeOf('center', text => (text.x0 + text.x1) / 2),
+            headings: own.flatMap((span, k) => (heading.has(span) ? [{ text: texts[k], shown: shown[k] }] : []))
+        };
     });
-    const edges = [...xs.map((x, i) => (columns[i].isAtRight && columns[i].to + 5.4 < columns[i + 1].from ? columns[i].to + 5.4 : x)), x1];
-    for (let i = xs.length - 2; i >= 0; i--) {
-        if (columns[i].isAtRight || !columns[i + 1].isAtRight || !columns[i + 2].isAtRight) continue;
-        const start = edges[i + 1] - (edges[i + 2] - edges[i + 1]);
-        if (start > columns[i].to + 5.4 && start < edges[i]) edges[i] = start;
+    // Where headings are centered, so is one over texts that aren't
+    const named = columns.flatMap(({ headings }) => headings.filter(({ shown }) => shown));
+    if (named.length > 1 && named.every(({ shown }) => shown.alignment === 'center')) {
+        for (const column of columns) {
+            if (column.middle === null && column.headings.length === 1) column.named = (column.headings[0].text.x0 + column.headings[0].text.x1) / 2;
+        }
     }
-    return edges.slice(0, -1);
+    const last = columns.length - 1;
+    const isMargin = value => value >= 0 && value <= 14;
+    const margin = columns[0].left !== null && isMargin(columns[0].left - x0) ? columns[0].left - x0
+        : columns[last].right !== null && isMargin(x1 - columns[last].right) ? x1 - columns[last].right : 5.4;
+    const edges = [x0, ...xs.map(() => null), x1];
+    const place = (i, at) => {
+        if (edges[i] === null && at > columns[i - 1].to - 0.5 && at < columns[i].from + 0.5) edges[i] = at;
+    };
+    const ends = drawn.filter(({ from, to }) => to - from >= 12).flatMap(({ from, to }) => [[from, 1], [to, 1]]);
+    xs.forEach((x, i) => {
+        // (Dashes end anywhere)
+        const near = ends.filter(([at]) => at > columns[i].to + 0.5 && at < columns[i + 1].from - 0.5);
+        const own = heaviestGroup(near, 1);
+        if (own.weight > 0 && own.weight === near.length) edges[i + 1] = own.value;
+    });
+    // What more texts show goes first
+    columns.flatMap(({ left, right, count }, i) => [
+        ...(i > 0 && left !== null ? [{ edge: i, at: left - margin, count }] : []), ...(i < last && right !== null ? [{ edge: i + 1, at: right + margin, count }] : [])
+    ]).sort((a, b) => b.count - a.count).forEach(({ edge, at }) => place(edge, at));
+    // (So does the middle several texts have, before that of a heading alone: it can be too wide for its column)
+    for (let round = 0; round < last * 2; round++) {
+        columns.forEach(({ middle: shared, named = null }, i) => {
+            const middle = shared === null && round >= last ? named : shared;
+            if (middle === null || (edges[i] === null) === (edges[i + 1] === null)) return;
+            if (edges[i] === null) place(i, middle * 2 - edges[i + 1]);
+            else place(i + 1, middle * 2 - edges[i]);
+        });
+    }
+    for (let i = last; i > 0; i--) {
+        if (edges[i] !== null) continue;
+        const isFirst = columns[i].right !== null && edges[i + 1] !== null && i < last && columns[i + 1].right !== null;
+        const start = isFirst && edges[i + 2] !== null ? edges[i + 1] - (edges[i + 2] - edges[i + 1]) : -Infinity;
+        edges[i] = start > columns[i - 1].to + 5.4 && start < xs[i - 1] ? start : xs[i - 1];
+    }
+    return edges.slice(1, -1);
 }
 
 /**
@@ -1113,6 +1348,7 @@ function splitByText(table, page) {
     if (down.length === 2) cutFullCells(rows.flat());
     let columns = down.length > 2 ? { xs: [], isCrossed: () => false } : null;
     const drawn = [];
+    const below = [];
     if (across.length === 2) {
         const [own] = rows;
         if (own.length < 2) return null;
@@ -1135,19 +1371,19 @@ function splitByText(table, page) {
         if (columns) return null;
         // Under a ruled heading, several rows can stand between two lines
         columns = textColumns(rows) || textColumns(rows.flat().map(line => [line]));
-        const under = rows.length > 1 ? columnsUnder(rows) : null;
-        if (under && under.xs.length > (columns ? columns.xs.length : 0)) columns = under;
+        const under = rows.length > 1 ? columnsUnder(rows, table, joinRules(rulesIn(page, table, lines[0].at, lines[1].at))) : null;
+        if (under && (under.groups || under.xs.length > (columns ? columns.xs.length : 0))) columns = under;
         if (!columns) return null;
         const { groups } = columns;
-        if (groups) {
+        if (!groups) rows = [partHeading(rows[0], columns.xs), ...rows.slice(1)];
+        else {
             // A line under a text over several columns has their names under it
             const [first, second] = columns.heading;
-            const { at } = page.rules.find(rule => rule.horizontal && rule.at > first.y && rule.at < second.y - second.size * 0.5 && rule.from > table.x0 + 3) || rowLine([first], second, table);
-            const edges = [table.x0, ...columns.xs, table.x1];
-            const below = groups.filter(own => own.length > 1).map(own => virtualRule(true, at, edges[own[0]], edges[own[own.length - 1] + 1]));
-            const own = page.rules.filter(rule => rule.horizontal && Math.abs(rule.at - at) <= 1 && rule.from > table.x0 - 1 && rule.to < table.x1 + 1);
-            drawn.push(...joinRules(own));
-            lines = [lines[0], { at, rules: [...below, ...joinRules(own)] }, ...lines.slice(1)];
+            const own = joinRules(rulesIn(page, table, lines[0].at, lines[1].at));
+            const { at } = own[0] || rowLine([first], second, table);
+            below.push(...groups.filter(({ length }) => length > 1).map(columnsOf => ({ ...virtualRule(true, at, table.x0, table.x1), columns: columnsOf })));
+            drawn.push(...own);
+            lines = [lines[0], { at, rules: [...below, ...own] }, ...lines.slice(1)];
             rows = [[first], [second], ...rows.slice(1)];
         }
         rows = rows.map(own => joinCells(own, columns.xs));
@@ -1173,11 +1409,16 @@ function splitByText(table, page) {
             drawnBetween(drawn, parts[i][k], first, table) || rowLine(parts[i][k], first, table))]);
         rows = parts.flat();
     }
-    const edges = writtenEdges(rows.flat(2).flatMap(line => line.spans), columns.xs, table);
+    // (Of a heading in two levels, the names and what stands beside them)
+    const isGroup = span => below.length > 0 && columns.groups[columns.heading[0].spans.indexOf(span)].length > 1;
+    const single = below.length === 0 ? rows : [[...rows[0].map(line => ({ ...line, spans: line.spans.filter(span => !isGroup(span)) })), ...rows[1]], ...rows.slice(2)];
+    const edges = writtenEdges(single, columns.xs, table, [...table.rules, ...drawn.flatMap(rule => rule.parts || [rule])].filter(rule => rule.horizontal));
     const added = columns.xs.map((x, k) => ({
         at: edges[k],
-        rules: rows.flatMap((row, i) => (columns.isCrossed(row, x) ? [] : [virtualRule(false, edges[k], lines[i].at, lines[i + 1].at)]))
+        rules: rows.flatMap((row, i) => (columns.isCrossed(row, x) || (i === 0 && below.some(rule => rule.columns.includes(k) && rule.columns.includes(k + 1))) ? [] : [virtualRule(false, edges[k], lines[i].at, lines[i + 1].at)]))
     }));
+    const sides = [table.x0, ...edges, table.x1];
+    for (const rule of below) Object.assign(rule, { from: sides[rule.columns[0]], to: sides[rule.columns[rule.columns.length - 1] + 1] });
     const result = makeTable(lines, [...down, ...added].sort((a, b) => a.at - b.at));
     result.rules = drawn.length > 0 ? new Set([...table.rules, ...drawn.flatMap(({ parts }) => parts)]) : table.rules;
     return result;
@@ -1919,6 +2160,32 @@ function joinFrames(found, page, letters) {
 }
 
 /**
+ * Join the parts of a table without lines at its sides that a row of one cell over all of its columns
+ * lies between: the lines down the table stop over it and go on under it at the same places
+ * @param {Array<{table: Object, rules: Array<Object>}>} found
+ */
+function joinOverRows(found, page, letters) {
+    const isOpen = ({ down }) => [down[0], down[down.length - 1]].every(({ rules }) => rules.length === 0);
+    const result = found.filter(({ table }) => !isOpen(table) || table.xs.length < 3);
+    for (const entry of found.filter(own => !result.includes(own)).sort((a, b) => a.table.y0 - b.table.y0)) {
+        const i = result.findIndex(({ table: above }) => {
+            const { table } = entry;
+            const isAlike = isOpen(above) && above.xs.length === table.xs.length && above.xs.every((x, k) => Math.abs(x - table.xs[k]) <= 1.5);
+            if (!isAlike || !isBetween(table.y0 - above.y1, 6, 60)) return false;
+            const own = letters.between(above.y1, table.y0);
+            // As close to both lines as in a row
+            return own.length > 0 && own.every(char => char.x0 > table.x0 && char.x1 < table.x1) &&
+                least(own.map(char => char.y - char.size * 0.8)) - above.y1 <= 14 && table.y0 - most(own.map(char => char.y)) <= 14;
+        });
+        const rules = i < 0 ? [] : [...result[i].rules, ...entry.rules];
+        const table = i < 0 ? null : gridOf(rules, page, letters);
+        if (table) result[i] = { table, rules };
+        else result.push(entry);
+    }
+    return result;
+}
+
+/**
  * Put each table that lies in a cell of another into that table (inner). One that lies across
  * another's lines, or too deep, is left out; its lines are then the outer one's.
  * @returns {{tables: Array<Object>, left: number}} left: how many were left out for their depth
@@ -2107,7 +2374,7 @@ function findPageTables(page) {
         if (table) found.push({ table, rules: group });
         else if (!isCrossed) alone.push(...group);
     }
-    found = joinFrames(joinSpacedCells(found, page, letters), page, letters);
+    found = joinOverRows(joinFrames(joinSpacedCells(found, page, letters), page, letters), page, letters);
     // A frame around the page is decoration, also when a line under a heading meets it
     const isPageFrame = table => table.xs.length === 2 && table.ys.length <= 4 && boxWidth(table) > page.width * 0.8 && boxHeight(table) > page.height * 0.75;
     let tables = found.map(({ table }) => table);
@@ -2156,7 +2423,7 @@ function writtenPieces(chars) {
         const isLevel = last && Math.abs(char.y - last.y) <= last.size * 0.4 && char.x0 >= last.x0 && gap < char.size * 2;
         const isSame = last && char.show === last.show;
         // One operation can write a whole row, with a jump from cell to cell wider than its spaces
-        const isWritten = isSame ? gap <= Math.max(char.size * 0.3, (char.spacesWidth || 0) + char.size * 0.2) : Math.abs(gap) <= char.size * 0.02;
+        const isWritten = isSame ? gap <= Math.max(char.size * 0.3, (char.spacesWidth || 0) + char.size * 0.2) : Math.abs(gap) <= char.size * 0.02 && Boolean(char.bold) === Boolean(last.bold);
         if (isLevel && isWritten) piece.chars.push(char);
         else pieces.push({ chars: [char], follows: isLevel && gap > -char.size * 0.1 && gap <= char.size * 0.6 });
     }
@@ -2297,42 +2564,66 @@ function placeTurnedText(tables, turned) {
 }
 
 /**
- * How far the text of each cell stays from its sides: as its column's fullest text shows it. Where
- * only one cell says so, a cell has the usual narrow margins and the rest is an indent.
- * @param {Array<Object>} cells - With lines
+ * How far the text of the cells stays from their sides: one margin for the whole table, the least
+ * that more than one cell has. What a cell or a column has more is an indent, or how it is aligned.
+ * @param {Array<Object>} cells - With lines; gives them insetLeft, insetRight and hasMargin, whether any text shows it
  */
 function measureCells(cells) {
     const filled = cells.filter(cell => cell.lines.length > 0);
-    const slack = {
-        left: cell => least(cell.lines.map(line => line.x0)) - cell.x0,
-        right: cell => cell.x1 - most(cell.lines.map(line => line.x1))
+    const slacks = filled.map(cell => ({ isLine: cell.lines.length === 1, left: least(cell.lines.map(line => line.x0)) - cell.x0, right: cell.x1 - most(cell.lines.map(line => line.x1)) }));
+    const leastOf = some => least(some.flatMap(({ left, right }) => [left, right]).filter(value => value >= 0));
+    const smallest = leastOf(slacks);
+    // (A line too wide for its cell begins or ends at the margin, and has less on the other side)
+    const isTooWide = ({ isLine, left, right }, value) => isLine && Math.min(left, right) < value - 0.6 && Math.abs(Math.max(left, right) - value) <= 0.6;
+    const leastShared = side => {
+        // (A text in the middle of its cell shows no margin, unless it fills it)
+        const sorted = slacks.filter(({ left, right }) => left >= 0 && right >= 0 && (Math.abs(left - right) > 1.5 || least([left, right]) <= 8))
+            .map(slack => slack[side]).sort((a, b) => a - b);
+        // (Nor does one that fills it up to its side, unless the others do too)
+        const found = sorted.filter((value, i) => sorted[i + 1] - value <= 0.6);
+        const shared = found.find(value => value >= 1.5) ?? found[0];
+        // More than usual only where no text has less
+        return shared === undefined || shared > 14 || (shared > 8 && leastOf(slacks.filter(slack => !isTooWide(slack, shared))) < shared - 0.6) ? null : shared;
     };
-    const measure = (side, key, usual) => {
-        const columns = new Map();
+    const [left, right] = ['left', 'right'].map(leastShared);
+    // On a side where no text shows it, the other's
+    const margin = left === null && right === null ? Math.min(5.4, smallest) : least([left, right].filter(value => value !== null));
+    const limit = value => Math.max(value !== null && value - margin <= 1.5 ? value : margin, 1.5);
+    for (const cell of filled) Object.assign(cell, { insetLeft: limit(left), insetRight: limit(right), hasMargin: left !== null || right !== null });
+    // (Of all lines of the cells that begin, or end, at the same line down the table)
+    const slacksBy = (key, slackOf) => {
+        const all = new Map();
         for (const cell of filled) {
-            if (!columns.has(cell[key])) columns.set(cell[key], []);
-            columns.get(cell[key]).push(cell);
+            if (!all.has(cell[key])) all.set(cell[key], { slacks: [] });
+            const { slacks } = all.get(cell[key]);
+            // (Lines in the middle of their cell begin and end where their words happen to, not at its margin)
+            const isEven = ({ x0, x1 }) => Math.abs(x0 - cell.x0 - (cell.x1 - x1)) <= 1.5;
+            const widths = cell.lines.map(({ x0, x1 }) => x1 - x0);
+            const isCentered = cell.lines.every(isEven) && most(widths) - least(widths) > 3;
+            cell.lines.forEach((line, i) => slacks.push({ slack: slackOf(cell, line), goesOn: !isCentered && i < cell.lines.length - 1 }));
         }
-        for (const own of columns.values()) {
-            const slacks = own.map(cell => slack[side](cell));
-            const smallest = Math.max(0, least(slacks));
-            const isShared = slacks.filter(value => value - smallest <= 1).length > 1;
-            for (const cell of own) cell[side === 'left' ? 'insetLeft' : 'insetRight'] = isShared ? Math.min(14, Math.max(smallest, 1.5)) : usual(cell, smallest);
+        for (const own of all.values()) {
+            own.least = least(own.slacks.map(({ slack }) => slack));
+            own.most = most(own.slacks.map(({ slack }) => slack));
+            const near = own.slacks.filter(({ slack }) => slack - own.least <= 0.7);
+            Object.assign(own, { near: near.length, goingOn: near.filter(({ goesOn }) => goesOn).length });
         }
+        return all;
     };
-    const narrow = value => Math.min(5.4, Math.max(value, 1.5));
-    measure('left', 'column', (cell, smallest) => narrow(Math.min(smallest, Math.max(0, slack.right(cell)))));
-    measure('right', 'right', (cell, smallest) => narrow(Math.min(smallest, Math.max(0, slack.left(cell)))));
-    // Texts of one width in the middle of a narrow column, such as numbers, share a space that is no margin
-    const columns = new Map();
+    const lefts = slacksBy('column', (cell, line) => line.x0 - cell.x0);
+    const rights = slacksBy('right', (cell, line) => cell.x1 - line.x1);
+    // A column of texts that go on over lines shows its own, as beside the gap between two languages
     for (const cell of filled) {
-        const key = `${cell.column} ${cell.right}`;
-        if (!columns.has(key)) columns.set(key, []);
-        columns.get(key).push(cell);
-    }
-    for (const own of columns.values()) {
-        const isMiddle = cell => cell.lines.length === 1 && Math.abs(slack.left(cell) - slack.right(cell)) <= 1.5 && slack.left(cell) > 5.4 + 2.6;
-        if (own.length > 1 && own.every(isMiddle)) for (const cell of own) Object.assign(cell, { insetLeft: 5.4, insetRight: 5.4 });
+        const [starts, ends] = [lefts.get(cell.column), rights.get(cell.right)];
+        for (const [side, own] of [['insetLeft', starts], ['insetRight', ends]]) {
+            if (own.least > cell[side] && own.least <= 14 && own.goingOn > 1) cell[side] = own.least;
+            // And one that begins further out than the others has less
+            else if (side === 'insetLeft' && own.least >= 0 && own.least < cell[side] - 1 && own.near > 1) cell[side] = Math.max(own.least, 1.5);
+        }
+        // Where all its texts begin at the same margin and none comes nearer to the other side, that has it too
+        // (All as wide, they can just as well stand in the middle)
+        const start = starts.least;
+        if (starts.slacks.length > 2 && start > cell.insetRight && start <= 14 && starts.most - start <= 0.7 && ends.least >= start && ends.most - ends.least > 1.5) cell.insetRight = start;
     }
 }
 

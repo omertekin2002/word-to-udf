@@ -41,7 +41,7 @@ test('a chunk takes one body paragraph place, under the heading before it', asyn
         [{ example: 'afchunk.mht', location: { kind: 'paragraph', paragraph: 2, heading: 'AÇIKLAMALAR' } }]);
     // The paragraph after the chunk counts on from it
     assert.deepEqual(finding(parsed, 'hiddenText').occurrences,
-        [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 3, heading: 'AÇIKLAMALAR' } }]);
+        [{ example: '', location: { kind: 'paragraph', paragraph: 3, heading: 'AÇIKLAMALAR' } }]);
 });
 
 test('a chunk in a table cell is reported at that cell', async () => {

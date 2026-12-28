@@ -111,7 +111,7 @@ test('no finding example carries a line feed typed inside w:t', async () => {
     assert.equal(content.includes('gizli'), false);
     assert.ok(content.includes('Ek 1'), content);
     const findings = findingSummaries(parsed.findings);
-    assert.deepEqual(findings.find(finding => finding.code === 'hiddenText').examples, ['gizli not']);
+    assert.deepEqual(findings.find(finding => finding.code === 'hiddenText').examples, []);
     assert.deepEqual(findings.find(finding => finding.code === 'hyperlinks').examples, ['Ek 1 → ornek.example/ek']);
     const occurrences = JSON.parse(JSON.stringify(parsed.findings)).flatMap(finding => finding.occurrences || []);
     for (const finding of findings) {

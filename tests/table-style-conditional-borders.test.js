@@ -22,7 +22,9 @@ const table = ({ tblPr = '', rows }) => '<w:tbl>' +
         return `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(r(text), pPr)}</w:tc>`;
     }).join('')}</w:tr>`).join('') +
     '</w:tbl>';
-const tableStyle = (id, { tblPr = '', conditional = '' } = {}) =>
+// Word writes both band sizes in a style with banded formats: without them it draws no bands
+const BANDS = '<w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>';
+const tableStyle = (id, { tblPr = BANDS, conditional = '' } = {}) =>
     `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/><w:basedOn w:val="TableNormal"/>` +
     `${tblPr ? `<w:tblPr>${tblPr}</w:tblPr>` : ''}${conditional}</w:style>`;
 const tblStylePr = (type, inner) => `<w:tblStylePr w:type="${type}">${inner}</w:tblStylePr>`;

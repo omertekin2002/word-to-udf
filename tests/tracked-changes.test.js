@@ -136,7 +136,7 @@ test('a paragraph with a deleted mark that keeps some text is joined to the next
     assert.equal(doc.querySelectorAll('elements > paragraph')[1].getAttribute('Alignment'), '2');
     assert.deepEqual(finding(parsed).occurrences, [{ example: 'Kalan metin Üçüncü', location: { kind: 'paragraph', paragraph: 2 } }]);
     // Word still counts both
-    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 4 } }]);
+    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: '', location: { kind: 'paragraph', paragraph: 4 } }]);
 });
 
 test('several deleted marks in a row join into one paragraph, across a paragraph emptied by the deletions', async () => {
@@ -179,7 +179,7 @@ test('a paragraph whose mark is deleted but which holds no deleted run and only 
     assert.ok(!content.includes('gizli'));
     assert.equal(finding(parsed).count, 1);
     // The hidden text is still noted, as for any hidden run
-    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 2 } }]);
+    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: '', location: { kind: 'paragraph', paragraph: 2 } }]);
 });
 
 test('a moved-away paragraph (its mark in w:moveFrom) is left out where it was and kept where it went', async () => {
@@ -193,7 +193,7 @@ test('a moved-away paragraph (its mark in w:moveFrom) is left out where it was a
 test('finding locations after a removed paragraph keep Word\'s ¶ numbering', async () => {
     const { parsed } = await convertBody(
         p(r('Birinci')) + deletedParagraph('Silinen') + deletedParagraph('Bir silinen daha') + p(r('Dördüncü') + hidden('gizli')));
-    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 4 } }]);
+    assert.deepEqual(finding(parsed, 'hiddenText').occurrences, [{ example: '', location: { kind: 'paragraph', paragraph: 4 } }]);
     assert.deepEqual(finding(parsed).occurrences.map(o => o.location.paragraph), [2, 3]);
 });
 
@@ -204,7 +204,7 @@ test('a deleted heading names no place after it', async () => {
     const { parsed } = await convertBody(
         heading(r('AÇIKLAMALAR')) + heading(del('ESKİ BAŞLIK'), markDeleted) + p(r('Metin') + hidden('gizli')), { styles });
     assert.deepEqual(finding(parsed, 'hiddenText').occurrences,
-        [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 3, heading: 'AÇIKLAMALAR' } }]);
+        [{ example: '', location: { kind: 'paragraph', paragraph: 3, heading: 'AÇIKLAMALAR' } }]);
 });
 
 test('a deleted row is left out; the other rows, their cells, merges and borders are unchanged', async () => {
@@ -258,7 +258,7 @@ test('rows after a deleted row keep Word\'s row numbers in finding locations', a
         [p(r('C')), p(r('D') + hidden('gizli'))]
     ]));
     assert.deepEqual(finding(parsed, 'hiddenText').occurrences,
-        [{ example: 'gizli', location: { kind: 'cell', table: 1, row: 3, cell: 2 } }]);
+        [{ example: '', location: { kind: 'cell', table: 1, row: 3, cell: 2 } }]);
 });
 
 test('a table whose rows are all deleted is left out, and the next table keeps its number', async () => {
@@ -273,7 +273,7 @@ test('a table whose rows are all deleted is left out, and the next table keeps i
         { example: '', location: { kind: 'cell', table: 1, row: 2, cell: 1 } }
     ]);
     assert.deepEqual(finding(parsed, 'hiddenText').occurrences,
-        [{ example: 'gizli', location: { kind: 'cell', table: 2, row: 1, cell: 2 } }]);
+        [{ example: '', location: { kind: 'cell', table: 2, row: 1, cell: 2 } }]);
 });
 
 test('an inserted row is kept and reported at its first cell, besides its inserted text', async () => {

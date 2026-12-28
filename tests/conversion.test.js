@@ -1009,7 +1009,7 @@ test('exact and at-least line spacing give the height of the text as LineSpacing
     assert.equal(spacingOf(doc, content, 'From style').LineSpacing, '0.5');
 });
 
-test('the line height and its rule are inherited separately', async () => {
+test('a line height without a rule counts lines, whatever rule its style has', async () => {
     const { doc, content } = await convertBody(
         styled('OneHalf', run('Direct exact rule'), '<w:spacing w:lineRule="exact"/>') +
         styled('Exact', run('Direct line under an exact rule'), '<w:spacing w:line="480"/>') +
@@ -1019,7 +1019,7 @@ test('the line height and its rule are inherited separately', async () => {
         });
 
     assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), { ...NO_SPACING, LineSpacing: '0.57' });
-    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), { ...NO_SPACING, LineSpacing: '1.09' });
+    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), { ...NO_SPACING, LineSpacing: '1.0' });
     assert.equal(spacingOf(doc, content, 'Direct auto rule').LineSpacing, '0.5');
 });
 
