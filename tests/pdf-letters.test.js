@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { assertOffsetsInBounds } = require('./helpers');
+const { assertOffsetsInBounds, loadConverter } = require('./helpers');
 const { PdfPage, buildPdf, compositeFont, convertPdf, numbersOf, numberOf, widthOf } = require('./helpers/pdf');
 
 // Which letter, in which font, color and size, each code of a PDF shows: what the page shows is
@@ -479,6 +479,14 @@ test('the text given for a letter that something covers is written nowhere', asy
     assert.ok(result.codes.includes('pdfCoveredText'));
 });
 
+test('other text given for a glyph that plainly shows something else isn\'t written', async () => {
+    const { font, objects } = compositeFont({ ...mapOf('Tutar: █*5a'), [numberOf('А')]: 'А' }, { widths: narrowSpace });
+    // Blocks and stars over a number, another digit, another letter; a letter of another script looks the same
+    const parts = ['Tutar: ', ['4', '█'], ['8', '█'], ' ', ['9', '*'], ' ', ['6', '5'], ' ', ['b', 'a'], ' ', ['A', 'А']];
+    const result = await convert(new PdfPage().draw(drawWith(72, 100, parts)), { fonts: { C: font }, objects });
+    assert.deepEqual(texts(result), ['Tutar: ██ * 5 a A']);
+});
+
 test('ș and ˮ are ş and ” in a Turkish text whose font shares their glyphs, not in Romanian', async () => {
     const text = 'Davacı “șirket sözleșmeyi” feshetmiștir';
     const write = async (own, map) => {
@@ -802,4 +810,25 @@ test('the letters of TeX\'s own code page are put right in fonts of dots, units 
     write(latin, 100, 'Depo 40 m³ye kadar §5 ve §7 uygundur', {});
     const right = await convert(latin, { fonts: { T: font }, objects });
     assert.ok(right.content.includes('m³ye') && right.content.includes('§5'), right.content);
+});
+
+test('TeX\'s code page is used only for LaTeX\'s own fonts and those that show it themselves', () => {
+    const { PdfParser } = loadConverter();
+    const parser = new PdfParser({ loadLibrary: null, renderRegion: null });
+    const cork = { ş: 0xB3, ğ: 0xA7 };
+    const write = (font, y, text, own = {}) => Array.from(text, (letter, i) => {
+        const code = own[letter] || letter.charCodeAt(0);
+        font.codes.set(code, { raw: true });
+        return { text: String.fromCharCode(code), code, font, unread: false, x0: 72 + i * 6, x1: 78 + i * 6, y, size: 12, spaced: 0 };
+    });
+    const makeFont = (id, more) => ({ id, codes: new Map(), ...more });
+    const dots = makeFont('dots', { isType3: true });
+    const texts = [
+        write(dots, 100, 'şirket ile yapılmış değil sözleşme', cork),
+        // Documents bound together with it: one in a font as Word embeds it, one in a font of TeX's
+        write(makeFont('word', { embedded: true }), 130, 'Depo 25°C ve «temiz»'),
+        write(makeFont('tex', { embedded: true }), 160, 'sözleşme taşınmaz ağır', cork)
+    ];
+    parser.fixTexLetters([{ chars: texts.flat() }]);
+    assert.deepEqual(texts.map(chars => chars.map(({ text }) => text).join('')), ['şirket ile yapılmış değil sözleşme', 'Depo 25°C ve «temiz»', 'sözleşme taşınmaz ağır']);
 });

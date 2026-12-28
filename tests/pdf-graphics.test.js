@@ -289,6 +289,62 @@ test('a digit drawn as a shape is written as a picture, alone and among words dr
     assert.ok(!codes.includes('pdfDrawings'));
 });
 
+test('digits drawn as shapes in lines one under the other each stay in their own line', async () => {
+    const page = letterPage();
+    for (let i = 0; i < 8; i++) {
+        page.text(72, 300 + i * 15, 'Kalem').text(120, 300 + i * 15, 'adet');
+        glyph(page, 108, 300 + i * 15);
+    }
+    const { drawn, codes } = await convert(page);
+    assert.deepEqual(drawn.map(({ box }) => Math.round(box.y1)), [0, 1, 2, 3, 4, 5, 6, 7].map(i => 300 + i * 15));
+    assert.ok(!codes.includes('pdfDrawings'));
+});
+
+test('small letters drawn as shapes, thin ones and dashes too, are kept', async () => {
+    // "1/4" of 8 points: each sign is thinner than 3 points, and the whole narrower than 10
+    const page = letterPage().text(72, 300, 'Oran:', { size: 8 });
+    shape(page, [[100, 295.5], [101.5, 294.6], [101.5, 299.6], [102.6, 300], [100, 300], [100.9, 299.6], [100.9, 295.6]], { close: true, operator: 'f' });
+    shape(page, [[104.6, 294.6], [105.1, 294.6], [103.4, 300], [102.9, 300]], { close: true, operator: 'f' });
+    shape(page, [[108, 294.6], [108.7, 294.6], [108.7, 300], [108, 300], [108, 298.7], [105.6, 298.7], [105.6, 298.2]], { close: true, operator: 'f' });
+    const [{ box }] = (await convert(page)).drawn;
+    assert.ok(box.x0 <= 100 && box.x1 >= 108.6, JSON.stringify(box));
+    // "- 7 -", as a page's number can be: the dashes a space away
+    const dashes = letterPage().text(72, 300, 'Sayfa');
+    glyph(dashes, 118, 300);
+    dashes.fill(111, 296.6, 114.4, 297.6, '0 0 0').fill(126.6, 296.6, 130, 297.6, '0 0 0');
+    const [{ box: whole }] = (await convert(dashes)).drawn;
+    assert.ok(whole.x0 <= 111 && whole.x1 >= 129.9, JSON.stringify(whole));
+});
+
+test('the short borders of a low row, their ends cut slanting, stay the table\'s lines', async () => {
+    const page = letterPage();
+    // As browsers draw borders of different colors: each side of a cell an area of its own
+    for (let row = 0; row < 3; row++) {
+        for (const x of [72, 172]) {
+            const [y0, y1] = [300 + row * 10, 310 + row * 10];
+            shape(page, [[x, y0], [x + 2, y0 + 2], [x + 2, y1 - 2], [x, y1]], { close: true, operator: 'f' });
+            shape(page, [[x + 100, y0], [x + 98, y0 + 2], [x + 98, y1 - 2], [x + 100, y1]], { close: true, operator: 'f' });
+            shape(page, [[x, y0], [x + 100, y0], [x + 98, y0 + 2], [x + 2, y0 + 2]], { close: true, operator: 'f' });
+            shape(page, [[x, y1], [x + 100, y1], [x + 98, y1 - 2], [x + 2, y1 - 2]], { close: true, operator: 'f' });
+            page.text(x + 6, y1 - 3, `Kalem ${row}`, { size: 6 });
+        }
+    }
+    const { parsed, drawn } = await convert(page);
+    assert.equal(drawn.length, 0);
+    assert.equal(parsed.elements.filter(({ type }) => type === 'table').length, 1);
+});
+
+test('an ornament in the page\'s margin isn\'t put into the line it happens to be level with', async () => {
+    const page = letterPage();
+    for (let y = 60; y < 800; y += 12) {
+        glyph(page, 20, y);
+        glyph(page, 570, y);
+    }
+    const { parsed, drawn } = await convert(page);
+    assert.equal(drawn.length, 0);
+    assert.deepEqual(texts(parsed.elements), texts((await convert(letterPage())).parsed.elements));
+});
+
 test('a shape the size of a letter that stands with no text is left out with a note', async () => {
     const page = letterPage();
     glyph(page, 300, 420.5);

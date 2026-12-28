@@ -241,6 +241,13 @@ test('text too transparent to be seen is left out; text that is only hard to see
     assert.ok(!twice.codes.includes('pdfCoveredText'));
 });
 
+test('a pale watermark that isn\'t written isn\'t reported as written', async () => {
+    const options = { resources: '/ExtGState << /Faint << /ca 0.1 >> >>' };
+    const { codes } = await convert(page => page.raw('q /Faint gs').text(150, 500, 'TASLAK', { size: 60, angle: 45 }).raw('Q'), options);
+    assert.ok(codes.includes('pdfRotatedText'));
+    assert.ok(!codes.includes('pdfFadedText'));
+});
+
 test('letters of a font that draws nothing for them aren\'t written', async () => {
     const font = '<< /Type /Font /Subtype /Type3 /FontBBox [0 -200 500 900] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 97 /LastChar 98 /Widths [500 500] ' +
         '/Encoding << /Differences [97 /a /b] >> /CharProcs << /a @blank /b @drawn >> /Resources << >> >>';

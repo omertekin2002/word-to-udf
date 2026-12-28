@@ -613,10 +613,21 @@ function trimGuessedWidths(chars) {
 }
 
 /**
+ * Whether two texts can be of one glyph, as far as that can be told: a letter or digit isn't drawn as
+ * another one, or as a sign. A letter of another script can look the same, and an accent can be missing.
+ */
+function canLookAlike(drawn, given) {
+    const plain = text => text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/ı/g, 'i');
+    const [a, b] = [plain(drawn), plain(given)];
+    const isLatin = text => /^[\p{Script=Latin}\p{N}\p{P}\p{S}]*$/u.test(text);
+    return !(/[a-z\d]/.test(a) || /[a-z\d]/.test(b)) || !isLatin(a) || !isLatin(b) || a.startsWith(b) || b.startsWith(a);
+}
+
+/**
  * Take the text the file gives for a letter or two (see givenTexts) for those letters: a font that draws
  * two characters alike has one of them in its map, and the file says so where it means the other. Its
- * accent, drawn on its own, is part of it. For more than that the given text can be anything, so the
- * letters the page shows are kept.
+ * accent, drawn on its own, is part of it. For more than that, or where the page plainly shows something
+ * else (a block or a star for a digit), the given text can be anything, so what the page shows is kept.
  * @returns {Array<Object>} The letters without the accents that became part of another
  */
 function writeGivenLetters(chars) {
@@ -643,7 +654,8 @@ function writeGivenLetters(chars) {
             continue;
         }
         const isOver = char => char === letter || Math.min(char.x1, letter.x1) - Math.max(char.x0, letter.x0) >= (char.x1 - char.x0) * 0.5;
-        if (!signs || signs.length > (own.length > 1 ? 1 : 3) || !own.every(isOver)) continue;
+        if (!signs || signs.length > (own.length > 1 ? 1 : 3) || !own.every(isOver) || BLOCKS[letter.text]) continue;
+        if (!letter.unread && !isSpace && !canLookAlike(letter.text, text)) continue;
         write(letter, isSpace ? ' ' : text);
         for (const char of own) if (char !== letter) joined.add(char);
     }
@@ -1828,9 +1840,13 @@ class PdfPageInterpreter {
             const edges = points.map((point, i) => [point, points[i + 1] || (closed || fills ? points[0] : null)]).filter(edge => edge[1]);
             const isSquare = edges.every(([a, b]) => Math.abs(a[0] - b[0]) <= RULE_SLANT || Math.abs(a[1] - b[1]) <= RULE_SLANT);
 
-            if (fills && !strokes && isThin && !(curved && Math.max(boxWidth(box), boxHeight(box)) < 12)) {
+            // A small "1" or "/" drawn as a shape is as thin as a line, but no plain bar, nor one with
+            // its ends cut slanting, as where two borders of a cell meet
+            const isSlanted = edges.some(([a, b]) => Math.abs(a[0] - b[0]) > RULE_SLANT && Math.abs(a[1] - b[1]) > boxHeight(box) / 2);
+            const isLetter = Math.max(boxWidth(box), boxHeight(box)) < 12 && (curved || (boxHeight(box) >= 3.5 && (isSlanted || subpath.outline.length > 6)));
+            if (fills && !strokes && isThin && !isLetter) {
                 this.addRule(box, color.fill, Math.min(boxWidth(box), boxHeight(box)), true);
-            } else if (curved || !isSquare) {
+            } else if (curved || !isSquare || (isThin && isLetter && !strokes)) {
                 this.addDrawing(box, strokes ? width : 0, { ...subpath, fills, strokes, color: fills ? color.fill : color.stroke });
             } else {
                 if (fills) rectangles.push(box);
@@ -2115,8 +2131,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     const hidden = takeHiddenLetters(interpreter);
     const isWritten = writtenPlaces(interpreter.chars);
     const isVeiled = ({ painted, body }) => interpreter.veils.some(veil => veil.order > painted && coversPoint(veil, ...body[1]));
-    // (Those almost transparent are written darker than the page shows them)
-    const faded = interpreter.faded + interpreter.chars.filter(char => char.text !== ' ' && (char.alpha < MIN_TEXT_OPACITY || isVeiled(char))).length;
+    const faded = interpreter.faded + (interpreter.veils.length > 0 ? interpreter.chars.filter(char => char.text !== ' ' && isVeiled(char)).length : 0);
     // What a font calls a block it covers others with is no letter: the page shows a bar
     const typedOver = new Set(hidden.filter(({ cover }) => cover.glyph && cover.glyph.isBar).map(({ cover: { glyph } }) => `${glyph.font.id} ${glyph.code}`));
     for (const char of interpreter.chars) if (char.isBar && typedOver.has(`${char.font.id} ${char.code}`)) char.text = '█';

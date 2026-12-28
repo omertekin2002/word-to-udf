@@ -846,9 +846,12 @@ class PdfParser {
         const known = new Set(own.map(word => word.map(char => letterOf(char) || char.text).join('')).filter(looksTurkish));
         if (known.size < (this.isTex ? 0 : 2)) return;
         this.isTex = true;
+        // Fonts of dots are LaTeX's; another, as of a document bound together with one, has to show it
+        // itself, or its "25°C" would be changed
+        const shown = new Set(own.filter(word => looksTurkish(word.map(char => letterOf(char) || char.text).join(''))).flatMap(word => word.filter(letterOf).map(({ font }) => font)));
         for (const char of own.flat()) {
             const letter = letterOf(char);
-            if (!letter) continue;
+            if (!letter || !(char.font.isType3 || shown.has(char.font))) continue;
             this.addFinding('pdfTurkishLetters', `${char.unread ? '?' : char.text} → ${letter}`);
             Object.assign(char, { text: letter, unread: false, isRecoded: true });
         }
@@ -1086,7 +1089,7 @@ class PdfParser {
         const beside = kept.filter(box => boxHeight(box) <= MAX_DRAWN_LETTER);
         for (const box of lines) {
             if (isLarge(box) || !isDrawnLetter(box) || lettersInBox(page, box).length > 0) continue;
-            if (standsInLine(page, box) || beside.some(other => isOnLineOf(box, other))) kept.push(box);
+            if (lineUnder(page, box) !== null || beside.some(other => isOnLineOf(box, other))) kept.push(box);
             // (A plain bar by itself is more likely a part of a form's boxes)
             else if (box.parts.some(part => part.points.length > 0)) result.left++;
         }
@@ -1289,10 +1292,7 @@ class PdfParser {
         page.chars = page.chars.concat(bars);
         // Once a page: how much is hidden is no one's business either
         if (page.hidden.length + page.masked > 0) this.addFinding('pdfCoveredText', '', page.number);
-        // White on the white page: words of it, not a stray dot
-        if (drawnWords(page.chars.filter(({ isBare }) => isBare)).some(word => word.filter(({ text }) => /[\p{L}\p{N}]/u.test(text)).length > 1)) this.addFinding('pdfWhiteText', '', page.number);
         for (let i = 0; i < page.cut; i++) this.addFinding('pdfCutText', '', page.number);
-        if (page.faded > 0) this.addFinding('pdfFadedText', '', page.number);
         page.hidden = [];
     }
 
@@ -1371,6 +1371,7 @@ class PdfParser {
             this.writeFractions(page);
             this.writeBlanks(page);
             this.layLines(page);
+            this.reportFaintText(page);
             // With its lines known, tables that lines close only in part can be told too
             page.tables = null;
             page.strokes = null;
@@ -1495,6 +1496,17 @@ class PdfParser {
             this.addFinding('pdfOverlaps', line.text, page.number);
             page.overlays.push(line);
         }
+    }
+
+    /** Report the text written that the page hardly shows: once a page, and not what was left out as a watermark */
+    reportFaintText(page) {
+        const words = [...page.lines, ...page.overlays].flatMap(line => line.words).map(({ chars }) => chars);
+        // White on the white page: words of it, not a stray dot
+        const isWhite = word => word.filter(({ isBare, text }) => isBare && /[\p{L}\p{N}]/u.test(text)).length > 1;
+        if (words.some(isWhite)) this.addFinding('pdfWhiteText', '', page.number);
+        // Written darker than the page shows it
+        const isFaint = ({ alpha }) => alpha < MIN_TEXT_OPACITY;
+        if (page.faded > 0 || words.some(word => word.some(isFaint))) this.addFinding('pdfFadedText', '', page.number);
     }
 
     /**
