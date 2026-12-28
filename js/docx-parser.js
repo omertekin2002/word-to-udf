@@ -4396,6 +4396,8 @@ const HAS_WORDS = /[\p{L}\p{N}]/u;
 // to disappear on the other
 const SAME_COLOR_STEP = 24;
 const SAME_COLOR_CONTRAST = 1.1;
+// The contrast on white, or next to it, up to which a color of any hue is lost to the eye: a pale yellow
+const PALE_COLOR_CONTRAST = 1.04;
 
 /**
  * Whether text in a color can't be seen on a background: they are the same, or as good as
@@ -4404,7 +4406,9 @@ const SAME_COLOR_CONTRAST = 1.1;
  * @returns {boolean} false for one that can't be read
  */
 function blendsIn(color, background) {
-    if (!(contrastRatio(color, background) <= SAME_COLOR_CONTRAST)) return false;
+    const contrast = contrastRatio(color, background);
+    if (!(contrast <= SAME_COLOR_CONTRAST)) return false;
+    if (contrast <= PALE_COLOR_CONTRAST && contrastRatio(background, '#FFFFFF') <= SAME_COLOR_CONTRAST) return true;
     // Red and green of one brightness have no contrast, but are told apart
     const channels = hex => [0, 2, 4].map(at => parseInt(hex.replace('#', '').slice(at, at + 2), 16));
     const other = channels(background);

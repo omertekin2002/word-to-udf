@@ -330,3 +330,11 @@ test('a list marker with a transparent fill stays unseen with its text', async (
     assert.equal(contents(doc, content).find(([text]) => text.startsWith('Tanık'))[1], WHITE);
     assert.equal(found(parsed, 'sameColorText').count, 1);
 });
+
+test('yellow too pale to be read on white is reported, a full yellow isn\'t', async () => {
+    const pale = await convertBody(p(r('Soluk ad', color('FFFFC0'))) + p(r('Son')));
+    assert.ok(pale.content.includes('Soluk ad'));
+    assert.equal(found(pale.parsed, 'sameColorText').count, 1);
+    const yellow = await convertBody(p(r('Sarı ad', color('FFFF00'))) + p(r('Son')));
+    assert.equal(found(yellow.parsed, 'sameColorText'), undefined);
+});
