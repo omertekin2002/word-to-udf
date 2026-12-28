@@ -10680,7 +10680,8 @@ class DocxParser {
                 const { numbering, place, items, layout } = paragraph;
                 if (!numbering) continue;
                 const marker = this.countListItem(numbering, place, counts);
-                paragraph.marker = this.placeTextMarker(layout, marker, place);
+                // A level that shows nothing still counts and sets the layout, but has no marker to write
+                paragraph.marker = this.placeTextMarker(layout, marker, place) || [];
                 const text = paragraphText({ runs: items });
                 if (marker.lost) this.noteFindings[type][id].push(['listMarkers', shortExample(text)]);
                 else if (marker.text) this.noteFindings[type][id].push(['listNumbersAsText', shortExample(`${marker.text} ${text}`)]);
