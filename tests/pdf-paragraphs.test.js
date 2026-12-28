@@ -991,9 +991,10 @@ test('a line in bold whose sentence goes on in the next one is no heading', asyn
 
 test('a text that starts right after its item\'s number, at a tab stop too near, keeps a space', async () => {
     const page = new PdfPage();
-    page.text(72, 90, '9)').text(94, 90, prose('Kiracı', 5)).text(72, 110, '10)').text(72 + widthOf('10)', 12) + 0.4, 110, 'İcra memuru bedeli almıştır.').text(72, 130, '11)').text(72 + widthOf('11)', 12) + 0.4, 130, '5237 sayılı Kanun uygulanır.');
+    page.text(72, 90, '9)').text(94, 90, prose('Kiracı', 5)).text(72, 110, '10)').text(72 + widthOf('10)', 12) + 0.4, 110, 'İcra memuru bedeli almıştır.').text(72, 130, '11)').text(72 + widthOf('11)', 12) + 0.4, 130, '5237 sayılı Kanun uygulanır.')
+        .text(72, 160, 'VIII.').text(72 + widthOf('VIII.', 12) + 0.3, 160, 'Gerçekten de bedel ödenmiştir.');
     const all = texts(await convert(page));
-    assert.deepEqual(all.slice(-2).map(text => text.replace('→', ' ')), ['10) İcra memuru bedeli almıştır.', '11) 5237 sayılı Kanun uygulanır.']);
+    assert.deepEqual(all.slice(-3).map(text => text.replace('→', ' ')), ['10) İcra memuru bedeli almıştır.', '11) 5237 sayılı Kanun uygulanır.', 'VIII. Gerçekten de bedel ödenmiştir.']);
 });
 
 test('an item of a list isn\'t centered over the shorter one below it that has the same middle', async () => {
@@ -1020,4 +1021,30 @@ test('a date under another, further below it than the lines of the text beside t
     page.paragraph(y + 30, prose('Taraflar', 30), { justify: true });
     const all = texts(await convert(page));
     for (const [date, [first]] of rows) assert.ok(all.some(text => text.startsWith(`${date}→${first.slice(0, 20)}`)), all.join('|'));
+});
+
+test('a paragraph whose first line ends as far from the edge as it starts goes on with a line that fills the width', async () => {
+    const page = new PdfPage();
+    let y = 90;
+    const indented = lines => {
+        lines.forEach((line, i) => page.text(i === 0 ? 108 : 72, y + i * 14, line));
+        y += lines.length * 14 + 6;
+    };
+    indented([filled(108, 519, 2), filled(72, 520, 5), 'talep olunur.']);
+    indented([filled(108, 518, 7), filled(72, 520, 1), 'talep olunur.']);
+    // The line under it reaches the edge itself
+    const under = `2018/228 E. ${filled(72 + widthOf('2018/228 E. ', 12), 526, 8)}`;
+    page.text(108, y, filled(108, 36 + widthOf(under, 12), 4, { last: 'Mahkemesinin' })).text(72, y + 14, under).text(72, y + 28, 'talep olunur.');
+    const all = texts(await convert(page));
+    assert.equal(all.length, 3, all.join('|'));
+});
+
+test('a line under the text of an item goes on with it, though it is a little further down than usual', async () => {
+    const page = new PdfPage();
+    page.paragraph(90, prose('Taraflar', 60), { size: 10, leading: 12 });
+    const item = filled(120, 505, 3, { last: 'bağlamıştır;' });
+    page.text(104, 230, 'c)').text(120, 230, item).text(120, 246.3, 'Hesap bilirkişisi ise bölümü ödememiştir.');
+    page.paragraph(280, prose('Kiracı', 60), { size: 10, leading: 12 });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('c)') && text.endsWith('ödememiştir.')), all.join('|'));
 });

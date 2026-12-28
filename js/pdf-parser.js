@@ -2079,9 +2079,9 @@ class PdfParser {
         const thresholds = this.wordGaps(gaps, between, size, letters);
 
         // The text after an item's number that all but fills the room up to its tab stop: "10)" and "İcra"
-        const closing = letters.slice(0, 8).findIndex(({ text }) => text === ')');
-        const isAfterNumber = closing > 0 && closing + 1 < letters.length && /^\(?(?:\d{1,3}|\p{Ll}|[ivxlc]{1,6})\)$/u.test(letters.slice(0, closing + 1).map(({ text }) => text).join('')) &&
-            letters[closing + 1].show !== letters[closing].show && gaps[closing] >= 0 && /^["“\p{Lu}\d]/u.test(letters[closing + 1].text);
+        const closing = letters.slice(0, 8).findIndex(({ text }) => text === ')' || text === '.');
+        const isAfterNumber = closing > 0 && closing + 1 < letters.length && /^(?:\(?(?:\d{1,3}|\p{Ll}|[ivxlc]{1,6})\)|\d{1,3}\.|[IVXLC]{1,6}\.)$/u.test(letters.slice(0, closing + 1).map(({ text }) => text).join('')) &&
+            letters[closing + 1].show !== letters[closing].show && gaps[closing] >= 0 && (letters[closing].text === '.' ? /^["“\p{Lu}]/u : /^["“\p{Lu}\d]/u).test(letters[closing + 1].text);
 
         const words = [];
         letters.forEach((char, i) => {
@@ -6840,8 +6840,8 @@ class PdfParser {
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
         // (Where only uneven lines show the edge, it can be nearer: enough for a sentence that goes on, or for a
-        // line no further down than those of a paragraph are)
-        const isClose = Boolean(last.pitchInside) && line.y > last.y && line.y - last.y <= last.pitchInside + 0.7;
+        // line no further down than those of a paragraph are, or one that starts further out than paragraphs do)
+        const isClose = line.y > last.y && (last.pitchInside ? line.y - last.y <= last.pitchInside + 0.7 : Boolean(first.startsIn) && !line.startsIn && !line.isItem && line.x0 < first.x0 - SAME_POSITION);
         const isRagged = Boolean(area.ragged) && area.ragged.right === right && area.ragged.left === area.left && (goesOn || isClose);
         const edge = (isRagged ? area.ragged.from : right) - 1.5;
         const isFull = last.x1 + needed >= edge || (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= edge);
@@ -6928,7 +6928,10 @@ class PdfParser {
         const size = Math.max(line.size, last.size);
         // A raised mark or a larger word pushes lines apart; else the least more is space between paragraphs
         const isUneven = [last, line].some(({ words, size: own }) => words.some(({ chars }) => chars.some(char => char.size > own * 1.05 || char.size < own * 0.85)));
-        const isOpen = goesOn || (isFull && !SENTENCE_END.test(last.text));
+        // (a line that starts under the text of an item, whose own had no more room, goes on with it)
+        const first = group[0];
+        const isUnderItem = isFull && startsWithMarker(first) && first.words.length > 1 && !startsWithMarker(line) && first.words[1].x0 > first.x0 + SAME_POSITION && Math.abs(line.x0 - first.words[1].x0) <= 0.6;
+        const isOpen = goesOn || isUnderItem || (isFull && !SENTENCE_END.test(last.text));
         const largest = Math.max(line.size, ...line.words.flatMap(word => word.chars.map(char => char.size)));
         const slack = usual => (isOpen || isUneven ? usual * 0.31 : 1.5) + (largest - line.size) * 1.2;
         if (group.length > 1) {
@@ -7003,8 +7006,8 @@ class PdfParser {
         if (isSet(last)) return null;
         // An indented first line can end as far from the edge as it starts, and the next one nearly fill the width:
         // then the text goes back to the margin where the next word had no room, or others are indented alike
-        // (or it starts right at the margin and stops short of the edge)
-        const isAtMargin = Math.abs(line.x0 - area.left) <= 0.6 && area.right - line.x1 > 1.5;
+        // (or it starts right at the margin and stops short of the edge, or fills the width under a line others are indented like)
+        const isAtMargin = Math.abs(line.x0 - area.left) <= 0.6 && (area.right - line.x1 > 1.5 || Boolean(last.startsIn));
         const isIndented = group.length === 1 && last.x0 > area.left + 8 && line.x0 <= area.left + SAME_POSITION && !this.isOneHeading(last, line) &&
             (last.isIndentedAlike || isAtMargin || this.goesOn(last, line)) && last.x1 + this.neededRoom(last, line) >= area.right - 1.5;
         if (isIndented) return null;

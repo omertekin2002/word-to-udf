@@ -1204,7 +1204,7 @@ function splitByText(table, page) {
             // (In columns of prose, the room at the ends of its lines tells a row from a sentence)
             const isProse = piece.length > 2 && areProse(piece, columns.xs);
             const found = (piece.length > 2 && ((isProse && proseRows(piece, columns.xs)) || tableRows(piece, columns.xs) || proseRows(piece, columns.xs))) || [piece];
-            const values = valueRows(piece, columns.xs);
+            const values = valueRows(piece, columns.xs) || (piece.length > 1 && areRowsOfOneLine(piece, [table.x0, ...columns.xs, table.x1]) ? piece.map(line => [line]) : null);
             return values && values.length > found.length ? values : found;
         }));
         const parts = split.map(own => own.flat());
@@ -1234,11 +1234,21 @@ function splitByText(table, page) {
     return result;
 }
 
-/** Whether every line has a text in each column, and those of two columns are whole amounts */
-function hasAmountsInEach(lines, xs) {
-    const columns = [0, ...xs].map((x, k) => lines.map(({ spans }) => spans.filter(({ from }) => (k === 0 || from >= x - 1) && !(from >= xs[k] - 1))));
-    return columns.every(own => own.every(spans => spans.length === 1)) &&
-        columns.slice(1).filter(own => own.every(([{ words }]) => WHOLE_VALUE.test(words.map(({ text }) => text).join(' ')))).length > 1;
+/**
+ * Whether every line is a row of its own: it has a text in each column, and those of two columns are whole
+ * amounts, or none goes on with a small letter and a column had room for the next line's first word
+ * @param {Array<number>} xs - The edges of the columns, the table's own among them
+ */
+function areRowsOfOneLine(lines, xs) {
+    const columns = xs.slice(1).map((x, k) => lines.map(({ spans }) => spans.filter(({ from }) => (k === 0 || from >= xs[k] - 1) && (k === xs.length - 2 || from < x - 1))));
+    if (!columns.every(own => own.every(spans => spans.length === 1))) return false;
+    const isAmount = ([{ words }]) => WHOLE_VALUE.test(words.map(({ text }) => text).join(' '));
+    if (columns.slice(1).filter(own => own.every(isAmount)).length > 1) return true;
+    if (columns.length < 4 || columns.some(own => own.slice(1).some(([{ words }]) => /^\p{Ll}/u.test(words[0].text)))) return false;
+    // (as far from the column's right edge as the texts start from its left one)
+    const hasRoom = (own, k) => own.slice(1).every(([{ words: [word] }], i) =>
+        own[i][0].to + word.x1 - word.x0 + word.chars[0].size * 0.25 < xs[k + 1] - (least(own.map(([{ from }]) => from)) - xs[k]));
+    return columns.some(hasRoom);
 }
 
 /**
@@ -1271,13 +1281,14 @@ function addTextRows(table, page) {
         const isClosed = xs.slice(1).every((x, i) => [row, row + 1].every(at => at === 0 || at === ys.length - 1 || table.has(true, at, xs[i], x)));
         // (The wide spaces of justified text part no columns, as the lines tell where these are)
         const lines = isClosed ? joinCells(cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs), xs.slice(1, -1)) : [];
-        if (lines.length < 3) return [];
         const inner = xs.slice(1, -1);
+        // (Two lines can be enough)
+        if (lines.length < 3) return lines.length === 2 && areRowsOfOneLine(lines, xs) ? [rowLine([lines[0]], lines[1], table)] : [];
         const { heading, body } = headedLines(lines, inner);
         if (body.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
         // (Labels, each of a row of its own, can fill their column as prose does)
         const found = body.length < 2 ? null : (areProse(body, inner) ? null : tableRows(body, inner, true)) || labelRows(body, inner) || proseRows(body, inner) ||
-            (heading.length > 0 ? valueRows(body, inner) : null) || (hasAmountsInEach(body, inner) ? body.map(line => [line]) : null);
+            (heading.length > 0 ? valueRows(body, inner) : null) || (areRowsOfOneLine(body, xs) ? body.map(line => [line]) : null);
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
         const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;
         if (found && found.filter(isShort).length < found.length * 0.75) return [];

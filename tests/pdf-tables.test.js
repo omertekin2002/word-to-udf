@@ -1214,3 +1214,26 @@ test('a table\'s first row without a color ends at the line next to it, not at o
     assert.ok(outline(parsed).includes('KİRA SÖZLEŞMESİ'), outline(parsed).join('|'));
     assert.ok(viewOf(tablesOf(parsed)[0]).includes('Aylık Kira · 789,57 TL'));
 });
+
+test('two rows of one line each between two lines aren\'t put into one', async () => {
+    const target = page();
+    target.line(72, 120, 522, 120).line(72, 134, 522, 134).line(72, 160, 522, 160);
+    const xs = [76, 230, 280, 415, 518];
+    const row = (y, cells, font) => cells.forEach((text, k) => target.text(k > 2 ? xs[k] - widthOf(text, 10) : xs[k], y, text, { size: 10, font }));
+    row(130, ['Hizmet Kalemi', 'Birim', 'Miktar', 'Birim Fiyat', 'Tutar'], 'B');
+    const rows = [['Cam değişimi', 'ay', '144', '92.654,13 TL', '3.946.917,24 TL'], ['Zemin etüdü', 'ad.', '40', '456,91 TL', '3.754.781,93 TL']];
+    rows.forEach((cells, i) => row(144 + i * 12, cells));
+    const parsed = await convert(target);
+    assert.deepEqual(viewOf(tablesOf(parsed)[0]).slice(-2), rows.map(cells => cells.join(' · ')));
+});
+
+test('labels and values side by side in two lines are two rows where only the columns are ruled', async () => {
+    const target = page();
+    const xs = [152, 203, 324, 381, 470];
+    target.line(152, 118, 470, 118).line(152, 152, 470, 152);
+    for (const x of xs) target.line(x, 118, x, 152);
+    const rows = [['Harç', '109,52 TL', 'Kâtip', 'Alp Örnek'], ['Süre', '2 hafta', 'Hâkim', 'Can Örnek']];
+    rows.forEach((cells, i) => cells.forEach((text, k) => target.text(xs[k] + 8, 131 + i * 15, text, { size: 8 })));
+    const parsed = await convert(target);
+    assert.deepEqual(viewOf(tablesOf(parsed)[0]), rows.map(cells => cells.join(' · ')));
+});
