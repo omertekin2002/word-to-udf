@@ -1275,3 +1275,25 @@ test('a table goes on in the next column of text, and on a page with its margins
     const bound = tablesOf(await convert([sheet(100, [heading, ...rows.slice(0, 6)], false), sheet(72, [heading, ...rows.slice(6)], true)]));
     assert.deepEqual(bound.map(viewOf), [viewed]);
 });
+
+test('an amount at the end of its cell and the text at the start of the next stay in their cells, however close', async () => {
+    const xs = [72, 152, 222, 372];
+    const rows = [['Plaka', 'Km', 'Durum'], ['41 CDB 398', '77.854', 'Kusurlu'], ['54 ECC 921', '26.303', 'Onarımda'], ['43 CBD 694', '140.754', 'Kusurlu'], ['39 CCE 116', '8.594', 'Hasarsız'], ['24 EAB 359', '150.509', 'Kusurlu']];
+    const target = across(page(), levels(6), [72, 372]);
+    set(target, xs, 120, rows, ['ccc', 'lrl'], 2.7);
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), rows.map(row => row.join(' · ')));
+});
+
+test('a sentence the page\'s end cuts before a capital goes back to its cell where the other cells of the row are done', async () => {
+    const xs = [72, 297, 522];
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    first.table(xs, [690, 708, 762], [['İddia', 'Yanıt']]);
+    ['Kefil hisse devrini yalnızca iş saatleri', 'dışında onarmış ve bunu 4967 sayılı'].forEach((text, i) => first.text(77, 722 + i * 14, text));
+    ['Hak kaybı doğmuştur.'].forEach(text => first.text(302, 722, text));
+    second.table(xs, [72, 104, 122], [[], ['Belediye arsa payını düzeltmiştir.', 'Bu husus kabul edilmiştir.']]);
+    second.text(77, 86, 'Kanunun 159. maddesinin ilk fıkrasına dayandırmıştır.');
+    second.paragraph(200, BODY);
+    const [table] = tablesOf(await convert([first, second]));
+    assert.deepEqual(viewOf(table).slice(1), ['Kefil hisse devrini yalnızca iş saatleri dışında onarmış ve bunu 4967 sayılı Kanunun 159. maddesinin ilk fıkrasına dayandırmıştır. · Hak kaybı doğmuştur.',
+        'Belediye arsa payını düzeltmiştir. · Bu husus kabul edilmiştir.']);
+});

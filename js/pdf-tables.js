@@ -452,24 +452,29 @@ const ITEM_NUMBER = /^(?:[\p{L}\p{N}]{1,3}[.):-]+|\P{L}?)$/u;
 /**
  * Whether a space hardly wider than one between words parts two columns, as where the text of a cell
  * fills it: two other lines near have a wide space that starts or ends there, or begin there, or have
- * one just like it that isn't the space after an item's number
+ * one just like it that isn't the space after an item's number. One no wider than the margins of two
+ * cells can leave takes four lines of different words that have it at the very same place.
  */
 function isColumnGap(lines, line, from, to) {
     if (!columnEdges.has(lines)) {
         const edges = [];
         for (const { words, size, y } of lines) {
             edges.push({ y, from: -Infinity, to: words[0].x0, isWide: true, isMarker: false });
-            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.55) edges.push({ y, from: words[i].x1, to: word.x0, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: ITEM_NUMBER.test(words[i].text) }); });
+            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.4) edges.push({ y, from: words[i].x1, to: word.x0, texts: [words[i].text, word.text], isNarrow: word.x0 - words[i].x1 < size * 0.55, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: ITEM_NUMBER.test(words[i].text) }); });
         }
         columnEdges.set(lines, edges);
     }
     const near = columnEdges.get(lines).filter(edge => Math.abs(edge.y - line.y) > line.size * 0.5 && Math.abs(edge.y - line.y) < line.size * 20);
+    if (to - from < line.size * 0.55) {
+        const alike = near.filter(edge => !edge.isMarker && edge.texts && Math.abs(edge.from - from) <= 0.7 && Math.abs(edge.to - to) <= 0.7);
+        return alike.length > 2 && [0, 1].every(side => new Set(alike.map(({ texts }) => texts[side])).size > 1);
+    }
     const isAt = (a, b) => Math.abs(a - b) <= 1.5;
     // (Of an item's number, the lines under its first one begin there)
     const [marker] = line.words.filter(word => isAt(word.x1, from));
     const isItem = marker === line.words[0] && ITEM_NUMBER.test(marker.text);
     return near.filter(edge => edge.isWide && (edge.from > -Infinity || !isItem) && isAt(edge.to, to)).length > 1 || near.filter(edge => edge.isWide && isAt(edge.from, from)).length > 1 ||
-        near.filter(edge => !edge.isMarker && isAt(edge.from, from) && isAt(edge.to, to)).length > 1;
+        near.filter(edge => !edge.isMarker && !edge.isNarrow && isAt(edge.from, from) && isAt(edge.to, to)).length > 1;
 }
 
 /**
@@ -490,7 +495,7 @@ function textSpans(lines, box, around = lines) {
             if (middle <= box.x0 - 1 || middle >= box.x1 + 1) continue;
             const last = spans[spans.length - 1];
             const gap = last ? word.x0 - last.to : 0;
-            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.55 && isColumnGap(around, line, last.to, word.x0))) {
+            if (last && gap < line.size * 0.9 && !(gap >= line.size * 0.4 && isColumnGap(around, line, last.to, word.x0))) {
                 last.to = Math.max(last.to, word.x1);
                 last.words.push(word);
             } else {
@@ -610,11 +615,11 @@ function joinLoneColumns(columns, rows) {
 function textColumns(rows) {
     const filled = rows.filter(lines => lines.length > 0);
     const size = median(filled.flatMap(lines => lines.map(line => line.size)));
-    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.55);
+    const spansOf = lines => joinSpans(lines.flatMap(line => line.spans), size * 0.38);
     const spans = rows.map(spansOf);
     const parted = spans.filter(own => own.length > 1);
     if (parted.length < 2) return null;
-    const columnsOf = own => joinLoneColumns(joinSpans(own.flat(), size * 0.6), own);
+    const columnsOf = own => joinLoneColumns(joinSpans(own.flat(), size * 0.38), own);
     let columns = columnsOf(parted);
     let gaps = null;
     if (parted.length > 3) {

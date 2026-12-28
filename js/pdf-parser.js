@@ -8108,7 +8108,13 @@ class PdfParser {
         const isOnlyRest = others.length > 2 && others.every(({ cells: [cell] }) => cell.vMergeContinue || this.cellText(cell) !== '') && filled.includes(pairs[0]) &&
             !written.includes(pairs[0]) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart &&
             written.every(({ cell, text }) => isProse(text) && isProse(this.cellText(cell)));
-        const isCut = written.length > 0 && (isOnlyRest || (written.every(carriesOn) && (isUnlabelled || written.some(isLong))));
+        // Nor is a row begun where a sentence of several lines has no end yet and the other cells are done
+        const isUnfinished = written.length < filled.length && written.every(({ cell, other, text }) => {
+            const { lines, runs } = cell.blocks[cell.blocks.length - 1];
+            return Boolean(lines) && lines.length > 1 && lines[0].words.length > 2 && /[\p{L},]\s*$/u.test(runs.map(run => run.text || '').join('')) &&
+                isProse(text) && this.runsOnInto(cell.blocks[cell.blocks.length - 1], other.blocks[0]);
+        });
+        const isCut = written.length > 0 && (isOnlyRest || isUnfinished || (written.every(carriesOn) && (isUnlabelled || written.some(isLong))));
         // Without a line at the page's end, the rows' other lines tell that a row goes on, if its
         // first text isn't followed by another one
         const isOpen = table.isOpenAtFoot && next.isOpenAtTop && !table.hasOpenRows && !next.hasOpenRows && written.length > 0 && written.every(pair => filled.includes(pair)) &&
