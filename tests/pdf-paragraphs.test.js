@@ -1141,3 +1141,41 @@ test('two lines of an item\'s text that end at one place are not centered where 
     const all = texts(await convert(page));
     assert.equal(all.length, 3, all.join('|'));
 });
+
+test('the last word of an item in one column stays under its line beside a widely spaced text in the other', async () => {
+    const page = new PdfPage().line(298, 60, 298, 400);
+    const right = ['Tarafların sunduğu belgeler', 'incelenmiştir ve kayda alınmış', 'olup karar bekleniyor.'];
+    [['Davalının beyanı ve ekleri', 'hazırdır.'], ['İhale şartnamesi ve taahhütname', 'aslı;'], ['Yapı kullanma izni ve projenin', 'örneği;']].forEach(([first, second], i) => {
+        page.text(78, 88.5 + i * 62, '-').text(100, 88.5 + i * 62, first).text(100, 113.5 + i * 62, second);
+    });
+    [90, 152, 214].forEach((y, i) => page.text(334, y, right[i]).text(316, y + 25, 'giderleri üstlenmiştir.'));
+    const all = texts(await convert(page)).join('|');
+    for (const text of ['taahhütname aslı;', 'projenin örneği;']) assert.ok(all.includes(text), all);
+});
+
+test('what closes a bracket at the start of a line is no item of a list', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, filled(72, 520, 1)).text(72, 106, `${filled(72, 440, 4)} (Ek-`).text(72, 122, '1) birlikte değerlendirilmiştir.');
+    page.text(72, 150, '1) Birinci talep budur.').text(72, 178, '2) İkinci talep budur.');
+    const all = texts(await convert(page));
+    assert.equal(all.length, 3, all.join('|'));
+    assert.match(all[0], /\(Ek- ?1\) birlikte değerlendirilmiştir\.$/);
+});
+
+test('the number of an item stays before its line under a heading that starts further in', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, filled(72, 520, 1)).text(72, 104, 'karar verilmiştir.');
+    page.text(107, 140, 'I- Özel Şartlar', { font: 'B' });
+    ['Banka giderleri devretmiştir.', 'Mal sahibi ödemeyi üstlenmiştir.', 'Tedarikçi teslim etmiştir.'].forEach((text, i) => page.text(72, 157 + i * 23, `${i + 1}.`).text(92, 157 + i * 23, text));
+    const all = texts(await convert(page));
+    assert.ok(all.includes('I- Özel Şartlar'), all.join('|'));
+    assert.ok(all.some(text => /^1\.\s?→?Banka/.test(text)), all.join('|'));
+});
+
+test('an indented first line that ends as far from the edge is not centered where the next word had no room', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, filled(107, 515, 1)).text(72, 108, `${filled(72, 400, 4)}.`);
+    page.text(107, 140, filled(107, 488, 2)).text(72, 158, `${filled(72, 520, 6, { first: 'kararında' })}.`);
+    const parsed = await convert(page);
+    assert.ok(Array.from(parsed.elements || parsed).every(({ alignment }) => alignment !== 'center'));
+});

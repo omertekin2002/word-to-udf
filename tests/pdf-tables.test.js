@@ -1237,3 +1237,13 @@ test('labels and values side by side in two lines are two rows where only the co
     const parsed = await convert(target);
     assert.deepEqual(viewOf(tablesOf(parsed)[0]), rows.map(cells => cells.join(' · ')));
 });
+
+test('codes of nearly one width in the middle of their cells are centered', async () => {
+    const page = new PdfPage();
+    const rows = [['Tarih', 'Belge No', 'Tutar'], ...['A-1977', 'F-1111', 'B-0474', 'C-9515'].map((code, i) => [`0${i + 1}.04.2019`, code, `${i + 2}87,74`])];
+    page.table([72, 200, 280, 420], [90, 110, 130, 150, 170, 190], rows.map(([date, , sum], i) => [date, i === 0 ? 'Belge No' : '', sum]), { size: 10 });
+    [10, 9.7, 10, 10.3].forEach((size, i) => page.text(240 - widthOf(rows[i + 1][1], size) / 2, 124 + i * 20, rows[i + 1][1], { size }));
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [table] = tablesOf(parsed);
+    for (const row of Array.from(table.rows).slice(1)) assert.equal(row.cells[1].paragraphs[0].alignment, 'center');
+});
