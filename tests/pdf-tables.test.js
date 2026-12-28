@@ -1181,3 +1181,36 @@ test('a text that fills its column up to a word\'s space from the next one parts
     assert.ok(table.rows.every(({ cells }) => cells.length === 2), viewOf(table).join(' / '));
     assert.ok(viewOf(table)[1].startsWith(`${left[0]} ${left[1]} · Kiraya veren`), viewOf(table).join(' / '));
 });
+
+test('the rows of amounts under a heading of two rows are parted where only the columns are ruled', async () => {
+    const xs = [72, 172, 262, 352, 522];
+    for (const count of [2, 5]) {
+        const target = page();
+        const bottom = 150 + count * 13;
+        target.line(72, 120, 522, 120).line(72, bottom, 522, bottom);
+        for (const x of [72, 172, 352, 522]) target.line(x, 120, x, bottom);
+        target.line(262, 133, 262, bottom);
+        const bold = { size: 10, font: 'B' };
+        target.text(110, 130, 'Ay', bold).text(222, 130, 'Kira Bedeli (TL)', bold).text(420, 130, 'Fark', bold).text(200, 143, 'Ödenen', bold).text(285, 143, 'Ödenecek', bold);
+        const rows = [['Ocak 2023', '7.043,77', '839.359,46', '62,06'], ['Nisan 2024', '48.243,71', '378.815,83', '35.449,62'], ['Mayıs 2024', '190,32', '29.989,50', '893,04'], ['Haziran 2024', '328,26', '22.632,97', '29.485,65'], ['Eylül 2024', '33.227,90', '14.359,97', '853.795,60']].slice(0, count);
+        rows.forEach((cells, i) => cells.forEach((text, k) => target.text(k === 0 ? 77 : xs[k + 1] - 5 - widthOf(text, 10), 158 + i * 13, text, { size: 10 })));
+        const view = viewOf(tablesOf(await convert(target))[0]);
+        assert.deepEqual(view.slice(-count), rows.map(cells => cells.join(' · ')));
+        assert.equal(view.length, count + 2);
+    }
+});
+
+test('a table\'s first row without a color ends at the line next to it, not at one over the title above', async () => {
+    const target = new PdfPage();
+    target.text(72, 47, 'Örnek Hukuk Birimi', { size: 10 }).line(72, 52, 522, 52).centered(82, 'KİRA SÖZLEŞMESİ', { font: 'B', size: 16 }).line(72, 91, 522, 91, 1);
+    const rows = [['Aylık Kira', '789,57 TL'], ['Kiracı', 'Ayşe Örnek'], ['Depozito', '1.250,00 TL'], ['Kefil', 'Mehmet Örnek'], ['Süre', '12 ay']];
+    rows.forEach(([label, value], i) => {
+        const top = 91 + i * 42;
+        if (i % 2) target.fill(72, top, 172, top + 42, '0.87 0.92 0.96').fill(172, top, 522, top + 42, '0.87 0.92 0.96');
+        target.text(78, top + 25, label, { font: 'B', size: 11 }).text(180, top + 25, value, { size: 11 });
+    });
+    target.paragraph(340, BODY);
+    const parsed = await convert(target);
+    assert.ok(outline(parsed).includes('KİRA SÖZLEŞMESİ'), outline(parsed).join('|'));
+    assert.ok(viewOf(tablesOf(parsed)[0]).includes('Aylık Kira · 789,57 TL'));
+});

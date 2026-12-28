@@ -988,3 +988,21 @@ test('a line in bold whose sentence goes on in the next one is no heading', asyn
     page.text(72, 126, filled(72, 517, 9, { first: 'Kefil bunu bilmektedir. Kiracı' }), { font: 'B' }).text(72, 144, `${filled(72, 510, 3)}`).text(72, 162, 'talep olunur.');
     assert.equal(texts(await convert(page)).length, 1);
 });
+
+test('a text that starts right after its item\'s number, at a tab stop too near, keeps a space', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, '9)').text(94, 90, prose('Kiracı', 5)).text(72, 110, '10)').text(72 + widthOf('10)', 12) + 0.4, 110, 'İcra memuru bedeli almıştır.').text(72, 130, '11)').text(72 + widthOf('11)', 12) + 0.4, 130, '5237 sayılı Kanun uygulanır.');
+    const all = texts(await convert(page));
+    assert.deepEqual(all.slice(-2).map(text => text.replace('→', ' ')), ['10) İcra memuru bedeli almıştır.', '11) 5237 sayılı Kanun uygulanır.']);
+});
+
+test('an item of a list isn\'t centered over the shorter one below it that has the same middle', async () => {
+    const page = new PdfPage();
+    const [upper, below] = ['· Kira sözleşmesi, ticaret sicil gazetesi', 'Kaza raporu (aslı gibidir).'];
+    page.paragraph(90, prose('Taraflar', 30), { justify: true });
+    page.text(102, 190, '· Tanık listesi').text(102, 208, '· Vergi levhası').text(102, 226, upper).text(102 + (widthOf(upper, 12) - widthOf(below, 12)) / 2, 244, below);
+    page.text(102, 262, '· Fotoğraflar').paragraph(290, prose('Kiracı', 30), { justify: true });
+    const items = written(await convert(page)).filter(paragraph => textOf(paragraph).startsWith('·'));
+    assert.equal(items.length, 4);
+    assert.ok(items.every(({ alignment }) => alignment !== 'center'), items.map(({ alignment }) => alignment).join(' '));
+});
