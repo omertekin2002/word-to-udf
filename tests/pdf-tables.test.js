@@ -1199,3 +1199,46 @@ test('lists beside each other with lines between them aren\'t cut into rows', as
     for (const column of [1, 2, 3]) assert.deepEqual(at(column), [...at(column)].sort((a, b) => a - b));
     assert.ok(Math.max(...at(1)) < Math.min(...at(2)) && Math.max(...at(2)) < Math.min(...at(3)), content);
 });
+
+test('a table whose columns only the text tells goes on where a page\'s texts put them elsewhere', async () => {
+    const sheet = (rows, heading) => {
+        const target = new PdfPage();
+        let y = 84;
+        target.line(72, 72, 522, 72);
+        if (heading) {
+            writeCells(target, PLACES, [NAMES], y, { font: 'B' });
+            target.line(72, 90, 522, 90);
+            y = 104;
+        }
+        for (const [no, text, code, sum] of rows) {
+            target.text(77, y, no, { size: 10 }).text(150, y, text, { size: 10 }).right(360 + widthOf(code, 10) / 2, y, code, { size: 10 }).right(517, y, sum, { size: 10 });
+            y += 18;
+        }
+        return target.line(72, y - 12, 522, y - 12);
+    };
+    const rows = Array.from({ length: 41 }, (_, i) => [`${i + 1}`, `Kira alacağı ${i + 1}`, i % 2 ? 'Büro Dosyası No: 12' : 'Ek 4', `${100 + i},50`]);
+    const rest = [['42', 'Keşif harcı ile bilirkişi', 'E-1', '1.250.000,00'], ['43', 'Tapu harcı', 'E-22', '84,50'], ['44', 'Posta gideri', 'E-3', '12,00']];
+    const last = sheet(rest);
+    last.paragraph(400, BODY);
+    const tables = tablesOf(await convert([sheet(rows, true), last]));
+    assert.equal(tables.length, 1);
+    assert.deepEqual(flat(tables[0]), rowsOf([NAMES, ...rows, ...rest]));
+});
+
+test('a bold label over two lines is one row\'s, a lone one with room before it is a row', async () => {
+    const target = down(across(page(), [106, 196]), [72, 522], [106, 196]);
+    [['Aylık Bedel', 118], ['Kiralananın', 135.2], ['Cinsi', 147.2], ['Kiracının', 164.4], ['Adresi', 176.4]].forEach(([text, y]) => target.text(77, y, text, { size: 10, font: 'B' }));
+    [['12.500,00 TL', 118], ['Mesken', 135.2], ['Örnek Mahallesi, Deneme Sokak No: 9', 164.4]].forEach(([text, y]) => target.text(150, y, text, { size: 10 }));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(flat(table), ['Aylık Bedel · 12.500,00 TL', 'Kiralananın Cinsi · Mesken', 'Kiracının Adresi · Örnek Mahallesi, Deneme Sokak No: 9']);
+});
+
+test('names in the middle of their columns tell where these part', async () => {
+    const target = across(page(), [106, 124, 196]);
+    const edges = [72, 162, 322, 422, 522];
+    NAMES.forEach((name, i) => target.right((edges[i] + edges[i + 1] + widthOf(name, 10)) / 2, 119, name, { size: 10, font: 'B' }));
+    DUES.forEach((row, i) => row.forEach((text, k) => target.text(edges[k] + 5, 137 + i * 18, text, { size: 10 })));
+    const [table] = tablesOf(await convert(target));
+    const widths = table.columnWidths.map(width => width / table.columnWidths.reduce((sum, other) => sum + other, 0) * 450);
+    [90, 160, 100, 100].forEach((width, i) => assert.ok(Math.abs(widths[i] - width) < 2, widths.join(' ')));
+});

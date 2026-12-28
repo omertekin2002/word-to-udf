@@ -7647,7 +7647,8 @@ class PdfParser {
             type: 'table', rows, xs, top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
             isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
             // Rows with no line between them: then a page's end without one says nothing
-            hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
+            hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual)),
+            hasOpenColumns: table.down.length > 2 && table.down.slice(1, -1).every(({ rules }) => rules.every(rule => rule.virtual))
         };
     }
 
@@ -7928,8 +7929,9 @@ class PdfParser {
     joinTables(table, next, page) {
         const xs = this.sharedColumns(table, next);
         if (!xs || this.isSameForm(table, next)) return false;
-        if (xs !== table.xs) for (const row of table.rows) this.fitColumns(row, xs);
-        for (const row of next.rows) this.fitColumns(row, xs);
+        // (As many columns are the same ones, wherever each page's text put the places between them)
+        if (table.xs.length !== xs.length) for (const row of table.rows) this.fitColumns(row, xs);
+        if (next.xs.length !== xs.length) for (const row of next.rows) this.fitColumns(row, xs);
         Object.assign(table, { xs, columnWidths: this.widthsOf(xs) });
 
         const heading = this.repeatedRows(table, next);
@@ -7960,12 +7962,24 @@ class PdfParser {
         if (a.xs.length === b.xs.length && a.xs.every((x, i) => Math.abs(x - b.xs[i]) <= reach)) return a.xs;
         const isAsWide = Math.abs(a.xs[0] - b.xs[0]) <= reach && Math.abs(a.xs[a.xs.length - 1] - b.xs[b.xs.length - 1]) <= reach;
         if (!isAsWide) return null;
+        // Where no line parts the columns, each page's own text tells about where they part
+        if (a.xs.length === b.xs.length && a.hasOpenColumns && b.hasOpenColumns && !(this.isBoldRow(b.rows[0]) && this.rowText(a.rows[0]) !== this.rowText(b.rows[0]))) {
+            const isWithin = ({ rows }, xs) => rows.every(({ cells }) => cells.every(({ box }) => box.lines.every(({ x0, x1 }) => x0 >= xs[box.column] - 1 && x1 <= xs[box.right] + 1)));
+            const shared = isWithin(b, a.xs) ? a.xs : isWithin(a, b.xs) ? b.xs : null;
+            if (shared) return shared;
+        }
         const [few, many] = a.xs.length <= b.xs.length ? [a.xs, b.xs] : [b.xs, a.xs];
         const [first, second] = [a.rows[0], b.rows[0]].map(row => this.rowText(row));
         const isRepeated = /[\p{L}\p{N}]/u.test(first) && first === second;
         // A frame around text has only its sides, as every table has
         if (!isRepeated && (few.length < 3 || !few.every(x => isIn(x, many)))) return null;
         return [...a.xs, ...b.xs.filter(x => !isIn(x, a.xs))].sort((x, y) => x - y);
+    }
+
+    /** Whether all of a row's text is bold, as a heading's */
+    isBoldRow(row) {
+        const lines = row.cells.flatMap(({ box }) => box.lines);
+        return lines.length > 0 && lines.every(({ words }) => words.every(({ chars }) => chars.every(char => char.bold)));
     }
 
     /** Whether both tables are copies of one form, filled in anew on each page: the same labels all the way down */

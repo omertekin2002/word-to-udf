@@ -1023,8 +1023,11 @@ function writtenEdges(spans, xs, { x0, x1 }) {
         const own = spans.filter(({ from, to }) => from >= start - 1 && to <= (i < xs.length ? xs[i] : x1) + 1);
         const spread = values => (values.length > 1 ? most(values) - least(values) : 0);
         const [from, to] = [least(own.map(span => span.from)), most(own.map(span => span.to))];
-        const isCentered = spread(own.map(span => span.from + span.to)) <= 4.5 && spread(own.map(span => span.from)) > 0.5;
-        return { from, to, sum: isCentered ? median(own.map(span => span.from + span.to)) : own[0] && own[0].from + own[0].to, isAtRight: spread(own.map(span => span.to)) <= 1 && spread(own.map(span => span.from)) > 1, isCentered };
+        // (The name over centered values may stand elsewhere)
+        const middle = median(own.map(span => span.from + span.to));
+        const centered = own.filter(span => Math.abs(span.from + span.to - middle) <= 3);
+        const isCentered = centered.length >= (own.length > 3 ? own.length - 1 : own.length) && spread(centered.map(span => span.from)) > 0.5 && spread(centered.map(span => span.to)) > 0.5;
+        return { from, to, sum: isCentered ? middle : own[0] && own[0].from + own[0].to, isAtRight: spread(own.map(span => span.to)) <= 1 && spread(own.map(span => span.from)) > 1, isCentered };
     });
     // Names in the middle of their columns tell all the edges, one after the other from the right side: they come out at the left one.
     // (A name that wraps has a space at its line's end, so where the values are centered they tell the middle)
@@ -1049,7 +1052,7 @@ function writtenEdges(spans, xs, { x0, x1 }) {
     }
     // A column of centered texts reaches as far to its left as to its right
     for (let i = xs.length - 1; i >= 0; i--) {
-        const start = columns[i + 1].from + columns[i + 1].to - edges[i + 1];
+        const start = columns[i + 1].sum - edges[i + 1];
         if (columns[i + 1].isCentered && !columns[i].isAtRight && start > columns[i].to + 1 && start < columns[i + 1].from - 1) edges[i] = start;
     }
     return edges.slice(0, -1);
@@ -1076,7 +1079,7 @@ const shapeOf = ({ words }) => words.map(({ text }) => text).join(' ').replace(/
 const isBoldText = ({ words }) => words.every(({ chars }) => chars.every(char => char.bold));
 
 // The first word of a remark in brackets, not an item's letter or number
-const REMARK = /^\((?!\P{L}|\p{L}{1,2}\))/u;
+const REMARK = /^\((?!\P{L}|\p{L}\)|\p{Ll}{2}\)|[IVX]{2}\))|^\([%₺€$]\)/u;
 
 /**
  * How little it looks as if a text carries on the one over it in the same cell: 0 where its first
@@ -1124,9 +1127,10 @@ function levelsOf(values, reach) {
  * @param {Array<Object>} lines - See textSpans
  * @param {Array<number>} xs - Where the columns part
  * @param {boolean} [isRuled] - Whether the table has lines between its rows, so that these are likely one
+ * @param {number|null} [end] - The table's right edge, if a line shows it
  * @returns {{rows: Array<Array<Object>>, cost: number, whole: number, gap: number, pitch: number}} whole: what they cost as one row
  */
-function rowsByText(lines, xs, isRuled = false) {
+function rowsByText(lines, xs, isRuled = false, end = null) {
     if (lines.length < 2) return { rows: lines.map(line => [line]), cost: 0, gap: 0, pitch: 0 };
     const own = byColumn(lines, xs);
     const size = median(own.map(line => line.size));
@@ -1139,14 +1143,29 @@ function rowsByText(lines, xs, isRuled = false) {
     const widest = columns.map((texts, k) => {
         const width = most(texts.filter(({ end }) => end === k).map(({ from, to }) => to - from), 0);
         // Where the next column's texts start level, there is room up to a little before them
-        const next = (columns[k + 1] || []).map(({ from }) => from);
-        const isLevel = next.filter(from => from - least(next) < 1).length >= Math.max(2, next.length * 0.6);
+        const startsOf = own => own.map(({ from }) => from);
+        const isEven = starts => starts.filter(from => from - least(starts) < 1).length >= Math.max(2, starts.length * 0.6);
+        const next = startsOf(columns[k + 1] || []);
+        const isLevel = isEven(next);
+        if (k === xs.length && end !== null && isEven(startsOf(texts))) return Math.max(width, end - 7 - least(startsOf(texts)));
         return isLevel && texts.length > 0 ? Math.max(width, least(next) - 10.8 - least(texts.map(({ from }) => from))) : width;
     });
+    // (Where the labels of the rows are bold, one that the label over it had no room for goes on from it)
+    const labels = columns[0].filter(({ i }) => own[i].cells.filter(Boolean).length > 1);
+    if (labels.filter(isBoldText).length > labels.length / 2) {
+        columns[0].slice(1).forEach((label, n) => {
+            const above = columns[0][n];
+            const step = own[label.i].y - own[above.i].y;
+            const isClose = labels.slice(1).some(({ i }, k) => own[i].y - own[labels[k].i].y > step + reach) && !own.some(({ y }, i) => i > 0 && y - own[i - 1].y < step - reach);
+            if (label.end === 0 && isClose && wrapCost(above, label, widest[0], size) === 0) isTitle[label.i] = false;
+        });
+    }
     const stepsIn = columns.flatMap(texts => texts.slice(1).map(({ i }, n) => own[i].y - own[texts[n].i].y));
     const pitches = levelsOf(stepsIn.filter(step => step > size * 0.9), reach).slice(0, 2).map(({ value }) => value);
     if (pitches.length === 0) return { rows: lines.map(line => [line]), cost: 0, gap: 0, pitch: 0 };
     const steps = own.map(({ y }, i) => (i > 0 ? y - own[i - 1].y : 0));
+    // Lines with a text in each of several columns that none starts small are rows: hardly all of a row's texts wrap at once
+    const isFullLine = own.map(({ cells }) => cells.length > 2 && cells.every(cell => cell && !/^\p{Ll}/u.test(cell.words[0].text) && !REMARK.test(cell.words[0].text)) && !cells.every(isBoldText));
     const longest = 60;
 
     let best = null;
@@ -1177,6 +1196,7 @@ function rowsByText(lines, xs, isRuled = false) {
                             cells[k] = { first: i, last: i, cell };
                         }
                     });
+                    if (i > from && isFullLine[i] && isFullLine[i - 1]) inside += 2.5;
                     const filled = cells.filter(Boolean);
                     const placeOf = ({ first, last }) => (mode === 'first' ? own[first].y : mode === 'last' ? own[last].y : (own[first].y + own[last].y) / 2);
                     const at = mode === 'first' ? own[from].y : mode === 'last' ? own[i].y : (own[from].y + own[i].y) / 2;
@@ -1316,7 +1336,7 @@ function partHeadings(lines, xs) {
  * @param {Array<Array<Object>>} parts - The lines of each, see textSpans
  * @param {Array<number>} [known] - Where the colors of its cells part columns
  */
-function gridByText(parts, known = []) {
+function gridByText(parts, known = [], end = null) {
     const spans = parts.flat().flatMap(line => line.spans);
     // Of a strip whose place the colors tell, the text's own guess isn't needed
     const isSame = (a, b) => !spans.some(({ from, to }) => (from + to) / 2 > Math.min(a, b) && (from + to) / 2 < Math.max(a, b));
@@ -1334,7 +1354,7 @@ function gridByText(parts, known = []) {
             });
             own = own.map(lines => joinCells(lines, xs));
         }
-        const rows = own.map((lines, i) => rowsByText(lines, xs, parts.length > 1 && (parts.length > 3 || i === 0)));
+        const rows = own.map((lines, i) => rowsByText(lines, xs, parts.length > 1 && (parts.length > 3 || i === 0), end));
         const cells = rows.flatMap(part => part.rows).map(row => byColumn(row, xs).flatMap(line => line.cells.flatMap((cell, k) => (cell ? [[k, cell.end]] : []))));
         const filled = cells.map(row => xs.concat(0).map((_, k) => row.some(([start, end]) => start <= k && end >= k)));
         // Two columns that no row has a text each in are one: a heading in the middle over texts at the left.
@@ -1619,7 +1639,7 @@ function rowTable(own, bounds, page, edges) {
     const { heading } = found;
     let { rest } = found;
 
-    const gridOfParts = () => gridByText([...(heading.length > 0 ? [heading] : []), ...between, ...(rest.length > 0 ? [rest] : [])], edges);
+    const gridOfParts = () => gridByText([...(heading.length > 0 ? [heading] : []), ...between, ...(rest.length > 0 ? [rest] : [])], edges, x1);
     let grid = gridOfParts();
     if (isAlone) {
         // Its last row is the one before a wider step, or before a text by itself
@@ -1695,7 +1715,7 @@ function splitByText(table, page) {
     if (inside.some(({ rules }) => rules.some(rule => !rule.virtual))) return null;
     const parts = ys.slice(1).map((y, i) => textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[i], y1: y }));
     cutFullCells(parts.flat());
-    const grid = gridByText(parts, inside.map(({ at }) => at));
+    const grid = gridByText(parts, inside.map(({ at }) => at), table.x1);
     if (grid.xs.length === 0 || grid.xs.length >= MAX_TABLE_COLUMNS) return null;
     if (across.length === 2 && !isPlainGrid(grid, parts.flat())) return null;
     const result = tableOfText(across, grid, [down[0], down[down.length - 1]], page);
@@ -1728,10 +1748,11 @@ function addTextRows(table, page) {
         const marked = lines.flatMap(({ spans }) => spans).filter(({ from, words }) => from >= inside[0] - 1 && words.length > 1 && LIST_MARKER.test(words[0].text));
         if (marked.length > lines.length * 0.3) return [];
         if (!isRuled) {
-            const { rows, cost, whole } = rowsByText(lines, inside);
-            // Two paragraphs beside two others can be one row
-            const isRow = row => row.length === 1 && filledIn(row, inside) === xs.length - 1;
-            if (rows.length < 2 || cost + 2 > whole || (rows.length === 2 && ys.length === 2 && !rows.every(isRow)) || rows.filter(row => filledIn(row, inside) > 1).length < rows.length * 0.6) return [];
+            const { rows, cost, whole } = rowsByText(lines, inside, false, table.x1);
+            // Two paragraphs beside two others can be one row, but hardly in four columns
+            const isWide = xs.length > 4;
+            const isRow = row => (row.length === 1 || isWide) && filledIn(row, inside) === xs.length - 1;
+            if (rows.length < 2 || cost + (isWide ? 1.5 : 2) > whole || (rows.length === 2 && ys.length === 2 && !rows.every(isRow)) || rows.filter(row => filledIn(row, inside) > 1).length < rows.length * 0.6) return [];
             return rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         }
         const rows = areProse(lines, inside) ? null : tableRows(lines, inside, true);
