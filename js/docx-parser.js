@@ -2109,6 +2109,62 @@ function withoutMetadata(bytes, format) {
 }
 
 /**
+ * How a picture's EXIF data says the camera was held, as its tag gives it: 1 for upright, or when it doesn't say
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {number}
+ */
+function orientationOf(bytes, format) {
+    const isExif = ({ start }) => [0x45, 0x78, 0x69, 0x66, 0, 0].every((byte, i) => bytes[start + i] === byte);
+    const ranges = format === 'PNG' ? pngChunks(bytes).filter(({ type }) => type === 'eXIf').map(({ start, end }) => [start + 8, end - 4])
+        : jpegSegments(bytes).filter(segment => segment.marker === 0xE1 && isExif(segment)).map(({ start, end }) => [start + 6, end]);
+    for (const [start, end] of ranges) {
+        const found = exifOrientation(bytes, start, end);
+        if (found) return found.littleEndian ? bytes[found.at] : bytes[found.at + 1];
+    }
+    return 1;
+}
+
+/**
+ * A PNG's or JPEG's bytes without its metadata (see withoutMetadata) but with its EXIF orientation, alone in
+ * EXIF data of its own: for a picture that has to look as it did in a program that may turn it by that
+ * @param {Uint8Array} bytes
+ * @param {string} format - See imageFormat
+ * @returns {Uint8Array} The same array when there is nothing to leave out
+ */
+function withoutPrivateMetadata(bytes, format) {
+    const cleaned = withoutMetadata(bytes, format);
+    if (cleaned === bytes) return bytes;
+    const orientation = orientationOf(bytes, format);
+    if (orientation < 2 || orientation > 8) return cleaned;
+    // A big-endian TIFF header and a directory of one entry, the tag as one 16-bit number
+    const exif = [0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, ORIENTATION_TAG >> 8, ORIENTATION_TAG & 0xFF, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0];
+    let [at, added] = [2, [0xFF, 0xE1, 0, exif.length + 8, 0x45, 0x78, 0x69, 0x66, 0, 0, ...exif]];
+    if (format === 'PNG') {
+        const checked = [0x65, 0x58, 0x49, 0x66, ...exif];
+        const sum = crc32(checked);
+        at = pngChunks(cleaned).find(({ type }) => type === 'IDAT').start;
+        added = [0, 0, 0, exif.length, ...checked, sum >>> 24, sum >>> 16 & 0xFF, sum >>> 8 & 0xFF, sum & 0xFF];
+    } else if (cleaned[2] === 0xFF && cleaned[3] === 0xE0) {
+        // A JFIF segment comes first
+        at = 4 + (cleaned[4] << 8 | cleaned[5]);
+    }
+    // One that held nothing else stays the very same
+    const whole = joinedBytes([cleaned.subarray(0, at), Uint8Array.from(added), cleaned.subarray(at)]);
+    return whole.length === bytes.length && whole.every((byte, i) => byte === bytes[i]) ? bytes : whole;
+}
+
+/** The checksum of a PNG chunk's type and data (CRC-32) */
+function crc32(bytes) {
+    let sum = -1;
+    for (const byte of bytes) {
+        sum ^= byte;
+        for (let bit = 0; bit < 8; bit++) sum = sum >>> 1 ^ (sum & 1 ? 0xEDB88320 : 0);
+    }
+    return ~sum >>> 0;
+}
+
+/**
  * The parts of a PNG that make up its picture: its signature, its critical chunks (a capital first
  * letter) and those in PNG_PICTURE_CHUNKS. An animation's further frames, which Word doesn't show, aren't.
  * @param {Uint8Array} bytes
@@ -6046,6 +6102,23 @@ function scaleLayout(layout, factor) {
 function layoutReach({ leftIndent = 0, rightIndent = 0, firstLineIndent = 0, tabStops = [], positionalTabStops, runs }) {
     const stops = !positionalTabStops && runs.some(item => item.type === 'tab') ? tabStops.map(({ position }) => position) : [];
     return Math.max(leftIndent, leftIndent + firstLineIndent, rightIndent, ...stops);
+}
+
+/**
+ * Which paragraphs' layouts are scaled when they are written in a narrower column than their own (see
+ * DocxParser.scaleWideLayout)
+ * @param {Array<Object>} all - The paragraphs
+ * @param {number|null} own - How wide the text is they were laid out in, in points
+ * @param {number} paperEdge - Where its paper ends
+ * @param {number} written - How wide it is written
+ * @returns {Array<Object>}
+ */
+function layoutsToScale(all, own, paperEdge, written) {
+    if (!(own > written + 1 && written > 0)) return [];
+    const paragraphs = all.filter(({ leftIndent = 0, firstLineIndent = 0 }) => leftIndent + Math.max(0, firstLineIndent) < paperEdge);
+    const standsFar = reach => reach > written * KEPT_LAYOUT && reach * (1 - written / own) > LEAST_LAYOUT_SHIFT;
+    const together = paragraphs.some(paragraph => standsFar(layoutReach(paragraph)));
+    return paragraphs.filter(paragraph => together || layoutReach(paragraph) > written);
 }
 
 /**
@@ -10065,12 +10138,7 @@ class DocxParser {
      * @param {number} written - How wide it is written
      */
     scaleWideLayout(all, { textWidth: own, paperEdge = Infinity } = {}, written) {
-        if (!(own > written + 1 && written > 0)) return;
-        const paragraphs = all.filter(({ leftIndent = 0, firstLineIndent = 0 }) => leftIndent + Math.max(0, firstLineIndent) < paperEdge);
-        const standsFar = reach => reach > written * KEPT_LAYOUT && reach * (1 - written / own) > LEAST_LAYOUT_SHIFT;
-        const together = paragraphs.some(paragraph => standsFar(layoutReach(paragraph)));
-        for (const paragraph of paragraphs) {
-            if (!together && !(layoutReach(paragraph) > written)) continue;
+        for (const paragraph of layoutsToScale(all, own, paperEdge, written)) {
             scaleLayout(paragraph, written / own);
             this.layoutFactors.set(paragraph, written / own);
             // A list marker written as text brings its own layout later (see placeTextMarker)

@@ -3,16 +3,15 @@
  */
 
 /**
- * Format file size in human-readable format
+ * Format file size in human-readable format, in the page's current language (js/i18n.js)
  * @param {number} bytes - File size in bytes
  * @returns {string} Formatted file size
  */
 function formatFileSize(bytes) {
-  if (bytes === 0) return '0 Bytes';
   const k = 1024;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  const units = [t('fileSize.bytes'), 'KB', 'MB', 'GB'];
+  const i = bytes > 0 ? Math.floor(Math.log(bytes) / Math.log(k)) : 0;
+  return (bytes / Math.pow(k, i)).toLocaleString(currentLanguage(), { maximumFractionDigits: 2 }) + ' ' + units[i];
 }
 
 /**
@@ -83,6 +82,23 @@ function arrayBufferToBase64(buffer) {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+/**
+ * The bytes of a Base64 string; white space in it doesn't count
+ * @param {string} text
+ * @returns {Uint8Array|null} null for a string that isn't Base64
+ */
+function base64ToBytes(text) {
+  let binary;
+  try {
+    binary = atob(text);
+  } catch (error) {
+    return null;
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 /**

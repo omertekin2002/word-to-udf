@@ -526,3 +526,163 @@ test('a background from a source, data in attributes and a page setup left at it
     const noFormat = await merge([await file('a.udf', '<pageFormat mediaSizeName="1" />'), await udfFile('b.udf', udfXml({ body: ['x'] }).replace(/<properties>.*<\/properties>/, ''))]);
     assert.deepEqual(noFormat.findings, []);
 });
+
+const PORTRAIT = '<pageFormat mediaSizeName="1" leftMargin="70.85" rightMargin="70.85" topMargin="70.85" bottomMargin="70.85" paperOrientation="1" />';
+const LANDSCAPE = PORTRAIT.replace('paperOrientation="1"', 'paperOrientation="0"');
+const numbers = (element, name) => element.getAttribute(name).split(',').map(value => parseFloat(value));
+
+/** Merge a body after a portrait file, or another; its elements, and which files the notes on the page name */
+async function annexed(body, { first = PORTRAIT, properties = LANDSCAPE } = {}) {
+    const result = await merge([await udfFile('a.udf', udfXml({ body: ['Dilekçe'], properties: first })), await udfFile('ek.udf', udfXml({ body, properties }))]);
+    const all = Array.from(result.doc.querySelector('elements').children);
+    return { ...result, body: all.slice(2), codes: result.findings.map(({ code }) => code) };
+}
+
+test('a landscape file\'s tables, pictures and tab stops are brought to the width of a portrait first file', async () => {
+    const cell = (text, more = '') => `<cell${more}><paragraph LeftIndent="0.0" RightIndent="0.0">${text}</paragraph></cell>`;
+    const { body: [table, stop, picture, indented, small, page], codes, content } = await annexed([
+        `<table columnCount="3" columnSpans="100,200,400" border="borderCell"><row height="20.0">${cell('{a}')}${cell('<image imageData="x" width="500" height="50" startOffset="0" length="0" />{b}', ' colspan="2"')}</row></table>`,
+        '<paragraph LeftIndent="0.0" RightIndent="0.0" TabSet="36.0:0:0,699.0:2:1">{Hazırlayan}<tab startOffset="0" length="0" />{\t}{Onaylayan}</paragraph>',
+        '<paragraph LeftIndent="0.0" RightIndent="0.0"><image imageData="x" width="680.0" height="204.0" startOffset="0" length="0" /></paragraph>',
+        '<paragraph LeftIndent="500.0" RightIndent="0.0" FirstLineIndent="-20.0">{İmza}</paragraph>',
+        '<paragraph LeftIndent="0.0" RightIndent="0.0"><image imageData="x" width="120" height="40" startOffset="0" length="0" /></paragraph>',
+        '<page-break><paragraph LeftIndent="0.0" RightIndent="0.0"><image imageData="x" width="680" height="68" startOffset="0" length="0" /></paragraph></page-break>'
+    ]);
+    const width = 595.3 - 2 * 70.85;
+    const own = 841.9 - 2 * 70.85;
+    assert.deepEqual(numbers(table, 'columnSpans'), [100, 200, 400].map(span => Math.round(span * width / 700)));
+    assert.equal(table.querySelector('row').getAttribute('height'), '20.0');
+    const inCell = table.querySelector('image');
+    assert.ok(Number(inCell.getAttribute('width')) <= 389 - 10.8 && Number(inCell.getAttribute('width')) > 370, inCell.getAttribute('width'));
+    assert.match(stop.getAttribute('TabSet'), /^23\.3:0:0,452\.5:2:1$/, 'just before the edge, with its leader');
+    assert.ok(Math.abs(Number(picture.firstElementChild.getAttribute('width')) - width) < 0.2);
+    assert.ok(Math.abs(Number(picture.firstElementChild.getAttribute('height')) - width * 0.3) < 0.2, 'its proportions kept');
+    assert.ok(Math.abs(Number(indented.getAttribute('LeftIndent')) - 500 * width / own) < 0.1);
+    assert.ok(Math.abs(Number(indented.getAttribute('FirstLineIndent')) + 20 * width / own) < 0.15);
+    assert.equal(small.firstElementChild.getAttribute('width'), '120');
+    assert.ok(Number(page.querySelector('image').getAttribute('width')) <= width);
+    assert.deepEqual(codes, ['mergePageSetup', 'mergeFitted']);
+    assert.ok(content.includes('Hazırlayan\tOnaylayan'));
+});
+
+test('what fits the first file\'s page stays as it is: shares, narrow tables, short indents and stops no tab leads to', async () => {
+    const grid = Array.from({ length: 18 }, (_, i) => `${(i + 1) * 36}.0:0:0`).join(',');
+    const body = [
+        '<table columnCount="3" columnSpans="100,100,100"><row><cell><paragraph>{a}</paragraph></cell></row></table>',
+        '<table columnCount="2" columnSpans="100.0,150.5"><row><cell><paragraph LeftIndent="60.0">{b}</paragraph></cell></row></table>',
+        `<paragraph LeftIndent="72.0" RightIndent="0.0" FirstLineIndent="-72.0" TabSet="${grid}">{KONU}{\t}{: kira}</paragraph>`
+    ];
+    const layout = ({ body: elements }) => elements.map(element => element.outerHTML.replace(/startOffset="\d+"/g, ''));
+    const wide = await annexed(body);
+    const same = await annexed(body, { properties: PORTRAIT });
+    assert.deepEqual(layout(wide), layout(same));
+    assert.deepEqual(wide.codes, ['mergePageSetup']);
+    assert.deepEqual(same.codes, []);
+});
+
+test('a page the same as the first file\'s, or of an unknown paper, is not fitted; a higher one has its pictures fitted', async () => {
+    const body = ['<table columnCount="1" columnSpans="900"><row><cell><paragraph>{a}</paragraph></cell></row></table>',
+        '<paragraph><image imageData="x" width="300" height="600" startOffset="0" length="0" /></paragraph>'];
+    const values = ({ body: [table, paragraph] }) => [table.getAttribute('columnSpans'), ...['width', 'height'].map(name => paragraph.firstElementChild.getAttribute(name))];
+    assert.deepEqual(values(await annexed(body, { properties: PORTRAIT })), ['900', '300', '600']);
+    assert.deepEqual(values(await annexed(body, { properties: LANDSCAPE.replace('mediaSizeName="1"', 'mediaSizeName="8"') })), ['900', '300', '600']);
+    const higher = await annexed(body, { first: LANDSCAPE, properties: PORTRAIT });
+    const [, width, height] = values(higher).map(Number);
+    assert.equal(higher.body[0].getAttribute('columnSpans'), '900');
+    assert.ok(height > 430 && height <= 453.6 - 16, 'with room for the line it stands on');
+    assert.ok(Math.abs(width - height / 2) < 0.2);
+    assert.deepEqual(higher.codes, ['mergePageSetup', 'mergeFitted']);
+});
+
+test('a table as wide as the first file\'s text is not reported as changed, and columns without a width don\'t keep a wide one from fitting', async () => {
+    const table = spans => `<table columnCount="2" columnSpans="${spans}"><row><cell><paragraph>{a}</paragraph></cell><cell><paragraph>{b}</paragraph></cell></row></table>`;
+    for (const spans of ['227,227', '151,151,152', '453.6', '227.3,227.1']) {
+        const { body: [element], codes } = await annexed([table(spans)]);
+        assert.equal(element.getAttribute('columnSpans'), spans);
+        assert.deepEqual(codes, ['mergePageSetup'], spans);
+    }
+    const inside = await annexed([table('350,350').replace('<paragraph>{b}</paragraph>', table('108,108'))]);
+    assert.equal(inside.body[0].querySelector('table').getAttribute('columnSpans'), '108,108');
+    for (const [spans, written] of [['350,350,', '227,227,'], ['0,700', '0,454']]) {
+        const { body: [element], codes } = await annexed([table(spans)]);
+        assert.equal(element.getAttribute('columnSpans'), written);
+        assert.deepEqual(codes, ['mergePageSetup', 'mergeFitted']);
+    }
+});
+
+test('a picture of a thin line stays one that can be seen when it is made narrower', async () => {
+    const heightOf = async height => {
+        const { body: [paragraph] } = await annexed([`<paragraph><image imageData="x" width="680" height="${height}" startOffset="0" length="0" /></paragraph>`]);
+        return Number(paragraph.firstElementChild.getAttribute('height'));
+    };
+    assert.equal(await heightOf('0.5'), 0.5);
+    assert.equal(await heightOf('1'), 1);
+    assert.equal(await heightOf('1.2'), 1);
+    assert.equal(await heightOf('30'), 20);
+});
+
+test('a nested table and what is in it are measured against their cell', async () => {
+    const { body: [table] } = await annexed(['<table columnCount="2" columnSpans="350,350"><row><cell><paragraph>{a}</paragraph></cell><cell>' +
+        '<table columnCount="2" columnSpans="169,170"><row><cell><paragraph LeftIndent="100.0" RightIndent="0.0">{b}</paragraph></cell></row></table></cell></row></table>']);
+    assert.deepEqual(numbers(table, 'columnSpans'), [227, 227]);
+    const nested = table.querySelector('table');
+    assert.ok(numbers(nested, 'columnSpans').reduce((sum, span) => sum + span) <= 227 - 10.8 + 1);
+    assert.ok(numbers(nested.querySelector('paragraph'), 'LeftIndent')[0] < 70);
+});
+
+// A JPEG with a segment before its picture data, and the parts of its EXIF data
+const segment = (marker, data) => Buffer.concat([Buffer.from([0xFF, marker, (data.length + 2) >> 8, (data.length + 2) & 0xFF]), data]);
+const jpeg = (...before) => Buffer.concat([Buffer.from([0xFF, 0xD8]), ...before, segment(0xC0, Buffer.from([8, 0, 20, 0, 40, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0])),
+    segment(0xDA, Buffer.alloc(10)), Buffer.from([1, 2, 3, 0xFF, 0xD9])]);
+const JFIF = segment(0xE0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'latin1'));
+const exif = (orientation, secret) => segment(0xE1, Buffer.concat([Buffer.from('Exif\0\0', 'latin1'),
+    Buffer.from([0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, orientation, 0, 0, 0, 0, 0, 0]), Buffer.from(secret, 'latin1')]));
+
+test('pictures lose their metadata, but not the way up a camera was held; others stay letter for letter', async () => {
+    const image = data => `<paragraph><image imageData="${data}" startOffset="0" length="0" /></paragraph>`;
+    const plain = jpeg(JFIF).toString('base64');
+    const spaced = `${plain.slice(0, 20)} ${plain.slice(20)}`;
+    const cases = [
+        [jpeg(JFIF, exif(1, 'gizli yer'), segment(0xFE, Buffer.from('yorum'))).toString('base64'), plain],
+        [jpeg(JFIF, exif(6, 'gizli yer')).toString('base64'), jpeg(JFIF, exif(6, '')).toString('base64')],
+        [jpeg(JFIF, exif(6, '')).toString('base64'), jpeg(JFIF, exif(6, '')).toString('base64')],
+        [spaced, spaced],
+        ['iVBO', 'iVBO'], ['bozuk veri!', 'bozuk veri!'],
+        [Buffer.from('GIF89a, yorum').toString('base64'), Buffer.from('GIF89a, yorum').toString('base64')]
+    ];
+    const background = `${PORTRAIT}<bgImage bgImageData="${cases[0][0]}" />`;
+    const body = cases.map(([data]) => image(data));
+    const { doc, findings } = await merge([await udfFile('a.udf', udfXml({ header: [image(cases[0][0])], body, properties: background })),
+        await udfFile('b.udf', udfXml({ header: [image(plain)], body, properties: `${PORTRAIT}<bgImage bgImageData="${plain}" />` }))]);
+    const written = cases.map(([, data]) => data);
+    assert.deepEqual(Array.from(doc.querySelectorAll('image'), element => element.getAttribute('imageData')), [plain, ...written, ...written]);
+    assert.equal(doc.querySelector('bgImage').getAttribute('bgImageData'), plain);
+    assert.deepEqual(findings, [], 'the same header and background, whatever their metadata');
+});
+
+test('a PNG keeps its orientation too, in a chunk with a right checksum', async () => {
+    const { crc32 } = require('node:zlib');
+    const chunk = (type, data) => {
+        const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+        const [length, sum] = [Buffer.alloc(4), Buffer.alloc(4)];
+        length.writeUInt32BE(data.length);
+        sum.writeUInt32BE(crc32(body));
+        return Buffer.concat([length, body, sum]);
+    };
+    const tiff = Buffer.from([0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 8, 0, 0, 0, 0, 0, 0]);
+    const png = (...before) => Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), chunk('IHDR', Buffer.alloc(13, 1)),
+        ...before, chunk('IDAT', Buffer.alloc(9)), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+    const photo = png(chunk('tEXt', Buffer.from('Author\0gizli')), chunk('eXIf', Buffer.concat([tiff, Buffer.from('gizli')])));
+    const file = await udfFile('a.udf', udfXml({ body: [`<paragraph><image imageData="${photo}" startOffset="0" length="0" /></paragraph>`] }));
+    const { doc } = await merge([file, await udfFile('b.udf', udfXml({ body: ['b'] }))]);
+    assert.equal(doc.querySelector('image').getAttribute('imageData'), png(chunk('eXIf', tiff)));
+});
+
+test('files of the same name are told apart by their place, in notes and in a failure', async () => {
+    const plain = udfXml({ body: ['a'] });
+    const headed = udfXml({ header: ['Büro'], body: ['b'] });
+    const names = async (...files) => (await merge(await Promise.all(files.map(([name, xml]) => udfFile(name, xml))))).findings;
+    assert.deepEqual(await names(['a.udf', plain], ['ek.udf', headed], ['ek.udf', headed]), [{ code: 'mergeHeaders', files: ['2. ek.udf', '3. ek.udf'] }]);
+    assert.deepEqual(await names(['a.udf', plain], ['ek.udf', plain], ['b.udf', headed], ['ek.udf', headed]), [{ code: 'mergeHeaders', files: ['b.udf', '4. ek.udf'] }]);
+    await assert.rejects(merge([await udfFile('ek.udf', plain), Object.assign(Buffer.from('x'), { name: 'ek.udf' })]), error => error.file === '2. ek.udf');
+});
