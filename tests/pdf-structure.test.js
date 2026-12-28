@@ -122,6 +122,46 @@ test('columns of prose set half a line apart, and a value under two labels, keep
     assert.match(texts(await convert(rows)).join('|'), /^Davacı→Kemal Durukan,.emekli öğretmen\|Davalı→Selin Aras Gökçe$/);
 });
 
+test('rows set from the top, close under each other, keep their numbers and their cells', async () => {
+    const rows = [['1', ['Kiracı bedeli her ayın beşinci', 'gününe kadar yatırır.'], ['Kiracı bedeli her ayın birinci', 'günü öder.']],
+        ['2', ['Kiraya veren onarımları otuz gün', 'içinde kendisi yaptırır.'], ['Onarımlar on beş gün içinde olur,', 'aksi halde kiracı bunları', 'kiradan düşer.']],
+        ['3', ['Sözleşme bir yıl süreyle yapılmış', 'olup yenilenmez.'], ['Sözleşme iki yıl sürelidir ve', 'bir yıl daha uzar.']]];
+    const draw = page => {
+        let y = 100;
+        for (const [number, ...cells] of rows) {
+            page.text(90, y, number, { size: 11 });
+            cells.forEach((lines, i) => lines.forEach((line, k) => page.text(130 + i * 200, y + k * 12.7, line, { size: 11 })));
+            y += Math.max(...cells.map(lines => lines.length)) * 12.7;
+        }
+        return y;
+    };
+    // With lines only over, under and below the heading, it is a table all the same
+    const page = new PdfPage().text(80, 82, 'Madde', { size: 11 }).text(130, 82, 'Mevcut Hüküm', { size: 11 }).text(330, 82, 'Önerilen Hüküm', { size: 11 });
+    const end = draw(page);
+    for (const y of [70, 87, end - 7]) page.line(72, y, 523, y);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const table = [...parsed.elements].find(({ type }) => type === 'table');
+    assert.deepEqual(Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join(' '))).slice(1),
+        rows.map(cells => cells.map(lines => [].concat(lines).join(' '))));
+    // Without any lines each number stays before its own row
+    const plain = new PdfPage();
+    draw(plain);
+    const pool = texts(await convert(plain)).join(' ');
+    for (const [number, [first]] of rows) assert.ok(pool.includes(`${number}→${first}`), pool);
+});
+
+test('a paragraph over the whole width stays whole over two columns, wherever its words start', async () => {
+    const page = new PdfPage();
+    // In its two lines a word, or a letter in one, stands right at the second column's edge
+    const lines = ['Taraflar bugün burada toplanarak aşağıdaki hususlarda anlaşmaya varmış olup', 'bunları birlikte imzalamış ve birer örneğini almışlardır, ayrıca noterdedir.'];
+    const at = (line, x) => { let width = 72; for (const char of line) { if (width >= x) break; width += widthOf(char, 12); } return width; };
+    const edge = at(lines[0], 300);
+    page.text(72, 80, lines[0]).text(72 + edge - at(lines[1], edge - 6), 94, lines[1]);
+    page.paragraph(114, BODY, { left: 72, right: edge - 18, justify: true });
+    page.paragraph(114, BODY.replace('Kiracı', 'Komşu'), { left: edge, right: RIGHT, justify: true });
+    assert.equal(texts(await convert(page))[0], lines.join(' '));
+});
+
 test('a paragraph wider than its column, right up to the next one, isn\'t mixed with it', async () => {
     for (const reach of [306, 311]) {
         const page = new PdfPage();
@@ -218,6 +258,12 @@ test('a sentence in bold that fills a line stays in its paragraph, a heading in 
     page.text(72, 108, 'Bilirkişi raporu bu yöndedir ve taraflarca da ayrıca kabul edilmiş durumdadır.');
     page.text(72, 122, 'Bu nedenle fark ödenmelidir.');
     assert.equal(texts(await convert(page)).length, 1);
+    // The bold sentence can end within the next line as well
+    const within = new PdfPage();
+    within.text(72, 80, 'Bayilik ilişkisi imzalanan çerçeve metinle kurulmuş ve yıllarca sürmüştür.');
+    within.text(72, 94, 'Teslim edilen ürünün bedeli makbuzlara ve kayıtlara rağmen bugün eksik', { font: 'B' });
+    within.text(72, 108, 'hesaplanmıştır.', { font: 'B' }).text(72 + widthOf('hesaplanmıştır. ', 12) * 1.12, 108, 'Rapor bu yöndedir ve taraflarca da ayrıca kabul edilmiştir.');
+    assert.equal(texts(await convert(within)).length, 1);
     const headed = new PdfPage().text(72, 80, 'AÇIKLAMALAR:', { font: 'B' });
     headed.paragraph(94, BODY, { right: RIGHT });
     assert.deepEqual(texts(await convert(headed)), ['AÇIKLAMALAR:', BODY]);
