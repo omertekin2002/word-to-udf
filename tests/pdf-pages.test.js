@@ -284,6 +284,67 @@ test('a bold number alone at the top of several pages is the page\'s, a section\
     }
 });
 
+test('a framed stamp in the margin doesn\'t cut the sentence that runs over the page', async () => {
+    const stamp = (page, top) => {
+        page.table([370, 560], [top, top + 34], [], { size: 7 });
+        page.text(376, top + 12, 'Dijital imzalayan: Örnek Kişi', { size: 7 }).text(376, top + 24, 'Tarih: 01.02.2024', { size: 7 });
+    };
+    for (const [stamped, top] of [[2, 20], [1, 786]]) {
+        const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => i === stamped && stamp(page, top))));
+        const all = texts(parsed.elements);
+        assert.equal(all.filter(text => !text.startsWith('[')).length, 1, `at ${top}`);
+        assert.equal(tablesIn(parsed).length, 1);
+        assert.ok(rowsIn(tablesIn(parsed))[0].includes('Dijital imzalayan'));
+    }
+    // A small table with the text's data at the foot of the text stays where it stands
+    const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => i === 1 && page.table([72, 300, 523], [745, 765], [['Tutar', '100,00']], { size: 9 }), { bottom: 730 })));
+    const at = Array.from(parsed.elements).findIndex(({ type }) => type === 'table');
+    assert.ok(at > 0 && at < parsed.elements.length - 1);
+});
+
+test('underlined, struck and highlighted text of a header or footer keeps its look, and leaves no note', async () => {
+    const running = async draw => (await convertPdf(buildPdf(runningPages(3, draw, { top: 110 })))).parsed;
+    const x1 = 72 + widthOf('Örnek Hukuk Bürosu', 10);
+    const has = (runs, key) => runs.some(run => run[key] && /Hukuk/.test(run.text));
+    for (const [y, edge] of [[40, 'header'], [800, 'footer']]) {
+        const under = await running(page => page.text(72, y, 'Örnek Hukuk Bürosu', { size: 10 }).line(72, y + 1.5, x1, y + 1.5));
+        assert.ok(has(under[edge][0].runs, 'underline'), edge);
+        assert.ok(!codes(under).includes('pdfDrawings'));
+        const struck = await running(page => page.text(72, y, 'Örnek Hukuk Bürosu', { size: 10 }).line(72, y - 2.8, x1, y - 2.8));
+        assert.ok(has(struck[edge][0].runs, 'strike'), edge);
+        const marked = await running(page => page.fill(72, y - 8, x1, y + 2.5, '1 1 0').text(72, y, 'Örnek Hukuk Bürosu', { size: 10 }));
+        assert.ok(has(marked[edge][0].runs, 'background'), edge);
+    }
+    // The line across the page under a letterhead is one of its own
+    const ruled = await running(page => page.text(72, 40, 'Örnek Hukuk Bürosu', { size: 10 }).line(72, 52, 523, 52));
+    assert.ok(!has(ruled.header[0].runs, 'underline'));
+    assert.match(texts(ruled.header)[1], /^_+$/);
+});
+
+test('a heading at the top of a page takes what follows it there, a table and a picture too', async () => {
+    const start = (y, name = 'Başlangıç') => {
+        const page = new PdfPage();
+        return page.text(72, run(page, prose(name, 600).split(' '), 90, y), 'Son sözü budur.');
+    };
+    const follow = [
+        page => page.table([72, 300, 523], [110, 130, 150], [['Ad', 'Pay'], ['Bir', '1']]),
+        page => page.picture(72, 110, 200, 210, { gray: (column, row) => (column * row) % 200 }),
+        page => page.paragraph(120, prose('Sonraki', 60))
+    ];
+    for (const draw of follow) {
+        const second = new PdfPage().text(72, 90, 'EK 1', { font: 'B' });
+        draw(second);
+        const { parsed } = await convertPdf(buildPdf([start(600), second]));
+        assert.ok(texts(parsed.elements).some((text, i, all) => text === '<break>' && all[i + 1] === 'EK 1'), draw.toString());
+    }
+    const room = new PdfPage().text(72, 90, 'EK 1', { font: 'B' });
+    room.paragraph(120, prose('Sonraki', 60));
+    const { parsed } = await convertPdf(buildPdf([start(760), start(690, 'Devam'), room]));
+    assert.ok(texts(parsed.elements).includes('<break>'), 'room for the heading, not for the text after it');
+    const full = await convertPdf(buildPdf([start(755), room]));
+    assert.ok(!texts(full.parsed.elements).includes('<break>'));
+});
+
 test('a letterhead\'s picture missing from a page, or on every other page, is the header\'s', async () => {
     const draw = has => convertPdf(buildPdf([0, 1, 2, 3, 4, 5].map(i => {
         const page = new PdfPage();

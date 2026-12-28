@@ -2734,6 +2734,14 @@ class PdfParser {
             const text = lines.flatMap(line => line.words.filter(word => !number || !number.words.has(word)).map(word => word.text)).join(' ');
             for (const page of isRule ? [] : pages) if (!having.has(page)) this.addFinding('pdfVaryingHeaders', text, page.number);
         }
+        // Their underlines, strikes and highlights are theirs on every page, or they'd be left as drawings
+        for (const [page, own] of byPage) {
+            const lines = own.filter(unit => gone.has(unit) && !unit.rule).flatMap(unit => unit.lines);
+            if (lines.length === 0) continue;
+            const tables = this.tablesOf(page);
+            const letters = new LetterRows(page.chars);
+            this.styleWords(page, tables, shadeCells(tables, page, letters), letters, lines);
+        }
         for (const unit of units) {
             if (!gone.has(unit)) continue;
             const { page, number, table } = unit;
@@ -2843,6 +2851,27 @@ class PdfParser {
         if (pages.length < 2) return;
         const byPage = new Map(pages.map(page => [page, []]));
         for (const unit of units) if (unit.page.lines.includes(unit.lines[0])) byPage.get(unit.page).push(unit);
+        // A frame of small text beyond the text of all pages, such as the stamp of an electronic signature
+        // (one of several cells as wide as the text is a table of its own)
+        const isTextWide = ({ xs }, { left, right }) => xs.length > 2 && Math.abs(xs[0] - left) < 12 && Math.abs(xs[xs.length - 1] - right) < 12;
+        const isFrame = ({ page, table, lines, isSmall, gap, size }) => Boolean(table) && !isTextWide(table, page.area) && isSmall && gap > size && gap !== Infinity && lines.length <= 8 &&
+            (table.xs.length - 1) * (table.ys.length - 1) <= 3 && (edge === 'header' ? table.y1 : page.height - table.y0) < page.height * 0.14;
+        const frames = new Map([...byPage].map(([page, own]) => [page, own.slice(0, own.findIndex(unit => !isFrame(unit)))]));
+        const ends = pages.map(page => {
+            const framed = new Set((frames.get(page) || []).flatMap(({ lines }) => lines));
+            const ys = page.lines.filter(line => !line.margin && !framed.has(line)).map(line => (edge === 'header' ? line.y - line.size : line.y));
+            return edge === 'header' ? least(ys, page.height) : most(ys, 0);
+        });
+        const end = edge === 'header' ? least(ends) : most(ends);
+        for (const [page, own] of byPage) {
+            for (const { table, lines } of frames.get(page)) {
+                if (edge === 'header' ? table.y1 > end + 2 : table.y0 < end - 2) break;
+                for (const line of lines) line.margin = edge;
+                own.shift();
+            }
+        }
+        // They don't show where the text area ends
+        if (pages.some(page => frames.has(page) && frames.get(page).some(({ lines }) => lines[0].margin))) this.measureText(pages);
         for (const [page, own] of byPage) {
             const end = own.findIndex(unit => unit.gap > unit.size * 1.2 || !unit.isSmall || unit.table);
             if (end < 0) continue;
@@ -3252,7 +3281,7 @@ class PdfParser {
         this.appendBlankSheets(elements);
         const previous = this.lastPage;
         // The lines in the margins stay out of what runs on from page to page
-        const isMargin = block => Boolean(block.lines && block.lines[0].margin);
+        const isMargin = block => Boolean(block.margin || (block.lines && block.lines[0].margin));
         const from = Math.max(0, all.findIndex(block => !isMargin(block)));
         const to = all.length - Math.max(0, [...all].reverse().findIndex(block => !isMargin(block)));
         const [above, blocks, below] = [all.slice(0, from), all.slice(from, to), all.slice(to)];
@@ -3290,15 +3319,16 @@ class PdfParser {
         if (joined) {
             // What stands in the margins between the two pages follows what runs on over them
             const at = elements.lastIndexOf(isRunOn ? blocks[0] : last);
-            const between = elements.splice(at + 1).filter(element => element.lines);
+            const between = elements.splice(at + 1).filter(element => element.lines || element.margin);
+            for (const block of above) if (block.type === 'table') this.reportTable(block, area, page);
             elements.push(...[...between, ...above].map(block => ({ ...block, spaceBefore: 0 })));
         } else if (!isFirst) {
             // Whether what this page starts with would have fitted on the one before
             // (of a long paragraph its first lines would have, as it can go on over the page)
             const needed = first.type === 'paragraph' && first.lines ? Math.min(first.lines.length, 3) * pitch : first.bottom - first.top;
             const wasShort = room > littleRoom && room > needed + area.size;
-            // A heading moves to the next page only with the lines after it, which would have fitted too
-            const wasHeading = this.isHeading(first, blocks[1], area) && room > needed + pitch * 3;
+            // A heading moves to the next page only with what comes after it, which need not have fitted
+            const wasHeading = this.isHeading(first, blocks[1], area) && room > needed;
             if (!previous || previous.picture || wasShort || wasHeading || page.startsWithTitle || previous.page.area.paper !== area.paper) {
                 elements.push({ type: 'pageBreak' });
             }
@@ -3365,7 +3395,10 @@ class PdfParser {
             runs.every(run => run.type !== 'text' || run.bold || run.text.trim() === '');
         const text = block.lines.map(line => line.text).join(' ');
         const isCapitals = /\p{Lu}{2}/u.test(text) && !/\p{Ll}/u.test(text);
-        return (isStrong(block) || isCapitals) && next.type === 'paragraph' && Boolean(next.lines) && (next.lines.length > 1 || !isStrong(next));
+        if (!isStrong(block) && !isCapitals) return false;
+        // Over a table or a picture, too
+        if (next.type === 'table' || (next.type === 'paragraph' && !next.lines)) return true;
+        return next.type === 'paragraph' && (next.lines.length > 1 || !isStrong(next));
     }
 
     /**
@@ -3508,13 +3541,21 @@ class PdfParser {
             return this.paragraphs(own, area, page);
         };
         const text = lines.filter(line => !line.margin);
+        // Frames in the margins, as the lines there (see markMargin)
+        const framesAt = edge => tables.filter(table => {
+            const own = page.lines.filter(line => line.y > table.y0 && line.y - line.size / 2 < table.y1);
+            return own.length > 0 && own.every(line => line.margin === edge);
+        }).map(table => ({ ...parsed.get(table), margin: edge }));
+        const [headed, footed] = [framesAt('header'), framesAt('footer')];
+        const inMargin = new Set([...headed, ...footed].map(({ rows }) => rows));
         // Tables stand among the lines, and so do pictures with no text beside them: one across the
         // columns parts what is above it from what is below
         const isAlone = picture => !text.some(line => line.y > picture.y0 + 2 && line.y - line.size * 0.7 < picture.y1 - 2);
-        const flow = [...text, ...tables.map(table => objectOf(table, area.size, { table })),
+        const flow = [...text, ...tables.filter(table => !inMargin.has(parsed.get(table).rows)).map(table => objectOf(table, area.size, { table })),
             ...pictures.filter(isAlone).map(picture => objectOf(picture, area.size, { picture }))].sort((a, b) => a.y - b.y);
         const regions = this.regionsOf(flow, area, page);
-        const blocks = [...margins('header'), ...this.regionBlocks(regions, page, parsed, pictures), ...margins('footer')];
+        const byTop = (a, b) => a.top - b.top;
+        const blocks = [...[...headed, ...margins('header')].sort(byTop), ...this.regionBlocks(regions, page, parsed, pictures), ...[...margins('footer'), ...footed].sort(byTop)];
         // (Rows found among the columns can have lines between them)
         this.reportStrokes(page);
 
@@ -4103,10 +4144,12 @@ class PdfParser {
      * Give each word the lines and fills drawn along it, which aren't part of a table
      * @param {Set<Object>} shading - The fills that color a table's cells
      * @param {LetterRows} letters - The page's letters
+     * @param {Array<Object>} [lines] - The lines to style, all of the page's when left out
      */
-    styleWords(page, tables, shading, letters) {
-        const all = this.strokesOf(page);
-        const strikes = this.strikesOf(all, [...page.lines, ...page.overlays]);
+    styleWords(page, tables, shading, letters, lines = [...page.lines, ...page.overlays]) {
+        // (What a line of its own was written for isn't an underline, too)
+        const all = this.strokesOf(page).filter(stroke => !stroke.rules.some(rule => rule.used));
+        const strikes = this.strikesOf(all, lines);
         const strokes = all.filter(stroke => !strikes.has(stroke));
         const ruling = new Set(tables.flatMap(rulesOfTable));
         const loose = page.rules.filter(rule => rule.horizontal && rule.thickness <= 2.5 && !ruling.has(rule));
@@ -4115,7 +4158,7 @@ class PdfParser {
         const boxes = new Set(colors.filter(fill => this.isTextBox(page, fill, letters)));
         // The one painted last shows
         const areas = [...colors].sort((a, b) => b.order - a.order);
-        for (const line of [...page.lines, ...page.overlays]) {
+        for (const line of lines) {
             const near = loose.filter(rule => rule.at > line.y - line.size && rule.at < line.y);
             const under = strokes.filter(stroke => stroke.at > line.y - line.size * 0.2 && stroke.at < line.y + line.size * 0.9 &&
                 stroke.thickness <= Math.max(2.5, line.size * 0.3) && this.isUnderline(stroke, line, page));
