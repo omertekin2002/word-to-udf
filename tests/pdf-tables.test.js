@@ -1202,3 +1202,14 @@ test('a label and the text over it that end near each other by chance are aligne
     const firsts = Array.from(table.rows, row => row.cells[0]).filter(cell => !cell.vMergeContinue);
     assert.deepEqual(firsts.map(cell => `${cellText(cell)} ${letterOf(blocksOf(cell)[0])}`), ['Taraf c', 'Davalıları l', 'Vekil c']);
 });
+
+test('a sentence goes on in its cell where a column nobody drew ended its lines early', async () => {
+    const target = page();
+    [120, 138, 174, 210].forEach(y => target.line(72, y, 522, y));
+    down(target, [72, 122, 522], [120, 210]);
+    target.text(77, 133, 'No').text(127, 133, 'Soru');
+    [['1', 'Noter kâtibi bozuk kombiyi gerekli özeni', 'göstererek onarmış ve teslim etmiş midir?'], ['2', 'Taşeron firma arsa payını belge yetkilisi', 'olmadan devretmiş ve bildirmiş midir?']]
+        .forEach(([number, ...lines], i) => lines.reduce((own, text, k) => own.text(127, 151 + i * 36 + k * 14, text), target.text(77, 151 + i * 36, number)));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table).slice(1), ['1 · Noter kâtibi bozuk kombiyi gerekli özeni göstererek onarmış ve teslim etmiş midir?', '2 · Taşeron firma arsa payını belge yetkilisi olmadan devretmiş ve bildirmiş midir?']);
+});

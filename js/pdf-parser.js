@@ -6785,7 +6785,9 @@ class PdfParser {
         if (area.isRunning && !goesOn && !isSplit && LINE_LABEL.test(line.text)) return false;
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
-        const isFull = last.x1 + needed >= right - 1.5 ||
+        // (A sentence in a cell has less room than the cell where a column nobody drew follows)
+        const isSentence = Boolean(last.cellWidth) && last.words.length > 5 && /[\p{L},]$/u.test(last.text) && /^\p{Ll}{2}/u.test(line.text);
+        const isFull = isSentence || last.x1 + needed >= right - 1.5 ||
             (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= right - 1.5);
         // A few words of another size can fill a line of their own
         const isAlike = Math.max(last.size, line.size) <= Math.min(last.size, line.size) * 1.6;
