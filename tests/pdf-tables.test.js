@@ -1325,3 +1325,23 @@ test('a bold label that wraps between lines drawn across is one row, with the la
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(flat(table), ['Taraf · Örnek A.Ş. · Hâkim · Ayşe Örnek', 'Son Duruşma Tarihi · 14/08/2017 · Celse · 9', 'Harç · 616,05 TL · Salon · B-37']);
 });
+
+test('lines that leave out a label going for several rows part these, wherever the label stands', async () => {
+    const target = across(across(page(), [106, 124, 184, 202]), [139, 154, 169], [172, 522]);
+    const places = [77, 177, 404];
+    writeCells(target, places, [['Taraf', 'Delil', 'Durumu']], 118, { size: 8.5, font: 'B' });
+    target.text(77, 156, 'Davalı', { size: 8.5 });
+    const rows = [['', 'Veraset ilamı', 'Celp edilecek'], ['', 'İhtarname sureti (aslı gibidir) ve ekleri', 'Celp edilecek'], ['', 'Ayşe Örnek adına tapu kaydı', 'Bekleniyor'], ['', 'Epikriz raporu', 'Sunuldu'], ['İhbar Olunan', 'Tanık listesi', 'Celp edilecek']];
+    writeCells(target, places, rows, 133.6, { step: 15, size: 8.5 });
+    const [table] = tablesOf(await convert(target));
+    const values = flat(table).map(row => row.split(' · ').slice(1).join(' · '));
+    assert.deepEqual(values, [['Delil', 'Durumu'], ...rows.map(row => row.slice(1))].map(row => row.join(' · ')));
+});
+
+test('a list with arrows between a heading\'s lines stays a list', async () => {
+    const target = page({ after: 420 }).line(72, 110, 522, 110).line(72, 247, 522, 247);
+    ['Muayene kaydı (4 adet)', 'Yangın raporu', 'Asansör bakım kartı', 'Bakım kartı (1 adet)'].forEach((text, i) => target.text(72, 127 + i * 26.5, '»', { size: 11 }).text(96, 127 + i * 26.5, text, { size: 11 }));
+    target.text(240, 243, 'Sigorta Yükümlülüğü', { size: 11, font: 'B' });
+    target.text(72, 264, 'a)', { size: 11 }).text(91, 264, 'Diğer taraftan belgeler ekte sunulmuştur.', { size: 11 });
+    assert.equal(tablesOf(await convert(target)).length, 0);
+});

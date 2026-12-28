@@ -1450,14 +1450,20 @@ function tableOfText(across, { xs, parts, rows: found }, down, page) {
             return;
         }
         // A heading in two levels, with the table's other rows under it where no line parts these
-        const [upper, names, ...under] = isFirst ? found[i].rows : [];
-        const isNamed = under.length > 0 && !names.some(({ spans }) => spans.some(({ words }) => words.some(({ text }) => /\d/.test(text))));
-        const heading = !isFirst ? null : (isNamed && groupedHeading([...upper, ...names], xs)) || groupedHeading(part, xs);
-        const body = heading && heading.rows.flat().length < part.length ? under : [];
+        const all = isFirst ? found[i].rows : [];
+        const isNamed = rows => !rows.flat().some(({ spans }) => spans.some(({ words }) => words.some(({ text }) => /\d/.test(text))));
+        const count = [1, 2].find(n => all.length > n && isNamed(all.slice(0, n)) && groupedHeading(all.slice(0, n).flat(), xs));
+        const heading = !isFirst ? null : groupedHeading(count ? all.slice(0, count).flat() : part, xs);
+        const body = count ? all.slice(count) : [];
         isFirst = false;
         const cuts = part.length > 1 ? partialRules({ x0, x1 }, page, xs, across[i], across[i + 1]) : [];
         drawn.push(...cuts);
-        const own = heading ? [...heading.rows, ...body] : found[i].rows;
+        // Lines that leave out a label going for several rows part these, wherever between them it stands
+        const cutRow = row => {
+            const at = cuts.map(cut => cut.at).filter(y => row.some(line => line.y < y) && row.some(line => line.y > y));
+            return [-Infinity, ...at].map((y, k) => row.filter(line => isBetween(line.y, y, k < at.length ? at[k] : Infinity)));
+        };
+        const own = heading ? [...heading.rows, ...body] : found[i].rows.flatMap(cutRow);
         if (heading) grouped = { row: rows.length, under: heading.under };
         own.forEach((row, k) => {
             rows.push(row);
@@ -1511,7 +1517,7 @@ function isLabelList(lines, xs) {
     const cells = byColumn(lines, xs).map(line => line.cells);
     const [first, second] = [0, 1].map(k => cells.map(own => own[k]).filter(Boolean));
     const last = ({ words }) => words[words.length - 1].text;
-    return first.filter(cell => /:$/.test(last(cell)) || (cell.words.length === 1 && LIST_MARKER.test(last(cell)))).length > first.length * 0.4 ||
+    return first.filter(cell => /:$/.test(last(cell)) || (cell.words.length === 1 && (LIST_MARKER.test(last(cell)) || !/[\p{L}\p{N}]/u.test(last(cell))))).length > first.length * 0.4 ||
         second.filter(({ words }) => words[0].text.startsWith(':')).length > second.length * 0.4;
 }
 
