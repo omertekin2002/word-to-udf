@@ -218,3 +218,16 @@ test('every merge failure and note has a message in both languages', async () =>
     }
     for (const key of Object.values(run('MERGE_FAILURE_KEYS'))) assert.match(strings.tr[key], /\{name\}/, key);
 });
+
+test('files that changed after they were added are all named, and stay in the list', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const refuse = async () => { throw Object.assign(new Error('could not be read'), { name: 'NotReadableError' }); };
+    const changed = name => ({ name, size: 10, arrayBuffer: refuse, slice: () => ({ arrayBuffer: refuse }) });
+    choose(window, document, [changed('dava.udf'), await udf('ek-1.udf', 'Ek 1'), changed('ek-2.udf')]);
+    await mergeNow(page);
+    assert.equal(get(document, 'mergeErrorText').textContent, strings.tr['merge.error.fileChanged'].replace('{names}', 'dava.udf, ek-2.udf'));
+    assert.ok(visible(get(document, 'mergeError')));
+    assert.equal(names(document).length, 3);
+    assert.ok(!get(document, 'mergeBtn').disabled);
+});

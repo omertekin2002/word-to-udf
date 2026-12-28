@@ -476,9 +476,16 @@ p {
 
 .upload-zone:hover,
 .upload-zone:focus-within,
-.upload-zone.drag-over {
+.upload-zone.drag-over,
+.tool.drag-over .upload-zone {
   background: var(--yellow);
   border-style: solid;
+}
+
+/* The upload zone is hidden while a file or a result is shown, and the card takes the drop */
+.tool.drag-over .tool-body {
+  outline: 2px dashed var(--ink);
+  outline-offset: -8px;
 }
 
 /* The file input is invisible, so the zone shows the page's focus ring for it */

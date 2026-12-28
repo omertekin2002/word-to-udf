@@ -173,6 +173,30 @@ test('an earlier section with different margins is reported; the same margins wr
     assert.equal(sectionLayout(same.parsed), undefined);
 });
 
+test('page setups that differ only by rounding are one layout; a real difference is still reported', async () => {
+    const all = value => margins(value, value, value, value);
+    const reported = async setup =>
+        sectionLayout((await convertBody(sectionEnd('Bölüm', setup) + p(r(LONGEST)), { sectPr: A4_PORTRAIT + all(1417) })).parsed) !== undefined;
+    const size = (w, h) => `<w:pgSz w:w="${w}" w:h="${h}"/>`;
+    for (const [setup, expected] of [
+        [A4_PORTRAIT + margins(1417, 1417, 1418, 1417), false],
+        [A4_PORTRAIT + margins(1417, 1427, 1417, 1407), false],
+        [size(11907, 16840) + all(1417), false],
+        [A4_PORTRAIT + margins(1417, 1417, 1417, 1428), true],
+        // 0.5 cm, US Letter, and A4 turned
+        [A4_PORTRAIT + margins(1417, 1417, 1134, 1417), true],
+        [size(12240, 15840) + all(1417), true],
+        [A4_LANDSCAPE + all(1417), true]
+    ]) assert.equal(await reported(setup), expected, setup);
+
+    // Sections a twip apart weigh together against the landscape one, and the margins written are one section's own
+    const { doc } = await convertBody(sectionEnd('x'.repeat(40), A4_PORTRAIT + all(1417)) +
+        sectionEnd('y'.repeat(50), A4_LANDSCAPE + all(1417)) + p(r('z'.repeat(30))), { sectPr: A4_PORTRAIT + margins(1427, 1427, 1427, 1427) });
+    const pageFormat = doc.querySelector('pageFormat');
+    assert.equal(pageFormat.getAttribute('paperOrientation'), '1');
+    assert.deepEqual(['leftMargin', 'rightMargin'].map(name => Math.round(Number(pageFormat.getAttribute(name)))), [71, 71]);
+});
+
 test('a section with more than one column is reported, the final one for the whole document', async () => {
     const earlier = await convertBody(sectionEnd('İki sütun', PORTRAIT_SETUP + columns(2)) + p(r('Son')), { sectPr: PORTRAIT_SETUP });
     assert.deepEqual(occurrences(earlier.parsed), [{ example: 'İki sütun', location: { kind: 'paragraph', paragraph: 1 } }]);

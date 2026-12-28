@@ -1291,3 +1291,46 @@ test('two converted files merge in the order set by keyboard, and download as on
     assert.equal(doc.querySelectorAll('page-break').length, 1);
     assertClean(problems);
 });
+
+test('a file saved again after it was chosen gets a message to choose it again, in both sections', async t => {
+    const { page } = await openPage(t);
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'udf-changed-'));
+    t.after(() => fs.rm(folder, { recursive: true, force: true }));
+    const [docx, udf] = ['dilekce.docx', 'ek.udf'].map(name => path.join(folder, name));
+    await fs.writeFile(docx, await buildDocx('<w:p><w:r><w:t>İlk hali</w:t></w:r></w:p>'));
+    await fs.writeFile(udf, 'ilk hali');
+    await page.locator('#fileInput').setInputFiles(docx);
+    await page.locator('#mergeInput').setInputFiles([udf, udf]);
+    await fs.writeFile(docx, await buildDocx('<w:p><w:r><w:t>Düzeltilmiş, daha uzun hali</w:t></w:r></w:p>'));
+    await fs.writeFile(udf, 'düzeltilmiş hali');
+
+    await page.locator('#convertBtn').click();
+    await page.locator('#errorMessage').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#errorText').textContent(), /yeniden seçin/);
+    await page.locator('#mergeBtn').click();
+    await page.locator('#mergeError').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#mergeErrorText').textContent(), /ek\.udf, ek\.udf/);
+});
+
+test('a PDF dropped on the page opens nowhere, and one dropped on a result replaces it', async t => {
+    const { page, problems } = await openPage(t);
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'udf-drop-'));
+    t.after(() => fs.rm(folder, { recursive: true, force: true }));
+    const pdf = path.join(folder, 'yeni.pdf');
+    await fs.writeFile(pdf, buildPdf([new PdfPage().text(72, 700, 'Yeni belge metni')]));
+    const session = await page.context().newCDPSession(page);
+    const drop = async selector => {
+        await page.locator(selector).scrollIntoViewIfNeeded();
+        const box = await page.locator(selector).boundingBox();
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, data: { items: [], files: [pdf], dragOperationsMask: 1 } };
+        for (const type of ['dragEnter', 'dragOver', 'drop']) await session.send('Input.dispatchDragEvent', { type, ...at });
+    };
+    await convertFile(page, 'eski.docx', await buildDocx('<w:p><w:r><w:t>Eski belge</w:t></w:r></w:p>'));
+    await drop('h1');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.app.receipt.source.name), 'eski.docx');
+    await drop('#resultSource');
+    await page.waitForFunction(() => window.app.receipt?.source.name === 'yeni.pdf');
+    assert.equal(page.context().pages().length, 1);
+    assertClean(problems);
+});
