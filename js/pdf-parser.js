@@ -180,6 +180,8 @@ const NUMBERS_IN_TEXT = [
 ];
 // One of so many beside other text, with nothing but spaces between: only the other pages can prove it
 const COUNT_IN_TEXT = [/\s\(?(?<value>\d{1,4})\s?\/\s?(?<count>\d{1,4})\)?\s*$/u, /^\(?(?<value>\d{1,4})\s?\/\s?(?<count>\d{1,4})\)?(?=\s)/u];
+// A short label at the start of a line: "Tarih: 01.02.2024"
+const LINE_LABEL = /^\p{Lu}[\p{L}.]*(?: [\p{L}.]+){0,2} ?:\s/u;
 // A number between two dashes or brackets
 const NUMBER_BETWEEN = /^\s*(?:[-–—]\s*[^\s\p{P}]+\s*[-–—]|\([^)]+\)|\[[^\]]+\])\s*$/u;
 // What a footnote starts with
@@ -2273,7 +2275,7 @@ class PdfParser {
             named[edge] = (lines.length > 0 ? lines : taken).map(({ line }) => line.text);
             // Placed by the text area of the pages it heads
             this.measureText(pages);
-            const area = { ...pages[0].area, justified: false };
+            const area = { ...pages[0].area, justified: false, isRunning: true };
             // Lines with tabs, as a name and an address side by side, are lines of their own
             const stretches = [];
             for (const { line, edges } of taken) {
@@ -2284,7 +2286,12 @@ class PdfParser {
                 if (last && last.isPlain && isPlain) last.lines.push(line);
                 else stretches.push({ isPlain, lines: [line] });
             }
-            for (const { lines: own } of stretches) result[edge].push(...this.paragraphs(own, area, pages[0]));
+            for (const { lines: own } of stretches) {
+                // Lines that all end short of the text's edge are lines of their own, as a stamp's are,
+                // unless one shows that they go on
+                if (!own.some((line, i) => i > 0 && this.goesOn(own[i - 1], line))) for (const line of own) Object.assign(line, { right: area.right, isInset: false });
+                result[edge].push(...this.paragraphs(own, area, pages[0]));
+            }
         }
         for (const text of [...named.header, ...named.footer]) this.addFinding('pdfHeadersFooters', text);
         this.measureText(pages);
@@ -4960,6 +4967,8 @@ class PdfParser {
         const isSplit = this.isSplitWord(last.words[last.words.length - 1].text, line.words[0].text);
         if (area.isApart && !isSplit && !/^\p{Ll}/u.test(line.text)) return false;
         if (!goesOn && !isSplit && this.endsWithoutSpace(last)) return false;
+        // The lines of a stamp in a header, "Tarih: …" under a name
+        if (area.isRunning && !goesOn && !isSplit && LINE_LABEL.test(line.text)) return false;
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
         const isFull = last.x1 + needed >= right - 1.5 ||

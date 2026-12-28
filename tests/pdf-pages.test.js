@@ -345,6 +345,33 @@ test('a heading at the top of a page takes what follows it there, a table and a 
     assert.ok(!texts(full.parsed.elements).includes('<break>'));
 });
 
+test('the lines of a stamp in a header stay lines, a notice over several lines stays one paragraph', async () => {
+    const headed = async lines => (await convertPdf(buildPdf(runningPages(3, page => lines.forEach((text, i) => page.text(384, 24 + i * 10, text, { size: 8 })))))).parsed;
+    const stamp = ['Dijital imzalayan: Örnek Kişi Soyadı', 'Tarih: 01.02.2024 10:15', 'Sebep: Onay'];
+    assert.deepEqual(texts((await headed(stamp)).header), stamp);
+    const plain = ['Örnek Hukuk Bürosu ve Ortakları', 'Uzun Sokak 12 Örnekkent', 'Kat Üç'];
+    assert.deepEqual(texts((await headed(plain)).header), plain);
+    const notice = ['Bu belge güvenli elektronik imza ile', 'imzalanmıştır ve elektronik ortamda', 'saklanmaktadır.'];
+    assert.deepEqual(texts((await headed(notice)).header), [notice.join(' ')]);
+});
+
+test('short labels further from their fields than the others are labels too', async () => {
+    const fields = (gap, names) => {
+        const page = new PdfPage().text(72, 60, 'BAŞVURU FORMU');
+        names.forEach((name, i) => {
+            const y = 100 + i * 28;
+            page.text(72, y, name).table([200 + gap, 500], [y - 14, y + 6], [[`Değer ${i + 1}`]]);
+        });
+        return page.text(72, 330, 'Bilgilerin doğruluğunu beyan ederim.');
+    };
+    const names = ['Adı Soyadı:', 'T.C. Kimlik No:', 'Doğum Tarihi:', 'Adres:', 'E-posta:'];
+    const { parsed } = await convertPdf(buildPdf([fields(0, names)]));
+    assert.deepEqual(rowsIn(tablesIn(parsed)), names.map((name, i) => `${name} | Değer ${i + 1}`));
+    // All of them far off: texts of their own
+    const far = await convertPdf(buildPdf([fields(140, names)]));
+    assert.ok(rowsIn(tablesIn(far.parsed)).every(row => !row.includes(':')));
+});
+
 test('a letterhead\'s picture missing from a page, or on every other page, is the header\'s', async () => {
     const draw = has => convertPdf(buildPdf([0, 1, 2, 3, 4, 5].map(i => {
         const page = new PdfPage();

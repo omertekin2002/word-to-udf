@@ -1452,26 +1452,43 @@ function hasTextBeside(tables, page) {
 }
 
 /**
+ * The labels on one side of a table, a line for each of its rows or at least every other, or null
+ * @param {number} reach - How far from the table's edge they can end
+ */
+function labelsBeside(table, page, isLeft, reach) {
+    const { x0, x1, y0, y1, ys } = table;
+    const labels = [];
+    for (const line of page.lines) {
+        const y = line.y - line.size / 3;
+        if (y <= y0 || y >= y1) continue;
+        const words = line.words.filter(word => (isLeft ? (word.x0 + word.x1) / 2 < x0 : (word.x0 + word.x1) / 2 > x1));
+        if (words.length === 0) continue;
+        labels.push({ row: ys.findIndex((at, i) => y >= at && y < ys[i + 1]), x0: words[0].x0, x1: words[words.length - 1].x1, size: line.size, words });
+    }
+    const isNear = label => (isLeft ? x0 - label.x1 : label.x0 - x1) <= reach && label.x1 - label.x0 < page.width * 0.4 &&
+        // Prose that runs beside the table goes on from line to line
+        !(labels.length > 1 && /^\p{Ll}/u.test(label.words[0].text)) &&
+        label.words.slice(1).every((word, i) => word.x0 - label.words[i].x1 < label.size * 2);
+    const isEach = new Set(labels.map(({ row }) => row)).size === labels.length && labels.length >= (ys.length - 1) * 0.5;
+    return labels.length > 0 && labels.every(isNear) && isEach ? labels : null;
+}
+
+/**
  * Give a table a column without borders for the labels beside its rows ("TC Kimlik No:" before
  * eleven boxes), one a row at most. Longer text beside a table runs past it.
  */
 function addLabels(table, page, tables) {
     let result = table;
     for (const isLeft of [true, false]) {
-        const { x0, x1, y0, y1, ys } = table;
-        const labels = [];
-        for (const line of page.lines) {
-            const y = line.y - line.size / 3;
-            if (y <= y0 || y >= y1) continue;
-            const words = line.words.filter(word => (isLeft ? (word.x0 + word.x1) / 2 < x0 : (word.x0 + word.x1) / 2 > x1));
-            if (words.length === 0) continue;
-            labels.push({ row: ys.findIndex((at, i) => y >= at && y < ys[i + 1]), x0: words[0].x0, x1: words[words.length - 1].x1, size: line.size, words });
+        const { x0, x1, y0, y1 } = table;
+        let labels = labelsBeside(table, page, isLeft, 60);
+        if (!labels) {
+            // Short labels stand further off: they are read as those of the fields under and over them
+            labels = labelsBeside(table, page, isLeft, page.width * 0.4);
+            const isAlike = other => other !== table && Math.abs(other.x0 - x0) <= 2 && Math.abs(other.x1 - x1) <= 2;
+            const isLevel = others => others && Math.abs(others[0].x0 - labels[0].x0) <= 2;
+            if (!labels || !tables.some(other => isAlike(other) && isLevel(labelsBeside(other, page, isLeft, 60)))) continue;
         }
-        const isNear = label => (isLeft ? x0 - label.x1 : label.x0 - x1) <= 60 && label.x1 - label.x0 < page.width * 0.4 &&
-            // Prose that runs beside the table goes on from line to line
-            !(labels.length > 1 && /^\p{Ll}/u.test(label.words[0].text)) &&
-            label.words.slice(1).every((word, i) => word.x0 - label.words[i].x1 < label.size * 2);
-        if (labels.length === 0 || !labels.every(isNear) || new Set(labels.map(({ row }) => row)).size < labels.length || labels.length < (ys.length - 1) * 0.5) continue;
         const from = isLeft ? least(labels.map(label => label.x0)) - 2 : x1;
         const to = isLeft ? x0 : most(labels.map(label => label.x1)) + 2;
         if (tables.some(other => other !== table && boxesTouch(other, { x0: from, x1: to, y0, y1 }, -1))) continue;
