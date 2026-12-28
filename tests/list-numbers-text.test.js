@@ -364,3 +364,23 @@ test('a list level is read with the measures, colors and on/off values other pro
     assert.equal(paragraph.getAttribute('FirstLineIndent'), '-18.0');
     assert.ok(paragraph.querySelector('content').hasAttribute('foreground'));
 });
+
+test('a list paragraph of a note whose marker shows nothing is written without one, and still counts', async () => {
+    const definitions = {
+        none: lvl(0, 'none', ''),
+        'decimal without text': lvl(0, 'decimal', ''),
+        'bullet without text': lvl(0, 'bullet', '')
+    };
+    const converted = async (footnote, options) => {
+        const result = await convertBody(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { ...options, footnotes: { 1: footnote } });
+        return [shown(result).slice(-footnote.split('<w:p>').length + 1), codes(result)];
+    };
+    for (const [name, level] of Object.entries(definitions)) {
+        assert.deepEqual(await converted(item('Örnek dipnot'), list(level)), [['1 Örnek dipnot'], { notesMoved: 1 }], name);
+        assert.deepEqual(await converted(p(r('Örnek dipnot')) + item('devamı'), list(level)), [['1 Örnek dipnot', 'devamı'], { notesMoved: 1 }], name);
+    }
+    // The unnumbered item of level 0 starts the numbers of level 1
+    const levels = list(lvl(0, 'decimal', '') + lvl(1, 'decimal', '%1.%2.'));
+    assert.deepEqual(await converted(item('Giriş') + item('bir', 1) + item('Ara') + item('iki', 1), levels),
+        [['1 Giriş', '1.1.\tbir', 'Ara', '2.1.\tiki'], { notesMoved: 1, listNumbersAsText: 2 }]);
+});

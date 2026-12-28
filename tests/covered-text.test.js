@@ -277,3 +277,56 @@ test('text that can be seen isn\'t reported: automatic color, readable or merely
         assert.equal(found(parsed, 'sameColorText'), undefined, name);
     }
 });
+
+const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
+const fill = (alpha, name = 'srgbClr', val = '000000') => `<w14:textFill ${W14}><w14:solidFill><w14:${name} w14:val="${val}">` +
+    `${alpha === null ? '' : `<w14:alpha w14:val="${alpha}"/>`}</w14:${name}></w14:solidFill></w14:textFill>`;
+const NO_FILL = `<w14:textFill ${W14}><w14:noFill/></w14:textFill>`;
+const OUTLINE = `<w14:textOutline ${W14} w14:w="9525"><w14:solidFill><w14:srgbClr w14:val="FF0000"/></w14:solidFill></w14:textOutline>`;
+const WHITE = '-1';
+
+test('text whose fill is transparent stays unseen on whatever is behind it, and is reported without its words', async () => {
+    const theme = '<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:dk1><a:srgbClr val="000000"/></a:dk1></a:clrScheme></a:themeElements></a:theme>';
+    const drawnAs = async (body, options) => {
+        const { doc, content, parsed } = await convertBody(body + p(r('Son')), options);
+        assert.deepEqual([found(parsed, 'sameColorText')?.count, found(parsed, 'sameColorText')?.examples, found(parsed, 'textEffects')], [1, [], undefined]);
+        return contents(doc, content).find(([text]) => text.includes('Gizli ad')).slice(1);
+    };
+    for (const rPr of [fill(100000), fill(99000), fill(90000), fill(100000, 'schemeClr', 'tx1'), color('000000') + fill(100000), NO_FILL]) {
+        assert.deepEqual(await drawnAs(p(r('Gizli ad', rPr)), { theme }), [WHITE, null], rPr);
+    }
+    const hidden = r('Gizli ad', fill(100000));
+    assert.deepEqual(await drawnAs(table([[p(hidden), shd('1F3864')]])), [NAVY, null], 'cell');
+    assert.deepEqual(await drawnAs(p(hidden, shd('1F3864'))), [NAVY, null], 'paragraph written as a box');
+    // The line under its blanks is as transparent as its letters
+    const { doc, content } = await convertBody(table([[p(r('Ad:') + r('     ', `<w:u w:val="single"/>${fill(100000)}`)), shd('1F3864')]]));
+    assert.equal(contents(doc, content).find(([text]) => text === '     ')[1], NAVY, 'underlined blanks');
+    assert.deepEqual(await drawnAs(table([[p(hidden, shd('1F3864'))]])), [NAVY, NAVY], 'paragraph in a cell');
+    assert.deepEqual(await drawnAs(p(r('Gizli ad', `${fill(100000)}<w:highlight w:val="black"/>`))), [BLACK, BLACK], 'highlight');
+    assert.deepEqual(await drawnAs(p(r('kutu') + box('<a:noFill/>', { text: hidden }))), [WHITE, WHITE], 'unknown fill');
+    assert.deepEqual(await drawnAs(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: p(hidden) } }), [WHITE, null], 'note');
+});
+
+test('text whose transparent fill still shows is kept as it is: partly transparent, outlined, or opaque again in a later layer', async () => {
+    const styles = `<w:style w:type="paragraph" w:styleId="Saydam"><w:name w:val="Saydam"/><w:rPr>${fill(100000)}</w:rPr></w:style>`;
+    const codes = async (rPr, pPr = '') => {
+        const { doc, content, parsed } = await convertBody(p(r('Görünen ad', rPr), pPr), { styles });
+        return [contents(doc, content).find(([text]) => text === 'Görünen ad')[1], plain(parsed.findings).map(({ code }) => code)];
+    };
+    assert.deepEqual(await codes(fill(50000)), [BLACK, ['textEffects']]);
+    assert.deepEqual(await codes(fill(0)), [BLACK, []]);
+    assert.deepEqual(await codes(fill(null)), [BLACK, []]);
+    assert.deepEqual(await codes(fill(100000) + OUTLINE), [BLACK, ['textEffects']]);
+    assert.deepEqual(await codes(fill(100000) + OUTLINE.replace('w14:val="FF0000"/>', 'w14:val="FF0000"><w14:alpha w14:val="100000"/></w14:srgbClr>')), [WHITE, ['sameColorText']]);
+    assert.deepEqual(await codes(NO_FILL + OUTLINE), [null, ['textEffects']]);
+    assert.deepEqual(await codes(fill(null), '<w:pStyle w:val="Saydam"/>'), [BLACK, []]);
+    assert.deepEqual(await codes('', '<w:pStyle w:val="Saydam"/>'), [WHITE, ['sameColorText']]);
+});
+
+test('a list marker with a transparent fill stays unseen with its text', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="Tanık %1:"/>' +
+        `<w:rPr>${fill(100000)}</w:rPr></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>`;
+    const { doc, content, parsed } = await convertBody(p(r('Metin'), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'), { numbering });
+    assert.equal(contents(doc, content).find(([text]) => text.startsWith('Tanık'))[1], WHITE);
+    assert.equal(found(parsed, 'sameColorText').count, 1);
+});
