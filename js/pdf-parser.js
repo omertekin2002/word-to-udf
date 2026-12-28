@@ -84,6 +84,8 @@ const MAX_PDF_VERTICAL_MARGIN = 113.4;
 
 /** A sum of money or a share, not a date or a number of a file */
 const SUM_OF_MONEY = /^[-+(]?(?:[₺$€%]\s?)?\d{1,3}(?:[.\s]?\d{3})*(?:,\d{1,4}\)?(?:\s?(?:TL|TRY|USD|EUR|[₺$€%]))?|\)?\s?(?:TL|TRY|USD|EUR|[₺$€%]))$/;
+// Dots that lead to an amount or a page number: "Kira farkı..........875,25 TL"
+const LEADS_TO_NUMBER = /\p{L}.*(?:[.…·_]\s?){8,}\s?\d[\d.,]*(?:\s?(?:TL|TRY|₺))?$/u;
 
 /** A number, a date or an amount, as a row of a list ends with */
 const LAST_VALUE = /^[-+(]?(?:[₺$€%]\s?)?\d[\d.,/:-]*\)?(?:\s?(?:TL|TRY|USD|EUR|[₺$€%]))?$/;
@@ -1412,6 +1414,10 @@ class PdfParser {
             const alone = letters.filter(isDigit);
             for (const [i, char] of letters.entries()) {
                 if (i === 0 || !isTight || gaps[i - 1] <= size * 0.09 || char.show === letters[i - 1].show) continue;
+                // (A letter or an accent from another font is drawn on its own within a word, a little apart)
+                if (![char, letters[i - 1]].some(({ text }) => /\d/.test(text))) continue;
+                // A gap as wide as a space is one, unless it follows a number
+                if (gaps[i - 1] > size * 0.25 && !/\d/.test(letters[i - 1].text)) continue;
                 // (Words with a space before them start under each other by chance)
                 if (!(char.spacesBefore > 0) && !spaces.some(space => space.x0 > letters[i - 1].x0 && space.x0 < char.x0)) found.push({ char, x: char.x0, kind: 'text', y: char.y });
             }
@@ -4046,7 +4052,7 @@ class PdfParser {
         // One that starts and ends within a cell is a blank or an underline in it, however near the cell's edge
         const isAtColumn = xs => xs.some(x => Math.abs(x - from) <= 4 || Math.abs(x - to) <= 4 || (x > from && x < to));
         return this.tablesOf(page).some(({ x0, x1, y0, y1, xs, ys }) => from < x1 + 4 && to > x0 - 4 && at > y0 - 4 && at < y1 + 4 &&
-            ((isAtColumn(xs) && ys.some(y => Math.abs(y - at) <= 4)) || xs.some(x => x > from + 4 && x < to - 4)));
+            (ys.some(y => Math.abs(y - at) <= (isAtColumn(xs) ? 4 : 0.7)) || xs.some(x => x > from + 4 && x < to - 4)));
     }
 
     /**
@@ -4276,7 +4282,7 @@ class PdfParser {
                 letter.ruled = sum(own.map(stroke => Math.min(stroke.to, word.x0) - Math.max(stroke.from, from))) > (word.x0 - from) * 0.6;
                 // Written before the tab, if one stands in the gap: see runsOf
                 const [start, end] = [Math.max(from, least(own.map(stroke => stroke.from))), Math.min(word.x0 - line.size * 0.5, most(own.map(stroke => stroke.to)))];
-                const isInGap = own.every(stroke => stroke.from >= from - line.size * 0.5 && stroke.to <= word.x0 + line.size * 0.5);
+                const isInGap = own.every(stroke => !this.isTableLine(stroke, page) && stroke.from >= from - line.size * 0.5 && stroke.to <= word.x0 + line.size * 0.5);
                 if (isInGap && end - start >= Math.max(12, line.size * 1.2)) letter.blank = { from: start, to: end };
                 if (letter.ruled || letter.blank) for (const stroke of own) stroke.used = true;
             });
@@ -4743,7 +4749,8 @@ class PdfParser {
             for (let i = top; i <= end; i++) {
                 const line = lines[i];
                 // A heading in the middle, between two such texts, isn't part of them
-                const isHeading = line.x0 > start + line.size * 2 && this.isCenteredIn(line, area) && !(i > 0 && this.goesOn(lines[i - 1], line));
+                const isInText = [lines[i - 1], line].some((above, k) => above && lines[i + k] && this.goesOn(above, lines[i + k]));
+                const isHeading = line.x0 > start + line.size * 2 && this.isCenteredIn(line, area) && !isInText;
                 if (line.x1 <= right + SAME_POSITION && !isHeading) Object.assign(line, { right, isInset: true });
             }
         }
@@ -5149,7 +5156,7 @@ class PdfParser {
      * amount or a page number does, or the next line has the same columns or a label of its own
      */
     endsRow(last, line, first) {
-        if (last.hasLeader) return true;
+        if (last.hasLeader || (LEADS_TO_NUMBER.test(last.text) && !/^\p{Ll}/u.test(line.text))) return true;
         const tabs = ({ words }) => words.filter((word, i) => word.tab && !(i === 1 && LIST_MARKER.test(words[0].text)));
         const own = tabs(last);
         if (own.length === 0) return false;
@@ -5158,7 +5165,10 @@ class PdfParser {
         const next = tabs(line);
         // Several columns in both, in a line that had room for more: a heading needn't stand where its values do
         if (own.length > 1 && next.length > 1 && last.x1 < last.right - last.size * 2) return true;
-        const isAtStart = Math.abs(line.x0 - first.x0) <= SAME_POSITION;
+        // A heading in bold over a row that leaves a cell empty or fills it with several lines
+        if (own.length > 1 && next.length > 0 && this.weightOf(last) === 'bold' && this.weightOf(line) === 'regular') return true;
+        // (Below the first line, or below the last one where a heading that starts elsewhere came first)
+        const isAtStart = Math.abs(line.x0 - first.x0) <= SAME_POSITION || (next.length > 0 && Math.abs(line.x0 - last.x0) <= SAME_POSITION);
         // Another label under a row that ends with one and its value, however little room that left
         const at = last.words.indexOf(column);
         const isLabeled = words => LABEL.test(words.map(({ text }) => text).join(' '));
@@ -5232,7 +5242,7 @@ class PdfParser {
         const isHeading = own => !SENTENCE_END.test(own.text) || own.text.endsWith(':');
         if (above === 'bold') return isOtherWeight && isHeading(last) && group.every(other => this.weightOf(other) === 'bold');
         // (Nor one whose bold words go on in the next line)
-        const isCarriedOn = ahead && (this.weightOf(ahead) === 'bold' || (/^\p{Ll}/u.test(ahead.text) && ahead.words[0].chars[0].bold));
+        const isCarriedOn = ahead && ahead.y - line.y <= (line.y - last.y) * 1.3 && (this.weightOf(ahead) === 'bold' || (/^\p{Ll}/u.test(ahead.text) && ahead.words[0].chars[0].bold));
         return isOtherWeight && isHeading(line) && (!isCarriedOn || this.isUpper(line));
     }
 

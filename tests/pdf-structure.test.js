@@ -311,6 +311,42 @@ test('one space narrowed by the kerning of its letters doesn\'t hide that a line
     assert.equal(texts(parsed)[1], `${words.join(' ')} %7 oranında kesmiştir.`);
 });
 
+test('rows of dots that run up to an amount stay apart, the total in bold too', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, BODY, { right: RIGHT, justify: true });
+    const row = (y, label, amount, font) => {
+        // A little short of the edge, so that the dots stay in the text
+        const dots = Math.floor((RIGHT - 8 - 72 - widthOf(label + amount, 12)) / widthOf('.', 12));
+        page.text(72, y, `${label}${'.'.repeat(dots)}${amount}`, { font });
+    };
+    const rows = [['Kira farkı', '875,25 TL'], ['Tamirat bedeli', '3.200,00 TL'], ['Ulaşım gideri', '410,00 TL']];
+    rows.forEach(([label, amount], i) => row(180 + i * 14, label, amount));
+    row(222, 'Genel toplam', '4.485,25 TL', 'B');
+    page.text(240, 262, 'C) Olaylar', { font: 'B' });
+    const own = texts(await convert(page)).slice(1).map(text => text.replace(/\.{8,}/, ' '));
+    assert.deepEqual(own, [...rows.map(cells => cells.join(' ')), 'Genel toplam 4.485,25 TL', 'C) Olaylar']);
+});
+
+test('a first line that stands in the middle by chance stays in its paragraph', async () => {
+    const page = new PdfPage();
+    const y = page.paragraph(80, BODY, { right: RIGHT, justify: true }) + 8;
+    // Set in on the right by as much as its first line is on the left
+    justified(page, 108, y, 'Kiracı bu konuda yazılı olarak bilgi istemiş ve kendisine süresi', { right: RIGHT - 36 });
+    justified(page, 72, y + 14, 'içinde ayrıntılı bir yanıt verilmiştir; dosyada bunun bir örneği vardır', { right: RIGHT - 36 });
+    page.text(72, y + 28, 've davalıya da gönderilmiştir.');
+    page.paragraph(y + 50, BODY, { right: RIGHT, justify: true });
+    const parsed = await convert(page);
+    assert.equal(texts(parsed).length, 3);
+    assert.deepEqual(layoutOf(find(parsed, 'Kiracı bu')), ['justify', 0, 36, 36]);
+});
+
+test('a letter drawn on its own a little apart, in name after name, stays in its word', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, BODY, { right: RIGHT, justify: true });
+    ['mer Örnek', 'mer Deneme', 'mer Taslak'].forEach((name, i) => page.text(72, 180 + i * 30, 'Ö').text(72 + widthOf('Ö', 12) + 1.6, 180 + i * 30, name));
+    assert.deepEqual(texts(await convert(page)).slice(1), ['Ömer Örnek', 'Ömer Deneme', 'Ömer Taslak']);
+});
+
 test('a heading over rows without lines is a paragraph of its own, however many columns they fill', async () => {
     const page = new PdfPage();
     page.paragraph(80, BODY, { right: RIGHT });
