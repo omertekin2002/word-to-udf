@@ -7898,8 +7898,9 @@ class PdfParser {
                 const [found] = byColumn.every(other => other && other.alignment === byColumn[0].alignment) ? byColumn : [null];
                 if (own.length > 0 && own.every(alignment => alignment === own[0] && alignment !== null && alignment !== 'left')) [text.alignment] = own;
                 else if (own.filter(alignment => alignment === 'left').length > own.length / 2) text.alignment = 'left';
-                // (Texts indented alike can stand in the middle of a cell by chance)
-                else if (isClear && !cell.isOpen && !(nearest === 'center' && found && found.count > 2)) text.alignment = nearest;
+                // (Texts indented alike can stand in the middle of a cell by chance. That texts away from the
+                // right margin end alike is the chance, as with numbers nearly as wide)
+                else if (isClear && !cell.isOpen && !(nearest === 'center' && found && found.alignment !== 'right' && found.count > 2)) text.alignment = nearest;
                 // What only two texts share can be chance, unless the cell's edges say so too
                 else if (found && (found.isSure || !isClear || text.fits.includes(found.alignment))) text.alignment = found.alignment;
                 else if (isClear) text.alignment = nearest;

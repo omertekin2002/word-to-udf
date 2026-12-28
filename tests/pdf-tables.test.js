@@ -1227,6 +1227,37 @@ test('items in a cell, one under the other in small letters, stay apart', async 
     }
 });
 
+test('a heading too wide for its cell hides the wide margins of none of the others', async () => {
+    const [no, km] = [widthOf('1', 12), widthOf('223.472', 12)];
+    // (The longest number has little more room at its left than at its right)
+    const xs = [72, 72 + 17 + widthOf('S.N.', 12) - 4, 262 - 8.5 - km - 10.5, 262, 400];
+    const target = page().table(xs, levels(4), []);
+    [['S.N.', 'Plaka', 'Km', 'Durum'], ['1', '13 BB 129', '18.046', 'Faal'], ['2', '19 AD 8', '223.472', 'Onarımda'], ['3', '61 CC 52', '1.245', 'Kusurlu']].forEach((row, i) => {
+        const y = 133 + i * 18;
+        target.text(i === 0 ? 80.5 : (72 + xs[1] - no) / 2, y, row[0]).text(xs[1] + 8.5, y, row[1]).text(xs[3] + 8.5, y, row[3]);
+        if (i === 0) target.text(xs[2] + 8.5, y, row[2]);
+        else target.text(253.5 - widthOf(row[2], 12), y, row[2]);
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(alignedOf(table), ['llll', 'clrl', 'clrl', 'clrl']);
+});
+
+test('codes nearly as wide in the middle of their cells are centered though they end where the heading does', async () => {
+    const width = size => widthOf('C-5060', size);
+    // The heading at the left margin ends where the code of middle size does
+    const middle = 180 + widthOf('Belge No', 12) - width(12.5) / 2;
+    const xs = [72, 172, middle * 2 - 172, 522];
+    const target = page().table(xs, levels(4), []);
+    [['Tarih', 'Belge No', 'Tutar'], ['19.02.2024', 12, '1.764,34'], ['24.04.2022', 12.5, '45,24'], ['16.01.2024', 13, '3.080,25']].forEach(([date, code, amount], i) => {
+        const y = 133 + i * 18;
+        target.text(80, y, date).right(514, y, amount);
+        if (i === 0) target.text(180, y, code);
+        else target.text(middle - width(code) / 2 - (i - 2) * 0.2, y, 'C-5060', { size: code });
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(alignedOf(table).slice(1).map(row => row[1]).join(''), 'ccc');
+});
+
 test('a title nearer to the table\'s side than the cells\' texts gets no negative indent', async () => {
     const rows = [['Gelir', 'Tutar'], ['Kira', '5.000'], ['Maaş', '15.000'], ['B. Giderler'], ['Elektrik', '500'], ['Su', '150']];
     const target = across(page(), levels(6), [72, 522]);

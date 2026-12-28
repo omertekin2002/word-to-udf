@@ -2568,8 +2568,11 @@ function placeTurnedText(tables, turned) {
  */
 function measureCells(cells) {
     const filled = cells.filter(cell => cell.lines.length > 0);
-    const slacks = filled.map(cell => ({ left: least(cell.lines.map(line => line.x0)) - cell.x0, right: cell.x1 - most(cell.lines.map(line => line.x1)) }));
-    const smallest = least(slacks.flatMap(({ left, right }) => [left, right]).filter(value => value >= 0));
+    const slacks = filled.map(cell => ({ isLine: cell.lines.length === 1, left: least(cell.lines.map(line => line.x0)) - cell.x0, right: cell.x1 - most(cell.lines.map(line => line.x1)) }));
+    const leastOf = some => least(some.flatMap(({ left, right }) => [left, right]).filter(value => value >= 0));
+    const smallest = leastOf(slacks);
+    // (A line too wide for its cell begins or ends at the margin, and has less on the other side)
+    const isTooWide = ({ isLine, left, right }, value) => isLine && Math.min(left, right) < value - 0.6 && Math.abs(Math.max(left, right) - value) <= 0.6;
     const leastShared = side => {
         // (A text in the middle of its cell shows no margin, unless it fills it)
         const sorted = slacks.filter(({ left, right }) => left >= 0 && right >= 0 && (Math.abs(left - right) > 1.5 || least([left, right]) <= 8))
@@ -2578,7 +2581,7 @@ function measureCells(cells) {
         const found = sorted.filter((value, i) => sorted[i + 1] - value <= 0.6);
         const shared = found.find(value => value >= 1.5) ?? found[0];
         // More than usual only where no text has less
-        return shared === undefined || shared > 14 || (shared > 8 && smallest < shared - 0.6) ? null : shared;
+        return shared === undefined || shared > 14 || (shared > 8 && leastOf(slacks.filter(slack => !isTooWide(slack, shared))) < shared - 0.6) ? null : shared;
     };
     const [left, right] = ['left', 'right'].map(leastShared);
     // On a side where no text shows it, the other's
