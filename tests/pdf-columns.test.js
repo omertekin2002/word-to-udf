@@ -568,3 +568,22 @@ test('rows over the one with a short cell at its middle stay rows of their own',
     const cells = tablesOf((await convert(page)).elements).flatMap(cellsOf);
     assert.deepEqual(cells.filter(row => /1.*2|2.*3|3.*4/.test(row[0]) || row.some(text => text.includes('Yürürlük'))), []);
 });
+
+test('the last lines of a text in columns stay columns, not the one row of a table', async () => {
+    const layout = new Layout(41);
+    const pages = [new PdfPage(), new PdfPage()];
+    const style = { size: 10.5, leading: 15.5 };
+    const items = [100, 100].map(() => layout.sentence(150));
+    items.forEach((text, k) => pages[0].paragraph(80, text, { left: 50 + k * 260, right: 295 + k * 260, justify: true, ...style }));
+    const last = [layout.sentence(12), layout.sentence(11)];
+    pages[1].text(86, 61, 'V- TANIMLAR', { size: 10.5, font: 'B' });
+    last.forEach((text, k) => {
+        const [first, ...rest] = layout.linesOf(text, 205, 10.5);
+        pages[1].text(k === 0 ? 86 : 346, k === 0 ? 85 : 61, first, { size: 10.5 });
+        rest.forEach((line, i) => pages[1].text(50 + k * 260, (k === 0 ? 85 : 61) + (i + 1) * 15.5, line, { size: 10.5 }));
+    });
+    pages[1].paragraph(170, layout.sentence(80), { left: 50, right: 556, ...style });
+    const { elements } = await convert(pages);
+    assert.equal(tablesOf(elements).length, 0);
+    assert.deepEqual(misplaced([...items, 'V- TANIMLAR', ...last], texts(elements)), []);
+});

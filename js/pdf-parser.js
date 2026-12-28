@@ -6035,6 +6035,8 @@ class PdfParser {
      */
     withDrawnRows(all, grid, area, page) {
         const { ys, chars, column } = grid;
+        // (One row alone is the end of the text in columns that the page before had)
+        if (!column && grid.rows.length === 1 && this.columns && this.columns.page === page.number - 1 && this.columns.of === area) return all;
         const lines = all.filter(line => line.column === column);
         const own = lines.filter(line => line.words.some(word => word.chars.some(char => chars.has(char))));
         const letters = own.flatMap(line => line.words.flatMap(word => word.chars));
