@@ -4769,8 +4769,18 @@ function dropPageLabels(items) {
  * @returns {Array<Object>}
  */
 function headerFooterItems(items) {
+    return textBreaks(items).filter(item => HEADER_FOOTER_RUN_TYPES.includes(item.type));
+}
+
+/**
+ * The items of a paragraph on a page it can't end, as in a header or a text box: a page break between
+ * two texts, which would join their words, is a line break, and any other is left out
+ * @param {Array<Object>} items - Parsed items
+ * @returns {Array<Object>}
+ */
+function textBreaks(items) {
     return items.map((item, i) => item.type === 'pageBreak' && items.slice(0, i).some(showsContent) && items.slice(i + 1).some(showsContent)
-        ? { ...item, type: 'break' } : item).filter(item => HEADER_FOOTER_RUN_TYPES.includes(item.type));
+        ? { ...item, type: 'break' } : item).filter(item => item.type !== 'pageBreak');
 }
 
 /**
@@ -6125,6 +6135,12 @@ class DocxParser {
         // The parsed blocks of each text box, so a text box holding another reports only its own (see
         // parseParagraphBlocks) and their lists count apart from the body's (see assignListGroups)
         this.textBoxBlocks = new WeakSet();
+        // The w:txbxContent each of those is in, the outermost one, and the w:br each page break was read
+        // from: which of the two comes first tells the box's page (see putBoxesBeforeBreaks)
+        this.boxOfBlock = new WeakMap();
+        // The paragraphs of text boxes and frames that hold only page breaks (see parseParagraphBlocks)
+        this.onlyBreaks = new WeakSet();
+        this.pageBreakElements = new WeakMap();
         // The reported fields of each part (see partFields), whether each run parseRun parsed
         // shows, and the body's fields met so far with where they are (see reportBodyFields)
         this.fieldsByPart = new WeakMap();
@@ -6253,6 +6269,9 @@ class DocxParser {
             this.body = { paragraphs: 0, tables: 0, headings: { outline: null, petition: null } };
             this.paragraphHints = new WeakMap();
             this.textBoxBlocks = new WeakSet();
+            this.boxOfBlock = new WeakMap();
+            this.onlyBreaks = new WeakSet();
+            this.pageBreakElements = new WeakMap();
             this.fieldsByPart = new WeakMap();
             this.drawnFields = new Map();
             this.runShown = new WeakMap();
@@ -6405,7 +6424,7 @@ class DocxParser {
             }
 
             return {
-                elements: elements,
+                elements: this.putBoxesBeforeBreaks(elements),
                 header: headersFooters.header,
                 footer: headersFooters.footer,
                 pageNumber: headersFooters.pageNumber,
@@ -10066,10 +10085,12 @@ class DocxParser {
     /**
      * Parse a paragraph, then the blocks of the text boxes anchored in it, which follow it. A
      * paragraph whose mark is deleted and which has nothing left once its deleted runs are dropped
-     * is left out, as Word's Accept All removes it; its text boxes are still parsed. Each text box
+     * is left out, as Word's Accept All removes it, and so is one in a text box or frame with nothing but page
+     * breaks, which end no page there; its text boxes are still parsed. Each text box
      * that shows something of its own (see textBoxContent) is a textBoxes finding, located where
      * the paragraph is: its text is written after the paragraph, at the left margin and full
-     * width, as the UDF can't place text on the page. (A header's or footer's text boxes aren't
+     * width, as the UDF can't place text on the page; a page break in the paragraph after its anchor
+     * is put behind it later (see putBoxesBeforeBreaks). (A header's or footer's text boxes aren't
      * parsed, see parseHeaderFooterPart: they are headersFooters.)
      * @param {Element} para - The w:p element
      * @param {boolean} [inCell] - Whether the content ends up in a table cell
@@ -10088,7 +10109,7 @@ class DocxParser {
         });
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
-        if (paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) paragraph = null;
+        if ((paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) || this.onlyBreaks.has(paragraph)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
         const { tableParagraph, tableRun, boxFill, backgroundFill } = this;
@@ -10104,7 +10125,10 @@ class DocxParser {
                 // A box with nothing in it adds no empty line; a box nested in it is its own
                 const written = shown ? boxBlocks : boxBlocks.filter(block => this.textBoxBlocks.has(block) ||
                     block.type !== 'paragraph' || block.numbering || !nothingLeft(block.runs));
-                for (const block of boxBlocks) this.textBoxBlocks.add(block);
+                for (const block of boxBlocks) {
+                    this.textBoxBlocks.add(block);
+                    this.boxOfBlock.set(block, textBox);
+                }
                 append(blocks, written);
             }
         } finally {
@@ -10114,6 +10138,53 @@ class DocxParser {
             this.backgroundFill = backgroundFill;
         }
         return { paragraph, blocks };
+    }
+
+    /**
+     * Put the text boxes of a body paragraph that are anchored before a page break in it ahead of that
+     * break: Word shows a box on its anchor's page, a cover page's text, say. The paragraph is cut
+     * there as the generator cuts it at a page break: what follows is no list item or first line of its own.
+     * This comes last, as everything before it takes the paragraph for one, as Word does.
+     * @param {Array<Object>} elements - The body's blocks, text boxes after the paragraph they are anchored in
+     * @returns {Array<Object>}
+     */
+    putBoxesBeforeBreaks(elements) {
+        const placed = [];
+        for (let i = 0; i < elements.length; i++) {
+            const paragraph = elements[i];
+            placed.push(paragraph);
+            if (paragraph.type !== 'paragraph' || !paragraph.runs.some(item => item.type === 'pageBreak')) continue;
+
+            const boxes = new Map();
+            const { runs } = paragraph;
+            for (; i + 1 < elements.length && this.boxOfBlock.has(elements[i + 1]); i++) {
+                const box = this.boxOfBlock.get(elements[i + 1]);
+                const cut = runs.findIndex(item => item.type === 'pageBreak' && this.pageBreakElements.has(item) &&
+                    (box.compareDocumentPosition(this.pageBreakElements.get(item)) & 4) !== 0);
+                boxes.set(cut, [...(boxes.get(cut) || []), elements[i + 1]]);
+            }
+            const after = boxes.get(-1) || [];
+            boxes.delete(-1);
+            if (boxes.size === 0) {
+                append(placed, after);
+                continue;
+            }
+
+            placed.pop();
+            const shows = items => items.some(item => item.type !== 'pageBreak' && (item.type !== 'image' || Boolean(item.data)));
+            const cuts = [0, ...[...boxes.keys()].sort((a, b) => a - b), runs.length];
+            const parts = cuts.slice(1).map((end, k) => runs.slice(cuts[k], end));
+            // The list number, the first line's indent and the space above go with the first part that shows something
+            const first = shows(runs) ? parts.findIndex(shows) : parts.length - 1;
+            for (const [k, items] of parts.entries()) {
+                if (k > 0) append(placed, boxes.get(cuts[k]));
+                if (!shows(items) && !items.some(item => item.type === 'pageBreak')) continue;
+                const { marker, ...rest } = paragraph;
+                placed.push(k === first ? { ...paragraph, runs: items } : { ...rest, runs: items, numbering: null, firstLineIndent: 0, spaceBefore: 0 });
+            }
+            append(placed, after);
+        }
+        return placed;
     }
 
     /**
@@ -10445,6 +10516,14 @@ class DocxParser {
             if (!pageOfItsOwn) item.type = 'break';
             delete item.columnBreak;
         }
+        // Nor does a page break in a text box or frame of the body: between two texts it is a line break, as in
+        // a header. (In a table cell the generator writes every page break as one, a note's are settled with it.)
+        let onlyBreaks = false;
+        if (!pageOfItsOwn && !inCell && !this.parsingNote && para.ownerDocument === this.document) {
+            onlyBreaks = holdsOnlyPageBreaks(paragraph) && !paragraph.numbering;
+            paragraph.runs = textBreaks(paragraph.runs);
+            if (onlyBreaks) this.onlyBreaks.add(paragraph);
+        }
 
         // Links whose address the text doesn't show: the UDF has no links, so the address is lost.
         // A header's or footer's links resolve through that part's relationships.
@@ -10499,7 +10578,7 @@ class DocxParser {
         // the hint. A paragraph the generator doesn't write as one has no line height, stops, borders or shading to lose.
         // Nor does a drop cap: Word sizes its paragraph to the lines it spans (an exact line height), and
         // the dropCaps note covers it, joined to the paragraph after it or not (see parseParagraphAt).
-        if (frame !== 'dropCap' && paragraphIsWritten(paragraph, inCell)) {
+        if (frame !== 'dropCap' && !onlyBreaks && paragraphIsWritten(paragraph, inCell)) {
             const edges = this.paragraphBorderEdges(style.paragraph, own, table);
             // Not a paragraph Word's Accept All removes, which isn't written
             if (!removed && (Object.values(edges).some(Boolean) || shading)) {
@@ -12097,6 +12176,7 @@ class DocxParser {
                 if (breakType === 'page') items.push({ type: 'pageBreak', ...font });
                 else if (breakType === 'column' && this.columnBreaksPage && !this.parsingNote) items.push({ type: 'pageBreak', columnBreak: true, ...font });
                 else items.push({ type: 'break', ...font });
+                this.pageBreakElements.set(items[items.length - 1], child);
             } else if (localName === 'cr') {
                 items.push({ type: 'break', ...font });
             } else if (localName === 'ruby') {

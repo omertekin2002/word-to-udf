@@ -113,6 +113,59 @@ test('a text box nested in another is reported on its own, and the outer one onl
     assert.deepEqual(findingSummaries(onlyInner.parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['İç kutu'] }]);
 });
 
+const pageBreak = '<w:r><w:br w:type="page"/></w:r>';
+/** The body's elements in order: each paragraph's text, and '=' for a page break */
+const flow = ({ doc, content }) => [...doc.querySelector('elements').children].map(el => el.localName === 'page-break' ? '='
+    : [...el.querySelectorAll('[startOffset]')].map(part => content.substr(+part.getAttribute('startOffset'), +part.getAttribute('length'))).join(''));
+
+test('a text box anchored before a page break in its paragraph is written on the page of its anchor', async () => {
+    const box = alternateBox(p(r('Kapak')) + p(r('Kılavuz')));
+    const last = alternateBox(p(r('Son kutu')));
+    for (const [name, body, expected] of [
+        ['only the break after it', p(box + pageBreak), ['Kapak', 'Kılavuz', '=', 'Bölüm']],
+        ['VML', p(run(vmlBox(p(r('Kapak')))) + pageBreak), ['Kapak', '=', 'Bölüm']],
+        ['in one run', p(`<w:r>${anchoredBox(p(r('Kapak')))}<w:br w:type="page"/></w:r>`), ['Kapak', '=', 'Bölüm']],
+        ['text on both sides', p(r('Önce ') + box + r('sonra') + pageBreak + r('yeni sayfa')), ['Önce sonra', 'Kapak', 'Kılavuz', '=', 'yeni sayfa', 'Bölüm']],
+        ['a box on each page', p(r('Bir') + box + pageBreak + r('iki') + last), ['Bir', 'Kapak', 'Kılavuz', '=', 'iki', 'Son kutu', 'Bölüm']],
+        ['between two breaks', p(r('Bir') + pageBreak + box + pageBreak + r('iki')), ['Bir', '=', 'Kapak', 'Kılavuz', '=', 'iki', 'Bölüm']],
+        ['after the break', p(pageBreak + box), ['=', 'Kapak', 'Kılavuz', 'Bölüm']],
+        ['a column break, which ends the page', p(box + '<w:r><w:br w:type="column"/></w:r>'), ['Kapak', 'Kılavuz', '=', 'Bölüm']],
+        ['only where Word last broke the page', p(r('Bir') + box + '<w:r><w:lastRenderedPageBreak/></w:r>' + r(' iki')), ['Bir iki', 'Kapak', 'Kılavuz', 'Bölüm']]
+    ]) {
+        const converted = await convertBody(body + p(r('Bölüm')));
+        assert.deepEqual(flow(converted), expected, name);
+        assert.deepEqual([...new Set(occurrences(converted.parsed, 'textBoxes').map(o => o.location.paragraph))], [1], name);
+    }
+    // Joined to the next paragraph over a hidden mark
+    const joined = await convertBody('<w:p><w:pPr><w:rPr><w:vanish/><w:specVanish/></w:rPr></w:pPr>' + r('Bir ') + box + '</w:p>' +
+        p(r('iki') + pageBreak + r('üç')) + p(r('Bölüm')));
+    assert.deepEqual(flow(joined), ['Bir iki', 'Kapak', 'Kılavuz', '=', 'üç', 'Bölüm']);
+});
+
+test('a numbered paragraph cut at a page break behind its text box keeps one number', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>';
+    const item = inner => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${inner}</w:p>`;
+    const box = alternateBox(p(r('Kutu')));
+    const converted = await convertBody(item(r('Bir') + box + pageBreak + r('devamı')) + item(r('İki')) + item(box + pageBreak + r('Üç')), { numbering });
+    assert.deepEqual(flow(converted), ['Bir', 'Kutu', '=', 'devamı', 'İki', 'Kutu', '=', 'Üç']);
+    assert.deepEqual([...converted.doc.querySelectorAll('elements > paragraph')].map(el => el.hasAttribute('ListId')),
+        [true, false, false, true, false, true]);
+});
+
+test('a page break in a text box or frame of the body is a line break between its words, and ends no page', async () => {
+    const framed = inner => `<w:p><w:pPr><w:framePr w:w="3000" w:hAnchor="page" w:x="1000" w:y="2000"/></w:pPr>${inner}</w:p>`;
+    for (const [name, body, expected] of [
+        ['DrawingML', p(r('Çapa') + run(anchoredBox(p(r('iki') + pageBreak + r('üç'))))), ['Çapa', 'iki\nüç', 'Bölüm']],
+        ['VML', p(r('Çapa') + run(vmlBox(p(r('iki') + pageBreak + r('üç'))))), ['Çapa', 'iki\nüç', 'Bölüm']],
+        ['frame', framed(r('iki') + pageBreak + r('üç')), ['iki\nüç', 'Bölüm']],
+        ['last in the box', p(r('Çapa') + run(anchoredBox(p(r('iki') + pageBreak)))), ['Çapa', 'iki', 'Bölüm']],
+        ['alone in the box', p(r('Çapa') + run(anchoredBox(p(r('iki')) + p(pageBreak)))), ['Çapa', 'iki', 'Bölüm']]
+    ]) {
+        assert.deepEqual(flow(await convertBody(body + p(r('Bölüm')))), expected, name);
+    }
+});
+
 test('textBoxes has a layout tier, a message in both languages, and is listed in the receipt', async () => {
     const { run: runPage, strings } = await loadPage({ app: true });
     assert.equal(runPage('FINDING_TIERS').textBoxes, 'layout');
