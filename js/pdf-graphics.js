@@ -846,6 +846,9 @@ function takeCheckBoxes(page) {
             !boxesTouch(shape, square) && boxesTouch(shape, square, side * 0.9) && brightness(shape.fill || shape.stroke) < DARK_FILL &&
             !squares.some(other => isInBox(growBox(other, 1), ...boxCenter(shape))))) continue;
         if (!typed && parts.length > 0 && parts.every(({ fill, stroke }) => brightness(fill || stroke) > 245)) continue;
+        // A piece of a marker's color over a text, which goes on beside it
+        if (parts.some(({ fill, stroke, ...part }) => fill && !stroke && page.fills.some(other => other.color === fill && !isPart(other) &&
+            Math.abs(other.y0 - part.y0) <= 0.5 && Math.abs(other.y1 - part.y1) <= 0.5 && Math.min(Math.abs(other.x0 - part.x1), Math.abs(other.x1 - part.x0)) <= 0.5))) continue;
         const mark = typed ? (TICKS.test(typed) ? 'tick' : 'cross') : markIn(square, parts);
         if (mark === null) continue;
 

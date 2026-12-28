@@ -1101,6 +1101,19 @@ function writtenEdges(spans, xs, { x0, x1 }) {
 }
 
 /**
+ * Where the pieces of a table's lines across meet: programs that draw each cell's border by itself
+ * show there where its columns part, though nothing is drawn down between them
+ * @param {Array<{at: number, rules: Array<Object>}>} across
+ * @returns {Array<number>} Places shared by most of the lines
+ */
+function meetingPlaces(across) {
+    const lines = across.map(({ rules }) => rules.flatMap(rule => rule.parts || [])).filter(parts => parts.length > 1);
+    if (lines.length < 2 || lines.length < across.length * 0.5) return [];
+    const places = lines.flatMap(parts => clusterPositions(parts.filter(({ to }) => parts.some(({ from }) => Math.abs(from - to) <= 0.3)).map(({ to }) => to), 0.7));
+    return clusterPositions(places, 0.7).filter(at => places.filter(place => Math.abs(place - at) <= 0.7).length >= lines.length * 0.6);
+}
+
+/**
  * Give a table its missing columns, and one with lines only around it or down it its missing rows,
  * where the text in it stands in them
  * @returns {?Object} The table with them, or null if its text isn't in columns
@@ -1173,7 +1186,15 @@ function splitByText(table, page) {
             drawnBetween(drawn, parts[i][k], first, table) || rowLine(parts[i][k], first, table))]);
         rows = parts.flat();
     }
-    const edges = writtenEdges(rows.flat(2).flatMap(line => line.spans), columns.xs, table);
+    const spans = rows.flat(2).flatMap(line => line.spans);
+    const written = writtenEdges(spans, columns.xs, table);
+    const met = meetingPlaces(across);
+    const edges = columns.xs.map((x, k) => {
+        const from = most(spans.filter(({ to }) => to <= x + 1).map(({ to }) => to), table.x0);
+        const to = least(spans.filter(span => span.from >= x - 1).map(span => span.from), table.x1);
+        const inside = met.filter(at => at >= from - 1 && at <= to + 1);
+        return inside.length === 1 ? inside[0] : written[k];
+    });
     const added = columns.xs.map((x, k) => ({
         at: edges[k],
         rules: rows.flatMap((row, i) => (columns.isCrossed(row, x) ? [] : [virtualRule(false, edges[k], lines[i].at, lines[i + 1].at)]))
@@ -1637,7 +1658,7 @@ function shadedTables(fills, rules, page, letters) {
         const bands = [{ y0: edges[0], y1: split.y0 }, { y0: split.y1, y1: edges[1] }];
         // Where it goes on from the page before, one band is enough, and a cell's rest can stand over it
         const isRest = goesOnFrom(split, page);
-        const [over, under] = bands.map((band, i) => isRow({ x0: split.x0, x1: split.x1, ...band }) || (isRest && i === 0 && plainLines(split, page, true).length > 0));
+        const [over, under] = bands.map((band, i) => (isRow({ x0: split.x0, x1: split.x1, ...band }) && (isLined(edges[i]) || !standsApart(split, page, i === 0))) || (isRest && i === 0 && plainLines(split, page, true).some(line => !repeats(line, page))));
         // Two over them, where the upper one is the heading
         const overs = [];
         if (over && stack.length > 1) {
@@ -1661,6 +1682,26 @@ function shadedTables(fills, rules, page, letters) {
     }
     return tables;
 }
+
+/**
+ * Whether the text over or under a table's bands stands further from them than that in any of its rows
+ * does from the row's edge there, as a page's header does: then it is no row of the table
+ */
+function standsApart({ x0, x1, y0, y1, ys }, page, isOver) {
+    const linesIn = (from, to) => textSpans(page.lines, { x0, x1, y0: from, y1: to });
+    const [near] = isOver ? linesIn(-Infinity, y0).slice(-1) : linesIn(y1, Infinity);
+    const rests = ys.slice(1).flatMap((y, i) => {
+        const own = linesIn(ys[i], y);
+        return own.length === 0 ? [] : [isOver ? y - own[own.length - 1].y : own[0].y - ys[i]];
+    });
+    return !near || (isOver ? y0 - near.y : near.y - y1) > Math.max(near.size * 2.2, most(rests, 0) + near.size * 0.5);
+}
+
+/** Whether a line of text stands at the same place on the page before, as a header does */
+const repeats = ({ y, spans }, { before = [] }) => {
+    const words = spans.flatMap(span => span.words);
+    return before.some(line => Math.abs(line.y - y) <= 0.5 && words.every(({ text, x0 }) => line.words.some(word => word.text === text && Math.abs(word.x0 - x0) <= 0.5)));
+};
 
 /** Whether a page's first table can go on from the last one of the page before: it has the same columns */
 const goesOnFrom = ({ xs, y0 }, { over, lines }) => Boolean(over) && over.xs.length === xs.length && over.xs.every((x, i) => Math.abs(x - xs[i]) <= RULE_JOIN) &&
