@@ -1277,3 +1277,41 @@ test('a page\'s header over its line is no heading of the table under it', async
     assert.equal(others.length, 0);
     assert.deepEqual(flat(table), rowsOf([NAMES, ...DUES]));
 });
+
+test('names that wrap close beside each other stay in their cells between drawn lines', async () => {
+    const xs = [72, 162, 191, 220, 249, 278, 307, 336];
+    const target = down(across(page(), [106, 134, 160], [72, 336]), xs, [106, 160]);
+    target.text(100, 124, 'Ölçüt', { size: 10 });
+    ['A', 'B', 'C', 'D', 'E', 'F'].forEach((name, i) => target.text(xs[i + 1] + 5.5, 118, 'Adayı', { size: 10 }).text(xs[i + 1] + 11, 130, name, { size: 10 }));
+    ['Ödeme Planı', '22', '92', '40', '64', '59', '85'].forEach((text, i) => target.text(xs[i] + 5, 150, text, { size: 10 }));
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(flat(table), ['Ölçüt · Adayı A · Adayı B · Adayı C · Adayı D · Adayı E · Adayı F', 'Ödeme Planı · 22 · 92 · 40 · 64 · 59 · 85']);
+});
+
+test('two columns of text under a page\'s header line are read one after the other', async () => {
+    const right = 'Örnek Asliye Hukuk Mahkemesi 2011/1234 Esas';
+    const target = new PdfPage().text(72, 40, 'Büro Dosyası 79-452', { size: 9 }).text(312, 40, right, { size: 211 / widthOf(right, 1) }).line(72, 45, 523, 45);
+    const words = Array.from({ length: 24 }, (_, i) => `${BODY.split(' ')[i % 12].toLowerCase()} örnek${i}`);
+    let y = target.paragraph(76, `Birinci ${words.join(' ')} son1.`, { left: 72, right: 282, size: 11 });
+    target.paragraph(y + 8, `İkinci ${words.join(' ')} son2.`, { left: 72, right: 282, size: 11 });
+    y = target.paragraph(82, `Üçüncü ${words.join(' ')} son3.`, { left: 312, right: 523, size: 11 });
+    target.paragraph(y + 14, `Dördüncü ${words.join(' ')} son4.`, { left: 312, right: 523, size: 11 });
+    const parsed = await convert(target);
+    assert.equal(tablesOf(parsed).length, 0);
+    const content = outline(parsed).join(' ');
+    const at = ['Birinci', 'son1.', 'İkinci', 'son2.', 'Üçüncü', 'son3.', 'Dördüncü', 'son4.'].map(word => content.indexOf(word));
+    assert.deepEqual(at, [...at].sort((a, b) => a - b), content);
+});
+
+test('a label going for rows between lines that leave it out stays in their table', async () => {
+    const target = across(across(page(), [107, 126, 184, 262]), [146, 165, 204, 223, 243], [162, 522]);
+    const places = [77, 167, 400];
+    const rows = [['', 'Kira sözleşmesi', 'Celp edilecek'], ['', 'Trafik kazası raporu', 'Sunuldu'], ['Davacı', 'Tapu kaydı', 'Celp edilecek'],
+        ['', 'Fotoğraflar', 'Celp edilecek'], ['', 'Vergi levhası', 'Bekleniyor'], ['', 'Bilirkişi raporu', 'Bekleniyor'], ['İhbar Olunan', 'Tanık listesi', 'Celp edilecek']];
+    writeCells(target, places, [['Taraf', 'Delil', 'Durumu']], 116, { font: 'B' });
+    writeCells(target, places, rows, 136, { step: 19.45 });
+    const [table, ...others] = tablesOf(await convert(target));
+    assert.equal(others.length, 0);
+    assert.equal(flat(table)[0], 'Taraf · Delil · Durumu');
+    assert.equal(table.rows.length, 8);
+});

@@ -1671,11 +1671,13 @@ function rowTable(own, bounds, page, edges) {
         if (names.rows.length > 1 && !groupedHeading(grid.parts[0], grid.xs)) return null;
         if (body.filter(row => filledIn(row, grid.xs) > 1).length < Math.max(isHeading ? 1 : 2, body.length * 0.6)) return null;
         if (areProse(rest, grid.xs) && body.length < 2) return null;
+        // Rows that fit hardly better than a single one are the lines of a page's columns of text
+        if (grid.rows[1].cost > Math.max(grid.rows[1].whole * 0.6, 4)) return null;
         // A page's header with a text at each side also stands over a line, and labels with their values can come under it
         if (!isHeading && grid.xs.length < 3 && !standsOver(named.heading, rest, grid.xs)) return null;
         // (Its texts reach from one end of the line to the other)
-        if (filledIn(named.heading, grid.xs) < (grid.xs.length + 1) * 0.6 && !groupedHeading(grid.parts[0], grid.xs) &&
-            named.heading.some(({ spans }) => spans.length > 1 && spans[0].from - x0 <= 2 && x1 - spans[spans.length - 1].to <= 2)) return null;
+        const isHeader = named.heading.some(({ spans }) => spans.length > 1 && spans[0].from - x0 <= 2 && x1 - spans[spans.length - 1].to <= 2);
+        if (isHeader && ((!isHeading && grid.xs.length < 2) || (filledIn(named.heading, grid.xs) < (grid.xs.length + 1) * 0.6 && !groupedHeading(grid.parts[0], grid.xs)))) return null;
     }
     const { xs } = grid;
     if (xs.length === 0 || xs.length >= MAX_TABLE_COLUMNS) return null;
@@ -1746,17 +1748,23 @@ function addTextRows(table, page) {
     const { xs, ys, inner } = table;
     if (xs.length < 3) return table;
     const inside = xs.slice(1, -1);
+    // (Names so close that they read as one, a little over the lines drawn between them, are over no group of columns)
+    const headingOf = lines => {
+        const heading = groupedHeading(lines, inside);
+        const isParted = ([start, end]) => inside.some((_, k) => k >= start && k < end && !(table.has(false, k + 1, ys[0], ys[1]) || { virtual: true }).virtual);
+        return heading && !heading.under.some(isParted) ? heading : null;
+    };
     const parts = ys.slice(1).map((y, row) => {
         // A cell that goes on over or under the row isn't cut
         const isClosed = xs.slice(1).every((x, i) => [row, row + 1].every(at => at === 0 || at === ys.length - 1 || table.has(true, at, xs[i], x)));
         // (The wide spaces of justified text part no columns, as the lines tell where these are)
         const lines = isClosed ? joinCells(cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs), inside) : [];
         const isAcross = lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)));
-        return isAcross && (row > 0 || !groupedHeading(lines, inside)) ? [] : lines;
+        return isAcross && (row > 0 || !headingOf(lines)) ? [] : lines;
     });
     const isRuled = ys.length > 4;
     const added = parts.flatMap((lines, part) => {
-        const heading = part === 0 && groupedHeading(lines, inside);
+        const heading = part === 0 && headingOf(lines);
         if (heading) return [lineUnderGroups(heading, page, inside, table)];
         if (lines.length < (isRuled ? 3 : 2)) return [];
         // Lists beside each other, as in a page's columns, are read one after the other
@@ -1767,10 +1775,11 @@ function addTextRows(table, page) {
             // Room left between some lines, as for a signature, parts no rows
             const apart = rows.slice(1).filter(([first], i) => first.y - rows[i][rows[i].length - 1].y > gap * 1.8);
             if (apart.length > (rows.length - 1) * 0.3) return [];
-            // Two paragraphs beside two others can be one row, but hardly in four columns
+            // Two paragraphs beside two others can be one row, but hardly in four columns. Names that wrap
+            // leave columns empty in their second line
             const isWide = xs.length > 4;
             const isRow = row => (row.length === 1 || isWide) && filledIn(row, inside) === xs.length - 1;
-            if (rows.length < 2 || cost + (isWide ? 1.5 : 2) > whole || (rows.length === 2 && ys.length === 2 && !rows.every(isRow)) || rows.filter(row => filledIn(row, inside) > 1).length < rows.length * 0.6) return [];
+            if (rows.length < 2 || cost + (isWide ? 1.5 : 2) > whole || (rows.length === 2 && !rows.every(isRow)) || rows.filter(row => filledIn(row, inside) > 1).length < rows.length * 0.6) return [];
             return rows.slice(1).map(([first], i) => rowLine(rows[i], first, table));
         }
         const rows = areProse(lines, inside) ? null : tableRows(lines, inside, true);
@@ -1931,7 +1940,10 @@ function openTables(rules, fills, page, letters) {
             });
         }
     }
-    return tables;
+    // The lines that leave out a label going for several rows are a part of the table of those all across
+    const isPart = (table, other) => other !== table && boxWidth(other) > boxWidth(table) + 3 && [table.x0, table.x1].every(x => other.xs.some(at => Math.abs(at - x) <= 3)) &&
+        Math.min(table.y1, other.y1) - Math.max(table.y0, other.y0) > boxHeight(table) * 0.8;
+    return tables.filter(table => !tables.some(other => isPart(table, other)));
 }
 
 /**
