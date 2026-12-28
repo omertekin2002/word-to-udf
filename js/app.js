@@ -62,6 +62,7 @@ const FINDING_KEYS = {
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
     coveredText: 'notes.coveredText',
+    clippedText: 'notes.clippedText',
     sameColorText: 'notes.sameColorText',
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
@@ -187,6 +188,7 @@ const FINDING_TIERS = {
     hiddenText: 'content',
     // Text or a part of a picture a shape hid in Word, which the UDF shows
     coveredText: 'content',
+    clippedText: 'content',
     sameColorText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',

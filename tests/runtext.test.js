@@ -196,3 +196,31 @@ test('a non-breaking hyphen between two w:t elements becomes a hyphen-minus; a s
     // The hyphen joins its run's text instead of starting a new piece
     assert.deepEqual(plain(parsed.elements[0].runs.map(run => run.text)), ['2024-123']);
 });
+
+test('hidden blanks, tabs and breaks are left out without a note, unless something readable is hidden with them', async () => {
+    const HIDDEN = '<w:vanish/>';
+    const hiddenRun = inner => `<w:r><w:rPr>${HIDDEN}</w:rPr>${inner}</w:r>`;
+    const math = inner => `<m:oMath>${inner}<m:r><m:t>x=1</m:t></m:r></m:oMath>`;
+    const hiddenMath = text => `<m:r><w:rPr>${HIDDEN}</w:rPr><m:t xml:space="preserve">${text}</m:t></m:r>`;
+    for (const [name, inner] of Object.entries({
+        space: r(' ', HIDDEN), 'characters without a width': r('\u200B\u00A0\u2060', HIDDEN), 'direction marks': r('\u200E\u202B\u202C\u2066\u2069', HIDDEN),
+        tab: hiddenRun('<w:tab/>'), break: hiddenRun('<w:br/>'), blanks: r(' ', HIDDEN) + r('\u3000', HIDDEN), equation: math(hiddenMath(' '))
+    })) {
+        const { doc, content, parsed } = await convertBody(p(r('Metin') + inner) + tbl([p(r('Hücre') + inner)]) +
+            p(r('Not') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: p(r('Dipnot') + inner) } });
+        assert.match(bodyParagraphs(doc, content)[0], /^Metin( ?x=1)?$/, name);
+        assert.ok(!findingsOf(parsed).some(({ code }) => code === 'hiddenText'), name);
+    }
+    const reported = async body => findingsOf((await convertBody(body, { footnotes: { 1: p(r('Dipnot')) } })).parsed).find(({ code }) => code === 'hiddenText');
+    const one = (...examples) => ({ code: 'hiddenText', count: 1, examples });
+    assert.deepEqual(await reported(p(r('A') + r('gizli', HIDDEN) + r(' ', HIDDEN) + r('not', HIDDEN))), one('gizli not'));
+    assert.deepEqual(await reported(p(r('A') + r('.', HIDDEN))), one('.'));
+    assert.deepEqual(await reported(p(r('A') + hiddenRun('<w:footnoteReference w:id="1"/>'))), one());
+    assert.deepEqual(await reported(p(r('A') + hiddenRun('<w:sym w:font="Wingdings" w:char="F0FE"/>'))).then(finding => finding.count), 1);
+    assert.deepEqual(await reported(p(r('A') + hiddenRun('<w:pict><v:rect style="width:100pt;height:20pt" fillcolor="red"/></w:pict>'))), one());
+    // A row of hidden paragraphs is left out either way
+    const row = text => `<w:tr><w:tc>${p(r(text, HIDDEN), `<w:rPr>${HIDDEN}</w:rPr>`)}</w:tc></w:tr>`;
+    const table = text => `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${p(r('Satır'))}</w:tc></w:tr>${row(text)}</w:tbl>`;
+    assert.equal(await reported(table(' ')), undefined);
+    assert.deepEqual(await reported(table('gizli satır')), one('gizli satır'));
+});

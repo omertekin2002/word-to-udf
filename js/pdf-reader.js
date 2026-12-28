@@ -2089,7 +2089,7 @@ function cutLines({ cut, chars }, isWritten) {
  *   line; slanted: how many of its letters stand askew, not along an edge of the page or in a pale
  *   watermark; repeated: text of a pattern; repaired: see markUnidentified; masked and faded: how many
  *   letters a mask hides, or may; cut: see cutLines; width, height, rotation; skew: how far the page was turned to level its text, in degrees clockwise;
- *   annotations: see readPdfAnnotations
+ *   annotations: see readPdfAnnotations; its links as { address, boxes }, where they are on the page
  */
 async function readPdfPage(library, page, fonts, layers, letters) {
     const operators = await page.getOperatorList({ annotationMode: library.AnnotationMode.ENABLE });
@@ -2100,7 +2100,7 @@ async function readPdfPage(library, page, fonts, layers, letters) {
         const base = multiplyMatrix(levelingMatrix(skew, viewport), viewport.transform);
         const interpreter = new PdfPageInterpreter(library, page.commonObjs, viewport, fonts, layers, base, annotations.icons);
         interpreter.run(operators, given);
-        return { interpreter, viewport, rotation, skew };
+        return { interpreter, viewport, rotation, skew, base };
     };
 
     let result = interpret(page.rotate);
@@ -2110,9 +2110,17 @@ async function readPdfPage(library, page, fonts, layers, letters) {
     const skew = commonSkew(result.interpreter.chars);
     if (skew !== 0) result = interpret(result.rotation, skew);
 
-    const { interpreter, viewport, rotation } = result;
+    const { interpreter, viewport, rotation, base } = result;
     trimGuessedWidths(interpreter.chars);
     interpreter.chars = writeGivenLetters(interpreter.chars);
+    annotations.links = annotations.links.map(({ address, areas }) => ({
+        address,
+        boxes: areas.map(area => {
+            const [xs, ys] = [0, 1].map(side => area.filter((_, i) => i % 2 === side));
+            const [x0, x1, y0, y1] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+            return boxAround([[x0, y0], [x1, y0], [x0, y1], [x1, y1]].map(([x, y]) => mapPoint(base, x, y)));
+        })
+    }));
     // One can also be drawn on the page itself, its field left empty over it
     const isOnPage = ({ value, rect }) => {
         const area = growBox(boxAround([viewport.convertToViewportPoint(rect[0], rect[1]), viewport.convertToViewportPoint(rect[2], rect[3])]), 3);
@@ -2212,11 +2220,12 @@ function copyBitmap(bitmap) {
 }
 
 /**
- * What a page's annotations hold that the UDF can't: links' addresses, remarks, attached files and
+ * What a page's annotations hold that the UDF can't: links' addresses and places, remarks, attached files and
  * the values of form fields
  * @param {Object} page - pdf.js's page
- * @returns {Promise<{links: Array<string>, remarks: Array<string>, files: Array<string>, fields: Array<{id: string, value: string, rect: Array<number>, text: string}>,
+ * @returns {Promise<{links: Array<{address: string, areas: Array<Array<number>>}>, remarks: Array<string>, files: Array<string>, fields: Array<{id: string, value: string, rect: Array<number>, text: string}>,
  *   unprinted: boolean, icons: Set<string>}>}
+ *   areas: the rectangles a link is over, as the PDF has them (readPdfPage turns them into boxes);
  *   files: their names, or what the PDF says of one without; unprinted: whether an annotation shows on
  *   screen but never prints; icons: the annotations that only show an icon on the page, by pdf.js's ids
  */
@@ -2237,7 +2246,10 @@ async function readPdfAnnotations(page) {
         const text = ((annotation.contentsObj && annotation.contentsObj.str) || '').replace(/\s+/g, ' ').trim();
         if (subtype === 'Link') {
             const address = annotation.unsafeUrl || annotation.url;
-            if (address) result.links.push(String(address));
+            // One over several lines can say which part of each it is on
+            const quads = Array.from(annotation.quadPoints || []);
+            const areas = Array.from({ length: Math.floor(quads.length / 8) }, (_, i) => quads.slice(i * 8, i * 8 + 8));
+            if (address) result.links.push({ address: String(address), areas: areas.length > 0 ? areas : [annotation.rect || [0, 0, 0, 0]] });
             continue;
         }
         if (subtype === 'FileAttachment') {
