@@ -465,6 +465,40 @@ function writtenTextWidth(pageSetup) {
     margin(setup.rightMargin, DEFAULT_SIDE_MARGINS.right);
 }
 
+/**
+ * How high the text area of the written page is: A4, in its orientation, less its top and bottom margins
+ * @param {Object} pageSetup - The parsed page setup (see DocxParser.parsePageSetup)
+ * @returns {number} Points
+ */
+function writtenTextHeight(pageSetup) {
+  return (pageSetup.landscape === true ? A4_POINTS[0] : A4_POINTS[1]) - pageSetup.topMargin - pageSetup.bottomMargin;
+}
+
+// The left and right margins of a table cell together, in points (Word's default, 0.19 cm each),
+// which its text can't use
+const CELL_SIDE_MARGINS = 10.8;
+
+/**
+ * The widths a table's columns are written with (columnSpans), in whole points, which is what
+ * Docs.md gives them in; an editor that takes them as shares reads the same proportions. A table
+ * wider than its room is scaled to it, and no column is written with less than a point. A column
+ * without a width takes an average one, and a table without any is as wide as its room.
+ * @param {Object} table - Parsed table
+ * @param {number} space - The width it can take, in points
+ * @returns {number[]} One per column: as many as columnWidths has, or as the widest row needs
+ */
+function writtenColumnWidths(table, space) {
+  const count = table.rows.reduce((most, row) => Math.max(most, (row.gridBefore || 0) + (row.gridAfter || 0) +
+    row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0)), Math.max(1, table.columnWidths.length));
+  const usable = width => width > 0 && Number.isFinite(width);
+  const given = table.columnWidths.filter(usable);
+  const average = given.length > 0 ? given.reduce((sum, width) => sum + width, 0) / given.length : space / count;
+  const widths = Array.from({ length: count }, (_, c) => (usable(table.columnWidths[c]) ? table.columnWidths[c] : average));
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  const scale = total > space ? space / total : 1;
+  return widths.map(width => Math.max(1, Math.round(width * scale)));
+}
+
 // The bullet characters each documented BulletType draws (Docs.md, "Madde İşareti Türleri":
 // ELLIPSE •, RECTANGLE ■, ARROW ➤, DIAMOND ◆, DIAMOND_2 ◊, TRIANGLE ▲, RECTANGLE_D □), with the
 // Word bullet glyphs closest to each. A bullet character not listed has no documented equivalent.
