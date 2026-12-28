@@ -5967,6 +5967,7 @@ function scaleLayout(layout, factor) {
     const start = scaled((layout.leftIndent || 0) + (layout.firstLineIndent || 0));
     for (const key of ['leftIndent', 'rightIndent']) if (layout[key]) layout[key] = scaled(layout[key]);
     if (layout.firstLineIndent) layout.firstLineIndent = Math.round((start - (layout.leftIndent || 0)) * 10) / 10 || 0;
+    if (layout.cutHang) layout.cutHang = scaled(layout.cutHang);
     if (layout.tabStops && !layout.positionalTabStops) {
         layout.tabStops = layout.tabStops.map(stop => ({ ...stop, position: scaled(stop.position) }));
     }
@@ -8665,6 +8666,11 @@ class DocxParser {
             if (result && result.placed ? result.lostLeader : lostTabStops) layoutFindings.push(['tabStops', example]);
             if (result && !result.placed) layoutFindings.push(['positionalTabs', example]);
         }
+        // A list item's is settled with its marker (see assignNoteMarkers)
+        for (const { items, layout, numbering, mark: number } of paragraphs) {
+            if (numbering) delete layout.cutHang;
+            else this.settleLabelStop(layout, number ? [number, ...items] : items);
+        }
         return paragraphs;
     }
 
@@ -10331,6 +10337,9 @@ class DocxParser {
         if (current.paragraph) {
             this.reportMarginIndents(current.paragraph);
             this.settlePositionalTabs(current.paragraph);
+            // A list item's is settled with its marker (see placeTextMarker)
+            if (current.paragraph.numbering) delete current.paragraph.cutHang;
+            else this.settleLabelStop(current.paragraph, current.paragraph.runs);
             this.settleLineHeight(current.paragraph);
         }
         return current;
@@ -11295,7 +11304,7 @@ class DocxParser {
                 if (!numbering) continue;
                 const marker = this.countListItem(numbering, place, counts);
                 // A level that shows nothing still counts and sets the layout, but has no marker to write
-                paragraph.marker = this.placeTextMarker(layout, marker, place) || [];
+                paragraph.marker = this.placeTextMarker(layout, marker, place, paragraph.mark ? [paragraph.mark, ...items] : items) || [];
                 const text = paragraphText({ runs: items });
                 if (marker.lost) this.noteFindings[type][id].push(['listMarkers', shortExample(text)]);
                 else if (marker.text) this.noteFindings[type][id].push(['listNumbersAsText', shortExample(`${marker.text} ${text}`)]);
@@ -11435,7 +11444,7 @@ class DocxParser {
             numbering.listId = group.id;
         } else {
             numbering.asText = true;
-            paragraph.marker = this.placeTextMarker(paragraph, marker, place);
+            paragraph.marker = this.placeTextMarker(paragraph, marker, place, paragraph.runs);
         }
         if (marker.lost) this.addFinding('listMarkers', shortExample(text), place.location);
         else if (!automatic && marker.text) {
@@ -11483,30 +11492,44 @@ class DocxParser {
      *   of a paragraph that isn't an automatic list item
      * @param {{text: string}} marker - See countListItem
      * @param {{layout: Object, run: Object, definition: ?Object}} place - See listPlaces
+     * @param {Array<Object>} items - The paragraph's parsed items
      * @returns {?Array<Object>} Parsed items, null when Word shows no marker
      */
-    placeTextMarker(layout, marker, { layout: { tabStops, ...indents }, run, definition }) {
+    placeTextMarker(layout, marker, { layout: { tabStops, ...indents }, run, definition }, items) {
         const { suffix, justify, format } = definition || { suffix: 'tab' };
         for (const key of ['leftIndent', 'rightIndent', 'firstLineIndent']) delete layout[key];
         Object.assign(layout, indents);
         const aligned = ['center', 'right', 'end'].includes(layout.alignment === 'justify' ? '' : layout.alignment);
         const tab = suffix === 'tab' && !aligned && !layout.positionalTabStops;
-        if (layout.firstLineIndent < 0) {
+        const hang = Math.max(layout.cutHang || 0, -layout.firstLineIndent || 0);
+        let shift = 0;
+        if (hang > 0) {
             const width = marker.text.length * (run.item.fontSize || 12) * MARKER_CHARACTER_WIDTH;
             const share = ['right', 'end'].includes(justify) ? 1 : justify === 'center' ? 0.5 : 0;
-            layout.firstLineIndent = Math.round(layout.firstLineIndent * 10 - width * share * 10) / 10;
-            if (marker.text === '' && tab && !run.hidden && format !== 'none') layout.firstLineIndent = 0;
+            shift = Math.round(width * share * 10) / 10;
+            if (layout.firstLineIndent < 0) layout.firstLineIndent = Math.round((layout.firstLineIndent - shift) * 10) / 10;
+            // The marker's shift may be what takes the line past the margin
+            if (hang + shift > (layout.leftIndent || 0)) layout.cutHang = hang;
+            if (marker.text === '' && tab && !run.hidden && format !== 'none') {
+                layout.firstLineIndent = 0;
+                delete layout.cutHang;
+            }
         }
         if (!layout.positionalTabStops) {
             delete layout.tabStops;
             if (tabStops.length > 0) layout.tabStops = [...tabStops];
         }
         this.hangingIndent(layout);
-        if (marker.text === '') return null;
+        if (marker.text === '') {
+            this.settleLabelStop(layout, items);
+            return null;
+        }
         const text = suffix === 'space' || (suffix === 'tab' && !tab) ? `${marker.text} ` : marker.text;
         // The tab has the marker's font and size, so it doesn't raise the line
         const { fontFamily, fontSize } = run.item;
-        return [{ ...run.item, text }, ...(tab ? [{ type: 'tab', fontFamily, fontSize }] : [])];
+        const placed = [{ ...run.item, text }, ...(tab ? [{ type: 'tab', fontFamily, fontSize }] : [])];
+        this.settleLabelStop(layout, [...placed, ...items], shift);
+        return placed;
     }
 
     /**
@@ -11555,7 +11578,8 @@ class DocxParser {
      * rounded as a tab stop's position is, so that a line starting at a stop is never written just
      * before it, where its tab would hardly move.
      * Run before hangingIndent, which then sees no negative left indent. The exact twips
-     * readParagraphProperties keeps for this (leftIndentTwips, firstLineIndentTwips) are removed.
+     * readParagraphProperties keeps for this (leftIndentTwips, firstLineIndentTwips) are removed. A hanging
+     * indent that reaches past the margin leaves its width in points (cutHang) until settleLabelStop.
      * @param {Object} paragraph - The parsed paragraph or note layout, its indents resolved
      * @returns {boolean} Whether a side indent was moved by a whole point or more (marginIndents)
      */
@@ -11565,7 +11589,10 @@ class DocxParser {
         delete paragraph.firstLineIndentTwips;
         const exact = (twips, points) => (Number.isFinite(twips) ? twips : (points || 0) * 20);
         const left = exact(leftIndentTwips, paragraph.leftIndent);
-        const start = twipsToTenths(left + exact(firstLineIndentTwips, paragraph.firstLineIndent));
+        const first = exact(firstLineIndentTwips, paragraph.firstLineIndent);
+        const start = twipsToTenths(left + first);
+        // A first line that hangs past the margin, which is cut there, still has its text at the hang's width (see settleLabelStop)
+        if (-first > Math.max(left, 0)) paragraph.cutHang = twipsToTenths(-first);
         // One that rounds to 0 points moved nothing worth a note
         let moved = Math.round(left / 20) < 0;
         if (left < 0) {
@@ -11609,6 +11636,57 @@ class DocxParser {
         if (stops.some(({ position }) => position === leftIndent)) return;
         paragraph.tabStops = [...stops, { position: leftIndent, alignment: 0, leader: 0 }]
             .sort((a, b) => a.position - b.position);
+    }
+
+    /**
+     * Give the tab after a hanging paragraph's label the stop it lost where the hang was cut at the margin
+     * (see clampMarginIndents). The line starts at the margin instead of left of it, so a label that
+     * reached to the left indent, such as "1-)", may now end past it, and its tab would go to
+     * the paragraph's next stop: that of the amounts at the right margin, say. A left stop at the
+     * width of the hang keeps the text as far from the start of its label as in Word. Nothing changes where
+     * the label ends before the left indent anyway, where no label stands before the first tab, or
+     * where a line after a line break has a tab that would stop there instead of further on.
+     * @param {Object} layout - The parsed paragraph or note layout, its hanging indent settled
+     * @param {Array<Object>} items - Its parsed items, a marker written as text included
+     * @param {number} [shift] - How much further left a right-aligned or centered marker makes the
+     *   line start, in points: room the label may need, too
+     */
+    settleLabelStop(layout, items, shift = 0) {
+        const { cutHang } = layout;
+        delete layout.cutHang;
+        const leftIndent = layout.leftIndent || 0;
+        const columns = [cutHang || 0, cutHang + shift || 0].filter(column => column > leftIndent);
+        if (columns.length === 0 || layout.positionalTabStops) return;
+
+        // What stands before the first tab of each line that has one, and how wide it may be
+        const labels = [];
+        let line = [];
+        let lines = 1;
+        let tabbed = false;
+        for (const item of items) {
+            if (item.type === 'break' || item.type === 'pageBreak') {
+                line = [];
+                lines++;
+                tabbed = false;
+            } else if (item.type !== 'tab') {
+                if (!this.floatingImages.has(item)) line.push(item);
+            } else if (!tabbed) {
+                tabbed = true;
+                const widths = line.map(estimatedWidth);
+                labels.push({
+                    line: lines, shown: line.some(other => other.type !== 'text' || other.text.trim() !== ''),
+                    least: widths.reduce((sum, { least }) => sum + least, 0), most: widths.reduce((sum, { most }) => sum + most, 0)
+                });
+            }
+        }
+        const [label, ...others] = labels;
+        if (!label || label.line !== 1 || !label.shown || label.most <= leftIndent) return;
+        const position = columns.find(column => label.most <= column) || columns[columns.length - 1];
+        // A label wider than that passes it, as it passes the left indent in Word
+        if (label.least >= position) return;
+        const stops = layout.tabStops || [];
+        if (others.some(other => leftIndent + other.least < position) || stops.some(stop => stop.position === position)) return;
+        layout.tabStops = [...stops, { position, alignment: 0, leader: 0 }].sort((a, b) => a.position - b.position);
     }
 
     /**
