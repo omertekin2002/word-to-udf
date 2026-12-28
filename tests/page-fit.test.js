@@ -166,3 +166,53 @@ test('in a table made narrower, the pictures and indents of its cells are fitted
     const { left } = layoutOf(result, 'Sağda');
     assert.ok(left < 170 && column - 10.8 - left >= 59.9, `left ${left} in ${column}`);
 });
+
+test('text Word starts past the edge of a wider page\'s paper isn\'t scaled into view', async () => {
+    const result = await withAnnex(p(r('Kâğıdın dışında'), '<w:ind w:left="15600"/>') + p(r('İmza sahibi'), '<w:ind w:left="8000"/>'));
+    assert.equal(layoutOf(result, 'dışında').left, 780);
+    near(layoutOf(result, 'İmza').left, 400 * WRITTEN / 697.9);
+});
+
+test('one short line that fits far to the right keeps its place', async () => {
+    const result = await convertBody(p(r('1/3'), '<w:ind w:left="8400"/>') + p(r('Bilirkişi kurulu başkanı'), '<w:ind w:left="8400"/>'), { sectPr: PORTRAIT });
+    assert.equal(layoutOf(result, '1/3').left, 420);
+    near(layoutOf(result, 'Bilirkişi').left, WRITTEN - 60);
+});
+
+test('a picture that starts the first line of a hanging paragraph has the whole line', async () => {
+    const result = await convertBody(p(inline(440, 50) + '<w:r><w:br/></w:r>' + r('Kroki'), '<w:ind w:left="720" w:hanging="720"/>'), { sectPr: PORTRAIT, ...MEDIA });
+    assert.deepEqual(sizes(result), [[440, 50]]);
+    assert.equal(layoutOf(result, 'Kroki').left, 36);
+});
+
+test('a column too narrow for its picture is widened as Word does, unless the table\'s layout is fixed', async () => {
+    const cell = (twips, inner, span = 1) => `<w:tc><w:tcPr><w:tcW w:w="${twips}" w:type="dxa"/><w:gridSpan w:val="${span}"/></w:tcPr>${inner}</w:tc>`;
+    const table = (grid, rows, tblPr = '') => `<w:tbl><w:tblPr>${tblPr}</w:tblPr><w:tblGrid>${grid.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>` +
+        `${rows.map(cells => `<w:tr>${cells.join('')}</w:tr>`).join('')}</w:tbl>`;
+    const written = async body => {
+        const result = await convertBody(body + p(r('Son')), { sectPr: PORTRAIT, ...MEDIA });
+        return { result, size: sizes(result)[0], columns: result.doc.querySelector('table').getAttribute('columnSpans').split(',').map(Number) };
+    };
+    for (const narrow of [20, 1000]) {
+        const { result, size, columns } = await written(table([narrow, 8000], [[cell(narrow, p(inline(120, 60))), cell(8000, p(r('Baro')))]]));
+        assert.deepEqual(size, [120, 60]);
+        assert.ok(columns[0] >= 130 && columns[0] <= 132 && columns[1] >= 300, `${columns}`);
+        assert.deepEqual(shrunk(result.parsed), []);
+    }
+    // A picture across two columns widens both
+    const across = await written(table([2000, 2000, 5000], [[cell(4000, p(inline(300, 100)), 2), cell(5000, p(r('Ek')))],
+        [cell(2000, p(r('Bir'))), cell(2000, p(r('İki'))), cell(5000, p(r('Üç')))]]));
+    assert.deepEqual(across.size, [300, 100]);
+    assert.equal(across.columns[0], across.columns[1]);
+    // The other column keeps the room its longest word needs, and the picture gives way
+    const word = 'Muvaffakiyetsizleştiricileştiriveremeyebileceklerimizden';
+    const tight = await written(table([2000, 7000], [[cell(2000, p(inline(440, 100))), cell(7000, p(r(word)))]]));
+    assert.ok(tight.columns[1] > word.length * 5 && tight.size[0] <= tight.columns[0], `${tight.columns} ${tight.size}`);
+    // Word cuts the picture off at the cell's edge in a fixed layout: there it is made smaller
+    const fixed = await written(table([1000, 8000], [[cell(1000, p(inline(120, 60))), cell(8000, p(r('Baro')))]], '<w:tblLayout w:type="fixed"/>'));
+    assert.deepEqual(fixed.columns, [50, 400]);
+    assert.ok(fixed.size[0] <= 50, `${fixed.size}`);
+    assert.equal(shrunk(fixed.result.parsed).length, 1);
+    // A picture that fits its column, its margins included, moves nothing
+    assert.deepEqual((await written(table([3000, 6000], [[cell(3000, p(inline(150, 60))), cell(6000, p(r('Baro')))]]))).columns, [150, 300]);
+});

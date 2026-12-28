@@ -109,6 +109,9 @@ const LEAST_LINE = 60;
 // paragraph has text too; beyond that the indents give way
 const LEAST_PICTURE_SHARE = 0.75;
 
+// The least a column keeps when another is widened for its picture (see widenPictureColumns), in points
+const LEAST_COLUMN = 36;
+
 // How far a picture may reach past its room without being made smaller, in points: only rounding
 const PICTURE_ROUNDING = 1;
 
@@ -6579,6 +6582,8 @@ class DocxParser {
         this.paragraphPlaces = new WeakMap();
         // How much the layout of a paragraph of a wider page was scaled (see scaleWideLayout)
         this.layoutFactors = new WeakMap();
+        // The parsed tables whose layout is fixed (see widenPictureColumns)
+        this.fixedTables = new WeakSet();
         // Whether a column break (w:br w:type="column") starts a new page: in a section with one
         // column, as Word has no next column to move to (see parseRun)
         this.columnBreaksPage = false;
@@ -6676,6 +6681,7 @@ class DocxParser {
             this.floatingImages = new WeakSet();
             this.paragraphPlaces = new WeakMap();
             this.layoutFactors = new WeakMap();
+            this.fixedTables = new WeakSet();
             this.columnBreaksPage = false;
             this.embeddedChunks = 0;
             this.partBytes = new Map();
@@ -6729,7 +6735,7 @@ class DocxParser {
             this.textWidth = writtenTextWidth(pageSetup);
             this.textHeight = writtenTextHeight(pageSetup);
             this.paperEdge = this.textWidth + pageSetup.rightMargin;
-            for (const section of this.sections) section.textWidth = await this.sectionTextWidth(section.sectPr);
+            for (const section of this.sections) Object.assign(section, await this.sectionLines(section.sectPr));
             this.page = this.pageGeometry(sectPr, pageSetup);
             const pgMar = sectPr && childElement(sectPr, 'pgMar');
             const known = ['w:left', 'w:right'].every(side => pgMar && this.measureToPoints(pgMar.getAttribute(side)) !== null);
@@ -9889,16 +9895,17 @@ class DocxParser {
     }
 
     /**
-     * How wide a section's own page has room for text, where that is known and one column wide
+     * How wide a section's own page has room for text, where that is known and one column wide, and how far from
+     * the left edge of the text its paper ends
      * @param {Element|null} sectPr - The section's w:sectPr
-     * @returns {Promise<number|null>} Points
+     * @returns {Promise<{textWidth: number|null, paperEdge: number}>} Points
      */
-    async sectionTextWidth(sectPr) {
+    async sectionLines(sectPr) {
         const pgSz = sectPr && childElement(sectPr, 'pgSz');
         const width = pgSz && this.measureToPoints(pgSz.getAttribute('w:w'));
-        if (!(width > 0) || hasColumns(sectPr)) return null;
+        if (!(width > 0) || hasColumns(sectPr)) return { textWidth: null, paperEdge: Infinity };
         const { leftMargin, rightMargin } = await this.parsePageSetup(sectPr);
-        return width - leftMargin - rightMargin;
+        return { textWidth: width - leftMargin - rightMargin, paperEdge: width - leftMargin };
     }
 
     /**
@@ -9915,18 +9922,18 @@ class DocxParser {
         this.scaleMarginLayout(letterhead, section);
         const own = new Set(letterhead);
         this.scaleWideLayout(blocks.filter(block => block.type === 'paragraph' && !own.has(block) && !this.textBoxBlocks.has(block)),
-            section && section.textWidth, this.textWidth);
+            section, this.textWidth);
     }
 
     /**
      * Do the same for a header or footer, each paragraph on its own: those that were a table are
      * already laid out on the written page (see tableLines)
      * @param {Array<Object>} blocks - Its paragraphs
-     * @param {{textWidth: number|null}|undefined} section - The section whose page it is laid out on
+     * @param {{textWidth: number|null, paperEdge: number}|undefined} section - The section whose page it is laid out on
      */
     scaleMarginLayout(blocks, section) {
         for (const block of blocks) {
-            if (block.type === 'paragraph' && layoutReach(block) > this.textWidth + 1) this.scaleWideLayout([block], section && section.textWidth, this.textWidth);
+            if (block.type === 'paragraph' && layoutReach(block) > this.textWidth + 1) this.scaleWideLayout([block], section, this.textWidth);
         }
     }
 
@@ -9934,12 +9941,15 @@ class DocxParser {
      * Scale the indents and tab stops of paragraphs that are written in a narrower column than their own, by
      * the ratio of the two, so that everything keeps its share of the line. They are scaled together or
      * not at all, to stay in line with each other: where none stands far to the right, all fit as they are.
-     * @param {Array<Object>} paragraphs
-     * @param {number|null|undefined} own - How wide the text is they were laid out in, in points
+     * One that starts past the edge of its own paper stays there: scaled, text nobody saw would come into view.
+     * @param {Array<Object>} all - The paragraphs
+     * @param {{textWidth: number|null, paperEdge?: number}|undefined} lines - How wide the text is they were laid
+     *   out in, and where its paper ends, in points
      * @param {number} written - How wide it is written
      */
-    scaleWideLayout(paragraphs, own, written) {
+    scaleWideLayout(all, { textWidth: own, paperEdge = Infinity } = {}, written) {
         if (!(own > written + 1 && written > 0)) return;
+        const paragraphs = all.filter(({ leftIndent = 0, firstLineIndent = 0 }) => leftIndent + Math.max(0, firstLineIndent) < paperEdge);
         const needsScaling = reach => reach > written || (reach > written * KEPT_LAYOUT && reach * (1 - written / own) > LEAST_LAYOUT_SHIFT);
         if (!paragraphs.some(paragraph => needsScaling(layoutReach(paragraph)))) return;
         for (const paragraph of paragraphs) {
@@ -13790,6 +13800,7 @@ class DocxParser {
      * @param {number} space - The width it can take, in points
      */
     fitTable(table, space) {
+        if (!this.fixedTables.has(table)) this.widenPictureColumns(table, space);
         const widths = writtenColumnWidths(table, space);
         const total = table.columnWidths.reduce((sum, width) => sum + width, 0);
         for (const row of table.rows) {
@@ -13801,7 +13812,7 @@ class DocxParser {
                 const paragraphs = blocks.filter(block => block.type === 'paragraph');
                 const before = paragraphs.map(({ leftIndent = 0, rightIndent = 0 }) => leftIndent + rightIndent);
                 const own = total > space ? width * total / space - CELL_SIDE_MARGINS : room;
-                this.scaleWideLayout(paragraphs, own, room);
+                this.scaleWideLayout(paragraphs, { textWidth: own }, room);
                 for (const block of blocks) {
                     if (block.type === 'table') this.fitTable(block, room);
                 }
@@ -13810,6 +13821,55 @@ class DocxParser {
                     own > room + 1 ? Math.min(LEAST_LINE, own - before[i], room) : 0, () => this.reportShrunk(paragraph), CELL_SIDE_MARGINS));
             }
         }
+    }
+
+    /**
+     * Give a column narrower than a picture in it the width that holds it, as Word does when it opens a table whose layout
+     * isn't fixed: from the room the table leaves free, then from what the other columns don't need for their own
+     * pictures and longest words. Programs that don't lay tables out write columns their pictures don't fit.
+     * @param {Object} table - A parsed table, its columnWidths changed in place
+     * @param {number} space - The width it can take, in points
+     */
+    widenPictureColumns(table, space) {
+        const widths = table.columnWidths;
+        const sum = list => list.reduce((total, width) => total + width, 0);
+        const limit = Math.max(sum(widths), space);
+        const cells = table.rows.flatMap(row => {
+            let column = row.gridBefore || 0;
+            return row.cells.map(cell => {
+                const start = column;
+                column += Math.max(1, cell.colspan || 1);
+                return { start, end: column, paragraphs: this.flattenToParagraphs(cell.blocks || cell.paragraphs) };
+            });
+        }).filter(({ end }) => end <= widths.length).sort((a, b) => (a.end - a.start) - (b.end - b.start));
+        /** The most room an item of a cell needs, its paragraph's indents and the cell's margins included */
+        const most = (paragraphs, widthOf) => paragraphs.reduce((max, { runs, leftIndent = 0, rightIndent = 0 }) =>
+            runs.reduce((widest, item) => Math.max(widest, (widthOf(item) || -Infinity) + leftIndent + rightIndent + CELL_SIDE_MARGINS), max), 0);
+        const picture = item => (item.type === 'image' && item.data && !this.floatingImages.has(item) ?
+            Math.min(limit, item.width * Math.min(1, this.textHeight / item.height)) : 0);
+
+        // What each column lacks: a cell across several shares it out among them
+        const short = widths.map(() => 0);
+        for (const { start, end, paragraphs } of cells) {
+            const own = sum(widths.slice(start, end));
+            const lacks = most(paragraphs, picture) - own - sum(short.slice(start, end));
+            // A picture may reach into its cell's margins, which can be 0 in Word
+            if (!(lacks > CELL_SIDE_MARGINS + PICTURE_ROUNDING)) continue;
+            for (let c = start; c < end; c++) short[c] += lacks * widths[c] / own;
+        }
+        const missing = sum(short);
+        if (missing === 0) return;
+        const needed = widths.map(() => LEAST_COLUMN);
+        const word = item => (item.type !== 'text' ? picture(item) :
+            item.text.split(/\s+/).reduce((widest, text) => Math.max(widest, estimatedWidth({ ...item, text }).most), 0));
+        for (const { start, end, paragraphs } of cells) {
+            if (end - start === 1) needed[start] = Math.max(needed[start], most(paragraphs, word));
+        }
+        const free = limit - sum(widths);
+        const spare = widths.map((width, c) => (short[c] ? 0 : Math.max(0, width - needed[c])));
+        const taken = Math.min(sum(spare), Math.max(0, missing - free));
+        const given = Math.min(missing, free + taken);
+        table.columnWidths = widths.map((width, c) => width + short[c] * given / missing - (taken ? spare[c] * taken / sum(spare) : 0));
     }
 
     /**
@@ -13839,18 +13899,34 @@ class DocxParser {
         if (!text && pictures.length === 0) return;
         const start = () => Math.max(0, (layout.leftIndent || 0) + (layout.firstLineIndent || 0));
         const firstBreak = items.findIndex(item => item.type === 'break' || item.type === 'pageBreak');
-        const roomFor = image => width - (layout.rightIndent || 0) -
-            (firstBreak === -1 || items.indexOf(image) < firstBreak ? Math.max(start(), layout.leftIndent || 0) : layout.leftIndent || 0);
+        // One that starts the paragraph is on its first line, one after a break isn't, and any other may be on either
+        const first = items.find(item => item.type !== 'text' || item.text !== '');
+        const edgeOf = image => (image === first ? start() : firstBreak === -1 || items.indexOf(image) < firstBreak ?
+            Math.max(start(), layout.leftIndent || 0) : layout.leftIndent || 0);
+        const roomFor = image => width - (layout.rightIndent || 0) - edgeOf(image);
         const slack = margin + PICTURE_ROUNDING;
 
         const needed = pictures.filter(image => image.width > roomFor(image) + slack)
             .map(image => Math.min(image.width * Math.min(1, this.textHeight / image.height), width) * (text ? LEAST_PICTURE_SHARE : 1));
-        this.makeRoom(layout, width, Math.max(text ? least : 0, ...needed));
+        this.makeRoom(layout, width, Math.max(text && !this.fitsLine(layout, items, width) ? least : 0, ...needed));
         for (const image of pictures) {
             const room = image.width > roomFor(image) + slack ? roomFor(image) : Infinity;
             if (room === Infinity && image.height <= this.textHeight + PICTURE_ROUNDING) continue;
             if (this.shrinkPicture(image, room, this.textHeight) < 1 - SHOWN_SHRINKING) report();
         }
+    }
+
+    /**
+     * Whether a paragraph is one line that fits between its indents, such as a page number far to the right,
+     * which then need not give way
+     * @param {Object} layout - Its indents
+     * @param {Array<Object>} items - Its parsed items
+     * @param {number} width - The width of its lines, in points
+     * @returns {boolean} false where that can't be told
+     */
+    fitsLine({ leftIndent = 0, rightIndent = 0, firstLineIndent = 0 }, items, width) {
+        return items.every(item => item.type === 'text' || item.type === 'image') &&
+            Math.max(0, leftIndent + firstLineIndent) + items.reduce((sum, item) => sum + estimatedWidth(item).most, 0) <= width - rightIndent;
     }
 
     /**
@@ -15553,6 +15629,7 @@ class DocxParser {
 
         const style = this.resolvedTableStyle(tblPr);
         const fixed = (this.readTableLayout(tblPr) ?? (style ? style.tableLayout : undefined)) === 'fixed';
+        if (fixed) this.fixedTables.add(table);
         const preferred = this.preferredWidth(tblPr && childElement(tblPr, 'tblW'));
         const tableWidth = preferred && (preferred.points || preferred.share * this.tableSpace.width);
         const room = tableWidth || this.tableSpace.width;
