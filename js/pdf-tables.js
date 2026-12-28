@@ -1495,6 +1495,13 @@ function cellEdges(rules, x0, x1) {
 /** How many columns a row has text in */
 const filledIn = (row, xs) => new Set(row.flatMap(({ spans }) => spans.map(({ from }) => xs.filter(x => from >= x - 1).length))).size;
 
+/** Whether the names of a table of few columns start, or have their middles, where texts under them do, unlike a page's header with a text at each side */
+function standsOver(heading, lines, xs) {
+    const places = lines.flatMap(({ spans }) => spans.flatMap(({ from, to }) => [from, (from + to) / 2]));
+    const isOver = heading.flatMap(({ spans }) => spans.slice(1)).map(({ from, to }) => places.some(x => Math.abs(x - from) <= 1 || Math.abs(x - (from + to) / 2) <= 1));
+    return xs.length < 2 ? isOver.every(Boolean) : isOver.some(Boolean);
+}
+
 /** Whether lines are only labels with a colon or a list's marks with their text */
 function isLabelList(lines, xs) {
     if (xs.length !== 1) return false;
@@ -1665,13 +1672,16 @@ function rowTable(own, bounds, page, edges) {
         if (body.filter(row => filledIn(row, grid.xs) > 1).length < Math.max(isHeading ? 1 : 2, body.length * 0.6)) return null;
         if (areProse(rest, grid.xs) && body.length < 2) return null;
         // A page's header with a text at each side also stands over a line, and labels with their values can come under it
-        const starts = rest.flatMap(({ spans }) => spans.flatMap(({ from, to }) => [from, (from + to) / 2]));
-        const isOver = named.heading.flatMap(({ spans }) => spans.slice(1)).map(({ from, to }) => starts.some(x => Math.abs(x - from) <= 1 || Math.abs(x - (from + to) / 2) <= 1));
-        if (!isHeading && grid.xs.length < 3 && !(grid.xs.length < 2 ? isOver.every(Boolean) : isOver.some(Boolean))) return null;
+        if (!isHeading && grid.xs.length < 3 && !standsOver(named.heading, rest, grid.xs)) return null;
+        // (Its texts reach from one end of the line to the other)
+        if (filledIn(named.heading, grid.xs) < (grid.xs.length + 1) * 0.6 && !groupedHeading(grid.parts[0], grid.xs) &&
+            named.heading.some(({ spans }) => spans.length > 1 && spans[0].from - x0 <= 2 && x1 - spans[spans.length - 1].to <= 2)) return null;
     }
     const { xs } = grid;
     if (xs.length === 0 || xs.length >= MAX_TABLE_COLUMNS) return null;
     if (own.length === 2 && !isAlone && heading.length === 0 && !isPlainGrid(grid, inside)) return null;
+    // Between a page's header over a line and one under the first part of its text, labels with their values are no table
+    if (!isAlone && heading.length > 0 && !isBold(heading) && xs.length < 3 && between.some(part => part.length > 2) && (isLabelList(inside, xs) || !standsOver(heading, inside, xs))) return null;
     const across = [
         ...(heading.length > 0 ? [{ at: heading[0].y - heading[0].size * 1.1, rules: [] }] : []), ...own,
         ...(rest.length > 0 ? [{ at: rest[rest.length - 1].y + rest[rest.length - 1].size * 0.4, rules: [] }] : [])

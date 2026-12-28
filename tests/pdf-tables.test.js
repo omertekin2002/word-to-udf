@@ -1184,7 +1184,10 @@ test('a line under a page\'s header, a heading or over a note makes no table of 
     writeCells(heading, [72, 178], [['Davacı', 'Ayşe Örnek'], ['Davalı', 'Mehmet Deneme'], ['Konu', 'Alacak']], 112, { size: 11 });
     const note = page().line(72, 600, 216, 600);
     writeCells(note, [72, 84], [['1', 'Bkz. ekte sunulan sözleşme.'], ['2', 'Bkz. bilirkişi raporu.']], 612, { step: 11, size: 8 });
-    for (const target of [header, heading, note]) {
+    const closed = new PdfPage().text(72, 40, 'Av. Ayşe Örnek', { size: 9 }).right(523, 40, '1', { size: 9 }).line(72, 45, 523, 45).text(230, 80, 'BİLİRKİŞİ RAPORU', { font: 'B' });
+    writeCells(closed, [72, 178], [['Alacaklı', ': Mehmet Deneme'], ['Borçlu', ': Örnek Ambalaj San. ve Tic. A.Ş.'], ['Talep Tutarı', ': 940.590,87 TL']], 110, { step: 21, size: 11 });
+    closed.text(220, 200, 'Madde 1 - KONU', { font: 'B', size: 11 }).line(72, 205, 523, 205);
+    for (const target of [header, heading, note, closed]) {
         target.paragraph(300, BODY);
         assert.equal(tablesOf(await convert(target)).length, 0);
     }
@@ -1264,4 +1267,13 @@ test('names over room to sign in two boxes beside each other stay in one row, an
     [['Ek 1', 'Ek 2'], ['Ek 3', 'Ek 4']].forEach(([left, right], i) => frame.text(77, 117 + i * 14, left).text(227, 117 + i * 14, right));
     const [{ columnWidths: [first, second] }] = tablesOf(await convert(frame));
     assert.ok(Math.abs(first - second) < 8, `${first} ${second}`);
+});
+
+test('a page\'s header over its line is no heading of the table under it', async () => {
+    const target = new PdfPage().text(74, 40, 'Av. Ayşe Örnek', { size: 9 }).right(521, 40, 'Hukuk Bürosu', { size: 9 }).line(72, 45, 522, 45).line(77, 70, 500, 70);
+    writeCells(target, PLACES, [NAMES], 65, { font: 'B' });
+    writeCells(target, PLACES, DUES, 83);
+    const [table, ...others] = tablesOf(await convert(target));
+    assert.equal(others.length, 0);
+    assert.deepEqual(flat(table), rowsOf([NAMES, ...DUES]));
 });
