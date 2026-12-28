@@ -3841,8 +3841,7 @@ class PdfParser {
     raiseLabels(lines, isCarriedOn) {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
         // What stands before each wide gap of a line: "Label   34   1.250,00" has two
-        // (Not the number of an item, which always stands at its first line)
-        const labelled = lines.map(line => line.words.flatMap((word, i) => (i > 0 && !LIST_MARKER.test(line.words[0].text) && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
+        const labelled = lines.map(line => line.words.flatMap((word, i) => (i > 0 && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
             ? [{ label: line.words.slice(0, i), x: line.x0, start: word.x0 }] : [])));
         // (a label alone between two lines of its value stands before them, too)
         lines.forEach((line, i) => {
@@ -3892,7 +3891,9 @@ class PdfParser {
                     return gaps.length === 0 || gaps[0] <= line.size * 1.2 || (gaps.length > 1 && gaps[0] < gaps[1] * 1.5);
                 });
                 const isAtTop = Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
-                values.push({ pitch, isAtTop, isRaised: from < i && (from > 0 || !isCarriedOn) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
+                // The number of an item always stands at its first line
+                const isItem = LIST_MARKER.test(line.words[0].text) || /^\p{L}[-–]$/u.test(line.words[0].text);
+                values.push({ pitch, isAtTop, isRaised: from < i && !isItem && (from > 0 || !isCarriedOn) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
             // Lines further apart than the closest are values of one line in rows under each other
             const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);

@@ -950,6 +950,17 @@ test('numbers and labels under the end of another text stay with their own', asy
         write(second, labels, 88, 0);
         assert.ok(outline(await convert([first, second])).some(text => text.startsWith(`${labels[0]}→Müvekkil`)), labels[0]);
     }
+    // Items whose lines are set in, the last ones nearly as full as the others
+    const items = page({ after: 0 });
+    const item = ['Davacının süresinde yaptığı bildirimin sonuçları bakımından ise', 'taraflar arasındaki sözleşmenin ilgili bütün hükümleri aynen ve', 'öteki yazılı kurallar da orada birlikte gözetilip uygulanır.'];
+    ['II-', 'a-', 'b-'].reduce((y, number) => {
+        if (number === 'II-') items.text(72, y, `II- ${item[0]}`);
+        else items.text(72, y, number).text(100, y, item[0]);
+        const rest = number === 'b-' ? [item[1], ...item.slice(1)] : item.slice(1);
+        rest.forEach((text, k) => items.text(100, y + 15 * (k + 1), text));
+        return y + 45;
+    }, 120);
+    assert.equal(outline(await convert(items)).slice(1).join(' ').replace(/→/g, ' '), ['II-', ...item, 'a-', ...item, 'b-', item[0], item[1], ...item.slice(1)].join(' '));
     // A finished sentence over them
     const intro = page({ after: 0 }).text(150, 120, 'Kira bedelinin ödenmediği banka kayıtlarından anlaşılmaktadır.');
     write(intro, ['Vekili', 'Davalı', 'Konu'], 136, 0);
