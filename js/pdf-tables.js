@@ -823,43 +823,72 @@ function mixedRows(lines, [start]) {
  */
 function openRows(lines) {
     for (let first = 0; first < lines.length; first++) {
-        let from = first;
-        const count = lines[from].spans.length;
+        const count = lines[first].spans.length;
         if (count < 3 || count > MAX_TABLE_COLUMNS) continue;
-        // Down as long as every text stays in its column, and the strips between those clear
-        const columns = lines[from].spans.map(span => ({ from: span.from, to: span.to }));
-        const fits = ({ spans, size }) => {
+        // Up and down as long as every text stays in its column, and the strips between those clear
+        const columns = lines[first].spans.map(span => ({ from: span.from, to: span.to }));
+        const partsOf = ({ spans, size }) => {
             const wider = columns.map(column => ({ ...column }));
+            const parts = [];
             for (const span of spans) {
                 const own = wider.filter(column => span.from < column.to && span.to > column.from);
-                if (own.length !== 1) return false;
-                Object.assign(own[0], { from: Math.min(own[0].from, span.from), to: Math.max(own[0].to, span.to) });
+                // (Words of a justified line can stand far apart)
+                const last = parts[parts.length - 1];
+                if (own.length === 0 && last && !wider.some(column => column.from > last.column.from && column.from < span.from)) own.push(last.column);
+                if (own.length !== 1) return null;
+                const [column] = own;
+                Object.assign(column, { from: Math.min(column.from, span.from), to: Math.max(column.to, span.to) });
+                if (last && last.column === column) Object.assign(last, { to: span.to, words: [...last.words, ...span.words] });
+                else parts.push({ column, from: span.from, to: span.to, words: span.words });
             }
-            if (wider.some((column, i) => i > 0 && column.from - wider[i - 1].to < size * 0.55)) return false;
+            if (wider.some((column, i) => i > 0 && column.from - wider[i - 1].to < size * 0.55)) return null;
             Object.assign(columns, wider);
-            return true;
+            return parts.map(({ column, ...part }) => part);
         };
-        let to = from + 1;
-        while (to < lines.length && lines[to].y - lines[to - 1].y < lines[to].size * 3 && fits(lines[to])) to++;
+        const near = [{ ...lines[first] }];
+        let from = first;
+        let to = first + 1;
+        for (let parts; to < lines.length && lines[to].y - lines[to - 1].y < lines[to].size * 3 && (parts = partsOf(lines[to])); to++) near.push({ ...lines[to], spans: parts });
+        for (let parts; from > 0 && lines[from].y - lines[from - 1].y < lines[from].size * 3 && (parts = partsOf(lines[from - 1])); from--) near.unshift({ ...lines[from - 1], spans: parts });
         const inFirst = line => line.spans[0].from < columns[0].to;
-        // (With middle-centered cells, texts of the first row can stand over its date)
-        while (from > 0 && lines[from].y - lines[from - 1].y < lines[from].size * 1.2 && !inFirst(lines[from - 1]) && fits(lines[from - 1])) from--;
-        while (to - from > 1 && lines[to - 1].spans.length === 1 && inFirst(lines[to - 1])) to--;
-        const block = lines.slice(from, to);
-        if (block.filter(({ spans }) => spans.length === count).length < 3) continue;
+        const top = from;
+        while (to - from > 1 && lines[to - 1].spans.length === 1 && inFirst(near[to - 1 - top])) to--;
         const xs = columns.slice(1).map(({ from: start }, i) => (start + columns[i].to) / 2);
-        const rows = tableRows(block, xs) || mixedRows(block, xs);
-        const cellOf = (row, i) => row.flatMap(({ spans }) => spans.filter(span => span.from < columns[i].to && span.to > columns[i].from));
-        const isMixed = row => !inFirst(row[0]) || columns.filter((_, i) => cellOf(row, i).length > 1).length > 1;
-        // The lines of a cell start level, but for centered ones
-        const isLevel = row => columns.every((_, i) => {
-            const own = cellOf(row, i);
-            return own.length < 2 || [({ from: x }) => x, span => (span.from + span.to) / 2].some(place => most(own.map(place)) - least(own.map(place)) <= 2);
-        });
-        if (!rows || !rows.some(isMixed) || !rows.every(isLevel) || areProse(block, xs)) continue;
-        return { rows, x: xs[0], from, to };
+        // With middle-centered cells, texts of the first row can stand over its date; so can a title
+        // over the table, which leaves the rows uneven
+        for (; from <= first; from++) {
+            // (But not the end of a row that isn't one of the table's)
+            const isCut = !inFirst(near[from - top]) && from > 0 && lines[from].y - lines[from - 1].y < lines[from].size * 1.4;
+            const rows = isCut ? null : openRowsOf(near.slice(from - top, to - top), columns, xs);
+            if (rows) return { rows, x: xs[0], from, to };
+            if (near[from - top].spans.length > 1) break;
+        }
     }
     return null;
+}
+
+/** The rows of a table without any lines, see openRows, if the texts of its cells would mix; or null */
+function openRowsOf(lines, columns, xs) {
+    const inFirst = line => line.spans[0].from < columns[0].to;
+    if (lines.filter(({ spans }) => spans.length === columns.length).length < 3 || (lines[0].spans.length === 1 && inFirst(lines[0]))) return null;
+    const whole = tableRows(lines, xs) || mixedRows(lines, xs);
+    // One text at the left can go for several rows: "2023", its months and their amounts, or "1." and its
+    // "a)" and "b)". A line that starts anew in more than one column is one of them
+    const carried = carriedOn(lines, xs);
+    const isAnew = line => line.spans.length > 1 && !inFirst(line) && !carried[lines.indexOf(line)] &&
+        line.spans.every(({ words: [word] }) => !/^\p{Ll}(?![.)])/u.test(word.text));
+    const rows = whole && whole.flatMap(row => {
+        const begins = inFirst(row[0]) ? row.flatMap((line, i) => (i === 0 || isAnew(line) ? [i] : [])) : [0];
+        return begins.map((begin, i) => row.slice(begin, begins[i + 1]));
+    });
+    const cellOf = (row, i) => row.flatMap(({ spans }) => spans.filter(span => span.from < columns[i].to && span.to > columns[i].from));
+    const isMixed = row => (!inFirst(row[0]) && row.length > 1 && row.some(inFirst)) || columns.filter((_, i) => cellOf(row, i).length > 1).length > 1;
+    // The lines of a cell start level, but for centered ones
+    const isLevel = row => columns.every((_, i) => {
+        const own = cellOf(row, i);
+        return own.length < 2 || [({ from: x }) => x, span => (span.from + span.to) / 2].some(place => most(own.map(place)) - least(own.map(place)) <= 2);
+    });
+    return rows && rows.some(isMixed) && rows.every(isLevel) && !areProse(lines, xs) ? rows : null;
 }
 
 /** The empty strips that run down through all of some lines, as positions in their middle */
@@ -1077,16 +1106,18 @@ function openTables(rules, fills, page, letters) {
                 // A title or a total between rows is one of them
                 while (to < isRow.length && (isRow[to] || (to > from && isRow[to + 1] && stack[to + 1].at - stack[to].at < 40))) to++;
                 if (to - from < 2) continue;
-                const tableOf = own => {
+                const tableOf = (own, colors = fills) => {
                     const table = gridOf(own, page, letters);
-                    return table && table.xs.length === 2 ? splitByText(splitByFills(table, fills), page) : null;
+                    return table && table.xs.length === 2 ? splitByText(splitByFills(table, colors), page) : null;
                 };
                 const own = stack.slice(from, to + 1);
                 const split = tableOf(own);
                 if (!split) continue;
                 // Where each row has its line under it, the first has none above it
                 const over = rowsOver(split, own, page, fills);
-                const whole = over.length > 0 && !stack.some(({ at }) => at > over[0].at - 3 && at < split.y0 - 3) ? tableOf([...over, ...own]) : null;
+                const whole = over.length > 0 && !stack.some(({ at }) => at > over[0].at - 3 && at < split.y0 - 3) ?
+                    // (The heading's cells can have a color each, which the text parts as it does the others)
+                    tableOf([...over, ...own], fills.filter(fill => fill.y1 > split.y0 + 3)) : null;
                 tables.push(whole && whole.xs.length === split.xs.length ? whole : split);
             }
         }

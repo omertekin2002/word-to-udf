@@ -212,8 +212,9 @@ const NOTE_MARK = /^(?:\d{1,3}(?!\d)[.)]?|\[\d{1,3}\]|\(\d{1,3}\)|[*†‡]+)/;
 const NUMBERED_THING = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası|ek|madde|tanık|taksit|senet|fatura|dosya|esas|karar|bölüm|kısım|rev|revizyon|sayı|sıra|cilt|celse|oturum|duruşma|delil|belge|form)\.?)$/u;
 // The heading of an annex: "EK 1", "Ek-2: Tutanak", "EK A"
 const ANNEX = /^\s*(?:EK|Ek)\s*[-–:.]?\s*(?:\d{1,3}|\p{Lu})(?![\p{L}\d])/u;
-// Parts, copies, pictures and parties, of which a file can have one a page, before or without a colon
-const NUMBERED_PART = /(?<!\p{L})(?:no|nu|numarası|ek|eki|madde|tanık|tanığı|taksit|senet|senedi|fatura|faturası|dosya|dosyası|esas|karar|bölüm|kısım|rev|revizyon|sayı|sayısı|sıra|cilt|celse|oturum|duruşma|delil|belge|form|formu|makbuz|makbuzu|fiş|fişi|sözleşme|sözleşmesi|protokol|protokolü|vekaletname|tutanak|tutanağı|dilekçe|nüsha|suret|kopya|örnek|asıl|birim|parti|lot|seri|versiyon|sürüm|ver|v|adet|miktar|toplam|tutar|kişi|grup|etap|faz|aşama|blok|kat|daire|kapı|oda|ada|parsel|pafta|hisse|koli|kutu|paket|tablo|çizelge|şekil|resim|fotoğraf|foto|kroki|soru|cevap|gün|hafta|ay|yıl|dönem|kod|kodu|tarih|tarihi|davacı|davalı|müşteki|sanık|şüpheli|mağdur|alacaklı|borçlu|ortak|vekil|ihtar|ihtarname|m|md)[.:#\s]*$/u;
+// Parts, copies, pictures and parties, of which a file can have one a page, before or without a colon. A
+// name such as "Hizmet Sözleşmesi" is the document's title, and "2024/115 Esas" has its number before it
+const NUMBERED_PART = /(?<!\p{L})(?:no|nu|numarası|ek|eki|madde|tanık|tanığı|taksit|senet|senedi|fatura|faturası|dosya|dosyası|(?<!\d\/\d{1,6}\s)(?:esas|karar)|bölüm|kısım|rev|revizyon|sayı|sayısı|sıra|cilt|celse|oturum|duruşma|delil|belge|form|formu|makbuz|makbuzu|fiş|fişi|sözleşme|protokol|vekaletname|tutanak|dilekçe|nüsha|suret|kopya|örnek|asıl|birim|parti|lot|seri|versiyon|sürüm|ver|v|adet|miktar|toplam|tutar|kişi|grup|etap|faz|aşama|blok|kat|daire|kapı|oda|ada|parsel|pafta|hisse|koli|kutu|paket|tablo|çizelge|şekil|resim|fotoğraf|foto|kroki|soru|cevap|gün|hafta|ay|yıl|dönem|kod|kodu|tarih|tarihi|davacı|davalı|müşteki|sanık|şüpheli|mağdur|alacaklı|borçlu|ortak|vekil|ihtar|ihtarname|m|md)[.:#\s]*$/u;
 const NUMBER_LABEL = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası)\.?)$/u;
 
 /**
@@ -3043,7 +3044,7 @@ class PdfParser {
      *   words: those that are the number's; isAlone: its unit holds nothing else; isParted: a sign
      *   stands between it and the text before it; label: that text, on its line; isBetween: it stands
      *   between two dashes or brackets; isWeak: only the same line on the other pages can prove it; isBare:
-     *   so does it, with no number of all pages beside it; hasSign: a dash or "s." stands before it
+     *   so does it, with no number of all pages beside it; hasSign: a dash or "s." stands before it; isNamed: "s." does
      */
     pageNumbersIn({ lines, table }) {
         // "Sayfa No" and the number can stand in two columns: how many words before it are its label
@@ -3096,7 +3097,8 @@ class PdfParser {
             }
         }
         for (const line of lines) {
-            const match = COUNT_IN_TEXT.map(pattern => pattern.exec(line.text)).find(Boolean);
+            // ("2024/115 Esas" starts with a case's number)
+            const match = COUNT_IN_TEXT.map(pattern => pattern.exec(line.text)).find(found => found && Number(found.groups.value) <= Number(found.groups.count));
             if (!match) continue;
             const count = match[0].trim().split(' ').length;
             const words = match.index === 0 ? line.words.slice(0, count) : line.words.slice(-count);
@@ -3108,7 +3110,7 @@ class PdfParser {
             if (!match) continue;
             const count = match[0].trim().split(' ').length;
             const words = match.index === 0 ? line.words.slice(0, count) : line.words.slice(-count);
-            return [{ ...numberOf(match, line, words), isBare: true, hasSign: Boolean(match.groups.sign) }];
+            return [{ ...numberOf(match, line, words), isBare: true, hasSign: Boolean(match.groups.sign), isNamed: /^\p{L}/u.test(match.groups.sign || '') }];
         }
         return [];
     }
@@ -3125,20 +3127,26 @@ class PdfParser {
             unit.numbers.some(other => other.value - unit.page.number === value - page.number && other.count === count && isAlike(other)));
         const restOf = ({ line, words }, space = '') => line.words.filter(word => !words.has(word)).map(word => word.text).join(space);
         const isBoldNumber = ({ words }) => [...words].every(word => word.chars.every(char => char.bold));
+        const isFilled = ({ lines, height }) => lines.some(line => line.y > height * 0.75 && line.y < height * 0.92);
         // Whether the same line stands at the edge of all pages, or of all but the first or one side's, with a
         // number that goes up with them. That proves one after "Paraf:" at the other end of its line and one
         // right after a name, unless the name is a thing's of which there can be one on each page
         const isProven = ({ number, size, page, table, y, isSmall }) => {
-            const { value, gap, label, isBare, hasSign } = number;
+            const { value, gap, label, isBare, hasSign, isNamed } = number;
             const name = restOf(number, ' ').toLocaleLowerCase('tr');
             if (table || value < 1 || (value >= 1900 && value < 2100) || !(y < page.height * 0.075 || (isSmall && y < page.height * 0.12))) return false;
-            if (!/\p{L}{2}/u.test(name) || NUMBERED_PART.test((label || name).toLocaleLowerCase('tr')) || (isBare ? /[:#]\s*$/.test(label) : gap < 8)) return false;
+            if (!/\p{L}{2}/u.test(name) || (!isNamed && NUMBERED_PART.test((label || name).toLocaleLowerCase('tr'))) || (isBare ? /[:#]\s*$/.test(label) : gap < 8)) return false;
             const having = new Set(alikeOf({ y, page }, number, other => restOf(other, ' ').toLocaleLowerCase('tr') === name)
                 .filter(unit => Math.abs(unit.size - size) < 0.3).map(unit => unit.page));
             const lacking = pages.filter(other => !having.has(other));
             const isOnSide = having.size > 2 && new Set([...having].map(other => other.number % 2)).size === 1 && !lacking.some(other => other.number % 2 === page.number % 2);
             if (having.size < 2 || !(isOnSide || lacking.length === 0 || (lacking.length === 1 && lacking[0] === pages[0]))) return false;
             if (!isBare) return true;
+            // On top of pages that end early, in letters as large as the text's, it is a heading of what each page holds
+            if (edge === 'header' && size > page.area.size - 0.7) {
+                const before = pages.filter(other => having.has(pages[pages.indexOf(other) + 1]));
+                if (before.filter(isFilled).length <= before.length / 2) return false;
+            }
             const isFew = having.size === 2 && (value !== page.number || !name.includes(' '));
             // Beside a page number it counts something else
             return !(isFew || (!hasSign && !name.includes(' '))) && ![...having].some(other => this.hasEdgeNumber(other, own => !own.isBare));
@@ -6879,7 +6887,8 @@ class PdfParser {
                     x1 - line.x1 <= 7 && line.x0 - x0 >= x1 - line.x1 + 3;
             });
             if (amounts.length > 1 && amounts.length >= lines.length * 0.6) {
-                for (const paragraph of amounts) align(paragraph, 'right');
+                // (Longer ones start before them)
+                for (const paragraph of paragraphs) if (SUM_OF_MONEY.test(paragraph.lines[0].text) && isAt(paragraph.lines[0].x1, ends)) align(paragraph, 'right');
                 continue;
             }
             // Numbers all as wide end and have their middles level, too. In the middle of their cells they are
@@ -7245,11 +7254,14 @@ class PdfParser {
         const total = sum(columnWidths);
         const scale = Math.min(1, space / total);
         const widths = columnWidths.map(width => width * scale);
-        const [needed, usual] = [widths.map(() => 0), widths.map(() => 0)];
+        const [needed, usual, kept] = Array.from({ length: 3 }, () => widths.map(() => 0));
         for (const { cells } of rows) {
             let column = 0;
             for (const { colspan = 1, blocks } of cells) {
-                for (const { type, lines, leftIndent = 0 } of colspan === 1 && blocks || []) {
+                for (const { type, lines, runs = [], leftIndent = 0 } of colspan === 1 && blocks || []) {
+                    // A picture or a table in a cell keeps the room it has
+                    const picture = most(runs.filter(run => run.type === 'image').map(run => run.width + leftIndent + CELL_ROOM), 0);
+                    kept[column] = Math.max(kept[column], Math.min(widths[column], type === 'table' ? Infinity : picture));
                     if (type !== 'paragraph') continue;
                     for (const line of lines || []) {
                         // (A blank to fill in can go on in the next line)
@@ -7267,8 +7279,8 @@ class PdfParser {
         if (!lacks.some(lack => lack > 0)) return columnWidths;
         const found = widths.map((width, i) => width + lacks[i]);
         let missing = sum(lacks);
-        for (const kept of [needed.map((width, i) => Math.max(width, usual[i])), needed]) {
-            const spare = found.map((width, i) => (lacks[i] > 0 ? 0 : Math.max(0, width - kept[i])));
+        for (const wanted of [usual, needed]) {
+            const spare = found.map((width, i) => (lacks[i] > 0 ? 0 : Math.max(0, width - Math.max(wanted[i], needed[i], kept[i]))));
             const taken = Math.min(1, missing / (sum(spare) || Infinity));
             spare.forEach((own, i) => { found[i] -= own * taken; });
             missing -= sum(spare) * taken;

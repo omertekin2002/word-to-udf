@@ -310,7 +310,8 @@ test('a number behind a name, or far from a label, on the same line of all pages
     const convert = async (count, draw) => (await convertPdf(buildPdf(runningPages(count, draw, { length: count * 420 })))).parsed;
     const inBody = parsed => texts(parsed.elements).some(text => text !== '<break>' && !/sonu\.$/.test(text));
     for (const [count, own, rest] of [[2, n => `Örnek Hukuk - ${n}`], [3, n => `Örnek Rapor - ${n}`], [2, n => `Örnek Hukuk, s. ${n}`, 'Örnek Hukuk'], [2, n => `Örnek Hukuk Bürosu ${n}`],
-        [3, n => `Ek-4 Keşif Raporu, p. ${n}`], [3, n => `Örnek Rapor (${n})`], [3, n => `${n} - Örnek Hukuk`, 'Örnek Hukuk']]) {
+        [3, n => `Ek-4 Keşif Raporu, p. ${n}`], [3, n => `Örnek Rapor (${n})`], [3, n => `${n} - Örnek Hukuk`, 'Örnek Hukuk'],
+        [3, n => `Örnek Hizmet Sözleşmesi - ${n}`], [3, n => `Ek-3 Belge s. ${n}`, 'Ek-3 Belge'], [3, n => `2024/115 Esas - ${n}`, '2024/115 Esas']]) {
         for (const [size, y, edge] of [[9, 790, 'footer'], [12, 810, 'footer'], [10, 50, 'header']]) {
             const parsed = await convert(count, (page, i) => page.right(523, y, own(i + 1), { size }));
             assert.deepEqual(texts(parsed[edge]), [rest || own('').replace(/[\s,ps.()-]+$/, '')], own(1));
@@ -337,6 +338,19 @@ test('a number behind the name of a thing of which each page has one stays with 
         const { parsed } = await convertPdf(buildPdf(runningPages(3, (page, i) => page.text(72, 790, label, { size: 9 }).right(523, 790, own(i + 1), { size: 9 }).centered(40, number(i + 1), { size: 9 }))));
         const shown = [...texts(parsed.elements), ...texts(parsed.footer)];
         for (const n of [1, 2, 3]) assert.ok(shown.includes(`${label ? `${label}→` : ''}${own(n)}`), `${label} ${own(n)}: ${shown.map(text => text.slice(0, 40))}`);
+    }
+});
+
+test('a numbered heading on top of pages that end early stays on each of them', async () => {
+    for (const size of [12, 14]) {
+        const pages = Array.from({ length: 3 }, (_, i) => {
+            const page = new PdfPage().text(72, 55, `Örnek ek rapor ${i + 1}`, { size });
+            run(page, prose(`Metin${i}`, 120).split(' '), 100, 760);
+            return page;
+        });
+        const { parsed } = await convertPdf(buildPdf(pages));
+        assert.equal(texts(parsed.header).length, 0);
+        for (const n of [1, 2, 3]) assert.ok(texts(parsed.elements).includes(`Örnek ek rapor ${n}`));
     }
 });
 
@@ -949,12 +963,13 @@ test('numbers in the middle of their cells are centered under a heading at the l
 });
 
 test('the texts of a table without lines stay in their cells, however they wrap', async () => {
-    const draw = (rows, { isCentered = false } = {}) => {
+    const draw = (rows, { isCentered = false, isJustified = false } = {}) => {
         const page = new PdfPage().text(72, 80, 'İşlemler aşağıda sıralanmıştır.');
         let y = 110;
         for (const cells of rows) {
             const height = Math.max(...cells.map(cell => cell.length));
-            cells.forEach((cell, i) => cell.forEach((text, k) => page.text([76, 152, 385][i], y + (k + (isCentered ? (height - cell.length) / 2 : 0)) * 14, text)));
+            cells.forEach((cell, i) => cell.forEach((text, k) => page.text([76, 152, 385][i], y + (k + (isCentered ? (height - cell.length) / 2 : 0)) * 14, text,
+                { wordSpacing: isJustified && i === 1 && k < cell.length - 1 ? (371 - 152 - widthOf(text, 12)) / (text.split(' ').length - 1) : 0 })));
             y += height * 14 + 6;
         }
         return page.text(72, y + 16, 'Takdir mahkemenindir.');
@@ -974,6 +989,32 @@ test('the texts of a table without lines stay in their cells, however they wrap'
         assert.deepEqual(rowsIn(tablesIn(parsed)), two.map(row => row.map(cell => cell.join(' ')).join(' | ')), String(isCentered));
         assert.deepEqual(texts(parsed.elements).filter(text => !text.startsWith('[')), ['İşlemler aşağıda sıralanmıştır.', 'Takdir mahkemenindir.']);
     }
+    // The first row can be the one whose texts stand over its date, and a justified cell's words far apart
+    const middle = [two[1], two[3], two[2], [['25.03.2025'], ['Karar'], ['Selin Ak']], [['26.03.2025'], ['Tebliğ'], ['Can Er']]];
+    const { parsed: tall } = await convertPdf(buildPdf([draw(middle, { isCentered: true })]));
+    assert.deepEqual(rowsIn(tablesIn(tall)), middle.map(row => row.map(cell => cell.join(' ')).join(' | ')));
+    const { parsed: stretched } = await convertPdf(buildPdf([draw(middle, { isJustified: true })]));
+    assert.deepEqual(rowsIn(tablesIn(stretched)), middle.map(row => row.map(cell => cell.join(' ')).join(' | ')));
+});
+
+test('the rows one text at the left goes for stay apart, and a list in two levels is no table', async () => {
+    const draw = (xs, rows) => {
+        const page = new PdfPage();
+        let y = 100;
+        for (const cells of rows) {
+            cells.forEach((cell, i) => [].concat(cell).forEach((text, k) => page.text(xs[i], y + k * 13, text, { size: 11 })));
+            y += Math.max(...cells.map(cell => [].concat(cell).length)) * 13 + 6;
+        }
+        return page;
+    };
+    const wrapped = ['Ocak ayı bedeli', 've gideri'];
+    const rows = [['Yıl', 'Ay', 'Tutar'], ['2023', wrapped, ['5.000,00 TL', 'ödenmedi']], ['', 'Şubat', '6.000,00 TL'], ['', 'Mart', '7.000,00 TL'],
+        ['2024', wrapped, ['8.000,00 TL', 'ödenmedi']], ['', 'Şubat', '9.000,00 TL'], ['2025', 'Ocak', '3.000,00 TL']];
+    const { parsed } = await convertPdf(buildPdf([draw([72, 160, 300], rows)]));
+    assert.deepEqual(rowsIn(tablesIn(parsed)), rows.map(row => row.map(cell => [].concat(cell).join(' ')).join(' | ')));
+    const text = name => [`${name} taşınmazı teslim eder ve bu hususta`, 'ayrıca tutanak düzenlenir.'];
+    const list = [['1.', 'a)', text('Kiraya')], ['', 'b)', text('Kiracı')], ['2.', 'a)', text('Malik')], ['3.', 'a)', text('Kefil')]];
+    assert.equal(tablesIn((await convertPdf(buildPdf([draw([72, 108, 144], list)]))).parsed).length, 0);
 });
 
 test('a ragged note under a justified text stays one paragraph over the end of a sentence', async () => {
@@ -1008,15 +1049,23 @@ test('a column is as wide as its longest word needs beside the margins of a cell
     assert.ok(widths[0] >= widthOf('04.01.2025', 11) + 11, String(widths));
     // Columns with enough room keep what they have
     assert.deepEqual(await widthsOf(420), [98, 250, 103]);
+    // One with a picture has none to give
+    const page = new PdfPage().table([72, 112, 300, 360, 523], [100, 140, 180], [['', 'Açıklama'], ['', 'İkinci']], { size: 10 });
+    for (const y of [102, 142]) page.image(74, y, 110, y + 36).right(359, y + 10, '1.118.480,25', { size: 10 });
+    const [first, , third] = tablesIn((await convertPdf(buildPdf([page]))).parsed)[0].columnWidths;
+    assert.equal(first, 40);
+    assert.ok(third >= widthOf('1.118.480,25', 10) + 11, String(third));
 });
 
 test('rows with a line under each make one table with the first of them and the heading over it', async () => {
     const xs = [77, 300, 420, 518];
     const rows = [['Hizmet', 'Adet', 'Birim', 'Tutar'], ['Sözleşme incelemesi', '2', '1.750,00', '3.500,00'], ['İhtarname', '1', '4.200,00', '4.200,00'],
         ['Görüşme', '3', '2.900,00', '8.700,00'], ['Kırtasiye', '1', '615,40', '615,40']];
-    const draw = ({ hasBand = true, before = 'Aşağıdaki kalemler için ücret kararlaştırılmıştır.', from = 0 } = {}) => {
+    const draw = ({ hasBand = true, hasPieces = false, before = 'Aşağıdaki kalemler için ücret kararlaştırılmıştır.', from = 0 } = {}) => {
         const page = new PdfPage().text(72, 80, before);
-        if (hasBand) page.fill(72, 100, 523, 120, '0.2 0.3 0.5');
+        // Whole, or in a piece for each cell
+        const edges = hasPieces ? [72, 270, 380, 450, 523] : [72, 523];
+        if (hasBand) edges.slice(1).forEach((x, i) => page.fill(edges[i], 100, x, 120, '0.2 0.3 0.5'));
         rows.slice(from).forEach((row, i) => {
             const y = 113 + (i + from) * 20;
             const color = i + from === 0 && hasBand ? { size: 10, color: '1 1 1' } : { size: 10 };
@@ -1031,6 +1080,7 @@ test('rows with a line under each make one table with the first of them and the 
     assert.equal(more.length, 0);
     assert.deepEqual(rowsIn([table]), shown);
     assert.ok(Array.from(table.rows[0].cells).every(cell => /^#?334[CD]80$/i.test(cell.bgColor)), String(table.rows[0].cells[0].bgColor));
+    assert.deepEqual(rowsIn(tablesIn((await convertPdf(buildPdf([draw({ hasPieces: true })]))).parsed)), shown);
     // Without a band the row over the first line is one, and a sentence over it isn't
     const plain = (await convertPdf(buildPdf([draw({ hasBand: false, from: 1 })]))).parsed;
     assert.deepEqual(rowsIn(tablesIn(plain)), shown.slice(1));
