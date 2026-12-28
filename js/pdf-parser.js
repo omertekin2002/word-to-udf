@@ -4609,7 +4609,10 @@ class PdfParser {
                 (own.i === own.above + 1 ? isPhrase(own) : own.i === own.above + 2 && parts[own.above].value.length === 0);
             // Nor is an empty label another's end if the form has it again
             const isEntry = own => parts[own.i].value.length === 0 && parts[own.above].value.length > 0 && !isPhrase(own) && labels.some(i => i !== own.i && textOf(i) === textOf(own.i));
-            const ends = tight.filter(own => own.step <= lines[own.i].size * 1.8 && goesOn(own) && (isSpaced ? !isEntry(own) : isEnd(own)));
+            // A label's lines are no further apart than those of the values beside them: one that is starts an entry, as a date under a date
+            const valueY = i => this.partOf(lines[i], parts[i].value).y;
+            const valuePitch = least(lines.map((line, i) => i).filter(i => i > 0 && [i - 1, i].every(k => parts[k] && parts[k].value.length > 0) && parts[i].label.length === 0).map(i => valueY(i) - valueY(i - 1)));
+            const ends = tight.filter(own => own.step <= Math.min(lines[own.i].size * 1.8, valuePitch * 1.3) && goesOn(own) && (isSpaced ? !isEntry(own) : isEnd(own)));
             for (const { above: from } of ends.filter(({ above }) => !ends.some(({ i }) => i === above))) {
                 let to = from;
                 for (const { i, above } of ends) if (above === to) to = i;

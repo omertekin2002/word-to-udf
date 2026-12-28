@@ -1006,3 +1006,18 @@ test('an item of a list isn\'t centered over the shorter one below it that has t
     assert.equal(items.length, 4);
     assert.ok(items.every(({ alignment }) => alignment !== 'center'), items.map(({ alignment }) => alignment).join(' '));
 });
+
+test('a date under another, further below it than the lines of the text beside them, starts an entry', async () => {
+    const page = new PdfPage();
+    const rows = [['06.07.2008', ['Yeni bir tarih belirlenmemiş olup taraflar bunu kabul eder.']], ['20.07.2009', [filled(172, 520, 3), 'usulüne uygun belgelenmiştir.']],
+        ['12.11.2010', [filled(172, 520, 6), 'gecikmeden bildirilmiştir.']], ['16.01.2011', [filled(172, 520, 1), 'karara bağlanmıştır.']]];
+    let y = 100;
+    for (const [date, lines] of rows) {
+        page.text(72, y, date, { font: 'B', size: 11 });
+        lines.forEach((line, i) => page.text(172, y + i * 12.7, line, { size: 11 }));
+        y += (lines.length - 1) * 12.7 + 19.4;
+    }
+    page.paragraph(y + 30, prose('Taraflar', 30), { justify: true });
+    const all = texts(await convert(page));
+    for (const [date, [first]] of rows) assert.ok(all.some(text => text.startsWith(`${date}→${first.slice(0, 20)}`)), all.join('|'));
+});
