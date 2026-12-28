@@ -60,6 +60,15 @@ const MISREAD_CODE_PAGES = [
     code => MAC_TURKISH[code],
     code => WINDOWS_TURKISH[code] || (code < 0x80 ? undefined : WINDOWS_1252[code - 0x80])
 ];
+// TeX's own code page (T1, "Cork"), by code, where it differs from Latin-1: LaTeX's Turkish documents have
+// it, and their older fonts of dots (Type 3) name no letter, so ş is read as ³ and ğ as §
+const CORK = {
+    0x10: '“', 0x11: '”', 0x12: '„', 0x13: '«', 0x14: '»', 0x15: '–', 0x16: '—', 0x19: 'ı', 0x1B: 'ff', 0x1C: 'fi', 0x1D: 'fl', 0x1E: 'ffi', 0x1F: 'ffl',
+    0x7F: '-', 0xD7: 'Œ', 0xDF: 'SS', 0xF7: 'œ', 0xFF: 'ß',
+    ...Object.fromEntries(Array.from('ĂĄĆČĎĚĘĞĹĽŁŃŇŊŐŔŘŚŠŞŤŢŰŮŸŹŽŻĲİđ§ăąćčďěęğĺľłńňŋőŕřśšşťţűůÿźžżĳ¡¿£', (letter, i) => [0x80 + i, letter]))
+};
+// And that of its fonts of signs (TS1), which have no letters
+const TEX_SIGNS = { 0x84: '†', 0x85: '‡', 0x87: '‰', 0x88: '•', 0xBF: '€' };
 // Windows' quotation marks, dashes, dots, euro and degree signs where they can stand, read as Mac
 // Roman: an apostrophe before an ending is í, a quotation ìthisî. No language writes these letters so
 const MISREAD_SIGNS = [/\p{L}í(?:[ns]?[ıiuüý]n|[ny]?[ıiuüeaý]|[dt][ae]n?|[dt][ıiuüý]r?|l[ıiuüaeý]\p{L}*|n[ıiuüý]n?\p{L}*)$/u, /^[(ì]*ì\p{L}.*[^ì]$/u, /\p{L}î[.,;:)]*$/u, /^[ñó]$/, /^Ä$/, /\d∞/, /\p{L}{2}Ö$/u, /^ß$/];
@@ -409,6 +418,7 @@ class PdfParser {
         this.loadLibrary = loadLibrary;
         this.renderRegion = renderRegion;
         this.findings = new Map();
+        this.isTex = false; // Whether the document's fonts have TeX's code page: see fixTexLetters
         this.codePages = new Set(); // The MISREAD_CODE_PAGES the document's fonts were found to need
         this.reportedStrokes = new Set(); // Where the drawn lines left out were, see reportStrokes
         this.pictureBytes = 0;
@@ -466,6 +476,7 @@ class PdfParser {
      */
     async readFile(library, bytes, added, { read, onPage, isCancelled }) {
         this.findings = new Map();
+        this.isTex = false;
         this.codePages = new Set();
         this.reportedStrokes = new Set();
         this.pictureBytes = 0;
@@ -637,6 +648,7 @@ class PdfParser {
         for (const field of page.annotations.fields) this.addFinding('pdfFormFields', field, number);
         for (const letter of page.repaired) this.addFinding('pdfTurkishLetters', letter, number);
         this.dropTinyText(page);
+        this.fixTexLetters([page]);
         this.fixCodePages([page]);
         const letters = page.chars.filter(char => char.text !== ' ');
         const pageBox = { x0: 0, y0: 0, x1: page.width, y1: page.height };
@@ -812,6 +824,34 @@ class PdfParser {
             chars: new Set(chars),
             text: chars.map(char => char.text).join('')
         }));
+    }
+
+    /**
+     * Put right the letters of TeX's fonts that say nothing of them (see CORK), once that makes Turkish
+     * words. A font in which "m³" is a unit has other codes.
+     * @param {Array<Object>} pages - See fixCodePages
+     */
+    fixTexLetters(pages) {
+        const lettered = new Set(pages.flatMap(page => page.chars).filter(({ text }) => /^[A-Za-z]$/.test(text)).map(({ font }) => font));
+        const letterOf = ({ font, code, text, unread, isRecoded }) => {
+            if (!(font.isType3 || font.embedded) || font.composite || font.symbol || isRecoded || (code < 0x80 && code > 0x1F && code !== 0x7F)) return undefined;
+            const letter = (lettered.has(font) ? CORK : TEX_SIGNS)[code];
+            return letter && letter !== text && (unread || (font.codes.has(code) && font.codes.get(code).raw)) ? letter : undefined;
+        };
+        const words = pages.flatMap(page => drawnWords(page.chars)).filter(word => word.some(letterOf));
+        if (words.length === 0) return;
+        const others = new Set(words.filter(word => /^[\d.,]*[cdk]?m³|^§+\d*$/.test(word.map(({ text }) => text).join(''))).flatMap(word => word.filter(letterOf).map(({ font }) => font)));
+        const own = words.filter(word => !word.some(char => letterOf(char) && others.has(char.font)));
+        // One word can be chance; the fonts of a document have the same codes, so a heading goes by its text
+        const known = new Set(own.map(word => word.map(char => letterOf(char) || char.text).join('')).filter(looksTurkish));
+        if (known.size < (this.isTex ? 0 : 2)) return;
+        this.isTex = true;
+        for (const char of own.flat()) {
+            const letter = letterOf(char);
+            if (!letter) continue;
+            this.addFinding('pdfTurkishLetters', `${char.unread ? '?' : char.text} → ${letter}`);
+            Object.assign(char, { text: letter, unread: false, isRecoded: true });
+        }
     }
 
     /**
@@ -1316,6 +1356,7 @@ class PdfParser {
         };
         this.addFinding('pdfLayout');
         if (signed) this.addFinding('pdfSignature');
+        this.fixTexLetters(pages.filter(page => !page.picture));
         this.fixCodePages(pages.filter(page => !page.picture));
         this.fixTurkishLetters(pages);
         this.fixSharedLetters(pages);

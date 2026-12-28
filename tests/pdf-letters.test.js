@@ -778,3 +778,28 @@ test('letters the file gives no width stay together as words', async () => {
     const result = await convert(page, { fonts });
     assert.ok(result.content.includes(line), result.content);
 });
+
+test('the letters of TeX\'s own code page are put right in fonts of dots, units and section signs stay', async () => {
+    // Each code a letter of the font, which names none of them
+    const codes = [...Array.from({ length: 95 }, (_, i) => 32 + i), 0x19, 0x9D, 0x93, 0xA7, 0xB3, 0xE7, 0xF6, 0xFC];
+    const font = `<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 0 /LastChar 255 /Widths [${Array(256).fill(5).join(' ')}] ` +
+        `/Encoding << /Type /Encoding /Differences [${codes.map(code => `${code} /a${code}`).join(' ')}] >> /CharProcs << ${codes.map(code => `/a${code} @glyph`).join(' ')} >> /Resources << >> >>`;
+    const objects = { glyph: { dictionary: '', data: '5 0 0 0 4 7 d1 1 w 1 0 m 3 6 l S' } };
+    const cork = { ı: 0x19, İ: 0x9D, Ş: 0x93, ğ: 0xA7, ş: 0xB3 };
+    const write = (page, y, text, own = cork) => page.codes(72, y, Array.from(text, letter => own[letter] || letter.charCodeAt(0)), { font: 'T', bytes: 1 });
+    const page = new PdfPage();
+    write(page, 100, 'Davacı şirket ile yapılmış sözleşme için İzmir mahkemesine başvuru');
+    // The next page has no word to go by
+    const next = new PdfPage();
+    write(next, 100, 'Bilirkişi Şükrü Dağdelen');
+    next.codes(62, 100, [0x88], { font: 'S', bytes: 1 }); // A font of signs
+    const signs = font.replace(/a157\b/g, 'a136').replace('157 /a136', '136 /a136');
+    const result = await convert([page, next], { fonts: { T: font, S: signs }, objects });
+    assert.deepEqual(texts(result).filter(text => text !== '<pageBreak>'), ['Davacı şirket ile yapılmış sözleşme için İzmir mahkemesine başvuru', '• Bilirkişi Şükrü Dağdelen']);
+    assert.ok(examples(result, 'pdfTurkishLetters').includes('³ → ş'));
+    // One whose codes are Latin-1's
+    const latin = new PdfPage();
+    write(latin, 100, 'Depo 40 m³ye kadar §5 ve §7 uygundur', {});
+    const right = await convert(latin, { fonts: { T: font }, objects });
+    assert.ok(right.content.includes('m³ye') && right.content.includes('§5'), right.content);
+});
