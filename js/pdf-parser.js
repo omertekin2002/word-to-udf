@@ -188,7 +188,7 @@ const NUMBER_BETWEEN = /^\s*(?:[-–—]\s*[^\s\p{P}]+\s*[-–—]|\([^)]+\)|\[[
 const NOTE_MARK = /^(?:\d{1,3}(?!\d)[.)]?|\[\d{1,3}\]|\(\d{1,3}\)|[*†‡]+)/;
 // What a number after it is the number of, rather than the page's: "Fatura No", "TANIK", in small letters.
 // Right before a sign that parts the two ("Örnek belge | 1") only the word for number is
-const NUMBERED_THING = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası|ek|madde|tanık|taksit|senet|fatura|dosya|esas|karar|bölüm|kısım|rev|revizyon|sayı|sıra|cilt|celse|oturum|duruşma|delil|belge|form)\.?)$/u;
+const NUMBERED_THING = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası|ek|madde|tanık|taksit|nüsha|suret|kopya|parça|senet|fatura|dosya|esas|karar|bölüm|kısım|rev|revizyon|sayı|sıra|cilt|celse|oturum|duruşma|delil|belge|form)\.?)$/u;
 const NUMBER_LABEL = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası)\.?)$/u;
 
 /**
@@ -2576,16 +2576,17 @@ class PdfParser {
         // The other pages' numbers at the same height that are as far from their pages' own
         const alikeOf = ({ y, page }, { value, count }, isAlike) => units.filter(unit => Math.abs(unit.y - y) <= 2 &&
             unit.numbers.some(other => other.value - unit.page.number === value - page.number && other.count === count && isAlike(other)));
-        const restOf = ({ line, words }) => line.words.filter(word => !words.has(word)).map(word => word.text).join('');
+        const restOf = ({ line, words }, space = '') => line.words.filter(word => !words.has(word)).map(word => word.text).join(space);
         const isBoldNumber = ({ words }) => [...words].every(word => word.chars.every(char => char.bold));
         const isPlausible = ({ number, size, page, table, y, isSmall }) => {
             const { value, count, hasWord, isRoman, isListLike, isAlone, label } = number;
             if (count !== null && value > count) return false;
             if (number.isWeak) {
-                // The same text on all pages of the count, and no kind of thing that is numbered
+                // The same text of several words on all pages of the count, and no kind of thing that is numbered
                 const alike = alikeOf({ y, page }, number, other => other.isWeak && restOf(other) === restOf(number));
                 return new Set(alike.map(unit => unit.page)).size === pages.length && pages.length > 1 && count >= pages.length &&
-                    (count === pages.length || pages.length > 2) && !NUMBERED_THING.test(label.toLocaleLowerCase('tr'));
+                    (count === pages.length || pages.length > 2) &&
+                    !NUMBERED_THING.test(label.toLocaleLowerCase('tr')) && !/^\p{L}*$/u.test(restOf(number, ' '));
             }
             // "Sayfa 1 ..." can also start a line of the text
             const isRunOn = number.isLeading && size > page.area.size - 0.7 && number.line.x1 - number.line.x0 > (page.area.right - page.area.left) * 0.7;

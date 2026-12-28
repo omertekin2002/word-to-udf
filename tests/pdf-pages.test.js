@@ -267,7 +267,7 @@ test('a number of all pages after plain spaces is the page\'s, one of a thing\'s
         assert.ok(parsed.pageNumber, rest);
     }
     // Annexes and payments are counted so too, and so are the parts of a longer file
-    for (const own of [n => `Örnek belge Ek ${n}/4`, n => `Ödeme planı Taksit ${n}/12`, n => `Örnek Hukuk Bürosu ${n % 2 + 1}/2`]) {
+    for (const own of [n => `Örnek belge Ek ${n}/4`, n => `Ödeme planı Taksit ${n}/12`, n => `Nüsha ${n}/4`, n => `Birim ${n}/4`, n => `Örnek Hukuk Bürosu ${n % 2 + 1}/2`]) {
         const { parsed } = await convertPdf(buildPdf(pages(own)));
         assert.equal(parsed.pageNumber, null, own(1));
         assert.ok([...texts(parsed.elements), ...texts(parsed.footer)].includes(own(2)), own(2));
