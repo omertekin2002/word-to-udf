@@ -77,3 +77,35 @@ test('a paragraph joined to the next one gets the height for the whole text', as
     assert.equal(el.closest('paragraph').getAttribute('LineSpacing'), '0.5');
     assert.deepEqual(findingSummaries(result.parsed.findings).find(({ code }) => code === 'lineSpacing').examples, ['Başlık: metin']);
 });
+
+test('a picture much higher than its exactly spaced line, which Word cuts down to a strip, is written whole and reported', async () => {
+    const graphic = '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic><pic:blipFill><a:blip r:embed="rId_image1"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>';
+    const extent = height => `<wp:extent cx="914400" cy="${height * 12700}"/>`;
+    const inline = height => `<w:r><w:drawing><wp:inline>${extent(height)}${graphic}</wp:inline></w:drawing></w:r>`;
+    const anchored = height => `<w:r><w:drawing><wp:anchor behindDoc="0">${extent(height)}<wp:wrapSquare/>${graphic}</wp:anchor></w:drawing></w:r>`;
+    const media = { media: { 'image1.png': PNG } };
+    const clipped = async (body, options = {}) => {
+        const { doc, parsed } = await convertBody(body, { ...media, ...options });
+        assert.equal(doc.querySelectorAll('image').length, 1);
+        const found = JSON.parse(JSON.stringify(parsed.findings)).find(({ code }) => code === 'clippedText');
+        return found ? found.occurrences : [];
+    };
+
+    // Exactly 12 pt
+    assert.deepEqual(await clipped(p(r('Kaşe ') + inline(90), 12, 'exact')), [{ example: '', location: { kind: 'paragraph', paragraph: 1 } }]);
+    // High enough a line, one that grows, a picture hardly higher than its line, and one that isn't on the line
+    assert.deepEqual(await clipped(p(r('Kaşe ') + inline(90), 90, 'exact')), []);
+    assert.deepEqual(await clipped(p(r('Kaşe ') + inline(90), 12, 'atLeast')), []);
+    assert.deepEqual(await clipped(p(r('Kaşe ') + inline(14.5), 12, 'exact')), []);
+    assert.deepEqual(await clipped(p(r('Kaşe ') + anchored(90), 12, 'exact')), []);
+
+    // In a footnote too
+    const note = { footnotes: { 1: p(inline(90), 12, 'exact') }, footnoteRels: { rId_image1: 'media/image1.png' } };
+    assert.equal((await clipped(p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>', 12, 'auto'), note)).length, 1);
+
+    // Once where the row that holds it cuts off text as well
+    const row = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:trPr><w:trHeight w:val="300" w:hRule="exact"/></w:trPr><w:tc>` +
+        `${p(r('Bir ') + inline(90) + '<w:r><w:br/></w:r>' + r('İki') + '<w:r><w:br/></w:r>' + r('Üç'), 12, 'exact')}</w:tc></w:tr></w:tbl>${p(r('Son'), 12, 'auto')}`;
+    assert.equal((await clipped(row)).length, 1);
+});

@@ -222,12 +222,12 @@ const behind = el => el.getAttribute('background') || (el.closest('cell') && el.
 test('white text on dark paragraph shading gets that color behind it; readable text gets nothing', async () => {
     const { doc, content } = await convertBody(
         p(r('BAŞLIK', WHITE), shaded('1F3864')) + p(r('Kırmızı', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('Beyaz', WHITE)) +
-        // A paragraph before a table isn't written as one, so its shading is behind the letters only
-        p(r('TABLO', WHITE), shaded('1F3864')) + p(r('Gri', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + TABLE);
+        // A paragraph right before a table isn't written as one, so its shading is behind the letters only
+        p(r('Gri', '<w:color w:val="C00000"/>'), shaded('F2F2F2')) + p(r('TABLO', WHITE), shaded('1F3864')) + TABLE);
     const runs = paragraphs(doc).map(paragraph => partsOf(paragraph, content)[0][1]);
-    assert.deepEqual(runs.slice(0, 5).map(el => el.getAttribute('background')), [null, null, null, '-14731164', null]);
+    assert.deepEqual(runs.slice(0, 5).map(el => el.getAttribute('background')), [null, null, null, null, '-14731164']);
     // The body's own shaded paragraphs stand in cells with that fill
-    assert.deepEqual(runs.slice(0, 5).map(behind), ['-14731164', '-855310', null, '-14731164', null]);
+    assert.deepEqual(runs.slice(0, 5).map(behind), ['-14731164', '-855310', null, '-855310', '-14731164']);
     assert.equal(runs[0].getAttribute('foreground'), '-1');
 });
 
@@ -250,15 +250,17 @@ const box = (shape, inner) => p(r('Üst') + `<w:r><mc:AlternateContent xmlns:mc=
     <wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">${shape}<wps:txbx><w:txbxContent>${inner}</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice></mc:AlternateContent></w:r>`);
 const vmlBox = (attributes, inner) => p(`<w:r><w:pict><v:shape xmlns:v="urn:schemas-microsoft-com:vml" ${attributes}><v:textbox><w:txbxContent>${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`);
 
-test('white text in a filled text box gets the fill behind it, and loses its color when the fill is unknown', async () => {
+test('white text in a filled text box gets the fill behind it, loses its color when that is unknown, and keeps it on the page', async () => {
     const white = p(r('KUTU', WHITE));
     const cases = [
         [box('<wps:spPr><a:solidFill><a:srgbClr val="1F3864"/></a:solidFill></wps:spPr>', white), '-1', '-14731164'],
         [box('<wps:spPr><a:gradFill/></wps:spPr>', white), null, null],
-        [box('<wps:spPr><a:noFill/></wps:spPr>', white), null, null],
+        // No fill, and nothing else drawn: white on the white page in Word too
+        [box('<wps:spPr><a:noFill/></wps:spPr>', white), '-1', null],
         [vmlBox('fillcolor="#1f3864 [3204]"', white), '-1', '-14731164'],
         [vmlBox('fillcolor="navy"', white), '-1', '-16777088'],
-        [vmlBox('filled="f" fillcolor="navy"', white), null, null],
+        [vmlBox('filled="f" fillcolor="navy"', white), '-1', null],
+        [p('<w:r><w:pict><v:rect fillcolor="navy" style="position:absolute;width:300pt;height:90pt;z-index:-1"/></w:pict></w:r>') + vmlBox('fillcolor="navy" filled="f"', white), null, null],
         // A white box: white on white in Word too
         [vmlBox('', white), '-1', null]
     ];
