@@ -1232,3 +1232,18 @@ test('a table with lines only across goes on over the page though its pages\' te
     assert.deepEqual(viewOf(tables[0]).map(row => row.split(' ')[0]), ['DAVACI', 'Kiracı', 'Kiraya', 'Aidat', 'Site']);
     assert.ok(tables[0].rows.every(({ cells }) => cells.length === 2));
 });
+
+test('an edge nobody drew stands where more texts put it', async () => {
+    // The dates end near their heading's end by chance
+    const rows = [['Tarih', 'Açıklama', 'Tutar'], ['25.03.2024', 'Bilirkişi ücreti', '24.151,21'], ['23.09.2022', 'Tedavi gideri', '1.485.145,33'], ['06.04.2025', 'Posta', '923.174,52']];
+    const target = across(page(), levels(4), [72, 522]);
+    rows.forEach(([date, text, sum], i) => {
+        const y = 133 + i * 18;
+        if (i === 0) target.text(107.4, y, date, { font: 'B' });
+        else target.text(77.4, y, date);
+        ALIGNED[i === 0 ? 'c' : 'l'](target, [172, 372], y, text, {}, 5.4);
+        ALIGNED.c(target, [372, 522], y, sum);
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(table.columnWidths, Math.round), [100, 200, 150]);
+});

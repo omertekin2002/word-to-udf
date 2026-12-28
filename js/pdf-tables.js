@@ -1247,6 +1247,7 @@ function writtenEdges(rows, xs, { x0, x1 }, drawn) {
             return at.length > 0 ? median(at) : null;
         };
         return {
+            count: most(shown.map(found => (found && found.alignment !== 'center' ? found.count : 0)), 0),
             from: least(texts.map(text => text.x0)), to: most(texts.map(text => text.x1)),
             left: placeOf('left', text => text.x0), right: placeOf('right', text => text.x1), middle: placeOf('center', text => (text.x0 + text.x1) / 2),
             headings: own.flatMap((span, k) => (heading.has(span) ? [{ text: texts[k], shown: shown[k] }] : []))
@@ -1274,10 +1275,10 @@ function writtenEdges(rows, xs, { x0, x1 }, drawn) {
         const own = heaviestGroup(near, 1);
         if (own.weight > 0 && own.weight === near.length) edges[i + 1] = own.value;
     });
-    columns.forEach(({ left, right }, i) => {
-        if (i > 0 && left !== null) place(i, left - margin);
-        if (i < last && right !== null) place(i + 1, right + margin);
-    });
+    // What more texts show goes first
+    columns.flatMap(({ left, right, count }, i) => [
+        ...(i > 0 && left !== null ? [{ edge: i, at: left - margin, count }] : []), ...(i < last && right !== null ? [{ edge: i + 1, at: right + margin, count }] : [])
+    ]).sort((a, b) => b.count - a.count).forEach(({ edge, at }) => place(edge, at));
     for (let round = 0; round < last; round++) {
         columns.forEach(({ middle }, i) => {
             if (middle === null || (edges[i] === null) === (edges[i + 1] === null)) return;
