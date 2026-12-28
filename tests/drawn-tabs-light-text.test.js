@@ -293,3 +293,21 @@ test('the line of an underlined tab starts after a list number written as text',
     const line = parts[2][0].length * 3;
     assert.ok(line > 75 && line < 120, `${line}`);
 });
+
+test('the line of an underlined tab ends before its stop where hinting widens the letters before it', async () => {
+    // How wide Java draws these labels, in whole points a letter, in fonts as wide as Arial and Times New Roman
+    const cases = [
+        ['Arial', '<w:sz w:val="20"/>', [['Teslim alan: ', 62], ['T.C. Kimlik No: ', 74], ['İlgili birim: ', 54], ['Tebliğ tarihi: ', 64]]],
+        ['Arial', '<w:b/><w:sz w:val="18"/>', [['T.C. Kimlik No: ', 72], ['Taşınmazın bulunduğu ilçe: ', 130]]],
+        ['Times New Roman', '<w:b/><w:sz w:val="22"/>', [['Teslim alan: ', 68], ['İlgili birim: ', 65], ['Taşınmazın bulunduğu ilçe: ', 150]]]
+    ];
+    for (const [font, size, labels] of cases) {
+        const rPr = `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"/>${size}`;
+        for (const [label, width] of labels) {
+            const { doc, content } = await convertBody(p(r(label, rPr) + tab(rPr + U) + r(' Tarih:', rPr), stops(['left', 226.8], ['left', 425])));
+            const [[line]] = spacesBeforeTab(partsOf(paragraphs(doc)[0], content));
+            const end = width + line.length * 3;
+            assert.ok(end < 226 && end > 210, `${label} ${font}: ${end}`);
+        }
+    }
+});

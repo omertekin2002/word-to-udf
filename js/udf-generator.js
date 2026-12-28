@@ -195,7 +195,7 @@ const MAX_FILL_SPACES = 500;
 // and how much of their width they surely take
 const SURE_FILL = 0.96;
 // The room, in points, left free where whole-point spaces are wider than worked out: a font's hinting can make
-// the short text before them that much wider still
+// the short text before them that much wider still, beyond the letters known for it (see HINTED_WIDER)
 const HINTING_ROOM = 2;
 // A stop from this much before the edge of the text to this much past it, in points, counts as one at the
 // edge, and is written this much before it (see stopsBeforeEdge)
@@ -256,6 +256,13 @@ const LETTER_WIDTHS = [
 ].map(([name, styles]) => [name, styles.map(widths => new Map(Object.entries(widths)
     .flatMap(([width, letters]) => Array.from(letters, letter => [letter, Number(width) / 1000]))))]);
 const CAPITAL_WIDTH = 0.74;
+
+// The letters that the hinting of these fonts makes a point wider than their rounded width, by font size, where a
+// short label holds enough of them to matter: the regular and the bold font's, as Java draws them in Liberation Sans and Serif
+const HINTED_WIDER = [
+    [/^(?:arial$|helvetica$|liberation sans$)/i, [{ 9: 'vyCDFHNRUWYZÇÜmf', 10: 'ijlcçMTm' }, { 9: '?bdghnopquğöüûBCDFHKLNRUWZÇÜ' }]],
+    [/^(?:times|liberation serif)/i, [{}, { 11: 'ilıîkszşehnuüûBCOQSWÇÖŞm', 14: 'ksşeIİ' }]]
+];
 
 // The width all letters of a typewriter font have
 const EQUAL_WIDTHS = [[/^(?:courier|liberation mono)/i, 0.6], [/^consolas/i, 0.55]];
@@ -327,8 +334,7 @@ function estimatedWidth(item) {
 function editorWidth(item) {
     const { least, most } = estimatedWidth(item);
     if (item.type !== 'text') return { least, most };
-    const whole = wholePointWidth(item);
-    return { least: Math.min(least, whole), most: Math.max(most, whole) };
+    return { least: Math.min(least, roundedWidth(item)), most: Math.max(most, wholePointWidth(item)) };
 }
 
 /**
@@ -336,10 +342,21 @@ function editorWidth(item) {
  * @param {Object} item - A parsed text item
  * @returns {number}
  */
-function wholePointWidth(item) {
+function roundedWidth(item) {
     const { letters, text } = fontWidths(item);
     const size = (item.fontSize || 12) * text;
     return Array.from(item.text).reduce((sum, letter) => sum + Math.round((letters.get(letter) ?? CAPITAL_WIDTH) * size), 0);
+}
+
+/**
+ * How wide a text is at most with each letter a whole number of points wide, those the font's hinting widens included
+ * @param {Object} item - A parsed text item
+ * @returns {number}
+ */
+function wholePointWidth(item) {
+    const font = HINTED_WIDER.find(([name]) => name.test((item.fontFamily || 'Times New Roman').trim()));
+    const wider = font && font[1][item.bold ? 1 : 0][Math.round(item.fontSize || 12)];
+    return roundedWidth(item) + (wider ? Array.from(item.text).filter(letter => wider.includes(letter)).length : 0);
 }
 
 /**
