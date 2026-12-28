@@ -1214,6 +1214,29 @@ test('a sentence goes on in its cell where a column nobody drew ended its lines 
     assert.deepEqual(viewOf(table).slice(1), ['1 · Noter kâtibi bozuk kombiyi gerekli özeni göstererek onarmış ve teslim etmiş midir?', '2 · Taşeron firma arsa payını belge yetkilisi olmadan devretmiş ve bildirmiş midir?']);
 });
 
+test('items in a cell, one under the other in small letters, stay apart where the next would have fit', async () => {
+    const items = ['kıdem tazminatı', 'fazla mesai ile yıllık izin ücreti alacağı', 'hafta tatili ücreti', 'ihbar tazminatı'];
+    const draw = target => items.reduce((own, text, k) => own.text(182, 115 + k * 14, text), target.text(77, 115, 'Talepler').text(77, 175, 'Ekler').text(182, 175, 'vekâletname'));
+    const drawn = page().table([72, 177, 522], [100, 162, 180], []);
+    const open = page();
+    [100, 162, 180].forEach(y => open.line(72, y, 522, y));
+    for (const target of [drawn, open]) {
+        const [table] = tablesOf(await convert(draw(target)));
+        assert.deepEqual(blocksOf(table.rows[0].cells[1]).map(textOf).filter(Boolean), items);
+    }
+});
+
+test('a title nearer to the table\'s side than the cells\' texts gets no negative indent', async () => {
+    const rows = [['Gelir', 'Tutar'], ['Kira', '5.000'], ['Maaş', '15.000'], ['B. Giderler'], ['Elektrik', '500'], ['Su', '150']];
+    const target = across(page(), levels(6), [72, 522]);
+    rows.forEach(([name, amount], i) => {
+        target.text(amount ? 77 : 72, 133 + i * 18, name);
+        if (amount) target.text(517 - widthOf(amount, 12), 133 + i * 18, amount);
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.ok(table.rows.flatMap(({ cells }) => cells.flatMap(blocksOf)).every(({ firstLineIndent = 0, leftIndent = 0 }) => firstLineIndent + leftIndent >= 0));
+});
+
 test('a table with lines only across goes on over the page though its pages\' texts put its undrawn edge a little apart', async () => {
     const texts = [['Kiracı teslim tutanağını imzalamıştır', 'Kiraya veren bunu inkâr etmektedir', 'Depozito iade edilmemiştir'], ['Aidat borcu ödenmemiştir', 'Site yönetimi ihtar göndermiştir', 'Sayaç okunmamıştır']];
     const pages = [0, 1].map(i => {

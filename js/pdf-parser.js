@@ -6800,9 +6800,8 @@ class PdfParser {
         if (area.isRunning && !goesOn && !isSplit && LINE_LABEL.test(line.text)) return false;
         // Would the next word have fit?
         const needed = this.neededRoom(last, line);
-        // (A sentence in a cell has less room than the cell where a column nobody drew follows)
-        const isSentence = Boolean(last.cellWidth) && last.words.length > 5 && /[\p{L},]$/u.test(last.text) && /^\p{Ll}{2}/u.test(line.text);
-        const isFull = isSentence || (goesOn && last.x1 + needed >= last.reach) || last.x1 + needed >= right - 1.5 ||
+        // (A cell can have less room than its lines show, see tableOf)
+        const isFull = (goesOn && last.x1 + needed >= last.reach) || last.x1 + needed >= right - 1.5 ||
             (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= right - 1.5);
         // A few words of another size can fill a line of their own
         const isAlike = Math.max(last.size, line.size) <= Math.min(last.size, line.size) * 1.6;
@@ -7629,9 +7628,20 @@ class PdfParser {
         // The lines of text next to each other in the cells show their spacing, not the page's
         const pitchOf = this.pitchesOf(cells.map(cell => cell.lines));
         for (const cell of cells) cell.area = this.cellArea(cell, page.area, pitchOf);
-        // Where nothing shows a column's right edge, its widest line tells how much room there is
-        for (const cell of cells.filter(({ borders }) => !borders.right)) {
-            cell.reach = most(cells.filter(({ column, right }) => column === cell.column && right === cell.right).flatMap(({ lines }) => lines.map(({ x1 }) => x1)));
+        // Where the sentences of a column go on over lines that all end before its edge, its widest line tells how
+        // much room there is, as beside a column nobody drew. One such line can be chance if the edge is drawn
+        const columnOf = ({ column, right }) => `${column} ${right}`;
+        const reaches = new Map();
+        for (const cell of cells) {
+            if (!reaches.has(columnOf(cell))) reaches.set(columnOf(cell), { x1: -Infinity, turns: [] });
+            const own = reaches.get(columnOf(cell));
+            own.x1 = Math.max(own.x1, most(cell.lines.map(({ x1 }) => x1)));
+            own.turns.push(...cell.lines.slice(1).map((line, i) => [cell.lines[i], line]).filter(([last, line]) => this.goesOn(last, line)));
+        }
+        for (const own of reaches.values()) own.isShown = own.turns.every(([last, line]) => last.x1 + this.neededRoom(last, line) >= own.x1);
+        for (const cell of cells) {
+            const { x1, turns, isShown } = reaches.get(columnOf(cell));
+            if (isShown && turns.length > (cell.borders.right ? 1 : 0)) cell.reach = x1;
         }
         for (const cell of cells) cell.blocks = this.cellBlocks(cell, page);
         this.alignCells(cells);
@@ -7848,6 +7858,8 @@ class PdfParser {
             if (result.leftIndent <= 6) result.leftIndent = 0;
             if (area.rightIndent > 6 && !isColumn) result.rightIndent = area.rightIndent;
         }
+        // (No text of a cell starts outside its margin)
+        if (result.firstLineIndent < 0) result.firstLineIndent = Math.max(result.firstLineIndent, 0 - (result.leftIndent || 0));
         return result;
     }
 

@@ -1239,17 +1239,24 @@ const virtualRule = (horizontal, at, from, to) => ({ horizontal, at, from, to, t
  */
 function sharedAlignments(texts) {
     const places = { left: ({ x0 }) => x0, right: ({ x1 }) => x1, center: ({ x0, x1 }) => (x0 + x1) / 2 };
+    // (In a long table many texts have the same place)
+    const known = new Map();
+    const sharedAt = (alignment, place, at) => {
+        const own = texts.filter(other => Math.abs(place(other) - at) <= 0.7);
+        const widths = [];
+        for (const width of own.map(({ x0, x1 }) => x1 - x0).sort((a, b) => a - b)) {
+            const last = widths[widths.length - 1];
+            if (last && width - last[0] <= 1.5) last.push(width);
+            else widths.push([width]);
+        }
+        const count = widths.length;
+        return { alignment, count, size: own.length, isSure: count > 2 || (count > 1 && widths.every(alike => alike.length > 1)), isUsual: own.length >= texts.length * 0.5 || count > 3 };
+    };
     return texts.map(text => {
         const found = Object.entries(places).map(([alignment, place]) => {
-            const own = texts.filter(other => Math.abs(place(other) - place(text)) <= 0.7);
-            const widths = [];
-            for (const width of own.map(({ x0, x1 }) => x1 - x0).sort((a, b) => a - b)) {
-                const last = widths[widths.length - 1];
-                if (last && width - last[0] <= 1.5) last.push(width);
-                else widths.push([width]);
-            }
-            const count = widths.length;
-            return { alignment, count, size: own.length, isSure: count > 2 || (count > 1 && widths.every(alike => alike.length > 1)), isUsual: own.length >= texts.length * 0.5 || count > 3 };
+            const key = `${alignment} ${place(text).toFixed(2)}`;
+            if (!known.has(key)) known.set(key, sharedAt(alignment, place, place(text)));
+            return known.get(key);
         }).sort((a, b) => b.count - a.count || b.size - a.size);
         const [{ alignment, count, size, isSure, isUsual }, second] = found;
         return count > 1 && (count > second.count || size > second.size) && isUsual ? { alignment, count, isSure } : null;
@@ -2578,21 +2585,36 @@ function measureCells(cells) {
     const margin = left === null && right === null ? Math.min(5.4, smallest) : least([left, right].filter(value => value !== null));
     const limit = value => Math.max(value !== null && value - margin <= 1.5 ? value : margin, 1.5);
     for (const cell of filled) Object.assign(cell, { insetLeft: limit(left), insetRight: limit(right), hasMargin: left !== null || right !== null });
+    // (Of all lines of the cells that begin, or end, at the same line down the table)
+    const slacksBy = (key, slackOf) => {
+        const all = new Map();
+        for (const cell of filled) {
+            if (!all.has(cell[key])) all.set(cell[key], { slacks: [] });
+            const { slacks } = all.get(cell[key]);
+            cell.lines.forEach((line, i) => slacks.push({ slack: slackOf(cell, line), goesOn: i < cell.lines.length - 1 }));
+        }
+        for (const own of all.values()) {
+            own.least = least(own.slacks.map(({ slack }) => slack));
+            own.most = most(own.slacks.map(({ slack }) => slack));
+            const near = own.slacks.filter(({ slack }) => slack - own.least <= 0.7);
+            Object.assign(own, { near: near.length, goingOn: near.filter(({ goesOn }) => goesOn).length });
+        }
+        return all;
+    };
+    const lefts = slacksBy('column', (cell, line) => line.x0 - cell.x0);
+    const rights = slacksBy('right', (cell, line) => cell.x1 - line.x1);
     // A column of texts that go on over lines shows its own, as beside the gap between two languages
     for (const cell of filled) {
-        const own = (key, slackOf) => filled.filter(other => other[key] === cell[key]).flatMap(other => other.lines.map((line, i) => ({ slack: slackOf(other, line), goesOn: i < other.lines.length - 1 })));
-        for (const [side, key, slackOf] of [['insetLeft', 'column', (other, line) => line.x0 - other.x0], ['insetRight', 'right', (other, line) => other.x1 - line.x1]]) {
-            const slacks = own(key, slackOf);
-            const shown = least(slacks.map(({ slack }) => slack));
-            if (shown > cell[side] && shown <= 14 && slacks.filter(({ slack, goesOn }) => goesOn && slack - shown <= 0.7).length > 1) cell[side] = shown;
+        const [starts, ends] = [lefts.get(cell.column), rights.get(cell.right)];
+        for (const [side, own] of [['insetLeft', starts], ['insetRight', ends]]) {
+            if (own.least > cell[side] && own.least <= 14 && own.goingOn > 1) cell[side] = own.least;
             // And one that begins further out than the others has less
-            else if (side === 'insetLeft' && shown >= 0 && shown < cell[side] - 1 && slacks.filter(({ slack }) => slack - shown <= 0.7).length > 1) cell[side] = Math.max(shown, 1.5);
+            else if (side === 'insetLeft' && own.least >= 0 && own.least < cell[side] - 1 && own.near > 1) cell[side] = Math.max(own.least, 1.5);
         }
         // Where all its texts begin at the same margin and none comes nearer to the other side, that has it too
         // (All as wide, they can just as well stand in the middle)
-        const [starts, ends] = [own('column', (other, line) => line.x0 - other.x0), own('right', (other, line) => other.x1 - line.x1)].map(all => all.map(({ slack }) => slack));
-        const start = least(starts);
-        if (starts.length > 2 && start > cell.insetRight && start <= 14 && most(starts) - start <= 0.7 && least(ends) >= start && most(ends) - least(ends) > 1.5) cell.insetRight = start;
+        const start = starts.least;
+        if (starts.slacks.length > 2 && start > cell.insetRight && start <= 14 && starts.most - start <= 0.7 && ends.least >= start && ends.most - ends.least > 1.5) cell.insetRight = start;
     }
 }
 
