@@ -254,3 +254,59 @@ test('a result that is a phonetic guide shows by its base text', async () => {
         p(r('görünür okunuş için bkz. ') + field(' REF _Ref2 ', ruby(r('字'), r('じ')))));
     assert.deepEqual(finding(parsed, 'fieldResults').occurrences, [{ example: 'REF → 字', location: { kind: 'paragraph', paragraph: 2 } }]);
 });
+
+test('the value a SET or ASK field stores, which Word never shows, is left out wherever it stands', async () => {
+    const answer = field(' ASK Tanik "Tanığın adı?" ', '<w:bookmarkStart w:id="5" w:name="Tanik"/>' + r('Gizli Yanıt') + '<w:bookmarkEnd w:id="5"/>');
+    const amount = field([' SE', 'T Tutar "45.000" '], r('45.000 TL') + run('<w:tab/>'));
+    const once = simple(' set Tutar &quot;45.000&quot; ', r('45.000 TL') + textBox(p(r('Kutuda gizli'))));
+    const equation = field(' SET Oran "1" ', '<m:oMath><m:r><m:t>x=1</m:t></m:r></m:oMath>');
+    const nested = field(' SET Tarih "1" ', field(' DATE ', r('01.12.2026')) + r(' günü'));
+    for (const hidden of [answer, amount, once, equation, nested, answer + amount + once]) {
+        const { content, parsed, doc } = await convertBody(p(hidden + r('Gövde')) + tbl([p(r('Hücre') + hidden)]) + p(r('kutu ') + textBox(p(r('Kutu') + hidden))) +
+            p(r('Not') + footnoteRef(1) + endnoteRef(1)), {
+            footnotes: { 1: p(hidden + r('Dipnot')) }, endnotes: { 1: p(r('Sonnot') + hidden) },
+            parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Büro') + hidden) }],
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>'
+        });
+        assert.doesNotMatch(content, /Gizli|gizli|45\.000|x=1|2026|günü|\t/);
+        assert.equal(bodyParagraphs(doc, content)[0], 'Gövde');
+        for (const text of ['Büro', 'Hücre', 'Kutu', 'Dipnot', 'Sonnot']) assert.ok(content.includes(text), text);
+        assert.deepEqual(plain(parsed.findings).map(f => f.code).filter(code => !['headersFooters', 'headerFooterOnEveryPage'].includes(code)).sort(),
+            ['notesMoved', 'textBoxes']);
+    }
+});
+
+test('what a SET or ASK field gives its bookmark still shows where a field names it, and in the field around it', async () => {
+    const set = field(' SET Tutar "45.000" ', r('45.000'));
+    const cases = [
+        [p(set + r('Bedel: ') + field(' REF Tutar ', r('45.000 TL'))), ['Bedel: 45.000 TL']],
+        [p(set + r('Bedel: ') + field(' Tutar ', r('45.000 TL'))), ['Bedel: 45.000 TL']],
+        [p(field(` IF 1 = 1 "${''}" `, set + r('ödendi'))), ['ödendi']],
+        [p(fldChar('begin') + instr(' IF 1 = 1 ') + set + instr(' "a" "b" ') + fldChar('separate') + r('ödendi') + fldChar('end')), ['ödendi']],
+        // A result over several paragraphs: Word shows none of it, their marks included
+        [p(r('Önce ') + fldChar('begin') + instr(' SET Metin "a" ') + fldChar('separate') + r('bir')) + p(r('iki')) + p(r('üç') + fldChar('end') + r('sonra')), ['Önce sonra']]
+    ];
+    for (const [body, expected] of cases) {
+        const { doc, content } = await convertBody(body);
+        assert.deepEqual(bodyParagraphs(doc, content), expected);
+    }
+});
+
+test('a SET field that never ends hides nothing of the document after it', async () => {
+    const open = fldChar('begin') + instr(' SET Tutar "1" ') + fldChar('separate') + r('1 ');
+    const alone = await convertBody(p(open + r('Metin')) + p(r('Sayfa ') + field(' PAGE ', r('3'))) + p(r('Son')));
+    assert.deepEqual(bodyParagraphs(alone.doc, alone.content), ['1 Metin', 'Sayfa 3', 'Son']);
+    // The end of the field around it is taken for its own, but not that field's result
+    const inside = await convertBody(p(fldChar('begin') + instr(' IF 1 = 1 ') + open + fldChar('separate') + r('ödendi') + fldChar('end') + r(' Metin')) + p(r('Son')));
+    assert.match(inside.content, /ödendi Metin/);
+    assert.match(inside.content, /Son/);
+    // Begun in the result of a field around it, whose end it takes: neither that result nor what it holds is hidden
+    const inResult = await convertBody(p(fldChar('begin') + instr(' TOC ') + fldChar('separate') + r('Bir ') + open) + tbl([p(r('Hücre'))]) +
+        p(r('İki')) + p(fldChar('end') + r('Metin')));
+    assert.deepEqual(bodyParagraphs(inResult.doc, inResult.content), ['Bir 1 ', 'İki', 'Metin']);
+    assert.match(inResult.content, /Hücre/);
+    // In the instruction of a field that ends, the value stays out even when a field around both never ends
+    const inInstruction = await convertBody(p(fldChar('begin') + instr(' TOC ') + fldChar('separate') + r('Bir ') + fldChar('begin') + instr(' IF ') +
+        field(' SET Tutar "1" ', r('gizli')) + instr(' = 1 ') + fldChar('separate') + r('ödendi') + fldChar('end')) + p(r('Son')));
+    assert.deepEqual(bodyParagraphs(inInstruction.doc, inInstruction.content), ['Bir ödendi', 'Son']);
+});

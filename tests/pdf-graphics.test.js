@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PdfPage, buildPdf, convertPdf } = require('./helpers/pdf');
+const { PdfPage, buildPdf, compositeFont, convertPdf, numberOf, numbersOf } = require('./helpers/pdf');
 
 // What a PDF page shows, and what it hides: the order things are painted in, scans with text printed
 // over them, drawings, check boxes and damaged pictures
@@ -265,6 +265,109 @@ test('a page that is one drawing, or whose text is drawn as shapes, is written a
     assert.equal(drawnText.drawn.length, 1);
 });
 
+/** A letter drawn as a shape on a baseline: a slanted sign as high as a capital, or a comma */
+const glyph = (page, x, y, { width = 5, height = 8 } = {}) => shape(page, [[x, y - height], [x + width, y - height], [x + width * 0.4, y], [x + width * 0.1, y]], { close: true, operator: 'f' });
+
+test('a digit drawn as a shape is written as a picture, alone and among words drawn so', async () => {
+    const alone = letterPage();
+    alone.text(72, 300, 'Kira bedeli:');
+    glyph(alone, 150, 300);
+    const [{ box }] = (await convert(alone)).drawn;
+    assert.ok(box.x0 <= 150 && box.x1 >= 155, JSON.stringify(box));
+    // "Madde 7 uyar," with an l at its end, which is as thin as a line
+    const line = letterPage();
+    for (const x of [72, 77, 82, 87, 95, 104, 109, 114]) glyph(line, x, 300);
+    glyph(line, 120, 302, { width: 1.5, height: 3 });
+    line.fill(124, 291, 125.2, 300, '0 0 0');
+    // "yer ll" in small letters: two straight strokes after a space
+    for (const x of [297, 301, 305]) glyph(line, x, 300, { width: 3.6, height: 4 });
+    for (const x of [311, 313]) line.fill(x, 294, x + 0.8, 300, '0 0 0');
+    // Another line under it, and a column further on
+    for (const x of [72, 77, 82, 87, 200, 205, 210]) glyph(line, x, 316);
+    const { drawn, codes } = await convert(line);
+    assert.deepEqual(drawn.map(({ box: own }) => [Math.round(own.x0), Math.round(own.x1)]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), [[72, 92], [72, 125], [200, 215], [297, 314]]);
+    assert.ok(!codes.includes('pdfDrawings'));
+});
+
+test('digits drawn as shapes in lines one under the other each stay in their own line', async () => {
+    const page = letterPage();
+    for (let i = 0; i < 8; i++) {
+        page.text(72, 300 + i * 15, 'Kalem').text(120, 300 + i * 15, 'adet');
+        glyph(page, 108, 300 + i * 15);
+    }
+    const { drawn, codes } = await convert(page);
+    assert.deepEqual(drawn.map(({ box }) => Math.round(box.y1)), [0, 1, 2, 3, 4, 5, 6, 7].map(i => 300 + i * 15));
+    assert.ok(!codes.includes('pdfDrawings'));
+});
+
+test('small letters drawn as shapes, thin ones and dashes too, are kept', async () => {
+    // "1/4" of 8 points: each sign is thinner than 3 points, and the whole narrower than 10
+    const page = letterPage().text(72, 300, 'Oran:', { size: 8 });
+    shape(page, [[100, 295.5], [101.5, 294.6], [101.5, 299.6], [102.6, 300], [100, 300], [100.9, 299.6], [100.9, 295.6]], { close: true, operator: 'f' });
+    shape(page, [[104.6, 294.6], [105.1, 294.6], [103.4, 300], [102.9, 300]], { close: true, operator: 'f' });
+    shape(page, [[108, 294.6], [108.7, 294.6], [108.7, 300], [108, 300], [108, 298.7], [105.6, 298.7], [105.6, 298.2]], { close: true, operator: 'f' });
+    const [{ box }] = (await convert(page)).drawn;
+    assert.ok(box.x0 <= 100 && box.x1 >= 108.6, JSON.stringify(box));
+    // "- 7 -", as a page's number can be: the dashes a space away
+    const dashes = letterPage().text(72, 300, 'Sayfa');
+    glyph(dashes, 118, 300);
+    dashes.fill(111, 296.6, 114.4, 297.6, '0 0 0').fill(126.6, 296.6, 130, 297.6, '0 0 0');
+    const [{ box: whole }] = (await convert(dashes)).drawn;
+    assert.ok(whole.x0 <= 111 && whole.x1 >= 129.9, JSON.stringify(whole));
+});
+
+test('the short borders of a low row, their ends cut slanting, stay the table\'s lines', async () => {
+    const page = letterPage();
+    // As browsers draw borders of different colors: each side of a cell an area of its own
+    for (let row = 0; row < 3; row++) {
+        for (const x of [72, 172]) {
+            const [y0, y1] = [300 + row * 10, 310 + row * 10];
+            shape(page, [[x, y0], [x + 2, y0 + 2], [x + 2, y1 - 2], [x, y1]], { close: true, operator: 'f' });
+            shape(page, [[x + 100, y0], [x + 98, y0 + 2], [x + 98, y1 - 2], [x + 100, y1]], { close: true, operator: 'f' });
+            shape(page, [[x, y0], [x + 100, y0], [x + 98, y0 + 2], [x + 2, y0 + 2]], { close: true, operator: 'f' });
+            shape(page, [[x, y1], [x + 100, y1], [x + 98, y1 - 2], [x + 2, y1 - 2]], { close: true, operator: 'f' });
+            page.text(x + 6, y1 - 3, `Kalem ${row}`, { size: 6 });
+        }
+    }
+    const { parsed, drawn } = await convert(page);
+    assert.equal(drawn.length, 0);
+    assert.equal(parsed.elements.filter(({ type }) => type === 'table').length, 1);
+});
+
+test('an ornament in the page\'s margin isn\'t put into the line it happens to be level with', async () => {
+    const page = letterPage();
+    for (let y = 60; y < 800; y += 12) {
+        glyph(page, 20, y);
+        glyph(page, 570, y);
+    }
+    const { parsed, drawn } = await convert(page);
+    assert.equal(drawn.length, 0);
+    assert.deepEqual(texts(parsed.elements), texts((await convert(letterPage())).parsed.elements));
+});
+
+test('a shape the size of a letter that stands with no text is left out with a note', async () => {
+    const page = letterPage();
+    glyph(page, 300, 420.5);
+    const { drawn, codes } = await convert(page);
+    assert.equal(drawn.length, 0);
+    assert.ok(codes.includes('pdfDrawings'));
+});
+
+test('page numbers drawn as shapes leave the footer they are level with as it is', async () => {
+    const pages = [1, 2, 3].map(number => {
+        const page = new PdfPage();
+        page.paragraph(80, `${['Birinci', 'İkinci', 'Üçüncü'][number - 1]} sayfada anlatılan olay.`);
+        page.text(72, 800, 'Adres: Örnek Sokak 5 Ankara');
+        for (let i = 0; i <= number; i++) glyph(page, 300 + i * 5, 800);
+        return page;
+    });
+    // Each its own picture
+    const { parsed, codes } = await convert(pages, { drawAs: number => Buffer.from(`picture ${number}`).toString('base64') });
+    assert.ok(codes.includes('pdfHeadersFooters'));
+    assert.equal(texts(parsed.footer).join(''), 'Adres: Örnek Sokak 5 Ankara');
+    assert.equal(imagesOf(parsed.elements).length, 3);
+});
+
 test('a very detailed drawing doesn\'t take a signature elsewhere along', async () => {
     const page = letterPage();
     for (let i = 0; i < 5200; i++) {
@@ -517,4 +620,39 @@ test('a page printed sideways is still turned, with an upright page number and a
     assert.equal(texts(parsed.elements).filter(text => text === 'Yan basılmış satır').length, 5, texts(parsed.elements).join('|'));
     const title = await convert(new PdfPage().text(72, 600, 'EK-1 KEŞİF KROKİSİ', { angle: 90, size: 14 }));
     assert.deepEqual(texts(title.parsed.elements), ['EK-1 KEŞİF KROKİSİ']);
+});
+
+test('a picture is drawn with what hides a part of it on the screen, though it may not print', async () => {
+    const drawnWith = async flags => (await convert(letterPage().picture(100, 200, 300, 350)
+        .annotate(`/Subtype /Highlight /Rect [100 540 300 600] /QuadPoints [100 600 300 600 100 540 300 540] /C [0 0 0] /F ${flags}`))).drawn[0];
+    assert.equal((await drawnWith(0)).unprinted, true);
+    assert.equal((await drawnWith(4)).unprinted, false);
+    // One that is hidden changes nothing
+    assert.equal((await drawnWith(2)).unprinted, false);
+    // With the layers as the page was read
+    assert.equal(typeof (await drawnWith(4)).layers.isVisible, 'function');
+});
+
+test('blocks typed over a picture are drawn on it, and only there unless they are in a line of text', async () => {
+    const grey = { gray: () => 230 };
+    const blocks = Array(12).fill(numberOf('█'));
+    const { font, objects } = compositeFont(Object.fromEntries(Array.from('█Tutanak ', letter => [numberOf(letter), letter])));
+    const typed = draw => {
+        const page = letterPage();
+        draw(page);
+        return convertPdf(buildPdf([page], { fonts: { C: font }, objects }));
+    };
+    const over = await typed(page => page.picture(100, 200, 300, 350, grey).codes(110, 280, blocks));
+    assert.equal(over.drawn[0].blocks.length, 12);
+    assert.ok(over.drawn[0].blocks.every(({ isAlone }) => isAlone));
+    assert.ok(!over.content.includes('█'));
+    // In one piece with other letters
+    const mixed = await typed(page => page.picture(100, 200, 300, 350, grey).codes(110, 280, [...numbersOf('Tutanak '), ...blocks]));
+    assert.equal(mixed.drawn[0].blocks.length, 12);
+    assert.ok(mixed.drawn[0].blocks.every(({ isAlone }) => !isAlone));
+    assert.ok(mixed.content.includes('█'));
+    // Under the picture, or beside it
+    for (const draw of [page => page.codes(110, 280, blocks).picture(100, 200, 300, 350, grey), page => page.picture(100, 200, 300, 350, grey).codes(320, 280, blocks)]) {
+        assert.equal((await typed(draw)).drawn[0].blocks.length, 0);
+    }
 });

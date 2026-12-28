@@ -109,6 +109,24 @@ test('a row with more text than a page asks for a check that it goes on over the
     assert.deepEqual(await checksOf(table(row(cell('A') + short) + row(cell('B') + short))), [['tableLayout', null]]);
 });
 
+test('a row is measured against its own page: a landscape one has less room for it', async () => {
+    const rowOf = count => table(row(cell('A') + `<w:tc>${p(r('Satır')).repeat(count)}</w:tc>`));
+    const page = (width, height, orient = '') => ({ sectPr: `<w:pgSz w:w="${width}" w:h="${height}"${orient}/>` });
+    const landscape = page(16838, 11906, ' w:orient="landscape"');
+    const isListed = async (count, options) => ids(await checksOf(rowOf(count), options)).includes('tallRows');
+    // Forty lines of 12 points fit on an upright page only, twenty on both
+    assert.equal(await isListed(40, landscape), true);
+    assert.equal(await isListed(40, page(11906, 16838)), false);
+    assert.equal(await isListed(20, landscape), false);
+    // An orientation that is missing or unknown counts as upright
+    const { xml } = await convertBody(rowOf(40), landscape);
+    for (const value of ['', ' paperOrientation="2"']) {
+        const other = xml.replace(/ paperOrientation="0"/, value);
+        assert.notEqual(other, xml);
+        assert.equal(Array.from(editorChecks(other)).some(({ id }) => id === 'tallRows'), false);
+    }
+});
+
 test('merged cells and cell borders ask for a check, whichever writes them', async () => {
     const cases = {
         // colspan

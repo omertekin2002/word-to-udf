@@ -300,7 +300,7 @@ test('a header is written into the .udf; a page number in the footer shows one c
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
     assert.equal(doc.querySelector('template > content').textContent,
-        'Ad Soyad Hukuk Bürosu' + 'Dilekçe metni' + 'Dosya No: 2026/0000 — Sayfa ' + '\u200B');
+        'Ad Soyad Hukuk Bürosu' + 'Dilekçe metni' + 'Dosya No: 2026/0000' + '\u200B');
     assert.equal(doc.querySelector('elements > footer').getAttribute('pageNumber-spec'), 'BSP32_40');
     assert.deepEqual([...doc.querySelector('elements').children].map(el => el.localName), ['header', 'paragraph', 'footer']);
 

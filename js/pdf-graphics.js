@@ -14,6 +14,8 @@ const DARK_INK = 140;
 const DARK_FILL = 200;
 // A bar this dark, painted over text, blacks it out; under a paler one the place just looks empty
 const DARK_BAR = 160;
+// The most a letter drawn as a shape can be high, in points
+const MAX_DRAWN_LETTER = 40;
 // The most letters a chart or a stamp may hold and still be drawn with them, as one picture
 const MAX_LABEL_LETTERS = 60;
 
@@ -173,9 +175,10 @@ function coverFinder(covers, unclear) {
     };
     // The color a letter's ink stands on at a point, seen through what lets some of it through:
     // { color, cover }, the latest thing painted there or none on bare paper; null if it isn't known
-    const groundAt = (char, [x, y], takesPictures) => {
+    const groundAt = (char, [x, y]) => {
         const candidates = near(y);
         const layers = [];
+        let isPicture = false;
         const blend = color => layers.reduceRight((under, { paint, opacity }) => blendColor(paint, opacity, under), color);
         let top = null;
         for (let i = candidates.length - 1; i >= 0; i--) {
@@ -184,25 +187,39 @@ function coverFinder(covers, unclear) {
             let { paint, opacity } = cover;
             if (cover.image) {
                 if (cover.sample === undefined) cover.sample = pictureSampler(cover.image);
-                const seen = takesPictures && cover.sample ? cover.sample(x, y) : null;
+                const seen = cover.sample ? cover.sample(x, y) : null;
                 if (!seen) return null;
+                isPicture = true;
                 paint = `#${Math.round(seen[0]).toString(16).padStart(2, '0').repeat(3)}`;
                 opacity *= seen[1] / 255;
             }
             if (!paint) return null;
             top = top || cover;
             layers.push({ paint, opacity });
-            if (opacity >= OPAQUE) return { color: blend(paint), cover: top, order: cover.order };
+            if (opacity >= OPAQUE) return { color: blend(paint), cover: top, order: cover.order, isPicture };
         }
-        return { color: blend('#FFFFFF'), cover: top, order: -1 };
+        return { color: blend('#FFFFFF'), cover: top, order: -1, isPicture };
     };
-    // Letters typed in the color they stand on are as unreadable as under it
+    // Whether a picture is as dark as a letter all around it. In a scan, or beside a letterhead's emblem,
+    // a dark spot under a part of a letter still leaves it readable.
+    const isAllDark = (char, groundOf) => {
+        const [[x0, y0], , [x1, y1]] = char.body;
+        return Array.from({ length: 9 }, (_, i) => -0.5 + i * 0.35).every(up => {
+            const middle = [x0 + (x1 - x0) * up, y0 + (y1 - y0) * up];
+            const shifted = { body: [char.body[0], middle, char.body[2]] };
+            return pointsAcross(shifted, letterWidth(char) / 2 + char.size * 0.1, 9).every(point => groundOf(point));
+        });
+    };
+    // Letters typed in the color they stand on, or so transparent that they look so, are as unreadable as under it
     const underIt = char => {
-        if (!char.solid || char.faint || char.isBlock) return null;
+        if (!char.solid || char.isBlock) return null;
         const isLight = brightness(char.solid) > DARK_BAR;
         const groundOf = point => {
-            const ground = groundAt(char, point, isLight);
-            if (!ground || !isSameColor(ground.color, char.solid) || (isLight && contrastOf(ground.color, char.solid) >= 1.1)) return null;
+            const ground = groundAt(char, point);
+            if (!ground) return null;
+            const isAlike = char.faint ? contrastOf(ground.color, blendColor(char.solid, char.alpha, ground.color)) < 1.1
+                : isSameColor(ground.color, char.solid) && !(isLight && contrastOf(ground.color, char.solid) >= 1.1);
+            if (!isAlike) return null;
             const isUnclear = unclear.some(box => box.order < char.painted && box.order > ground.order && isInBox(box, ...point));
             return isUnclear ? null : ground;
         };
@@ -210,8 +227,11 @@ function coverFinder(covers, unclear) {
         if (!middle) return null;
         const points = [char.body[0], char.body[2], ...pointsAcross(char, letterWidth(char) * 0.4, 5)];
         if (!points.every(point => groundOf(point))) return null;
+        // It would be written darker than it is
+        if (char.alpha < MIN_TEXT_OPACITY) return { image: null, ...middle.cover, color: null, glyph: null };
         // White on bare paper is white in the document too
         char.isBare = middle.cover === null;
+        if (char.faint || (!isLight && middle.isPicture && !isAllDark(char, groundOf))) return null;
         return middle.cover && !middle.cover.isThin ? middle.cover : null;
     };
     return char => overIt(char) || underIt(char);
@@ -757,13 +777,86 @@ function growChart(page, box) {
     return growBox([grown, ...labels].reduce(unionBoxes), 1);
 }
 
+/** Whether a small drawing can be a letter or a digit, or a few joined: dark filled shapes higher than a comma or a dot */
+const isDrawnLetter = box => boxHeight(box) >= 3.5 && boxHeight(box) <= MAX_DRAWN_LETTER && boxWidth(box) >= 1.5 && boxWidth(box) <= boxHeight(box) * 1.6 * (box.letters || 1) &&
+    box.parts.every(part => part.fills && part.color && brightness(part.color) < DARK_FILL);
+
+/** Whether a drawing stands on the line another one does: as high up as its letters, or a part of them */
+const isOnLineOf = (box, other) => Math.min(box.y1, other.y1) - Math.max(box.y0, other.y0) >= Math.min(boxHeight(box), boxHeight(other)) * 0.7;
+
+/**
+ * The line of the page's text a drawing the size of a letter stands on, as a letter of it would, which
+ * can also reach below it: "ş"
+ * @returns {?number} Its baseline, or null
+ */
+function lineUnder(page, box) {
+    const level = page.chars.filter(({ text, isMark, y, size }) => text !== ' ' && !isMark && box.y1 - y >= -size * 0.15 && box.y1 - y <= size * 0.3 &&
+        y - box.y0 >= size * 0.3 && boxHeight(box) >= size * 0.35 && boxHeight(box) <= size);
+    // Further out than any of the page's text is a page's ornament, level with a line by chance
+    const reach = level.length > 0 ? level[0].size * 3 : 0;
+    const isWithinText = page.chars.some(({ x0 }) => x0 - reach < box.x1) && page.chars.some(({ x1 }) => x1 + reach > box.x0);
+    return level.length > 0 && isWithinText ? level[0].y : null;
+}
+
+/**
+ * Join letters drawn as shapes to the lines they make: words a space apart, and the digits, commas and
+ * short words between them
+ * @param {Array<Object>} boxes - Drawings, from mergeTouchingBoxes
+ * @returns {Array<Object>} The same, with those of one line as one
+ */
+function joinDrawnLetters(page, boxes) {
+    // A plain area can be an I or an E, if it isn't wide
+    const isPart = box => boxHeight(box) <= MAX_DRAWN_LETTER && (boxWidth(box) <= boxHeight(box) * 1.2 || box.parts.some(part => part.points.length > 0)) &&
+        box.parts.every(part => part.fills && part.color && brightness(part.color) < DARK_FILL) && lettersInBox(page, box).length === 0;
+    // (A map's thousands of shapes are no lines of text)
+    const letters = boxes.length > 5000 ? [] : boxes.filter(isPart);
+    if (letters.length === 0) return boxes;
+    const used = new Set(letters);
+    // An l, an E or a dash is made of straight sides, and so among the page's lines and areas
+    const isDark = color => brightness(color) < DARK_FILL;
+    let straight = [...page.rules.filter(rule => rule.isArea && rule.to - rule.from <= (rule.horizontal ? 8 : MAX_DRAWN_LETTER) && isDark(rule.color)).map(thickenRule),
+        ...page.fills.filter(fill => boxHeight(fill) <= MAX_DRAWN_LETTER && boxWidth(fill) <= boxHeight(fill) * 1.2 && isDark(fill.color) && !letters.some(box => isWithin(fill, box)))
+    ].filter(box => lettersInBox(page, box).length === 0);
+    if (straight.length > 1000) straight = [];
+    // Those beside a letter as high as it, or between two, and then those beside these: "ll"
+    const near = [];
+    const isBeside = (box, letter) => boxHeight(letter) >= 2 && box.y0 >= letter.y0 - boxHeight(letter) * 0.6 && box.y1 <= letter.y1 + boxHeight(letter) * 0.3 &&
+        boxesTouch({ ...box, y0: letter.y0, y1: letter.y1 }, letter, boxHeight(letter) * 0.8);
+    for (let from = letters, tries = 0; from.length > 0 && tries < 4; tries++) {
+        const next = straight.filter(box => from.some(letter => isBeside(box, letter)));
+        straight = straight.filter(box => !next.includes(box));
+        // As far as the letter's own, which a dash is much lower than
+        near.push(...next.map(box => ({ ...box, reach: most(from.filter(letter => isBeside(box, letter)).map(boxHeight)) })));
+        from = next;
+    }
+    // As far to each side as half a space of its size reaches
+    const reach = box => {
+        const far = (box.reach || boxHeight(box)) * 0.4;
+        return { box, x0: box.x0 - far, x1: box.x1 + far, y0: box.y0, y1: box.y1 };
+    };
+    const joined = mergeTouchingBoxes([...letters, ...near].map(reach), 0).flatMap(({ parts }) => {
+        const all = parts.map(({ box }) => box);
+        const own = all.filter(box => used.has(box));
+        if (own.length === 0) return [];
+        const whole = all.reduce(unionBoxes);
+        if (boxHeight(whole) > MAX_DRAWN_LETTER || lettersInBox(page, whole).length > 0) return own;
+        return [{ ...whole, dpi: 0, parts: own.flatMap(box => box.parts), letters: own.reduce((count, box) => count + box.parts.length, 0) }];
+    });
+    return [...boxes.filter(box => !used.has(box)), ...joined];
+}
+
 /** Join drawings close together, with nothing written between them: the letters of a name drawn as shapes */
 function joinDrawings(page, boxes) {
     const small = boxes.filter(box => boxHeight(box) <= 40);
     if (small.length < 6) return boxes;
     const joined = mergeTouchingBoxes(small, 14);
+    // One under the other in lines of text, each belongs to its own line
+    const areInLines = parts => {
+        const lines = parts.map(part => lineUnder(page, part)).filter(y => y !== null);
+        return lines.length > parts.length / 2 && most(lines) - least(lines) > 3;
+    };
     return [...boxes.filter(box => !small.includes(box)),
-        ...joined.flatMap(box => (box.parts.length > 1 && lettersInBox(page, box).length === 0 ? [box] : box.parts))];
+        ...joined.flatMap(box => (box.parts.length > 1 && lettersInBox(page, box).length === 0 && !areInLines(box.parts) ? [box] : box.parts))];
 }
 
 /** Whether a box is as thin as a line: many dots or dashes in one are a dotted line, not a picture */

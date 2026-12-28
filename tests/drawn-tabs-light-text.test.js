@@ -108,6 +108,28 @@ test('the spaces of an underlined tab never push the text after it to the next s
     }
 });
 
+test('the line stays before its stop also where the editor draws each letter a whole number of points wide', async () => {
+    // Font, size, a space's width and the labels' widths as Java Swing draws them
+    const fonts = [['Times New Roman', 11, 3, [55, 61, 38]], ['Times New Roman', 10, 3, [50, 54, 34]], ['Arial', 10, 3, [58, 60, 37]],
+        ['Calibri', 12, 3, [56, 62, 37]], ['Courier New', 10, 6, [78, 84, 54]]];
+    for (const [font, size, space, labels] of fonts) {
+        const rPr = `<w:rFonts w:ascii="${font}" w:hAnsi="${font}"/><w:sz w:val="${size * 2}"/>`;
+        const { doc, content } = await convertBody(p(['Kapıcı adı : ', ' Görev yeri : ', ' Tarih : '].map(label => r(label, rPr) + tab(rPr + U)).join(''),
+            stops(['left', 170], ['left', 340], ['left', 450])));
+        const lines = spacesBeforeTab(partsOf(paragraphs(doc)[0], content)).map(([text]) => text.length);
+        assert.equal(lines.length, 3, font);
+        lines.forEach((count, i) => {
+            const [from, stop] = [[0, 170, 340][i] + labels[i], [170, 340, 450][i]];
+            assert.ok(from + count * space < stop + 0.1, `${font} ${size}: ${from} + ${count} spaces, stop at ${stop}`);
+            // Hardly shorter than it has to be
+            assert.ok(from + count * space > stop - 9 - space, `${font} ${size}: ${from} + ${count} spaces, stop at ${stop}`);
+        });
+    }
+    // At 12 pt a Times New Roman space is 3 pt either way
+    const { doc, content } = await convertBody(p(r('Kapıcı adı : ') + tab(U), stops(['left', 170])));
+    assert.equal(spacesBeforeTab(partsOf(paragraphs(doc)[0], content))[0][0].length, 34);
+});
+
 test('spaces after text at a centered or right stop, which would move it, are left out, or few at the end of a line', async () => {
     for (const kind of ['center', 'right']) {
         for (const after of ['', r('Tarih')]) {

@@ -267,3 +267,83 @@ test('a picture stored only as SVG is written and named, not reported as missing
     assert.deepEqual(images(both.doc).map(image => image.data), [media['scan.png'].toString('base64')]);
     assert.deepEqual(codes(both.parsed), []);
 });
+
+/**
+ * A PNG whose rows, given as bytes, are filtered with one filter after the other
+ * @param {{width: number, height: number, depth?: number, type: number, interlaced?: boolean, step: number, before?: Array<Buffer>}} options
+ * @param {Array<Array<number[]>>} passes - Each pass's rows
+ */
+function filteredPng({ width, height, depth = 8, type, interlaced = false, step, before = [] }, passes) {
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header.set([depth, type, 0, 0, interlaced ? 1 : 0], 8);
+    const predict = [() => 0, a => a, (a, b) => b, (a, b) => (a + b) >> 1, (a, b, c) => {
+        const [pa, pb, pc] = [a, b, c].map(value => Math.abs(a + b - c - value));
+        return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+    }];
+    const rows = passes.flatMap(pass => pass.map((row, y) => {
+        const above = y > 0 ? pass[y - 1] : row.map(() => 0);
+        const at = (from, x) => (x >= step ? from[x - step] : 0);
+        return [y % 5, ...row.map((value, x) => (value - predict[y % 5](at(row, x), above[x], at(above, x))) & 255)];
+    }));
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]), chunk('IHDR', header), ...before,
+        chunk('IDAT', zlib.deflateSync(Buffer.from(rows.flat()))), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('what was erased to transparency in a PNG is not in the UDF, and every other pixel is as it was', async () => {
+    const range = count => [...Array(count).keys()];
+    // Every third pixel is erased, every fourth half transparent; each has a color of its own
+    const alpha = (x, y) => ((x + y) % 3 === 0 ? 0 : (x + y) % 4 === 0 ? 128 : 255);
+    const color = (x, y) => [x * 20, y * 30, (x * y) % 256];
+    const pixels = erased => range(8).map(y => range(9).flatMap(x => (erased && alpha(x, y) === 0 ? [0, 0, 0, 0] : [...color(x, y), alpha(x, y)])));
+    const density = chunk('pHYs', Buffer.from([0, 0, 0x0B, 0x13, 0, 0, 0x0B, 0x13, 1]));
+    const options = { width: 9, height: 8, type: 6, step: 4, before: [density] };
+
+    const clean = filteredPng(options, [pixels(true)]);
+    const cleaned = await embedded(filteredPng(options, [pixels(false)]));
+    assert.deepEqual(pngRows(cleaned), pngRows(clean), 'filters, pixels');
+    assert.ok(cleaned.includes(density));
+    // Nothing to take out: byte for byte
+    assert.deepEqual(await embedded(clean), clean);
+
+    // Two bytes a channel; gray with alpha; the seven passes of an interlaced picture
+    const deep = value => range(8).map(y => range(9).flatMap(x => (alpha(x, y) ? [1, 2, 3, 4, 5, 6, 0, 1] : value(x))));
+    assert.deepEqual(pngRows(await embedded(filteredPng({ width: 9, height: 8, depth: 16, type: 6, step: 8 }, [deep(x => [x, 0, 0, 0, 0, x, 0, 0])]))),
+        pngRows(filteredPng({ width: 9, height: 8, depth: 16, type: 6, step: 8 }, [deep(() => Array(8).fill(0))])));
+    const gray = value => range(8).map(y => range(9).flatMap(x => (alpha(x, y) ? [x, 255] : [value(x), 0])));
+    assert.deepEqual(pngRows(await embedded(filteredPng({ width: 9, height: 8, type: 4, step: 2 }, [gray(x => x)]))),
+        pngRows(filteredPng({ width: 9, height: 8, type: 4, step: 2 }, [gray(() => 0)])));
+    const passes = erased => [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]]
+        .map(([left, top, across, down]) => range(8).filter(y => y >= top && (y - top) % down === 0)
+            .map(y => range(9).filter(x => x >= left && (x - left) % across === 0).flatMap(x => pixels(erased)[y].slice(x * 4, x * 4 + 4))));
+    assert.deepEqual(pngRows(await embedded(filteredPng({ ...options, interlaced: true }, passes(false)))),
+        pngRows(filteredPng({ ...options, interlaced: true }, passes(true))));
+
+    // A palette of four with two transparent colors, four pixels a byte
+    const palette = [chunk('PLTE', Buffer.from([0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255])), chunk('tRNS', Buffer.from([255, 0, 0]))];
+    const indexed = { width: 4, height: 2, depth: 2, type: 3, step: 1, before: palette };
+    assert.deepEqual(pngRows(await embedded(filteredPng(indexed, [[[0b00011011], [0b10010011]]]))),
+        pngRows(filteredPng(indexed, [[[0b00010111], [0b01010011]]])));
+    // An opaque picture and one that ends too soon aren't touched
+    const opaque = filteredPng({ width: 9, height: 8, type: 2, step: 3 }, [range(8).map(y => range(9).flatMap(x => color(x, y)))]);
+    assert.deepEqual(await embedded(opaque), opaque);
+    const short = filteredPng({ ...options, height: 20 }, [pixels(false)]);
+    assert.deepEqual(await embedded(short), short);
+
+    async function embedded(bytes) {
+        const { doc } = await convertBody(p(picture('rId_scan')), { media: { 'scan.png': bytes } });
+        return Buffer.from(images(doc)[0].data, 'base64');
+    }
+    /** Each row's filter and bytes, as stored, and that the checksums are right */
+    function pngRows(bytes) {
+        const parts = [];
+        for (let at = 8; at < bytes.length;) {
+            const end = at + 12 + bytes.readUInt32BE(at);
+            if (zlib.crc32) assert.equal(bytes.readUInt32BE(end - 4), zlib.crc32(bytes.subarray(at + 4, end - 4)));
+            if (bytes.toString('latin1', at + 4, at + 8) === 'IDAT') parts.push(bytes.subarray(at + 8, end - 4));
+            at = end;
+        }
+        return [...zlib.inflateSync(Buffer.concat(parts))];
+    }
+});
