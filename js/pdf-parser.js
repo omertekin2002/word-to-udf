@@ -7901,12 +7901,16 @@ class PdfParser {
                 // (Texts indented alike can stand in the middle of a cell by chance. That texts away from the
                 // right margin end alike is the chance, as with numbers nearly as wide)
                 else if (isClear && !cell.isOpen && !(nearest === 'center' && found && found.alignment !== 'right' && found.count > 2)) text.alignment = nearest;
+                // An amount that fills its cell begins where the heading does: the column's other values tell more
+                else if (found && !found.isSure && text.fits.length === 3) text.shared = found.alignment;
                 // What only two texts share can be chance, unless the cell's edges say so too
                 else if (found && (found.isSure || !isClear || text.fits.includes(found.alignment))) text.alignment = found.alignment;
                 else if (isClear) text.alignment = nearest;
             }
-            const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0));
-            for (const text of column) if (!text.alignment && text.fits.includes(usual)) text.alignment = usual;
+            // (Those a little further from the margin than the others were read as aligned by themselves)
+            const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0).map(({ alignment, fits, paragraph }) => (
+                { alignment: alignment || (fits.length === 0 && paragraph.alignment !== 'left' ? paragraph.alignment : null) })));
+            for (const text of column) if (!text.alignment) text.alignment = text.fits.includes(usual) ? usual : text.shared;
         }
         for (const row of grouped(({ cell }) => cell.row)) {
             // (One text beside another says little)

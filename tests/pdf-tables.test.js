@@ -1258,6 +1258,18 @@ test('codes nearly as wide in the middle of their cells are centered though they
     assert.deepEqual(alignedOf(table).slice(1).map(row => row[1]).join(''), 'ccc');
 });
 
+test('amounts that fill their cells are at the right as the shorter ones, though they begin where the heading does', async () => {
+    const amounts = ['3.822.517,90', '24.544,10', '8.639.223,37', '6.370.103,12', '39.810,32', '6.981.055,66', '497,36'];
+    const first = 77.5 + widthOf('Nisan 2010', 12) + 4.3;
+    const xs = [72, first, first + 6 + widthOf(amounts[0], 12) + 4.9, 522];
+    const target = page().table(xs, levels(8), []);
+    target.text(77.5, 133, 'Dönem').text(first + 6, 133, 'Asıl').text(xs[2] + 5.5, 133, 'Not');
+    // (Rounding leaves the shorter ones a point further from the edge)
+    amounts.forEach((amount, i) => target.text(77.5, 151 + i * 18, `Nisan ${2010 + i}`).right(xs[2] - (amount.length > 10 ? 4.9 : 6.1), 151 + i * 18, amount).text(xs[2] + 5.5, 151 + i * 18, 'Yok'));
+    const [table] = tablesOf(await convert(target));
+    assert.equal(alignedOf(table).slice(1).map(row => row[1]).join(''), 'rrrrrrr');
+});
+
 test('a title nearer to the table\'s side than the cells\' texts gets no negative indent', async () => {
     const rows = [['Gelir', 'Tutar'], ['Kira', '5.000'], ['Maaş', '15.000'], ['B. Giderler'], ['Elektrik', '500'], ['Su', '150']];
     const target = across(page(), levels(6), [72, 522]);
