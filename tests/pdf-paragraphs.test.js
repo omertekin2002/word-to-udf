@@ -908,3 +908,33 @@ test('a bold label that all but reaches the values\' tab stop is parted from its
     for (const [label, value] of rows) assert.ok(lines.includes(`${label}→${value}`), lines.join('|'));
     assert.ok(lines.includes('Yarısında kalan'), lines.join('|'));
 });
+
+test('a heading over a line drawn for the next column has no blank before it', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, prose('Taraflar', 9)).text(72, 130, 'Dönem', { font: 'B' }).text(260, 130, 'Ödenen', { font: 'B' }).line(200, 132, 380, 132);
+    page.text(72, 170, 'Ad Soyad:').text(140, 170, 'Ayşe').line(130, 172, 300, 172).text(72, 210, prose('Kiracı', 9));
+    const all = texts(await convert(page));
+    const at = all.findIndex(text => text.includes('Dönem'));
+    assert.ok(!/_/.test(all[at]), all.join('|'));
+    // What is filled in beside its label still stands on a blank
+    assert.ok(all.some(text => /^Ad Soyad:.*Ayşe/.test(text)));
+});
+
+test('a marker\'s color that starts in the space before a text is no box to tick', async () => {
+    const page = new PdfPage().text(72, 100, prose('Taraflar', 9)).text(72, 130, '1-');
+    page.fill(84, 120, 95.3, 133.8, '1 1 0').fill(95.3, 120, 190, 133.8, '1 1 0').text(95.3, 130, 'Hâl böyleyken').text(192, 130, 'mal sahibi onarımı üstlenmiştir.');
+    assert.ok(!/[☐☑☒]/.test(texts(await convert(page)).join('|')));
+});
+
+test('a date broken over the page is whole past the header of the second page', async () => {
+    const first = new PdfPage();
+    let y = first.paragraph(100, prose('Taraflar', 60), { leading: 20 });
+    while (y < 740) y = first.paragraph(y, prose('Kiracı', 24), { leading: 20 });
+    first.text(72, 760, 'Banka şubesi kira bedelini ödemiştir ve icra memuru bu bedeli tam olarak 04-');
+    const second = new PdfPage().centered(32, 'ÖRNEK BAROSU');
+    second.text(72, 58, '01-2018 tarihinde elden almıştır.');
+    second.paragraph(88, prose('Kefil', 40), { leading: 20 });
+    const all = texts(await convert(first, second));
+    assert.ok(all.some(text => text.includes('04-01-2018 tarihinde')), all.join('|'));
+    assert.ok(all.some(text => text === 'ÖRNEK BAROSU') || !all.join('|').includes('BAROSU'));
+});

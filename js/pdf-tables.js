@@ -1248,7 +1248,7 @@ function addTextRows(table, page) {
         const lines = isClosed ? joinCells(cutSpans(textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[row], y1: y }), xs), xs.slice(1, -1)) : [];
         if (lines.length < 3 || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return [];
         // (Labels, each of a row of its own, can fill their column as prose does)
-        const rows = (areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true)) || proseRows(lines, xs.slice(1, -1)) || labelRows(lines, xs.slice(1, -1));
+        const rows = (areProse(lines, xs.slice(1, -1)) ? null : tableRows(lines, xs.slice(1, -1), true)) || labelRows(lines, xs.slice(1, -1)) || proseRows(lines, xs.slice(1, -1));
         // Paragraphs one under the other in the cells of a row begin level too, but a row's first cell is short
         const isShort = own => own.filter(({ spans }) => spans[0].from < xs[1]).length <= 1;
         if (rows && rows.filter(isShort).length < rows.length * 0.75) return [];
