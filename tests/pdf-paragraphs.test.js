@@ -981,3 +981,10 @@ test('a sentence that starts a line of a quotation starts no paragraph, though p
     const all = texts(await convert(page));
     assert.ok(all.some(text => text.startsWith('Kefil') && text.endsWith('talep olunur.')), all.join('|'));
 });
+
+test('a line in bold whose sentence goes on in the next one is no heading', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, filled(72, 516, 1)).text(72, 108, filled(72, 518, 5, { last: 'etmiştir.' }));
+    page.text(72, 126, filled(72, 517, 9, { first: 'Kefil bunu bilmektedir. Kiracı' }), { font: 'B' }).text(72, 144, `${filled(72, 510, 3)}`).text(72, 162, 'talep olunur.');
+    assert.equal(texts(await convert(page)).length, 1);
+});

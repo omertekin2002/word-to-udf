@@ -1150,3 +1150,13 @@ test('a numbered list in the column beside another text is no table', async () =
     const shown = texts(parsed.elements).join(' ');
     assert.ok(shown.includes('6)') && shown.indexOf('6)') < shown.indexOf('Sağdaki'), shown.slice(0, 400));
 });
+
+test('a line that repeats in the outer half of the top margin is the header, however close the text begins', async () => {
+    const pages = [0, 1, 2].map(number => {
+        const page = new PdfPage().centered(30, 'Örnek Tarım Ürünleri Hukuk Birimi', { size: 10 });
+        const last = page.paragraph(50, `${number + 1}. sayfada ${Array(number === 1 ? 12 : 36).fill('tarafların sunduğu belgeler incelenmiştir ve').join(' ')} karar verilmiştir.`, { size: 10, leading: 20 });
+        return page.text(72, last, `Bu sayfa ${['burada', 'orada', 'şimdi'][number]} biter.`, { size: 10 });
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(!JSON.stringify(parsed.elements.map(({ runs }) => runs && runs.map(({ text }) => text).join(''))).includes('Hukuk Birimi'));
+});

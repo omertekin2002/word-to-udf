@@ -1165,3 +1165,19 @@ test('columns part where the lines drawn cell by cell meet, however the texts st
     assert.deepEqual(viewOf(table), rows.map(cells => cells.join(' · ')));
     assert.deepEqual(Array.from(table.columnWidths, Math.round), [180, 140, 130]);
 });
+
+test('a text that fills its column up to a word\'s space from the next one parts from it', async () => {
+    const target = page({ after: 0 });
+    for (const y of [120, 138, 262]) target.line(72, y, 522, y);
+    const size = 11;
+    const left = ['Kiracı bedeli ödemediğini bildirmiştir', 'ama buna karşı çıkmıştır.', 'Kefil sözleşmeyi imzalamadığını söyler', 've imzayı kabul etmez.', 'Taraflar arasında başka bir anlaşma yok', 've belge sunulmamıştır.'];
+    const x = 77 + Math.max(...left.map(text => widthOf(text, size))) + size * 0.57;
+    target.line(72, 120, 72, 262).line(522, 120, 522, 262).text(130, 133, 'İddia', { font: 'B', size }).text(x + 60, 133, 'Yanıt', { font: 'B', size });
+    left.forEach((text, i) => {
+        const y = 151 + i * 13 + Math.floor(i / 2) * 9;
+        target.text(77, y, text, { size }).text(x, y, i % 2 ? 'bildirilmiştir.' : 'Kiraya veren bunu reddetmiş ve', { size });
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.ok(table.rows.every(({ cells }) => cells.length === 2), viewOf(table).join(' / '));
+    assert.ok(viewOf(table)[1].startsWith(`${left[0]} ${left[1]} · Kiraya veren`), viewOf(table).join(' / '));
+});

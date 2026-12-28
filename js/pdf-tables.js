@@ -610,7 +610,7 @@ function textColumns(rows) {
     const spans = rows.map(spansOf);
     const parted = spans.filter(own => own.length > 1);
     if (parted.length < 2) return null;
-    const columns = joinLoneColumns(joinSpans(parted.flat(), size * 0.6), parted);
+    const columns = joinLoneColumns(joinSpans(parted.flat(), size * 0.55), parted);
     if (columns.length < 2 || columns.length > MAX_TABLE_COLUMNS) return null;
     const isIn = (span, column) => span.from < column.to && span.to > column.from;
     // Every column has to have text in more than one row

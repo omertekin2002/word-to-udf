@@ -3421,7 +3421,8 @@ class PdfParser {
         for (const own of byPage.values()) {
             const run = runOf(own);
             // (Notes at the foot of a page stand closer than the text's own lines: there, so much clearer than they)
-            const isClear = ({ gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) ||
+            // (What repeats in the outer half of the margin at the top is no text's beginning, however close that is)
+            const isClear = ({ y, group, gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) || (edge === 'header' && Boolean(group) && y < area.left * 0.5) ||
                 gap > (isSmall && next && next.size < area.size - 0.7 ? Math.max(size * 0.5, next.size * 0.56) : Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4));
             let last = run.length - 1;
             while (last >= 0 && !isClear(run[last]) && !running.has(run[last].group)) last--;
@@ -5150,7 +5151,8 @@ class PdfParser {
         const isStart = line.words.some(word => Math.abs(word.x0 - stroke.from) < line.size * 0.15);
         const isPast = isStart && stroke.to > line.x1 && stroke.to < line.x1 + line.size * 2;
         if (depth < 0.45 && isEnd(stroke.from) && (isEnd(stroke.to) || isPast)) return true;
-        return this.isFilledIn(stroke, line, page.lines) && line.words.some(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+        const first = line.words.find(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
+        return Boolean(first) && this.isFilledIn(stroke, line, page.lines) && (!this.isUnderColumn(stroke, line) || Math.abs(first.x0 - stroke.from) <= line.size * 0.25);
     }
 
     /**
@@ -5206,12 +5208,18 @@ class PdfParser {
         if (this.isTopOfRows(stroke, line, lines)) return false;
         const before = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4);
         const depth = (stroke.at - line.y) / line.size;
-        if (before.length === 0 || depth <= -0.2 || depth >= 0.9) return false;
-        // What stands far to the left of a text with a line under and past it is another column's, and the text a
-        // heading there, unless it says that something follows. (A line that ends with an amount is over a total)
-        const label = before[before.length - 1];
+        return before.length > 0 && depth > -0.2 && depth < 0.9;
+    }
+
+    /**
+     * Whether a line drawn under a text and past it is the border under another column's heading: what stands
+     * before it is far to its left and doesn't say that something follows. (A line that ends with an amount is
+     * over a total.)
+     */
+    isUnderColumn(stroke, line) {
+        const label = line.words.filter(word => word.x1 <= stroke.from + line.size * 0.4).pop();
         const over = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1).pop();
-        return !over || stroke.to - over.x1 <= line.size * 0.6 || /:$/.test(label.text) || stroke.from - label.x1 <= line.size * 1.2;
+        return Boolean(label && over) && stroke.to - over.x1 > line.size * 0.6 && !/:$/.test(label.text) && stroke.from - label.x1 > line.size * 1.2;
     }
 
     /** Find the few rows of a table at the foot of a page that only the next page shows to be one: see tableStart */
@@ -5274,7 +5282,7 @@ class PdfParser {
                 else alone.push(stroke);
                 continue;
             }
-            if (this.isTopOfRows(stroke, line, lines)) continue;
+            if (this.isTopOfRows(stroke, line, lines) || this.isUnderColumn(stroke, line)) continue;
             const isLevel = stroke.at < line.y + line.size * 0.45;
             const over = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
             if (isTwin || !(this.isFilledIn(stroke, line, lines) || (isLevel && over.length === 0))) continue;
@@ -7047,9 +7055,10 @@ class PdfParser {
         // A heading in bold, not a sentence in bold that happens to begin or end with a line
         const isHeading = own => !SENTENCE_END.test(own.text) || own.text.endsWith(':');
         if (above === 'bold') return isOtherWeight && isHeading(last) && group.every(other => this.weightOf(other) === 'bold');
-        // (Nor one whose bold words go on in the next line, but for a heading of two lines)
+        // (Nor one whose bold words go on in the next line, but for a heading of two lines, or whose sentence does
+        // where the next word had no room)
         const isTwoLines = ahead && this.weightOf(ahead) === 'bold' && !SENTENCE_END.test(ahead.text) && ahead.x1 + ahead.size * 4 < ahead.right;
-        const isCarriedOn = ahead && !isTwoLines && ahead.y - line.y <= (line.y - last.y) * 1.3 && (this.weightOf(ahead) === 'bold' || (/^\p{Ll}/u.test(ahead.text) && ahead.words[0].chars[0].bold));
+        const isCarriedOn = ahead && !isTwoLines && ahead.y - line.y <= (line.y - last.y) * 1.3 && (this.weightOf(ahead) === 'bold' || (/^\p{Ll}/u.test(ahead.text) && (ahead.words[0].chars[0].bold || line.x1 + this.neededRoom(line, ahead) >= area.right - 1.5)));
         return isOtherWeight && isHeading(line) && (!isCarriedOn || this.isUpper(line));
     }
 
@@ -7897,6 +7906,9 @@ class PdfParser {
             const { x0, x1 } = cellOf.get(paragraph);
             return { before: paragraph.lines[0].x0 - x0, after: x1 - paragraph.lines[0].x1 };
         };
+        /** The widths of texts that differ, and by how much at most */
+        const widthsOf = texts => texts.map(({ lines: [line] }) => line.x1 - line.x0).sort((a, b) => a - b).reduce((own, width) => (width - (own[own.length - 1] || 0) > 1.6 ? [...own, width] : own), []);
+        const spreadOf = texts => { const widths = widthsOf(texts); return widths.length > 1 ? widths[widths.length - 1] - widths[0] : 0; };
         const isDrawn = paragraph => Boolean(cellOf.get(paragraph).borders.left && cellOf.get(paragraph).borders.right);
         for (const paragraphs of columns.values()) {
             // Texts of one width are level at both ends and in their middles: what tells is where those of
@@ -7904,17 +7916,16 @@ class PdfParser {
             const places = [
                 ['left', ({ lines: [line] }) => line.x0, () => true],
                 // (The more the widths of texts on one middle differ, the surer it is)
-                ['center', middleOf, (own, spread) => { const { before, after } = slackOf(own); return Math.abs(before - after) <= Math.max(4, (before + after) * 0.1, spread * 0.5); }],
+                ['center', middleOf, (paragraph, own) => {
+                    const { before, after } = slackOf(paragraph);
+                    return Math.abs(before - after) <= Math.max(4, (before + after) * 0.1, spreadOf(own) * 0.5) || widthsOf(own).length > 2;
+                }],
                 ['right', ({ lines: [line] }) => line.x1, own => slackOf(own).after <= slackOf(own).before + 1]
             ].map(([alignment, placeOf, isPlausible]) => {
                 const best = heaviestGroup(paragraphs.map(paragraph => [placeOf(paragraph), 1]), 0.6);
                 const own = paragraphs.filter(paragraph => Math.abs(placeOf(paragraph) - best.value) <= 0.6);
-                const spreadOf = texts => {
-                    const widths = texts.map(({ lines: [line] }) => line.x1 - line.x0);
-                    return most(widths) - least(widths);
-                };
                 // (Between lines drawn at its sides, a text has to stand in its cell that way)
-                return { alignment, own, isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 1.6, isShown: spreadOf(own) > 1.6 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, spreadOf(own))) };
+                return { alignment, own, isInValues: spreadOf(own.filter(paragraph => cellOf.get(paragraph).row > 0)) > 0, isShown: spreadOf(own) > 0 && own.length >= paragraphs.length * 0.6 && own.every(paragraph => !isDrawn(paragraph) || isPlausible(paragraph, own)) };
             });
             // (A heading is often set another way than what is under it)
             const [shown] = places.filter(({ isShown }) => isShown).sort((a, b) => b.isInValues - a.isInValues || b.own.length - a.own.length);
