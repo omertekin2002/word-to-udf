@@ -919,6 +919,21 @@ test('Turkish letters that Word names by their glyphs\' order get their own name
     }
 });
 
+test('the Ş of a heading in a font without other such letters isn\'t written as ı', async () => {
+    const write = async (text, letters, named, file = null) => {
+        const { map, codes } = mapWithRun(text, letters, named);
+        const { font, objects } = compositeFont(map, { widths: narrowSpace });
+        const fonts = { C: file ? font.replace('/StemV 80', '/StemV 80 /FontFile2 @file') : font };
+        return texts(await convert(new PdfPage().codes(72, 100, codes), { fonts, objects: file ? { ...objects, file: { dictionary: '', data: file } } : objects }));
+    };
+    const heading = 'İŞ SÖZLEŞMESİ';
+    assert.deepEqual(await write(heading, '  İŞ', '  İı', fontWithLetters('ĞğİŞş')), [heading]);
+    // Without the font's table, among capitals only, or where the next one is no Turkish letter
+    assert.deepEqual(await write(heading, '  İŞ', '  İı'), [heading]);
+    assert.deepEqual(await write('İŞ YERİ eşya', '  İŞş', '  İıĲ'), ['İŞ YERİ eşya']);
+    for (const text of ['İlk yarı', 'İLK yarı', 'İl ı bendi']) assert.deepEqual(await write(text, '  İı', '  İı'), [text]);
+});
+
 test('a font embedded in part twice has its own name, without either tag', async () => {
     const familyOf = async name => {
         const { font, objects } = compositeFont(mapOf(REPLY), { widths: narrowSpace });

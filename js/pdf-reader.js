@@ -753,13 +753,15 @@ const GLYPH_NEIGHBORS = 'ĞğİŞş';
  * @param {Map<number, string>} map - The letters by code
  * @param {?function(): Promise<?Map<number, Set<string>>>} readGlyphs - See PdfFile.fonts: asked only when
  *   the map has letters Turkish doesn't
- * @returns {Promise<Map<number, string>>} The right letters by code
+ * @returns {Promise<Map<number, string>>} The right letters by code; '?Ş' for an `ı` that may be an `Ş`,
+ *   which only the letters around it tell
  */
 async function misnamedLetters(map, readGlyphs) {
     const letters = [...map];
     const found = new Map();
+    const isAfterCapital = code => map.get(code - 1) === 'İ';
     const isTwice = letters.filter(([, text]) => text === 'ı').length > 1;
-    const odd = letters.filter(([, text]) => /^[ĠġĢĲ]$/.test(text) || (isTwice && text === 'ı'));
+    const odd = letters.filter(([code, text]) => /^[ĠġĢĲ]$/.test(text) || (text === 'ı' && (isTwice || isAfterCapital(code))));
     if (odd.length === 0) return found;
     // The embedded font itself tells, if it still has its table of letters
     const glyphs = readGlyphs ? await readGlyphs() : null;
@@ -775,8 +777,10 @@ async function misnamedLetters(map, readGlyphs) {
         if (at < 0 || at > 2) continue;
         const run = [...GLYPH_NEIGHBORS.slice(at)].map((right, i) => ({ code: first + i, right, read: String.fromCharCode(text.charCodeAt(0) + i) }))
             .filter(({ code, right, read }) => read !== right && map.get(code) === read);
-        const isHidden = run.every(({ code, read, right }) => !letters.some(([, other]) => other === right) && (read !== 'ı' || isTwice) && unknown.some(([own]) => own === code));
-        if (isHidden) for (const { code, right } of run) if (!found.has(code)) found.set(code, right);
+        const isHidden = run.every(({ code, right }) => !letters.some(([, other]) => other === right) && unknown.some(([own]) => own === code));
+        // (An `ı` after `İ` is right in a font that numbers its letters as it likes, unless there are more signs)
+        const isSure = isTwice || run.some(({ read }) => read === 'Ĳ');
+        if (isHidden) for (const { code, right, read } of run) if (!found.has(code)) found.set(code, read === 'ı' && !isSure ? `?${right}` : right);
     }
     return found;
 }
@@ -873,8 +877,16 @@ function markUnidentified(chars) {
  */
 function renameLetters(font, own) {
     const repaired = [];
-    for (const char of font.misnamed && font.misnamed.size > 0 ? own : []) {
-        const letter = font.misnamed.get(char.code);
+    if (!font.misnamed || font.misnamed.size === 0) return repaired;
+    // An `ı` that is never but among capitals is none
+    const isCapital = ({ text }) => /^\p{Lu}$/u.test(text);
+    const isAmongCapitals = code => {
+        const words = drawnWords(own).filter(word => word.some(char => char.code === code));
+        return words.every(word => word.length > 1 && word.every(char => char.code === code || !/^\p{L}/u.test(char.text) || isCapital(char)) && word.some(isCapital));
+    };
+    const letters = new Map([...font.misnamed].filter(([code, letter]) => letter.length === 1 || isAmongCapitals(code)).map(([code, letter]) => [code, letter.slice(-1)]));
+    for (const char of own) {
+        const letter = letters.get(char.code);
         if (!letter || char.isGiven || char.unread) continue;
         if (char.text !== letter) repaired.push(`${char.text} → ${letter}`);
         Object.assign(char, { text: letter, isRepaired: true });
