@@ -6021,12 +6021,44 @@ class PdfParser {
     }
 
     /**
+     * Part a bold label from its value where the label all but reaches the tab stop of the values around
+     * it, or runs over it: there is no gap to show the tab, and the two can look like one word. The first
+     * letter that isn't bold stands exactly at the stop.
+     */
+    partAtStops(lines) {
+        const isBold = ({ bold }) => Boolean(bold);
+        // The x where a line changes from bold to regular, once, and the gap there
+        const changes = lines.map(line => {
+            const chars = line.words.flatMap(word => word.chars);
+            const at = chars.findIndex(char => !isBold(char));
+            if (at < 1 || chars.slice(at).some(isBold) || Math.abs(chars[at].size - chars[at - 1].size) > 0.1) return null;
+            return { char: chars[at], x: chars[at].x0, gap: chars[at].x0 - chars[at - 1].x1 };
+        });
+        lines.forEach((line, i) => {
+            const own = changes[i];
+            if (!own || own.gap > line.size * 0.55 || own.gap < -line.size * 0.8) return;
+            const rows = lines.filter((other, k) => k !== i && Math.abs(k - i) <= 12 && changes[k] && changes[k].gap > line.size * 1.6 &&
+                Math.abs(changes[k].x - own.x) <= 0.5 && Math.abs(other.x0 - line.x0) <= SAME_POSITION);
+            if (rows.length < 2) return;
+            own.char.atStop = true;
+            line.words = line.words.flatMap(word => {
+                const at = word.chars.indexOf(own.char);
+                if (at < 1) return [word];
+                const part = (chars, more) => ({ ...word, ...more, chars, text: chars.map(char => char.text).join(''), x0: chars[0].x0, x1: most(chars.map(char => char.x1)) });
+                return [part(word.chars.slice(0, at), {}), part(word.chars.slice(at), { gap: Math.max(0, own.gap), spaces: 0, spacesWidth: 0 })];
+            });
+            line.text = line.words.map(word => word.text).join(' ');
+        });
+    }
+
+    /**
      * Mark the gaps in lines that a tab made: much wider than a space, or a wide gap whose text lines
      * up with other lines' (the names after "DAVACI :" and "VEKİLİ :")
      */
     markTabs(lines, area) {
         this.measureBlocks(lines, area);
         this.takeLeaders(lines, area);
+        this.partAtStops(lines);
         const wide = [];
         const hasSpaces = lines.some(line => line.words.some(word => word.spaces > 0));
         lines.forEach((line, at) => {
@@ -6071,7 +6103,7 @@ class PdfParser {
                 const isTyped = word.spaces > 1 && word.spacesWidth > word.gap * 0.8 && (!isLinedUp || word.chars[0].ruled);
                 // (The space after a number that only wrapped to the start of its line is stretched like the others)
                 const isLikeOthers = isAfterMarker && line.isStretched && line.words.length > 3 && !isLinedUp && Math.abs(word.gap - median(line.words.slice(2).map(other => other.gap))) <= line.size * 0.03;
-                word.tab = Boolean(word.hasLeader) || (word.gap > Math.max(line.size * 1.6, line.usualGap * 2.5) && !isTyped && !isLikeOthers) ||
+                word.tab = Boolean(word.hasLeader || word.chars[0].atStop) || (word.gap > Math.max(line.size * 1.6, line.usualGap * 2.5) && !isTyped && !isLikeOthers) ||
                     (word.gap > line.size * 0.55 && isLinedUp && (isAfterLabel || word.gap > line.usualGap * 1.8)) ||
                     (isAfterMarker && !isLikeOthers && word.gap > Math.max(line.size * 0.45, line.usualGap * 1.3)) ||
                     (Boolean(word.chars[0].startsColumn) && word.gap > line.size * (word.chars[0].startsColumn === 'labelled' ? 0.8 : 0.55) && isLinedUp);

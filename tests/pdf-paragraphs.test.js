@@ -895,3 +895,16 @@ test('the words of a justified paragraph in a narrow column keep their order, ho
     assert.equal(texts(parsed)[0], `${rows.join(' ')} ispatlanamamıştır.`);
     assert.equal(texts(parsed).at(-1), `${next.join(' ')} tutar ödenmiştir.`);
 });
+
+test('a bold label that all but reaches the values\' tab stop is parted from its value', async () => {
+    const page = new PdfPage();
+    const rows = [['DAVACI', 'Lale Örnek'], ['DAVA DEĞERİ:', '12.500,00 TL'], ['KONU', 'İtirazın iptali'], ['ADRES', 'Örnek Mahallesi']];
+    const x = 71 + widthOf(rows[1][0], 12) + 0.02;
+    rows.forEach(([label, value], i) => page.text(71, 100 + i * 17, label, { font: 'B' }).text(x, 100 + i * 17, value));
+    // A word bold in part, elsewhere and where no other row has a value
+    page.text(71, 240, 'Yarı', { font: 'B' }).text(71 + widthOf('Yarı', 12), 240, 'sında kalan');
+    const result = await convertPdf(buildPdf([page]));
+    const lines = texts(result.parsed);
+    for (const [label, value] of rows) assert.ok(lines.includes(`${label}→${value}`), lines.join('|'));
+    assert.ok(lines.includes('Yarısında kalan'), lines.join('|'));
+});
