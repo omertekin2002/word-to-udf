@@ -1590,3 +1590,25 @@ test('a sentence alone on its page that ends as far from the edge as it is inden
     assert.notEqual(last.alignment, 'center');
     assert.ok(Math.abs((last.leftIndent || 0) + (last.firstLineIndent || 0) - 21) < 2);
 });
+
+test('titles over one another in the middle show the right margin where a table\'s texts are justified up to less', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [103, 514, 10];
+    const title = (y, text) => page.text((left + right - widthOf(text, 12, 'B')) / 2, y, text, { font: 'B' });
+    const cell = (y, lines) => lines.forEach((text, i) => page.text(230, y + i * 13, text, { size, wordSpacing: i < lines.length - 1 ? (507 - 230 - widthOf(text, size)) / (text.split(' ').length - 1) : 0 }));
+    title(80, 'ÖRNEK TESPİT VE HESAP ÇİZELGELERİ');
+    ['Tarafların sunduğu belgeler incelenmiş ve sözleşmenin feshine dair ihtar', 'süresinde gönderilmiş, tutanakların birer örneği verilmiş ancak sonuç', 'alınamamıştır.'].forEach((text, i) => page.text(left, 110 + i * 13, text, { size }));
+    title(180, 'Madde 1 - Örnek Çalışma');
+    let y = 200;
+    for (const label of ['Bildirimler', 'Ödeme Planı', 'Yıllık İzin', 'Hesaplama']) {
+        page.text(left + 5, y, label, { size, font: 'B' });
+        cell(y, ['Örnek heyet kamera görüntülerini iş saatinde', 'almış ve bir örneğini saklamış olup bu konuda', 'tutanak düzenlenmiştir.']);
+        y += 46;
+    }
+    title(y + 10, 'Madde 2 - Örnek Yükümlülüğü ve Sonuçları');
+    page.text(left, y + 40, 'Deneme beyanı kabul edilmiştir.', { size });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const titles = Array.from(parsed.elements).filter(element => element.type === 'paragraph' && /^(ÖRNEK|Madde)/.test(textOf(element)));
+    assert.deepEqual(titles.map(({ alignment }) => alignment), ['center', 'center', 'center'], String(parsed.pageSetup.rightMargin));
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - (595.28 - right)) < 1.5, String(parsed.pageSetup.rightMargin));
+});

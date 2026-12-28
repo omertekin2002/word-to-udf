@@ -4063,14 +4063,27 @@ class PdfParser {
         const edge = this.commonEdge(outward);
         // The outermost place enough justified lines end at, else the edge the ragged lines show
         const ends = heaviestGroup(long.map(line => [line.x1, 1]), 1.5);
-        const justified = this.isJustifiedAt(ends.value, long);
+        const isSetIn = line => line.x0 > left + 20;
+        // The values of a table without lines can be justified up to a little before the text's own edge, which
+        // titles of other lengths in the middle, all over the same place, show then
+        const titles = lines.filter(line => isSetIn(line) && !line.words.slice(1).some(word => word.gap > line.size * 1.6));
+        const placeOf = line => line.x0 + line.x1 - left;
+        const inTable = this.isJustifiedAt(ends.value, long) && !long.some(line => !isSetIn(line) && Math.abs(line.x1 - ends.value) <= 1.5 && this.isStretched(line));
+        const titled = inTable ? titles.map(placeOf).find(to => {
+            const own = titles.filter(line => Math.abs(placeOf(line) - to) <= 0.6);
+            return own.length > 1 && most(own.map(line => line.x0)) - least(own.map(line => line.x0)) > 3 && to > ends.value + SAME_POSITION && to <= ends.value + 20 && !lines.some(line => line.x1 > to + 1.5);
+        }) : undefined;
+        const justified = titled === undefined && this.isJustifiedAt(ends.value, long);
         const furthest = most(long.map(line => line.x1), left + 1);
         const isRare = at => lines.filter(line => line.x1 > at + 3).length <= Math.max(1, lines.length * 0.05);
         const mirrored = width - left;
         let right = furthest;
         let isSure = justified;
         let isApart = false;
-        if (justified) {
+        if (titled !== undefined) {
+            right = titled;
+            isSure = true;
+        } else if (justified) {
             const flush = edges.filter(({ isFlush }) => isFlush);
             const outer = clusterPositions(flush.map(({ from }) => from), 0.7).filter(at => flush.filter(({ from }) => Math.abs(from - at) <= 1).length >= 3);
             // (Words too long for their lines run out of a text whose other lines all end level)
@@ -4090,7 +4103,6 @@ class PdfParser {
         }
         // A line in the middle between two places shows that the text goes from the one to the other, as a line
         // drawn there does, or a footer with a text at each end
-        const isSetIn = line => line.x0 > left + 20;
         const isBetween = to => lines.some(line => isSetIn(line) && Math.abs(line.x0 + line.x1 - left - to) <= 1);
         if (!justified && lines.some(isSetIn)) {
             // (Lines that wrapped show between which two places it ends)
@@ -8282,7 +8294,8 @@ class PdfParser {
             const values = column.filter(({ cell, paragraph }) => cell.row > 0 && paragraph.lines.length === 1);
             const ranges = { left: ({ x0 }) => x0, right: ({ x1 }) => x1, center: ({ x0, x1 }) => (x0 + x1) / 2 };
             const [exact, ...others] = Object.keys(ranges).map(alignment => ({ alignment, range: rangeOf(values.map(ranges[alignment])) })).sort((a, b) => a.range - b.range);
-            const isExact = values.length > 1 && exact.range <= 0.02 && rangeOf(values.map(({ x0, x1 }) => x1 - x0)) > 0.3 && others[0].range > 0.1;
+            const isExact = values.length > 1 && rangeOf(values.map(({ x0, x1 }) => x1 - x0)) > 0.3 &&
+                ((exact.range <= 0.02 && others[0].range > 0.1) || (values.length > 2 && exact.range <= 0.05 && others[0].range > 0.3));
             const shown = sharedAlignments(column.flatMap(({ paragraph }) => paragraph.lines));
             for (const text of column) {
                 const { cell, paragraph: { lines } } = text;
@@ -8293,12 +8306,16 @@ class PdfParser {
                     left: Math.abs(text.x0 - cell.x0 - cell.insetLeft), right: Math.abs(cell.x1 - text.x1 - cell.insetRight),
                     center: Math.abs(text.x0 - cell.x0 - (cell.x1 - text.x1)) / 2
                 };
+                // (Two lines, one much shorter, are level on one side only)
+                const [level, ...uneven] = Object.keys(ranges).map(alignment => ({ alignment, range: rangeOf(lines.map(ranges[alignment])) })).sort((a, b) => a.range - b.range);
+                text.isLevel = lines.length === 2 && level.range <= 0.1 && uneven[0].range > 3;
                 const [nearest, next] = Object.keys(apart).sort((a, b) => apart[a] - apart[b]);
                 text.fits = Object.keys(apart).filter(key => apart[key] <= 1.3);
                 const isClear = text.fits.length > 0 && apart[next] - apart[nearest] >= 0.5;
                 text.margin = isClear ? nearest : null;
                 const [found] = byColumn.every(other => other && other.alignment === byColumn[0].alignment) ? byColumn : [null];
-                if (own.length > 0 && own.every(alignment => alignment === own[0] && alignment !== null && alignment !== 'left')) [text.alignment] = own;
+                if (text.isLevel) text.alignment = level.alignment;
+                else if (own.length > 0 && own.every(alignment => alignment === own[0] && alignment !== null && alignment !== 'left')) [text.alignment] = own;
                 else if (own.filter(alignment => alignment === 'left').length > own.length / 2) text.alignment = 'left';
                 // (Texts indented alike can stand in the middle of a cell by chance. That texts away from the
                 // right margin end alike is the chance, as with numbers nearly as wide)
@@ -8310,7 +8327,7 @@ class PdfParser {
                 else if (isClear) text.alignment = nearest;
             }
             // A text at its own margin that only happens to end or begin level with texts aligned otherwise isn't aligned with them
-            const isAlone = text => text.margin && text.alignment && !text.fits.includes(text.alignment) &&
+            const isAlone = text => !text.isLevel && text.margin && text.alignment && !text.fits.includes(text.alignment) &&
                 !column.some(other => other !== text && other.alignment === text.alignment);
             for (const text of column.filter(isAlone)) text.alignment = text.margin;
             // (Those a little further from the margin than the others were read as aligned by themselves)

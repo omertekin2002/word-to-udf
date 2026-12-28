@@ -1665,6 +1665,12 @@ function openTables(rules, fills, page, letters) {
                 const isParted = xs => xs.length > 0 && xs.every(x => spans.some(({ to }) => to <= x + 1) && spans.some(({ from }) => from >= x - 1) && !spans.some(({ from, to }) => from < x - 1 && to > x + 1));
                 if ((spans.length > 0 && near.some(own => isParted(emptyStrips(own)))) || (!isOne && (headingLine(stack[i], stack[i + 1], page) || (linesOf(i).length > 0 && headingBefore(stack[i], page))))) isRow[i] = 'filled';
             });
+            // Between lines drawn cell by cell, all with the same cells, a label whose value is empty is a row, too
+            const cellsOf = rule => (isParted(rule) ? rule.parts.map(({ from }) => Math.round(from)).join() : null);
+            isRow.forEach((isOne, i) => {
+                const own = isOne === false ? textSpans(page.lines, { ...box, y0: stack[i].at, y1: stack[i + 1].at }) : [];
+                if (own.length === 1 && own[0].spans.length === 1 && cellsOf(stack[i]) && cellsOf(stack[i]) === cellsOf(stack[i + 1]) && [i - 1, i + 1].some(k => isRow[k] === true && cellsOf(stack[k]) === cellsOf(stack[k + 1]) && cellsOf(stack[k]) === cellsOf(stack[i]))) isRow[i] = 'filled';
+            });
             // Right under a heading, the rest of a row that the page's end cut can be empty
             isRow.forEach((isOne, i) => {
                 if (!isOne && isRow[i + 1] && textSpans(page.lines, { ...box, y0: stack[i].at, y1: stack[i + 1].at }).length === 0 && headingLine(stack[i], stack[i + 2], page)) isRow[i] = 'empty';

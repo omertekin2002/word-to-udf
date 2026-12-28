@@ -1941,3 +1941,34 @@ test('under a colored heading without lines, each of several totals further in i
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(viewOf(table), rows.map(cells => cells.join(' · ')));
 });
+
+test('a name in two lines is aligned as they are, and values with one middle stand in the middle', async () => {
+    const target = new PdfPage();
+    const [xs, size] = [[72, 170, 204, 238, 272, 306], 10];
+    // The shorter line of each name begins under the longer one
+    const names = xs.slice(1, -1).map(x => x + 9);
+    target.table(xs, [100, 132, 150, 168], [], { size });
+    target.text(77, 113, 'Örnek ölçüt', { size });
+    names.forEach((x, i) => target.text(x, 113, 'Aday', { size }).text(x, 126, 'ABCD'[i], { size }));
+    ['Birinci', 'İkinci'].forEach((name, r) => {
+        target.text(77, 145 + r * 18, name, { size });
+        xs.slice(1, -1).forEach((x, i) => target.text(x + 12, 145 + r * 18, String(45 + r * 36), { size }));
+    });
+    const codes = ['F-6700', 'A-8453', 'C-4790', 'WM-607', 'II-230'];
+    const [left, middle, right] = [72, 360, 430];
+    codes.forEach((code, i) => target.line(left, 300 + i * 13, right, 300 + i * 13).text(77, 309 + i * 13, `Örnek kayıt ${i}`, { size }).text(395 - widthOf(code, size) / 2, 309 + i * 13, code, { size }));
+    target.line(left, 365, right, 365).line(left, 300, left, 365).line(right, 300, right, 365).line(middle, 300, middle, 365);
+    const tables = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(tables[0].rows[0].cells).slice(1).map(cell => blocksOf(cell)[0].alignment), ['left', 'left', 'left', 'left']);
+    assert.deepEqual(Array.from(tables[1].rows, row => blocksOf(row.cells[1])[0].alignment), codes.map(() => 'center'));
+});
+
+test('a label with an empty value is a row where every cell has a line of its own', async () => {
+    const target = new PdfPage();
+    const rows = [['Ek Koşullar', ''], ['Süre', '47 ay'], ['Bedel', '68.361,16 TL'], ['İrtibat Kişisi', 'Örnek Kişi'], ['Taraflar', 'Örnek Ltd. Şti.']];
+    for (let i = 0; i <= rows.length; i++) target.line(72, 100 + i * 16, 216, 100 + i * 16).line(216.4, 100 + i * 16, 523, 100 + i * 16);
+    rows.forEach((cells, i) => cells.forEach((text, k) => text && target.text([78, 222][k], 112 + i * 16, text, { size: 10 })));
+    const tables = tablesOf(await convert(target));
+    assert.equal(tables.length, 1);
+    assert.equal(tables[0].rows.length, 5);
+});
