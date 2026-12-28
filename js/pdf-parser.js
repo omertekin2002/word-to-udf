@@ -3271,7 +3271,10 @@ class PdfParser {
             const { value, gap, label, isBare, hasSign, isNamed } = number;
             const name = restOf(number, ' ').toLocaleLowerCase('tr');
             if (table || value < 1 || (value >= 1900 && value < 2100) || !(y < page.height * 0.075 || (isSmall && y < page.height * 0.12))) return false;
-            if (!/\p{L}{2}/u.test(name) || (!isNamed && NUMBERED_PART.test((label || name).toLocaleLowerCase('tr'))) || (isBare ? /[:#]\s*$/.test(label) : gap < 8)) return false;
+            // (An address can have its own number at the start of the next line: "Çiçek Sokak No:   2 / 152 K: 3")
+            const { line } = number;
+            const hasOwn = page.lines.some(other => other.y > line.y && other.y - line.y < line.size * 1.6 && Math.abs(other.x0 - line.x0) <= 1 && /^\d/.test(other.text));
+            if (!/\p{L}{2}/u.test(name) || (!isNamed && !hasOwn && NUMBERED_PART.test((label || name).toLocaleLowerCase('tr'))) || (isBare ? /[:#]\s*$/.test(label) : gap < 8)) return false;
             const having = new Set(alikeOf({ y, page }, number, other => restOf(other, ' ').toLocaleLowerCase('tr') === name)
                 .filter(unit => Math.abs(unit.size - size) < 0.3).map(unit => unit.page));
             const lacking = pages.filter(other => !having.has(other));
@@ -4941,7 +4944,9 @@ class PdfParser {
             // Word draws a line across the page over notes that go on from the page before,
             // other programs a short one: there the last note must have stopped in the middle
             const goesOn = isRunOn && Math.abs(below[0].size - this.notesPage.size) <= 0.5 && below[0].y - separator.at < size * 3 &&
-                (!isShort || !this.notesPage.hasEnded);
+                (!isShort || !this.notesPage.hasEnded) &&
+                // (Not the last line of a table: the text under it names its source)
+                !(page.tables || []).some(table => Math.abs(table.y1 - separator.at) <= 1.5 && table.ys.length > 2);
             if (!goesOn && !(isShort && this.isNoteMarked(below, body))) continue;
             if (this.isTableUnder(separator, body)) continue;
             page.textBottom = separator.at;
@@ -6846,7 +6851,11 @@ class PdfParser {
         // line no further down than those of a paragraph are, or one that starts further out than paragraphs do)
         const isClose = line.y > last.y && (last.pitchInside ? line.y - last.y <= last.pitchInside + 0.7 : Boolean(first.startsIn) && !line.startsIn && !line.isItem && line.x0 < first.x0 - SAME_POSITION);
         const isRagged = Boolean(area.ragged) && area.ragged.right === right && area.ragged.left === area.left && (goesOn || isClose);
-        const edge = (isRagged ? area.ragged.from : right) - 1.5;
+        // (Paragraphs have space between them, and here is none)
+        const isInside = Boolean(last.pitchInside) && line.y > last.y && line.y - last.y <= last.pitchInside + 0.7;
+        // (A line that stops a little short in the middle of a sentence, as close to the next, was broken there)
+        const isBroken = goesOn && isInside && Math.abs(last.x0 - line.x0) <= 0.6 && last.x1 - last.x0 > (right - area.left) * 0.6;
+        const edge = (isRagged ? area.ragged.from : right) - (isBroken ? last.size * 1.5 : 1.5);
         const isFull = last.x1 + needed >= edge || (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= edge);
         // A few words of another size can fill a line of their own
         const isAlike = Math.max(last.size, line.size) <= Math.min(last.size, line.size) * 1.6;
@@ -6884,14 +6893,12 @@ class PdfParser {
         // (A line between an item that isn't finished and the next of the list is its own, "Teknoloji Transfer Ofisi /
         // Koordinatörlüğünü,")
         const isFurtherOut = first.isItem && line.x0 < first.x0 - SAME_POSITION;
-        // (nor where paragraphs have space between them and here is none)
-        const isInside = Boolean(last.pitchInside) && line.y > last.y && line.y - last.y <= last.pitchInside + 0.7;
         const isEnded = /[.!?…]["”’')\]]*$/.test(last.text) ? !ORDINAL_END.test(last.text) : first.isEntry && !first.isFollowed;
         // (A line stretched to the edge isn't a paragraph's last)
         if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && this.isStretched(last))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one, but in a
         // quotation, all of which stands there
-        if (line.startsIn && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
+        if (line.startsIn && !isInside && !goesOn && !isSplit && !(line.isInset && last.isInset && Math.abs(line.right - last.right) <= SAME_POSITION) && Math.abs(line.x0 - first.x0) <= SAME_POSITION) return false;
         if (line.x0 <= first.x0 + SAME_POSITION) {
             // Under an item that ends a sentence, where the others like it hang, this isn't its second line
             const items = LIST_MARKER.test(first.words[0].text) && !goesOn && !isSplit && this.isFinished(last, line) ? (first.items || []).filter(({ start }) => Math.abs(start - first.x0) <= SAME_POSITION) : [];
@@ -7007,6 +7014,8 @@ class PdfParser {
         // Lines that start level are neither, unless they are as long as each other
         const isLevel = Math.abs(last.x0 - line.x0) <= SAME_POSITION;
         if (isLevel && Math.abs(last.x1 - line.x1) > SAME_POSITION) return null;
+        // (nor where another line of the paragraph starts level with them, too, and ends elsewhere)
+        if (isLevel && group.some(other => Math.abs(other.x0 - last.x0) <= 0.6 && Math.abs(other.x1 - last.x1) > SAME_POSITION * 2)) return null;
         // (nor where a sentence goes on under an item's text or in a text set in as a whole, as the next word had no room)
         if (isLevel && group.length > 1 && (startsWithMarker(group[0]) || Math.abs(last.x0 - group[0].x0) <= 0.6) && !SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line) >= area.right - 1.5) return null;
         const isSet = other => this.isStretched(other) && Math.abs(other.x1 - other.right) <= SAME_POSITION;

@@ -1362,13 +1362,13 @@ function openTables(rules, fills, page, letters) {
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });
             // Where a text fills its column up to the next, the strips of the rows over or under it show it
-            const lined = isRow.some(Boolean) ? cutFullCells(textSpans(page.lines, { ...box, y0: stack[0].at, y1: stack[stack.length - 1].at })) : [];
+            const lined = isRow.some(Boolean) || stack.some(rule => headingBefore(rule, page)) ? cutFullCells(textSpans(page.lines, { ...box, y0: stack[0].at, y1: stack[stack.length - 1].at })) : [];
             const linesOf = i => lined.filter(({ y, size }) => isBetween(y - size / 3, stack[i].at, stack[i + 1].at));
             isRow.forEach((isOne, i) => {
                 const near = isOne ? [] : [i - 1, i + 1].filter(k => isRow[k] === true).map(linesOf).filter(own => own.length > 0);
                 const spans = near.length > 0 && stack[i + 1].at - stack[i].at < page.height * 0.5 ? linesOf(i).flatMap(line => line.spans) : [];
                 const isParted = xs => xs.length > 0 && xs.every(x => spans.some(({ to }) => to <= x + 1) && spans.some(({ from }) => from >= x - 1) && !spans.some(({ from, to }) => from < x - 1 && to > x + 1));
-                if ((spans.length > 0 && near.some(own => isParted(emptyStrips(own)))) || (!isOne && headingLine(stack[i], stack[i + 1], page))) isRow[i] = 'filled';
+                if ((spans.length > 0 && near.some(own => isParted(emptyStrips(own)))) || (!isOne && (headingLine(stack[i], stack[i + 1], page) || (linesOf(i).length > 0 && headingBefore(stack[i], page))))) isRow[i] = 'filled';
             });
             // Right under a heading, the rest of a row that the page's end cut can be empty
             isRow.forEach((isOne, i) => {
@@ -1379,12 +1379,12 @@ function openTables(rules, fills, page, letters) {
                 // A title or a total between rows is one of them
                 while (to < isRow.length && (isRow[to] || (to > from && isRow[to + 1] && stack[to + 1].at - stack[to].at < 40))) to++;
                 if (to === from) continue;
-                const heading = headingLine(stack[from], stack[to], page);
+                const heading = headingLine(stack[from], stack[to], page) || headingBefore(stack[from], page);
                 // A single row can only be told by its heading
                 if (to - from === 1 && !heading) continue;
                 const tableOf = (own, colors = fills) => {
                     const table = gridOf(own, page, letters);
-                    return table && table.xs.length === 2 ? splitByText(splitByFills(table, colors), page) : null;
+                    return table && table.xs.length === 2 ? splitByText(splitByFills(table, colors), page) || splitAsBefore(table, page) : null;
                 };
                 const own = stack.slice(from, to + 1);
                 const split = to - from > 1 ? tableOf(own) : null;
@@ -1491,6 +1491,37 @@ function withOuterColumns(rules, page) {
 }
 
 /**
+ * The other lines of a row under the last line of a table: those that go on in its columns after a line
+ * without room for their first word, and what else its other columns hold as close as in the rows above
+ * @returns {Array<Object>} See textSpans
+ */
+function openRowRest(first, { x0, x1, xs, ys }, page) {
+    const cut = own => cutSpans(own, xs.slice(1, -1));
+    const all = { x0: -Infinity, x1: Infinity };
+    const columnOf = ({ from }) => xs.findLastIndex(x => from >= x - 1);
+    const steps = ys.slice(1).flatMap((y, i) => {
+        const own = textSpans(page.lines, { ...all, y0: ys[i], y1: y });
+        return own.slice(1).map((line, k) => line.y - own[k].y);
+    });
+    const inside = cut(textSpans(page.lines, { x0, x1, y0: ys[0], y1: ys[ys.length - 1] })).flatMap(line => line.spans);
+    const [start, ...lines] = cut(textSpans(page.lines, { ...all, y0: first.y - first.size * 0.5, y1: Infinity }, page.lines));
+    const own = [start];
+    const isWrapped = span => {
+        const upper = own.flatMap(line => line.spans).findLast(other => columnOf(other) === columnOf(span));
+        const [word] = span.words;
+        return Boolean(upper) && (/^(?:\(|\p{Ll})/u.test(word.text) || upper.to + word.x1 - word.x0 + first.size * 0.2 > xs[columnOf(upper) + 1] - Math.min(Math.max(0, upper.from - xs[columnOf(upper)]), first.size));
+    };
+    for (const line of lines) {
+        if (line.y - own[own.length - 1].y > most(steps, 0) + 0.5) break;
+        if (line.spans.some(({ from, to }) => from < x0 - 1 || to > x1 + 1 || xs.slice(1, -1).some(x => from < x - 1 && to > x + 1))) break;
+        const goesOn = line.spans.every(isWrapped);
+        if (!goesOn && !(own.length > 1 && line.spans.every(span => columnOf(span) > 0 && isLevelWith(span, inside)))) break;
+        own.push(line);
+    }
+    return own.slice(1);
+}
+
+/**
  * Give a table the row right over or under it that has no lines, as a heading or a total without
  * borders: two texts or more that line up with those in its columns
  */
@@ -1510,13 +1541,14 @@ function addOpenRows(table, page, tables) {
         const isHeading = isTop && all.length === xs.length - 1 && areBold(all) && all.every((span, i) => span.from >= xs[i] - 1 && span.to <= xs[i + 1] + 1) &&
             !areBold(textSpans(page.lines, { x0, x1, y0: table.ys[0], y1: table.ys[1] }).flatMap(own => own.spans));
         if (all.length < 2 || !all.every(span => isInColumn(span) && (isHeading || isLevelWith(span, inside)))) continue;
-        const at = isTop ? line.y - line.size * 1.1 : line.y + line.size * 0.35;
+        const rest = isTop ? [] : openRowRest(line, table, page);
+        const at = isTop ? line.y - line.size * 1.1 : (rest.length > 0 ? rest[rest.length - 1] : line).y + line.size * 0.35;
         const band = { x0, x1, y0: Math.min(at, edge), y1: Math.max(at, edge) };
         if (tables.some(other => other !== table && boxesTouch(other, band, -1))) continue;
         // Text that goes on in columns further away, such as names for signatures, is no row (words of a
         // justified line stand a little apart, too)
         const isNext = other => isBetween(isTop ? line.y - other.y : other.y - line.y, line.size * 0.5, line.size * 2.2);
-        if (textSpans(page.lines.filter(isNext), { x0, x1, y0: -Infinity, y1: Infinity }, page.lines).some(({ spans, size }) => spans.some((span, i) => i > 0 && span.from - spans[i - 1].to > size * 1.5))) continue;
+        if (rest.length === 0 && textSpans(page.lines.filter(isNext), { x0, x1, y0: -Infinity, y1: Infinity }, page.lines).some(({ spans, size }) => spans.some((span, i) => i > 0 && span.from - spans[i - 1].to > size * 1.5))) continue;
         const row = { at, rules: [] };
         const down = result.down.map(({ at: x, rules }) => ({ at: x, rules: [...rules, virtualRule(false, x, band.y0, band.y1)] }));
         const { rules } = result;
@@ -1774,6 +1806,32 @@ const repeats = ({ y, spans }, { before = [] }) => {
     const words = spans.flatMap(span => span.words);
     return before.some(line => Math.abs(line.y - y) <= 0.5 && words.every(({ text, x0 }) => line.words.some(word => word.text === text && Math.abs(word.x0 - x0) <= 0.5)));
 };
+
+/**
+ * The frame that a table of the page before goes on in, under its heading written again: a row or a rest of
+ * one shows too little of the columns, which are that table's
+ * @returns {?Object}
+ */
+function splitAsBefore(table, page) {
+    const { over, before = [] } = page;
+    const { x0, x1, y0, y1, across, down } = table;
+    if (!over || over.xs.length < 3 || down.length !== 2 || Math.abs(over.xs[0] - x0) > RULE_JOIN || Math.abs(over.xs[over.xs.length - 1] - x1) > RULE_JOIN) return null;
+    const xs = over.xs.slice(1, -1);
+    const lines = cutSpans(textSpans(page.lines, { x0, x1, y0, y1 }), xs);
+    const textOf = ({ spans }) => spans.flatMap(({ words }) => words.map(({ text }) => text)).join(' ');
+    const isHeading = lines.length > 1 && lines[0].spans.length > 1 && before.some(line => line.text === textOf(lines[0]));
+    if (!isHeading || lines.some(({ spans }) => spans.some(({ from, to }) => xs.some(x => from < x - 1 && to > x + 1)))) return null;
+    const added = xs.map(at => ({ at, rules: [virtualRule(false, at, y0, y1)] }));
+    const under = across.length === 2 ? [rowLine([lines[0]], lines[1], table)] : [];
+    return Object.assign(makeTable([across[0], ...under, ...across.slice(1)], [down[0], ...added, down[1]]), { rules: table.rules });
+}
+
+/** The edge, not drawn, over the heading written again of a table that goes on from the page before: see headingLine */
+function headingBefore({ at, from, to }, { over, before = [], lines }) {
+    if (!over || Math.abs(over.x0 - from) > RULE_JOIN || Math.abs(over.x1 - to) > RULE_JOIN) return null;
+    const line = lines.find(own => isBetween(at - own.y, 0, own.size * 0.8) && own.x0 < to && own.x1 > from);
+    return line && line.words.length > 1 && before.some(other => other.text === line.text && Math.abs(other.x0 - line.x0) <= 1.5) ? virtualRule(true, line.y - line.size * 1.1, from, to) : null;
+}
 
 /** Whether a page's first table can go on from the last one of the page before: it has the same columns */
 const goesOnFrom = ({ xs, y0 }, { over, lines }) => Boolean(over) && over.xs.length === xs.length && over.xs.every((x, i) => Math.abs(x - xs[i]) <= RULE_JOIN) &&
@@ -2240,7 +2298,7 @@ function findPageTables(page) {
         tables = tables.map(table => {
             const shaded = splitByFills(table, fills);
             if (holdsTable(table)) return partRows(shaded, page);
-            return (shaded.xs.length === 2 && splitByText(shaded, page)) || partRows(addTextRows(shaded, page), page);
+            return (shaded.xs.length === 2 && (splitByText(shaded, page) || splitAsBefore(shaded, page))) || partRows(addTextRows(shaded, page), page);
         });
         const isFree = box => !tables.some(table => boxesTouch(table, box, -1));
         tables.push(...openTables(alone, fills, page, letters).filter(isFree));

@@ -1160,3 +1160,82 @@ test('a line that repeats in the outer half of the top margin is the header, how
     const { parsed } = await convertPdf(buildPdf(pages));
     assert.ok(!JSON.stringify(parsed.elements.map(({ runs }) => runs && runs.map(({ text }) => text).join(''))).includes('Hukuk Birimi'));
 });
+
+test('the page number beside an address that goes on in the next line with its own number is the page\'s', async () => {
+    const pages = runningPages(3, (page, i) => page.text(72, 800, 'Örnek Mah. Çiçek Cad. No:', { size: 10 }).text(518, 800, String(i + 1), { size: 10 }).text(72, 811, '152 K: 3 Örnekköy', { size: 10 }), { bottom: 740 });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(!texts(parsed.elements).join(' ').includes('Çiçek'), texts(parsed.elements).join(' ').slice(-200));
+});
+
+test('the rest of a row in a frame under the heading written again keeps the columns of the page before', async () => {
+    const [left, middle, right] = [72, 200, 522];
+    const heading = (page, y) => page.text(110, y, 'Başlık', { font: 'B', size: 11 }).text(320, y, 'Değerlendirme', { font: 'B', size: 11 });
+    const first = new PdfPage();
+    first.paragraph(90, prose('Taraflar', 60));
+    first.line(left, 560, right, 560).line(left, 580, right, 580).line(left, 760, right, 760).line(left, 560, left, 760).line(right, 560, right, 760);
+    heading(first, 574);
+    const rows = [['Teslim', ['Belgeler süresinde sunulmuş ve taraflara tebliğ', 'edilmiştir.']], ['Bedel', ['Ödenen bedelin tamamı kayıtlara geçirilmiş olup', 'fark bulunmamaktadır.']],
+        ['Süre', ['Sürenin dolduğu ve ihtarın yapılmadığı açıkça', 'anlaşılmıştır.']], ['Çözüm', ['Anlaşma sağlanmış ancak bu yöndeki yeni bir tarih']]];
+    let y = 596;
+    for (const [label, lines] of rows) {
+        first.text(left + 6, y, label, { font: 'B', size: 11 });
+        lines.forEach((line, i) => first.text(middle + 6, y + i * 16, line, { size: 11 }));
+        y += lines.length * 16 + 12;
+        if (label !== 'Çözüm') first.line(left, y - 13, right, y - 13);
+    }
+    const second = new PdfPage().line(left, 72, right, 72).line(left, 108, right, 108).line(left, 72, left, 108).line(right, 72, right, 108);
+    heading(second, 86);
+    second.text(middle + 6, 102, 'belirlenmemiştir.', { size: 11 }).paragraph(150, prose('Kiracı', 60));
+    const { parsed } = await convertPdf(buildPdf([first, second]));
+    const shown = texts(parsed.elements).join(' ');
+    assert.equal(shown.split('Değerlendirme').length, 2, shown);
+    assert.match(shown, /Çözüm \| [^|\]]*belirlenmemiştir\./);
+});
+
+/** A table of a label and a text in each row, ruled only under its heading and rows: [label, lines] each */
+function underlinedRows(page, y, rows, { left = 72, middle = 200, right = 522, isLastOpen = true } = {}) {
+    page.text(110, y - 5, 'Başlık', { font: 'B', size: 11 }).text(320, y - 5, 'Değerlendirme', { font: 'B', size: 11 }).line(left, y, right, y);
+    rows.forEach(([label, lines], k) => {
+        if (label) page.text(left + 6, y + 14, label, { font: 'B', size: 11 });
+        lines.forEach((line, i) => page.text(middle + 6, y + 14 + i * 14, line, { size: 11 }));
+        y += lines.length * 14 + 6;
+        if (!isLastOpen || k < rows.length - 1) page.line(left, y, right, y);
+    });
+    return y;
+}
+
+const LONG_LINES = ['Tarafların sunduğu belgeler incelenmiş ve kayıtlara', 'geçirilmiş, buna karşılık bedelin ödenmediği açıkça', 'anlaşılmıştır.'];
+
+test('the last row of a table, of several lines and without a line under it, is a row like the others', async () => {
+    const page = new PdfPage();
+    const end = underlinedRows(page, 100, [['Teslim', LONG_LINES], ['Bedel', LONG_LINES], ['Süre', LONG_LINES]]);
+    page.paragraph(end + 22, prose('Kiracı', 60));
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const [table, ...rest] = texts(parsed.elements);
+    assert.ok(table.endsWith(`Süre | ${LONG_LINES.join(' ')}]`), table);
+    assert.equal(rest.length, 1);
+});
+
+test('a table ruled only across goes on under its heading written again, though its first row has no label there', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    first.paragraph(90, prose('Taraflar', 60));
+    underlinedRows(first, 620, [['Teslim', LONG_LINES], ['Bedel', LONG_LINES], ['Süre', LONG_LINES.slice(0, 2)]]);
+    const end = underlinedRows(second, 100, [['', LONG_LINES.slice(2)]], { isLastOpen: false });
+    second.paragraph(end + 40, prose('Kiracı', 60));
+    const shown = texts((await convertPdf(buildPdf([first, second]))).parsed.elements).join(' ');
+    assert.equal(shown.split('Değerlendirme').length, 2, shown);
+    assert.ok(shown.includes(`Süre | ${LONG_LINES.join(' ')}`), shown);
+});
+
+test('the source under a table at a page\'s foot is no rest of the footnote of the page before', async () => {
+    const first = new PdfPage();
+    run(first, prose('Taraflar', 400).split(' '), 90, 690);
+    first.line(72, 730, 216, 730).text(72, 741, '1', { size: 6 }).text(76, 744, 'Örnek yazar, Örnek kitap, sayfa 12 ve devamı', { size: 10 });
+    const second = new PdfPage();
+    run(second, prose('Kiracı', 300).split(' '), 90, 600);
+    second.table([72, 200, 522], [640, 664, 688, 712], [['Belge', 'Tarih'], ['İhtar', '01.02.2024'], ['Fatura', '03.04.2024']], { size: 10 }).text(72, 726, 'Kaynak: dosyadaki belgeler', { size: 10 });
+    const third = new PdfPage();
+    run(third, prose('Kiralayan', 200).split(' '), 90, 600);
+    const shown = texts((await convertPdf(buildPdf([first, second, third]))).parsed.elements).join(' ');
+    assert.ok(shown.indexOf('Fatura') < shown.indexOf('Kaynak:') && shown.indexOf('Kaynak:') < shown.indexOf('Kiralayan'), shown.slice(-900));
+});
