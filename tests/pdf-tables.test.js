@@ -1000,4 +1000,12 @@ test('labels and quantities at the middle of amounts broken over two lines are w
         'muvaffakiyetsizleştirilemeyeceklerdenmişsinizcesine sorumlu olur, ayrıca doğacak bütün giderleri de karşılar.';
     [118, 190].forEach((y, i) => wide.text(77, y + (wide.paragraph(y, text, { left: 115, right: 518, size: 11, leading: 12.6, justify: true }) - y - 12.6) / 2, String(i + 1), { size: 11 }));
     assert.deepEqual(outline(await convert(wide)).slice(1, -1), ['1', '2'].map(own => `${own}→${text}`));
+    // Nor what stands after further cells, such as boxes to tick
+    const form = page({ after: 320 });
+    ['1.', '2.', '3.'].forEach((number, i) => {
+        const y = 118 + i * 34;
+        form.text(77, y + 7, number).text(110, y, 'Site yönetimi, ortak alanların bakımını aksatmaktadır, kira').text(110, y + 14, 'bedeli de ödenmektedir.');
+        form.text(459, y + 7, 'Evet o');
+    });
+    assert.ok(!outline(await convert(form)).some(text => /o bedeli/.test(text)));
 });

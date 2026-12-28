@@ -4271,7 +4271,8 @@ class PdfParser {
             // Lines further apart than the closest are values of one line in rows under each other
             const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);
             if (!own.some(value => value.isAtTop)) found.push(...own.filter(value => value.isRaised));
-            found.push(...own.filter(value => value.isLevelled).map(({ value, line, rest }) => ({ value, full: rest.length === 1 ? line : null })));
+            // (Beside one an amount can be broken; the lines of a text are joined by where they end)
+            found.push(...own.filter(({ isLevelled, rest }) => isLevelled && rest.length === 1).map(({ value, line }) => ({ value, full: line })));
         }
         if (found.length === 0) return lines;
         return lines.map(line => {
