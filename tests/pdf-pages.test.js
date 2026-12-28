@@ -354,6 +354,14 @@ test('a numbered heading on top of pages that end early stays on each of them', 
     }
 });
 
+test('an article\'s heading after a clause left blank is a paragraph of its own', async () => {
+    const page = new PdfPage().text(72, 100, `7.1.${'.'.repeat(70)}`);
+    page.text(72, 118, 'Madde 8 - Örnek hükümler ve bunların uygulanması').text(72, 136, `8.1.${'.'.repeat(70)}`);
+    const shown = texts((await convertPdf(buildPdf([page]))).parsed.elements);
+    assert.equal(shown.length, 3, shown.join('|'));
+    assert.ok(shown.includes('Madde 8 - Örnek hükümler ve bunların uygulanması'));
+});
+
 test('a page number on the line under a running title goes with it', async () => {
     for (const number of [n => `${n}/4`, n => String(n), n => `Sayfa ${n}`]) for (const hasFirst of [true, false]) {
         const { parsed } = await convertPdf(buildPdf(runningPages(4, (page, i) => (hasFirst || i > 0) &&
@@ -1015,6 +1023,14 @@ test('the rows one text at the left goes for stay apart, and a list in two level
     const text = name => [`${name} taşınmazı teslim eder ve bu hususta`, 'ayrıca tutanak düzenlenir.'];
     const list = [['1.', 'a)', text('Kiraya')], ['', 'b)', text('Kiracı')], ['2.', 'a)', text('Malik')], ['3.', 'a)', text('Kefil')]];
     assert.equal(tablesIn((await convertPdf(buildPdf([draw([72, 108, 144], list)]))).parsed).length, 0);
+    // Parties close under each other, of which only what stands behind the colon goes on: lines with tabs
+    const page = new PdfPage();
+    const parties = [[100, 'ADRES', 'Örnek Mah. Deneme Cad. No: 67 Daire: 7'], [116, '', 'Merkez / Ankara'], [132, 'VEKİLİ', 'Av. Ad Soyad'], [148, 'DAVALI', 'Örnek Turizm Ltd.'],
+        [170, 'KONU', 'Örnek Turizm Ltd. ile düzenlenen protokol ve'], [186, '', 'teslimin geciktiği iddiası hakkındadır'], [208, 'DAVACI', 'Can Er'], [230, 'DAVA DEĞERİ', '871,78 TL']];
+    for (const [y, label, value] of parties) (label ? page.text(72, y, label).text(205, y, ':') : page).text(228, y, value);
+    const { parsed: petition } = await convertPdf(buildPdf([page]));
+    assert.equal(tablesIn(petition).length, 0);
+    for (const line of ['VEKİLİ→:→Av. Ad Soyad', 'DAVALI→:→Örnek Turizm Ltd.', 'DAVACI→:→Can Er']) assert.ok(texts(petition.elements).includes(line), line);
 });
 
 test('a ragged note under a justified text stays one paragraph over the end of a sentence', async () => {

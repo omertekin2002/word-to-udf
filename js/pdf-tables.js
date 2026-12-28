@@ -873,9 +873,10 @@ function openRowsOf(lines, columns, xs) {
     if (lines.filter(({ spans }) => spans.length === columns.length).length < 3 || (lines[0].spans.length === 1 && inFirst(lines[0]))) return null;
     const whole = tableRows(lines, xs) || mixedRows(lines, xs);
     // One text at the left can go for several rows: "2023", its months and their amounts, or "1." and its
-    // "a)" and "b)". A line that starts anew in more than one column is one of them
+    // "a)" and "b)". Rows can also stand as close as the lines in one. A line that starts anew in more than
+    // one column is a row of its own
     const carried = carriedOn(lines, xs);
-    const isAnew = line => line.spans.length > 1 && !inFirst(line) && !carried[lines.indexOf(line)] &&
+    const isAnew = line => line.spans.length > 1 && !carried[lines.indexOf(line)] &&
         line.spans.every(({ words: [word] }) => !/^\p{Ll}(?![.)])/u.test(word.text));
     const rows = whole && whole.flatMap(row => {
         const begins = inFirst(row[0]) ? row.flatMap((line, i) => (i === 0 || isAnew(line) ? [i] : [])) : [0];

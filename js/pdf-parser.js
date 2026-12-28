@@ -6194,6 +6194,8 @@ class PdfParser {
         if (/^\p{Lu}[\p{Lu} .]{2,30}:/u.test(line.text) && SENTENCE_END.test(group[group.length - 1].text)) return true;
         // A clause that is only its number and a blank to fill in: "6.1........"
         if (/^\d{1,3}(?:\.\d{1,3})+\.?\s?[._…]{8,}/.test(line.text)) return true;
+        // and the heading of the next one after it
+        if (/^(?:Madde|MADDE) \d{1,3}\s*[-–—.:]/.test(line.text) && /[._…]{8,}$/.test(group[group.length - 1].text)) return true;
         if (!line.isItem) return false;
         const [first, last] = [group[0], group[group.length - 1]];
         const { text } = line.words[0];
