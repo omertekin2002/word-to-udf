@@ -386,8 +386,8 @@ function gridOfRows(run, stretches, rules) {
         const own = { set, cells: new Map(), y0: stretches[i].y0, y: stretches[i].y };
         const row = rows[rows.length - 1];
         const columns = columnsOf(stretches[i]);
-        // Outside the sets a row starts where its first cell does, whose text can go on alone
-        const goesOn = row && !set && !row.set && !isParted(row.y - 1, stretches[i].y0 + 1) && (!columns.has(0) || (columns.size === 1 && row.cells.size === 1 && stretches[i].y - row.y < stretches[i].size * 1.8));
+        // Outside the sets a row starts where its first cell does, whose text can go on alone, and with a line of several
+        const goesOn = row && !set && !row.set && !isParted(row.y - 1, stretches[i].y0 + 1) && columns.size === 1 && (!columns.has(0) || (row.cells.size === 1 && stretches[i].y - row.y < stretches[i].size * 1.8));
         // (The first lines of a long cell stand over the others of its row, where those are in its middle: as far
         // from its next line as that from the one after it, or over the line that the other cells reach above)
         const isUnder = row && set && !row.set && row.cells.size === 1 && row.cells.has(0) && columns.has(0);
@@ -423,10 +423,11 @@ function gridOfRows(run, stretches, rules) {
     [top, bottom] = [rows[0].y0, rows[rows.length - 1].y];
     const own = stretches.filter(({ y0, y }) => y > top && y0 < bottom);
     if (!own.every(isOne)) return null;
+    const steps = run.flatMap(({ sides }) => sides.map(rowsOfStretches)).flatMap(all => all.slice(1).map((line, i) => line.y0 - all[i].y));
     return {
         xs: [left - 5.4, ...gaps.map(gap => (gap.from + gap.to) / 2), right + 5.4],
         ys: [top - 2, ...rows.slice(1).map((row, i) => (rows[i].y + row.y0) / 2 + 1), bottom + own[0].size * 0.4],
-        isLabelled, gaps, left, rows: rows.map(({ y0, y }) => ({ y0, y1: y })),
+        isLabelled, gaps, left, step: least(steps), rows: rows.map(({ y0, y }) => ({ y0, y1: y })),
         chars: new Set(own.flatMap(({ chars }) => chars))
     };
 }
@@ -441,11 +442,14 @@ function textsOfGrid({ xs, rows, chars }) {
     return [...texts.values()].map(text => text.replace(/[^\p{L}\p{N}]/gu, ''));
 }
 
-/** Whether a table has the rows and columns of a grid: all of them, parted where they are, and none cut */
-function hasRowsOf(table, { rows, gaps }) {
+/**
+ * Whether a table has the rows and columns of a grid: all of them, parted where they are, and none cut. (Rows no
+ * further apart than the lines of a text can as well be the paragraphs of the one row the table shows)
+ */
+function hasRowsOf(table, { rows, gaps, step }) {
     const middleOf = ({ y0, y1 }) => (y0 + y1) / 2;
     return table.y0 < middleOf(rows[0]) && table.y1 > middleOf(rows[rows.length - 1]) &&
-        gaps.every(({ from, to }) => table.xs.slice(1, -1).some(x => x > from - 3 && x < to + 3)) && rows.every((row, i) => i === 0 || table.ys.some(y => y > rows[i - 1].y1 - 3 && y < row.y0 + 3)) &&
+        gaps.every(({ from, to }) => table.xs.slice(1, -1).some(x => x > from - 3 && x < to + 3)) && rows.every((row, i) => i === 0 || row.y0 - rows[i - 1].y1 <= step + 0.5 || table.ys.some(y => y > rows[i - 1].y1 - 3 && y < row.y0 + 3)) &&
         !table.ys.some(y => rows.some(({ y0, y1 }) => y > y0 + 3 && y < y1 - 3));
 }
 
