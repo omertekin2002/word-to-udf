@@ -339,7 +339,10 @@ test('the numbered rows of a table in small type under a line at the page\'s end
         const { parsed, content } = await convertPdf(buildPdf([page, next]));
         assert.equal(finding(parsed, 'pdfFootnotes'), null);
         assert.ok(content.indexOf('16.05.2024') < content.indexOf('Sonraki'), content);
-        if (!isWhole) assert.ok(texts(parsed.elements).includes('1→11.05.2024→100,50→1.000'), texts(parsed.elements).join('\n'));
+        if (!isWhole) {
+            const { rows } = Array.from(parsed.elements).find(({ type }) => type === 'table');
+            assert.deepEqual(Array.from(rows[1].cells, ({ paragraphs }) => texts(paragraphs).join('|')), ['1', '11.05.2024', '100,50', '1.000']);
+        }
     }
 });
 

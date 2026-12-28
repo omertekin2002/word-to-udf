@@ -1066,3 +1066,136 @@ test('labels and quantities at the middle of amounts broken over two lines are w
     });
     assert.ok(!outline(await convert(form)).some(text => /Hayır bedeli/.test(text)));
 });
+
+// ---- Rows and columns that only the text shows ------------------------------------------------
+
+const PLACES = [77, 150, 330, 430];
+const NAMES = ['No', 'Açıklama', 'Vade', 'Tutar'];
+const DUES = [['1', 'Kira alacağı', '05.03.2021', '12.500,00'], ['2', 'Aidat borcu', '17.04.2021', '950,25'], ['3', 'Keşif harcı', '21.05.2022', '1.250,00'], ['4', 'Tebligat gideri', '09.06.2022', '84,50']];
+
+/** Rows of text at some places, a cell's further lines after a | */
+function writeCells(target, places, rows, y, { step = 18, leading = 12, size = 10, font } = {}) {
+    for (const row of rows) {
+        const cells = row.map(text => text.split('|'));
+        cells.forEach((texts, i) => texts.forEach((text, k) => text && target.text(places[i], y + k * leading, text, { size, font })));
+        y += step + (Math.max(...cells.map(({ length }) => length)) - 1) * leading;
+    }
+    return y;
+}
+
+const rowsOf = rows => rows.map(row => row.map(text => text.replace(/\|/g, ' ')).join(' · '));
+const flat = table => viewOf(table).map(row => row.replace(/\|/g, ' '));
+
+test('one line is enough for a table: the one under its heading, around it or between its columns', async () => {
+    const rows = [...DUES.slice(0, 2), ['3', 'Keşif harcı ile bilirkişi ücretinin|yarısı', '21.05.2022', '1.250,00'], DUES[3]];
+    const end = 120 + 18 * 5 + 12;
+    const styles = {
+        'under the heading': target => target.line(72, 124, 522, 124),
+        'a frame and a line under the heading': target => across(down(target, [72, 522], [106, end]), [106, 124, end]),
+        'over and under it and under the heading': target => across(target, [106, 124, end]),
+        'only between the columns': target => down(target, [140, 322, 422], [106, end])
+    };
+    for (const [style, draw] of Object.entries(styles)) {
+        const target = page();
+        writeCells(target, PLACES, [NAMES], 120, { font: 'B' });
+        writeCells(target, PLACES, rows, 138);
+        const tables = tablesOf(await convert(draw(target)));
+        assert.equal(tables.length, 1, style);
+        assert.deepEqual(flat(tables[0]), rowsOf([NAMES, ...rows]), style);
+    }
+});
+
+test('numbers at the right under names at the left stay in the columns of these', async () => {
+    const target = across(page(), [106, 124, 200]);
+    const names = [['Hizmet Kalemi', 77], ['Miktar', 262], ['Birim Fiyat', 320], ['Tutar', 426]];
+    names.forEach(([text, x]) => target.text(x, 120, text, { size: 10, font: 'B' }));
+    const rows = [['Yol yardımı', '98', '875.563,03', '716,03'], ['Güvenlik hizmeti', '144', '207,26', '2.101.927,54'], ['Boya ve badana', '8', '4.130.419,22', '26,41'], ['Mantolama', '91', '8.280,51', '295,44']];
+    rows.forEach(([label, ...values], i) => {
+        target.text(77, 140 + i * 16, label, { size: 10 });
+        values.forEach((value, k) => target.right([312, 418, 517][k], 140 + i * 16, value, { size: 10 }));
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rowsOf([names.map(([text]) => text), ...rows]));
+});
+
+test('a text over two columns at their left is a cell over both, with their names under it', async () => {
+    const target = across(page(), [106, 142, 206]);
+    [['Dönem', 77, 118], ['Ödenen', 180, 118], ['Ödenmesi Gereken', 350, 118], ['Asıl', 180, 136], ['Ek', 265, 136], ['Asıl', 350, 136], ['Ek', 440, 136]].forEach(([text, x, y]) => target.text(x, y, text, { size: 10, font: 'B' }));
+    const rows = [['Ocak 2020', '66,65', '6.816,91', '5.158,11', '4.346,32'], ['Mart 2021', '913,05', '165,33', '71,74', '633,88'], ['Nisan 2022', '12,00', '4,10', '895,00', '1.000,01']];
+    rows.forEach(([label, ...values], i) => {
+        target.text(77, 156 + i * 18, label, { size: 10 });
+        values.forEach((value, k) => target.right([255, 340, 430, 517][k], 156 + i * 18, value, { size: 10 }));
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(Array.from(table.rows[0].cells, cell => [cellText(cell), cell.colspan || 1]), [['Dönem', 1], ['Ödenen', 2], ['Ödenmesi Gereken', 2]]);
+    assert.deepEqual(viewOf(table).slice(1), ['^ · Asıl · Ek · Asıl · Ek', ...rowsOf(rows)]);
+});
+
+test('the title of a part under the heading, over the first line, is a row', async () => {
+    const target = page();
+    writeCells(target, PLACES, [NAMES], 120, { font: 'B' });
+    const rows = [['A. Yıllık giderler ve harçlar'], ...DUES.slice(0, 2), ['B. Sonradan doğan alacaklar'], ...DUES.slice(2)];
+    writeCells(target, PLACES, rows, 138);
+    for (let i = 0; i <= rows.length; i++) target.line(72, 124 + i * 18, 522, 124 + i * 18);
+    const [table, ...others] = tablesOf(await convert(target));
+    assert.equal(others.length, 0);
+    assert.deepEqual(Array.from(table.rows, row => Array.from(row.cells, cellText).filter(Boolean).join(' · ')), rowsOf([NAMES, ...rows]));
+});
+
+test('a sentence, a title or another heading between two tables of the same width parts them', async () => {
+    for (const between of ['Taraflar aşağıdaki kalemlerde de anlaşmıştır.', '']) {
+        const target = page({ after: 500 });
+        let y = 120;
+        for (const names of [NAMES, ['Sıra', 'Belge', 'Tarih', 'Bedel']]) {
+            writeCells(target, PLACES, [names], y, { font: 'B' });
+            writeCells(target, PLACES, DUES, y + 18);
+            for (const line of [4, 22, 40, 58, 76]) target.line(72, y + line, 522, y + line);
+            y += 94;
+            if (between && names === NAMES) target.text(100, y + 4, between, { size: 10 });
+            if (between) y += 26;
+        }
+        const tables = tablesOf(await convert(target));
+        assert.deepEqual(tables.map(flat), [rowsOf([NAMES, ...DUES]), rowsOf([['Sıra', 'Belge', 'Tarih', 'Bedel'], ...DUES])]);
+    }
+});
+
+test('three columns with their names in bold over numbers are a table without lines, signatures and labels stay text', async () => {
+    const target = page();
+    writeCells(target, PLACES, [NAMES], 120, { font: 'B' });
+    writeCells(target, PLACES, DUES, 138);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rowsOf([NAMES, ...DUES]));
+    assert.ok(Array.from(table.rows).every(row => Array.from(row.cells, edgesOf).every(edges => edges === '')));
+
+    const signatures = page();
+    writeCells(signatures, [90, 250, 410], [['Ayşe Örnek', 'Mehmet Deneme', 'Zeynep Kurgu']], 120, { font: 'B' });
+    writeCells(signatures, [90, 250, 410], [['Kiraya veren', 'Kiracı', 'Kefil'], ['Ankara', 'İzmir', 'Bursa'], ['12.03.2021', '12.03.2021', '12.03.2021'], ['İmza', 'İmza', 'İmza']], 134, { step: 14 });
+    const labels = page();
+    writeCells(labels, [77, 200], [['Davacı', 'Ayşe Örnek'], ['Vekili', 'Av. Mehmet Deneme'], ['Konu', 'Alacak'], ['Harca esas değer', '12.500,00 TL']], 120);
+    const contents = page();
+    writeCells(contents, [77, 100, 500], [['1.', 'Olaylar', '1'], ['2.', 'Hukuki nedenler', '4'], ['3.', 'Deliller', '9'], ['4.', 'Sonuç ve istem', '12']], 120);
+    for (const other of [signatures, labels, contents]) assert.equal(tablesOf(await convert(other)).length, 0);
+});
+
+test('a line under a page\'s header, a heading or over a note makes no table of the text beside it', async () => {
+    const header = new PdfPage().text(72, 40, 'Büro Dosyası 53-274', { size: 9 }).right(523, 40, '20 Eylül 2017', { size: 9 }).line(72, 45, 523, 45);
+    writeCells(header, [72, 178], [['Borçlu', 'Örnek Ambalaj San. ve Tic. A.Ş.'], ['Adresi', 'Deneme Mah. Kurgu Cad. No: 22'], ['Talep Tutarı', '940.590,87 TL']], 80, { step: 14, size: 11 });
+    const heading = new PdfPage().text(72, 90, 'TARAFLAR VE KONU', { font: 'B' }).line(72, 95, 523, 95);
+    writeCells(heading, [72, 178], [['Davacı', 'Ayşe Örnek'], ['Davalı', 'Mehmet Deneme'], ['Konu', 'Alacak']], 112, { size: 11 });
+    const note = page().line(72, 600, 216, 600);
+    writeCells(note, [72, 84], [['1', 'Bkz. ekte sunulan sözleşme.'], ['2', 'Bkz. bilirkişi raporu.']], 612, { step: 11, size: 8 });
+    for (const target of [header, heading, note]) {
+        target.paragraph(300, BODY);
+        assert.equal(tablesOf(await convert(target)).length, 0);
+    }
+});
+
+test('lists beside each other with lines between them aren\'t cut into rows', async () => {
+    const target = page().line(222, 110, 222, 260).line(372, 110, 372, 260);
+    const items = ['Vergi levhası', 'Kira sözleşmesi', 'Keşif tutanağı', 'Tapu kaydı'];
+    [77, 227, 377].forEach((x, column) => items.forEach((text, i) => target.text(x, 124 + i * (30 + column * 2), '-').text(x + 14, 124 + i * (30 + column * 2), `${text} ${column + 1}`)));
+    const content = outline(await convert(target)).join(' ');
+    const at = column => items.map(text => content.indexOf(`${text} ${column}`));
+    for (const column of [1, 2, 3]) assert.deepEqual(at(column), [...at(column)].sort((a, b) => a - b));
+    assert.ok(Math.max(...at(1)) < Math.min(...at(2)) && Math.max(...at(2)) < Math.min(...at(3)), content);
+});
