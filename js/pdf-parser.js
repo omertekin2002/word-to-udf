@@ -138,14 +138,16 @@ const COMPOUND_WORDS = ['işçi', 'işveren', 'kayıp', 'kaçak', 'eğitim', 'ö
 const SHORT_WORDS = new Set(['alt', 'üst', 'ön', 'iç', 'en', 'iş', 'üç', 'su', 'ana', 'ara', 'dış', 'son', 'ek', 'et', 'el']);
 // An accent drawn on its own over the letter it belongs to
 const LETTER_MARK = /^[\p{M}\p{Sk}´¨¸]+$/u;
-// The words for page, and a page number with one: "Sayfa 1 / 5", "Page 1 of 5"
-const PAGE_NAMES = 'sayfa|sahife|syf|shf|sf|page';
+// The words for page, and a page number with one: "Sayfa 1 / 5", "Page 1 of 5". (Without the
+// Turkish locale a pattern takes neither İ for i nor I for ı.)
+const PAGE_NAMES = 'sayfa|sah[iİ]fe|syf|shf|sf|page';
+const PAGE_NO = '(?:no|numaras[ıI])';
 const PAGE_WORD = new RegExp(`(?<!\\p{L})(?:${PAGE_NAMES})(?!\\p{L})`, 'iu');
-const PAGE_LABEL = new RegExp(`^(?:${PAGE_NAMES})\\.?(?:\\s*(?:no|numarası)\\.?)?\\s*:?$`, 'iu');
+const PAGE_LABEL = new RegExp(`^(?:${PAGE_NAMES})\\.?(?:\\s*${PAGE_NO}\\.?)?\\s*:?$`, 'iu');
 const PAGE_COUNT = '(?:\\s*(?:\\/|\\||-|–|of|den|dan)\\s*(?:toplam\\s*)?(?<count>\\d{1,4}))?';
-const NAMED_NUMBER = `(?:${PAGE_NAMES})\\.?\\s*(?:no)?\\s*[:.]?\\s*(?<value>\\d{1,4})${PAGE_COUNT}`;
+const NAMED_NUMBER = `(?:${PAGE_NAMES})\\.?\\s*${PAGE_NO}?\\s*[:.]?\\s*(?<value>\\d{1,4})${PAGE_COUNT}`;
 // Text that holds nothing but a page number, on its own, with signs around it or with the word
-const PAGE_NUMBER = new RegExp(`^[\\s\\-–—.|~·•*()[\\]<>]*(?:(?:${PAGE_NAMES}|s|p)\\.?\\s*(?:no)?\\s*[:.]?\\s*)?(?<value>\\d{1,4}|[ivxlc]{1,8})` +
+const PAGE_NUMBER = new RegExp(`^[\\s\\-–—.|~·•*()[\\]<>]*(?:(?:${PAGE_NAMES}|s|p)\\.?\\s*${PAGE_NO}?\\s*[:.]?\\s*)?(?<value>\\d{1,4}|[ivxlc]{1,8})` +
     `${PAGE_COUNT}\\s*\\.?\\s*(?:(?:${PAGE_NAMES})\\.?)?[\\s\\-–—.|~·•*()[\\]<>]*$`, 'iu');
 // One at the end or the start of other text: with the word, or parted from it by a sign
 const NUMBERS_IN_TEXT = [
@@ -155,8 +157,10 @@ const NUMBERS_IN_TEXT = [
 ];
 // What a footnote starts with
 const NOTE_MARK = /^(?:\d{1,3}(?!\d)[.)]?|\[\d{1,3}\]|\(\d{1,3}\)|[*†‡]+)/;
-// What a number after it is the number of, rather than the page's: "Fatura No", "TANIK", in small letters
+// What a number after it is the number of, rather than the page's: "Fatura No", "TANIK", in small letters.
+// Right before a sign that parts the two ("Örnek belge | 1") only the word for number is
 const NUMBERED_THING = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası|ek|madde|tanık|taksit|senet|fatura|dosya|esas|karar|bölüm|kısım|rev|revizyon|sayı|sıra|cilt|celse|oturum|duruşma|delil|belge|form)\.?)$/u;
+const NUMBER_LABEL = /(?:[:#]|(?<!\p{L})(?:no|nu|numarası)\.?)$/u;
 
 /**
  * An Error for a PDF failure the app explains to the user
@@ -2110,7 +2114,7 @@ class PdfParser {
      */
     takeHeadersAndFooters(pages) {
         const result = { header: [], footer: [], pageNumber: null };
-        // The numbers taken out: { page, number } (see pageNumberIn), for each edge
+        // The numbers taken out: { page, number } (see pageNumbersIn), for each edge
         const counted = { header: [], footer: [] };
         this.measureText(pages);
         for (const edge of ['header', 'footer']) {
@@ -2121,7 +2125,8 @@ class PdfParser {
             if (taken.length === 0) continue;
 
             taken.sort((a, b) => a.y - b.y);
-            for (const { line } of taken) this.addFinding('pdfHeadersFooters', line.text);
+            const named = taken.filter(({ isRule }) => !isRule);
+            for (const { line } of named.length > 0 ? named : taken) this.addFinding('pdfHeadersFooters', line.text);
             // Placed by the text area of the pages it heads
             this.measureText(pages);
             const area = { ...pages[0].area, justified: false };
@@ -2175,9 +2180,9 @@ class PdfParser {
     /**
      * What stands at the top or bottom of a page, from the edge inwards: lines, and small tables with
      * all the lines level with them
-     * @returns {Array<Object>} { page, at, lines, table, y, gap, isSmall, number } - at: its place in
-     *   the list; y: how far from the paper's edge; gap: how far from the text further in; number: see
-     *   pageNumberIn
+     * @returns {Array<Object>} { page, at, lines, table, y, gap, isSmall, rule, numbers } - at: its place
+     *   in the list; y: how far from the paper's edge; gap: how far from the text further in; rule: the
+     *   drawn line it is; numbers: see pageNumbersIn
      */
     edgeUnits(page, edge) {
         const isTop = edge === 'header';
@@ -2209,8 +2214,41 @@ class PdfParser {
                 page, at: units.length, lines: own, table, size, y: from(own[0].y),
                 gap: next ? Math.abs(next.y - inner) - (isTop ? next.size : size) * 0.8 : Infinity, next, isSmall: size <= area.size - 0.7
             };
-            unit.number = this.pageNumberIn(unit);
+            const [char] = own[0].words[0].chars;
+            // A drawn line is known by its place: how many underscores it became depends on the room over it
+            if (own.length === 1 && own[0].words.length === 1 && char.separator) Object.assign(unit, { y: from(char.separator.at), rule: char.separator });
+            unit.numbers = unit.rule ? [] : this.pageNumbersIn(unit);
             units.push(unit);
+        }
+        return this.withDrawnLines(units, page, edge);
+    }
+
+    /** Whether a line drawn at a page's edge parts the header or the footer from the text: it is as wide as that, or nearly */
+    isWideRule({ from, to }, { left, right }) {
+        return to - from > (right - left) * 0.6;
+    }
+
+    /**
+     * A page's units with the drawn lines among them that had no room to be written: the same line
+     * can have it on another page. Text over or under a line stands as far from the page's text as the line does.
+     */
+    withDrawnLines(units, page, edge) {
+        const isTop = edge === 'header';
+        const from = y => (isTop ? y : page.height - y);
+        const reach = most(units.map(({ y }) => y), 0) + page.height * 0.03;
+        const bare = this.strokesOf(page).filter(stroke => !stroke.isCurve && !stroke.rules.some(rule => rule.used) && this.isWideRule(stroke, page.area) &&
+            from(stroke.at) <= reach && !this.isTableLine(stroke, page));
+        for (const stroke of bare) {
+            const further = page.lines.filter(line => (isTop ? line.y > stroke.at : line.y < stroke.at));
+            const next = further[isTop ? 0 : further.length - 1];
+            units.push({ page, lines: [], table: null, size: page.area.size * 0.5, y: from(stroke.at), gap: Infinity, next, isSmall: true, numbers: [], rule: stroke });
+        }
+        if (bare.length > 0) units.sort((a, b) => a.y - b.y);
+        for (let i = units.length - 1; i >= 0; i--) {
+            const [unit, inner] = [units[i], units[i + 1]];
+            unit.at = i;
+            if (unit.rule && this.isWideRule(unit.rule, page.area)) Object.assign(unit, { isSmall: true, gap: Infinity });
+            if (inner && inner.rule && inner.gap === Infinity) unit.gap = Infinity;
         }
         return units;
     }
@@ -2232,25 +2270,30 @@ class PdfParser {
     /**
      * What could be the page number in a line or a table at a page's edge: a number that stands
      * alone, or alone between wide gaps, with nothing but signs, the word for page and the number of
-     * pages around it; or one after that word at either end of other text
-     * @returns {?Object} { value, count, line, words, hasWord, isRoman, isListLike, isAlone, cellsBefore, label } -
-     *   words: those that are the number's; isAlone: its unit holds nothing else; label: the text
-     *   before it on its line
+     * pages around it; or one after that word at either end of other text. The cells of a table can
+     * hold several ("Revizyon No 02"): the likeliest comes first.
+     * @returns {Array<Object>} { value, count, line, words, hasWord, isRoman, isListLike, isAlone, isParted, cellsBefore, label } -
+     *   words: those that are the number's; isAlone: its unit holds nothing else; isParted: a sign
+     *   stands between it and the text before it; label: that text, on its line
      */
-    pageNumberIn({ lines, table }) {
+    pageNumbersIn({ lines, table }) {
+        // "Sayfa No" and the number can stand in two columns: how many words before it are its label
+        const labelLength = (line, word) => {
+            const before = line.words.slice(0, line.words.indexOf(word));
+            return [3, 2, 1].find(length => PAGE_LABEL.test(before.slice(-length).map(({ text }) => text).join(' '))) || 0;
+        };
         const numberOf = (match, line, own) => {
             const { value, count } = match.groups;
             const isRoman = !/\d/.test(value);
             const before = line.words.slice(0, line.words.indexOf(own[0]));
-            // "Sayfa No" and the number can stand in two columns
-            const named = [3, 2, 1].find(length => PAGE_LABEL.test(before.slice(-length).map(word => word.text).join(' '))) || 0;
+            const named = labelLength(line, own[0]);
             const words = new Set([...(named > 0 ? before.slice(-named) : []), ...own]);
             const gap = before.length > named ? line.words[before.length - named].gap : 0;
             return {
                 isLeading: line.words[0] === own[0] && line.words.length > own.length && !/[|•·–-]\s*$/.test(match[0]),
                 gap: gap / line.size, value: isRoman ? romanValue(value) : Number(value), count: count ? Number(count) : null, line, words, isRoman,
                 hasWord: named > 0 || PAGE_WORD.test(match[0]), isListLike: /[.)]\s*$/.test(match[0]),
-                isAlone: lines.length === 1 && words.size === line.words.length,
+                isAlone: lines.length === 1 && words.size === line.words.length, isParted: /^\s[|•·]/.test(match[0]),
                 cellsBefore: table ? before.filter((word, i) => i === 0 || this.startsColumn(word, line, table.xs)).length : 0,
                 label: before.slice(0, before.length - named).map(word => word.text).join(' ')
             };
@@ -2265,10 +2308,14 @@ class PdfParser {
             }
         }
         const textOf = words => words.map(word => word.text).join(' ');
+        const alone = [];
         for (const { line, words } of parts) {
-            const match = PAGE_NUMBER.exec(textOf(words));
-            if (match && (/\d/.test(match.groups.value) || romanValue(match.groups.value) !== null)) return numberOf(match, line, words);
+            // "Sayfa No" and ": 1 / 4" can stand in two cells
+            const match = PAGE_NUMBER.exec(labelLength(line, words[0]) > 0 ? textOf(words).replace(/^:/, '') : textOf(words));
+            if (match && (/\d/.test(match.groups.value) || romanValue(match.groups.value) !== null)) alone.push(numberOf(match, line, words));
         }
+        const likely = ({ hasWord, count }) => (hasWord ? 2 : 0) + (count !== null ? 1 : 0);
+        if (alone.length > 0) return alone.sort((a, b) => likely(b) - likely(a));
         for (const { line, words } of parts) {
             const text = textOf(words);
             for (const pattern of NUMBERS_IN_TEXT) {
@@ -2276,17 +2323,17 @@ class PdfParser {
                 // "Sayfa 2 de yazan hüküm" is a sentence about a page
                 if (!match || (match.index === 0 && /^\s+\p{Ll}/u.test(text.slice(match[0].length)))) continue;
                 const start = match.index === 0 ? 0 : text.slice(0, match.index).split(' ').length;
-                return numberOf(match, line, words.slice(start, start + match[0].trim().split(' ').length));
+                return [numberOf(match, line, words.slice(start, start + match[0].trim().split(' ').length))];
             }
         }
-        return null;
+        return [];
     }
 
     /**
      * Keep the numbers that do count the pages: alike at one height, each the page's own number plus
      * the same offset, and of the same number of pages where they give it. Numbers of annexes, cases
      * and sections go up with the pages too, so without the word for page a number has to stand alone
-     * or in its own column of the line, and not be set like a heading. The others get number: null.
+     * or in its own column of the line, and not be set like a heading. Each unit gets its number, or null.
      */
     validNumbers(units, pages, edge) {
         const isPlausible = ({ number, size, page, table, y, isSmall }) => {
@@ -2296,7 +2343,8 @@ class PdfParser {
             const isRunOn = number.isLeading && size > page.area.size - 0.7 && number.line.x1 - number.line.x0 > (page.area.right - page.area.left) * 0.7;
             if (hasWord) return !isRunOn;
             // "Tanık   1" and "Fatura No:   7" are texts with a number, not a name and a page
-            if (NUMBERED_THING.test(label.toLocaleLowerCase('tr')) && (table || number.gap < 8 || !label.includes(' ') || /(?:no|:)\s*$/i.test(label))) return false;
+            const counted = number.isParted && !table ? NUMBER_LABEL : NUMBERED_THING;
+            if (counted.test(label.toLocaleLowerCase('tr')) && (table || number.gap < 8 || !label.includes(' ') || /(?:no|:)\s*$/i.test(label))) return false;
             // So are "Adet   1" in a table (a name, a title and a number in one row are a header), and
             // "1.   Taraflar" and "Toplam adet   1" where the text's own lines stand
             const isInMargin = isSmall || y < page.height * 0.075;
@@ -2308,8 +2356,12 @@ class PdfParser {
             return !isListLike && size <= page.area.size + 0.6 && !(isBold && isAlone);
         };
         const rows = [];
+        for (const unit of units) unit.numbers = unit.numbers.filter(number => isPlausible({ ...unit, number }));
+        // Of several, the one that goes up with the pages
+        const isCounting = (unit, { value, isRoman }) => units.some(other => other.page !== unit.page && Math.abs(other.y - unit.y) <= 6 &&
+            other.numbers.some(own => own.isRoman === isRoman && own.value - other.page.number === value - unit.page.number));
         for (const unit of units) {
-            if (unit.number && !isPlausible(unit)) unit.number = null;
+            unit.number = unit.numbers.find(number => isCounting(unit, number)) || unit.numbers[0] || null;
             if (!unit.number) continue;
             const row = rows.find(other => Math.abs(other.y - unit.y) <= 6);
             if (row) row.units.push(unit);
@@ -2351,10 +2403,10 @@ class PdfParser {
      */
     repeatedUnits(units, pages, edge, counted) {
         const textOf = ({ lines, number }) => lines.map(line => line.words.filter(word => !number || !number.words.has(word)).map(word => word.text).join('')).join('\n').trim();
-        const boxOf = ({ table }) => (table ? [table.x0, table.x1, table.y1 - table.y0, ...table.xs, ...table.ys.map(y => y - table.y0)] : []);
+        const boxOf = ({ table, rule }) => (rule ? [rule.from, rule.to] : table ? [table.x0, table.x1, table.y1 - table.y0, ...table.xs, ...table.ys.map(y => y - table.y0)] : []);
         const byText = new Map();
         for (const unit of units) {
-            unit.text = textOf(unit);
+            unit.text = unit.rule ? '_' : textOf(unit);
             unit.group = null;
             if (unit.text === '') continue;
             if (!byText.has(unit.text)) byText.set(unit.text, []);
@@ -2399,10 +2451,13 @@ class PdfParser {
         const inside = new Map();
         for (const own of byPage.values()) {
             const run = runOf(own);
+            // (Notes at the foot of a page stand closer than the text's own lines: there, so much clearer than they)
             const isClear = ({ gap, size, isSmall, next, page: { area } }) => (isSmall && next && next.size > size + 0.6) ||
-                gap > Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4);
+                gap > (isSmall && next && next.size < area.size - 0.7 ? Math.max(size * 0.5, next.size * 0.56) : Math.max(size * 0.5, (area.pitchOf(area.size) - area.size * 0.8) * 1.4));
             let last = run.length - 1;
             while (last >= 0 && !isClear(run[last]) && !cutting.has(run[last].group)) last--;
+            // The line between them and the text goes with them
+            while (last >= 0 && run[last + 1] && run[last + 1].rule) last++;
             run.forEach((unit, i) => {
                 const key = unit.group || unit;
                 if (!inside.has(key)) inside.set(key, []);
@@ -2431,15 +2486,18 @@ class PdfParser {
         for (const group of groups) {
             const own = group.units.filter(unit => gone.has(unit));
             if (own.length === 0) continue;
-            const { lines, number, table } = own[own.length - 1];
+            const isRule = Boolean(own[0].rule);
+            const { lines, number, table } = isRule ? own.reduce((a, b) => (b.lines.length > 0 && (a.lines.length === 0 || b.size > a.size) ? b : a)) : own[own.length - 1];
+            // One that has no room on any page is left to be reported
+            if (isRule && lines.length > 0) for (const { rule } of own) for (const part of rule.rules) part.used = true;
             for (const line of lines) {
                 const words = line.words.filter(word => !number || !number.words.has(word));
                 if (words.length === 0) continue;
-                taken.push({ line: this.lineOf(words, line.y, line.size), y: line.y, edges: table ? table.xs : null, group });
+                taken.push({ line: this.lineOf(words, line.y, line.size), y: line.y, edges: table ? table.xs : null, group, isRule });
             }
             const having = new Set(own.map(({ page }) => page));
             const text = lines.flatMap(line => line.words.filter(word => !number || !number.words.has(word)).map(word => word.text)).join(' ');
-            for (const page of pages) if (!having.has(page)) this.addFinding('pdfVaryingHeaders', text, page.number);
+            for (const page of isRule ? [] : pages) if (!having.has(page)) this.addFinding('pdfVaryingHeaders', text, page.number);
         }
         for (const unit of units) {
             if (!gone.has(unit)) continue;
@@ -3604,7 +3662,7 @@ class PdfParser {
             const free = Math.max(before, over ? over.y + over.size * 0.25 : 0);
             const own = Math.min(size, DEFAULT_PDF_FONT_SIZE, (stroke.at - free) / 0.9);
             if (own < Math.max(5, Math.min(size, DEFAULT_PDF_FONT_SIZE) * 0.6) || (under && under.y - under.size * 0.95 < stroke.at - under.size * 0.3) || isRow(stroke)) continue;
-            blanks.push(this.blankLetter(page, stroke, stroke, { y: stroke.at - own * 0.1, size: own, font }));
+            blanks.push({ ...this.blankLetter(page, stroke, stroke, { y: stroke.at - own * 0.1, size: own, font }), separator: stroke });
             stroke.used = true;
         }
         return blanks;
