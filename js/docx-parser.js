@@ -4382,6 +4382,9 @@ const MIN_COVER_HEIGHT = 4;
 // How far off the place of a line is taken to be: a few points, and a share of its distance from where it is known
 const LAYOUT_SLACK = 3;
 const LAYOUT_DRIFT = 0.05;
+// The part of a line under its baseline, and the height of its small letters over it, as shares of the font size
+const DESCENT = 0.22;
+const SMALL_LETTERS = 0.5;
 const MAX_LAYOUT_DRIFT = 40;
 // The space between a table cell's edge and its text, Word's default
 const CELL_TEXT_INSET = 5.4;
@@ -6428,8 +6431,10 @@ class DocxParser {
         // The w:txbxContent each of those is in, the outermost one, and the w:br each page break was read
         // from: which of the two comes first tells the box's page (see putBoxesBeforeBreaks)
         this.boxOfBlock = new WeakMap();
-        // The text boxes of a fixed height, with their own blocks and where they are (see reportClippedText)
+        // The text boxes and table cells of a fixed height, with their own blocks and where they are (see reportClippedText)
         this.fixedBoxes = [];
+        // The table rows to report as rowHeights, each with its cells among fixedBoxes (see reportRowHeights)
+        this.tallRows = [];
         // The paragraphs of text boxes and frames that hold only page breaks (see parseParagraphBlocks)
         this.onlyBreaks = new WeakSet();
         this.pageBreakElements = new WeakMap();
@@ -6563,6 +6568,7 @@ class DocxParser {
             this.textBoxBlocks = new WeakSet();
             this.boxOfBlock = new WeakMap();
             this.fixedBoxes = [];
+            this.tallRows = [];
             this.onlyBreaks = new WeakSet();
             this.pageBreakElements = new WeakMap();
             this.fieldsByPart = new WeakMap();
@@ -6699,6 +6705,7 @@ class DocxParser {
                 rethrowFatal(error);
                 console.warn('Could not tell what the drawings hide:', error);
             }
+            this.reportRowHeights();
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
@@ -13366,19 +13373,79 @@ class DocxParser {
     }
 
     /**
-     * Report each text box with a line that starts below its bottom edge, where Word doesn't show it: all of its text is
-     * written. Where the lines are is only estimated, so the text is kept; the finding doesn't quote it, as it would
-     * show what the box hid.
+     * Report each text box and table cell of a fixed height with a line below its bottom edge, where Word doesn't show it:
+     * all of its text is written. Where the lines are is only estimated, so the text is kept; the finding doesn't quote it,
+     * as it would show what was hidden. Each box gets clipped: whether it was reported.
      * @param {number|undefined} defaultTabStop - See readDefaultTabStop
      */
     reportClippedText(defaultTabStop) {
-        for (const { room, blocks, location } of this.fixedBoxes) {
+        for (const box of this.fixedBoxes) {
+            const { room, blocks, location, inRow } = box;
             const column = { left: 0, width: Math.max(room.width, MIN_TEXT_COLUMN) };
             const { lines } = this.storyLayout(blocks, 0, defaultTabStop > 1 ? defaultTabStop : 36, column);
             const shown = lines.filter(({ spans, pictures }) => spans.length > 0 || pictures.length > 0);
             const last = shown[shown.length - 1];
-            if (shown.length > 1 && last.start.flow * (1 - LAYOUT_DRIFT) >= room.height) this.addFinding('clippedText', '', location);
+            if (inRow) {
+                // A row may be set lower than a single line, to hide it: one can't be read once the small letters'
+                // upper edge is cut off. Word puts the space of a wider line spacing under the line.
+                const upperEdge = ({ start, height, size }) => start.flow * (1 - LAYOUT_DRIFT) +
+                    (size > 0 ? Math.max(0, Math.min(height, size * SINGLE_LINE_HEIGHT) - size * (DESCENT + SMALL_LETTERS)) : 0);
+                box.clipped = shown.some(line => upperEdge(line) >= room.height);
+            } else {
+                box.clipped = shown.length > 1 && last.start.flow * (1 - LAYOUT_DRIFT) >= room.height;
+            }
+            if (box.clipped) this.addFinding('clippedText', '', location);
         }
+    }
+
+    /**
+     * Report the rows whose height is kept only roughly. One with text the row hides in Word isn't quoted
+     * (see reportClippedText, which comes first).
+     */
+    reportRowHeights() {
+        for (const { example, location, boxes } of this.tallRows) {
+            this.addFinding('rowHeights', boxes.every(({ clipped }) => clipped === false) ? example : '', location);
+        }
+    }
+
+    /**
+     * The cells of a table row of an exact height, as reportClippedText looks at them. One merged with the
+     * cells below it is as high as their rows together, if they have an exact height too: another row grows with it.
+     * @param {Object} table - The parsed table, the row's cells and their blocks included
+     * @param {number} i - The row's index
+     * @param {Object} source
+     * @param {Array<Array<Object>>} source.merges - See verticalMerges
+     * @param {function(number): boolean} source.isExact - Whether the row of an index has an exact height
+     * @param {function(number): ?Element} source.propertiesOf - The w:tcPr of the row's cell of an index
+     * @param {function(?Element): Object} source.marginsOf - The margins in twips it gives the cell
+     * @param {function(number): Object} source.locationOf - Where that cell is
+     * @returns {Array<Object>}
+     */
+    exactRowBoxes(table, i, { merges, isExact, propertiesOf, marginsOf, locationOf }) {
+        const boxes = [];
+        let column = table.rows[i].gridBefore || 0;
+        table.rows[i].cells.forEach((cell, j) => {
+            const width = table.columnWidths.slice(column, column += cell.colspan).reduce((sum, w) => sum + w, 0);
+            if (merges[i][j].joinsAbove) return;
+            let height = 0;
+            for (let k = i; k === i || (merges[k] && merges[k].some(merge => merge.joinsAbove && merge.first === cell)); k++) {
+                if (!isExact(k)) return;
+                height += table.rows[k].height;
+            }
+            const tcPr = propertiesOf(j);
+            const direction = tcPr && childElement(tcPr, 'textDirection');
+            if (direction && VERTICAL_TEXT_DIRECTIONS.includes(direction.getAttribute('w:val'))) return;
+            const margins = marginsOf(tcPr);
+            const room = { width: width - (margins.left + margins.right) / 20, height: height - margins.top / 20 };
+            let blocks = cell.blocks.filter(block => !this.textBoxBlocks.has(block));
+            if (this.tablesAsLines) {
+                // Their paragraphs are taken apart when they are written (see tableLines)
+                if (blocks.some(block => block.type === 'table')) return;
+                blocks = blocks.map(block => ({ ...block, runs: [...block.runs] }));
+            }
+            boxes.push({ room, blocks, location: locationOf(j), inRow: true, clipped: null });
+        });
+        return boxes;
     }
 
     /**
@@ -13475,9 +13542,9 @@ class DocxParser {
                 if (at.y + height > pageEnd && at.y > page.top) nextPage(at);
                 if (spans.length > 0 || pictures.length > 0) {
                     // The small letters, from the baseline up, which is where a word is read
-                    const base = height - size * 0.22;
-                    const span = [base - size * 0.5, base];
-                    lines.push({ spans, pictures, height, page: at.page, drift: at.drift, start: { flow: at.flow, page: at.y },
+                    const base = height - size * DESCENT;
+                    const span = [base - size * SMALL_LETTERS, base];
+                    lines.push({ spans, pictures, height, size, page: at.page, drift: at.drift, start: { flow: at.flow, page: at.y },
                         flow: span.map(y => at.flow + y), letters: span.map(y => at.y + y) });
                 }
                 down(at, height);
@@ -14173,6 +14240,7 @@ class DocxParser {
             });
         });
         const firstText = paragraphs => paragraphs.map(paragraphText).find(text => text.trim() !== '') || '';
+        const isExact = i => table.rows[i].height > 0 && childElement(rowProperties[i], 'trHeight').getAttribute('w:hRule') === 'exact';
         // The alignment the rows give the table together (see rowsAlignment)
         const rowsPlacement = this.rowsAlignment(rowProperties);
         // How much of its room the table leaves free, which is how far its alignment can move it. A row that
@@ -14231,9 +14299,22 @@ class DocxParser {
                 });
                 // A row with an exact or tall minimum height, written at the height of its contents,
                 // located at its first cell
-                if (!flattened && tallRows[i]) {
+                const reported = !this.inDiscardedCell && !this.parsingNote;
+                const boxes = reported && isExact(i) ? this.exactRowBoxes(table, i, {
+                    merges,
+                    isExact,
+                    propertiesOf: j => childElement(cellElements[i][j][0], 'tcPr'),
+                    marginsOf: tcPr => this.cellMargins(tblPr, rowExceptions[i], tcPr),
+                    locationOf: j => {
+                        if (enterCell) enterCell(rowNumbers[i], cellPositions[i][j][0] + 1);
+                        return copyLocation(this.location);
+                    }
+                }) : [];
+                append(this.fixedBoxes, boxes);
+                if (!flattened && reported && tallRows[i]) {
                     if (enterCell) enterCell(rowNumbers[i], 1);
-                    this.addFinding('rowHeights', shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))));
+                    this.tallRows.push({ example: shortExample(firstText(row.cells.flatMap(cell => cell.paragraphs))),
+                        location: copyLocation(this.location), boxes });
                 }
                 // A row Word starts on a new page, located at its first cell. The first row of a table that
                 // opens the document is at the top of one already.
@@ -15011,13 +15092,10 @@ class DocxParser {
         const spacing = this.readCellSpacing(childElement(tblPrEx, 'tblCellSpacing'));
         const spacingLost = spacing !== undefined && spacing !== tableSpacing && trSpacing === undefined;
         const margins = this.readCellMargins(childElement(tblPrEx, 'tblCellMar'));
-        const styleCells = style ? style.cellOptions : { margins: {} };
-        const tableMargins = Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
-            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')));
         const marginsLost = Object.keys(margins).length > 0 && tcs.some(tc => {
-            const cellMargins = this.readCellOptions(childElement(tc, 'tcPr')).margins;
-            const without = Object.assign({}, tableMargins, styleCells.margins, cellMargins);
-            const withException = Object.assign({}, tableMargins, margins, styleCells.margins, cellMargins);
+            const tcPr = childElement(tc, 'tcPr');
+            const without = this.cellMargins(tblPr, null, tcPr);
+            const withException = this.cellMargins(tblPr, tblPrEx, tcPr);
             return Object.keys(DEFAULT_CELL_MARGINS).some(side => Math.abs(withException[side] - without[side]) > CELL_MARGIN_TOLERANCE);
         });
         if (spacingLost || marginsLost) codes.push('cellLayout');
@@ -15026,6 +15104,22 @@ class DocxParser {
             codes.push('tableShading');
         }
         return codes;
+    }
+
+    /**
+     * The margins a cell has, in twips, by side: Word's default, the table style chain's w:tblCellMar, the table's own,
+     * its row's exceptions', the style chain's cell margins, then the cell's own, the last that sets a side winning
+     * @param {Element|null} tblPr - The table's w:tblPr
+     * @param {Element|null} tblPrEx - The row's w:tblPrEx
+     * @param {Element|null} tcPr - The cell's w:tcPr
+     * @returns {Object<string,number>}
+     */
+    cellMargins(tblPr, tblPrEx, tcPr) {
+        const style = this.resolvedTableStyle(tblPr);
+        return Object.assign({}, DEFAULT_CELL_MARGINS, style && style.cellMargins,
+            this.readCellMargins(tblPr && childElement(tblPr, 'tblCellMar')),
+            this.readCellMargins(tblPrEx && childElement(tblPrEx, 'tblCellMar')),
+            style && style.cellOptions.margins, this.readCellOptions(tcPr).margins);
     }
 
     /**
