@@ -238,7 +238,12 @@ function withoutTableRows(found, loose, stretches, page, tables) {
         const [top, bottom] = [least(text.map(({ y0 }) => y0)), most(text.map(({ y }) => y))];
         const { size } = text[0];
         // (A line can be drawn in pieces, one for each cell)
-        const near = drawn.filter(box => box.y1 > top - size * 2.5 && box.y0 < bottom + size * 2.5);
+        // (nor is the shade under some lines of a cell's text, as under a heading, a row's)
+        const isPart = box => box.y1 - box.y0 > size * 0.5 && run.some(({ sides }) => {
+            const [from, to] = [least(sides.flat().map(({ y0 }) => y0)), most(sides.flat().map(({ y }) => y))];
+            return box.y1 > from + size * 0.5 && box.y0 < to - size * 0.5 && (box.y0 > from + size * 0.5 || box.y1 < to - size * 0.5);
+        });
+        const near = drawn.filter(box => box.y1 > top - size * 2.5 && box.y0 < bottom + size * 2.5 && !isPart(box));
         const middle = box => (box.y0 + box.y1) / 2;
         const boxes = clusterPositions(near.map(middle), 1).filter(at => {
             const own = near.filter(box => Math.abs(middle(box) - at) <= 1);
@@ -328,10 +333,23 @@ function findColumns(page, tables) {
     return sets;
 }
 
-/** The column a box stands in, or undefined */
-function columnAt(sets, { x0, x1, y0, y1 }) {
+/** The column a box stands in, or undefined. `reach` is how far over or under its text it may stand */
+function columnAt(sets, { x0, x1, y0, y1 }, reach = 3) {
     const [x, y] = [(x0 + x1) / 2, (y0 + y1) / 2];
-    return sets.flatMap(({ columns }) => columns).find(column => x > column.x0 && x < column.x1 && y > column.top - 3 && y < column.bottom + 3 && x0 >= column.x0 - 3 && x1 <= column.x1 + 3);
+    return sets.flatMap(({ columns }) => columns).find(column => x > column.x0 && x < column.x1 && y > column.top - reach && y < column.bottom + reach && x0 >= column.x0 - 3 && x1 <= column.x1 + 3);
+}
+
+/**
+ * The column a line or a filled area is part of: the first or last line of a table can stand well over
+ * or under the text of its column, as long as no text outside the columns is as near
+ */
+function columnOfBox({ sets, chars }, box) {
+    const column = columnAt(sets, box) || columnAt(sets, box, 24);
+    if (!column) return undefined;
+    const far = Math.max(column.top - box.y1, box.y0 - column.bottom);
+    const isNear = far <= 3 || !chars.some(char => !char.column && char.text !== ' ' && char.x0 < box.x1 && char.x1 > box.x0 &&
+        char.y > box.y0 - far && char.y - char.size < box.y1 + far);
+    return isNear ? column : undefined;
 }
 
 /**
@@ -340,7 +358,7 @@ function columnAt(sets, { x0, x1, y0, y1 }) {
  */
 function columnParts(page) {
     if (!page.sets || page.sets.length === 0) return [page];
-    const keyOf = box => (columnAt(page.sets, box) || {}).key;
+    const keyOf = box => (columnOfBox(page, box) || {}).key;
     const [rules, fills] = [page.rules.map(rule => [keyOf(ruleBox(rule)), rule]), page.fills.map(fill => [keyOf(fill), fill])];
     return [{}, ...page.sets.flatMap(({ columns }) => columns)].map(({ key }) => ({
         ...page, sets: null, column: key, tables: null, strokes: null,

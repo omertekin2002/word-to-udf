@@ -239,3 +239,36 @@ test('a label of several lines beside a running text is read before it, not insi
         assert.deepEqual(misplaced([label.join(''), answer], found), [], found.join(' | '));
     }
 });
+
+test('the lines of a table at the head of a column are the table\'s, however far over its text', async () => {
+    const page = new PdfPage();
+    const text = 'Birinci sütundaki açıklama taşınmazın teslim tarihini ve kararlaştırılan bedelin hangi aylarda ödeneceğini uzun uzun anlatır, sonra da ' +
+        'ödemelerin gecikmesi hâlinde ne olacağını, tarafların hangi hâllerde sözleşmeyi sona erdirebileceğini ve bunun nasıl bildirileceğini belirtir.';
+    page.paragraph(100, text, { size: 11, leading: 15, right: 280 });
+    const rows = [['Sorumlu', 'Oran', 'Pay'], ['Banka', '20', '9/13'], ['Kiracı', '64', '8/24'], ['Sürücü', '90', '6/15']];
+    for (const y of [91, 122, 206]) page.line(315, y, 523, y, 1.5);
+    rows.forEach((row, i) => row.forEach((own, j) => page.text([320, 420, 480][j], 115 + i * 27, own, { size: 11, font: i === 0 ? 'B' : 'T' })));
+    const last = 'Bu çizelgedeki oranlar tarafların kabul ettiği oranlardır ve başka bir belgeyle değiştirilmemiştir, bunun aksini ileri süren taraf ispatlamakla yükümlüdür.';
+    page.paragraph(226, last, { size: 11, leading: 15, left: 315 });
+    const parsed = await convert(page);
+    const found = texts(parsed.elements);
+    assert.deepEqual(misplaced([text, ...rows.flat(), last], found), []);
+    assert.equal(tablesOf(parsed.elements).length, 1);
+    assert.ok(!found.some(own => /_{4}/.test(own)), found.join(' | '));
+});
+
+test('a heading shaded beside a shaded table heads no row of it', async () => {
+    const page = new PdfPage();
+    const size = 11;
+    const prose = ['Alacaklı bu çizelgedeki tutarların tamamını talep etmiş, karşı taraf ise bunların bir bölümünün ödendiğini ileri sürerek belgelerini sunmuştur.',
+        'Yıllık izin süresi işe giriş tarihine göre hesaplanmış, kullanılmayan günlerin ücreti ise son ücret üzerinden belirlenmiş ve bu çizelgeye alınmamıştır.'];
+    page.text(72, 40, 'Örnek Bülten', { size: 9 }).text(515, 40, '5', { size: 9 });
+    [['Taksit', 'Tutar'], ['2.', '900 TL'], ['3.', '450 TL'], ['4.', '310 TL']].forEach((row, i) => {
+        if (i % 2 === 0) page.fill(72, 56 + i * 16, 280, 72 + i * 16, '0.9 0.9 0.9');
+        row.forEach((own, j) => page.text([80, 200][j], 68 + i * 16, own, { size }));
+    });
+    page.paragraph(144, prose[0], { size, leading: 21, right: 280, indent: 42, justify: true });
+    page.fill(315, 56, 523, 72, '0.9 0.9 0.9').text(315, 68, 'Yıllık İzin', { size, font: 'B' });
+    page.paragraph(92, prose[1], { size, leading: 21, left: 315, indent: 42, justify: true });
+    assert.deepEqual(misplaced([prose[0], 'Yıllık İzin', prose[1]], texts((await convert(page)).elements)), []);
+});
