@@ -407,14 +407,35 @@ function markLetter(page, letter) {
 }
 
 /**
+ * The text boxes some forms have as check boxes, larger than a line of text: empty or with a mark,
+ * two or more of a size, each right before its label. A cell of a table shares its edges with others.
+ */
+function largeCheckBoxes(page) {
+    const found = page.shapes.filter(shape => {
+        const [width, height] = [boxWidth(shape), boxHeight(shape)];
+        if (Math.max(width, height) <= MAX_CHECK_BOX || width > 30 || height > 24 || height < 10 || width > height * 1.5 || height > width * 1.5) return false;
+        const outline = edgeOutline(shape.subpaths[0]);
+        if (!outline.isAlong || outline.isRound || lettersInBox(page, shape).length > 1) return false;
+        const [x, y] = boxCenter(shape);
+        const isLabelled = page.chars.some(char => char.text !== ' ' && y > char.y - char.size && y < char.y + char.size * 0.25 && char.x0 > x && char.x0 >= shape.x1 - 1 && char.x0 - shape.x1 < char.size * 1.5);
+        const isShared = (at, from, to, horizontal) => page.rules.some(rule => rule.order !== shape.order && rule.horizontal === horizontal && Math.abs(rule.at - at) <= 1 && rule.from < to - 1 && rule.to > from + 1);
+        const shared = [isShared(shape.x0, shape.y0, shape.y1, false), isShared(shape.x1, shape.y0, shape.y1, false), isShared(shape.y0, shape.x0, shape.x1, true), isShared(shape.y1, shape.x0, shape.x1, true)];
+        return isLabelled && shared.filter(Boolean).length < 2;
+    });
+    const isAlike = (a, b) => Math.abs(boxWidth(a) - boxWidth(b)) <= 1 && Math.abs(boxHeight(a) - boxHeight(b)) <= 1;
+    return found.filter(shape => found.some(other => !boxesTouch(other, shape, 2) && isAlike(other, shape)));
+}
+
+/**
  * Take the check boxes and round choice buttons drawn as shapes off a page, and put characters for
  * them among its letters: ☐, ☑ or ☒, ○ or ◉. Squares side by side are boxes for digits, and
  * a square with another letter in it isn't one.
  */
 function takeCheckBoxes(page) {
+    const large = largeCheckBoxes(page);
     const drawn = page.shapes.filter(shape => {
         const [width, height] = [boxWidth(shape), boxHeight(shape)];
-        return Math.min(width, height) >= 4.5 && Math.max(width, height) <= MAX_CHECK_BOX && width < height * 1.33 && height < width * 1.33;
+        return large.includes(shape) || Math.min(width, height) >= 4.5 && Math.max(width, height) <= MAX_CHECK_BOX && width < height * 1.33 && height < width * 1.33;
     }).map(shape => ({ shape, ...edgeOutline(shape.subpaths[0]) })).filter(({ isAlong }) => isAlong)
         .map(({ shape, isRound }) => ({ x0: shape.x0, y0: shape.y0, x1: shape.x1, y1: shape.y1, isRound }));
     const squares = [];
@@ -493,7 +514,7 @@ function takeBullets(page) {
     const drawn = page.shapes.filter(shape => isSize(shape) && shape.subpaths.length <= 2 && brightness(shape.fill || shape.stroke) < DARK_FILL);
     if (drawn.length === 0 || drawn.length > 2000) return;
     const rows = new LetterRows(page.chars);
-    const used = new Set();
+    const used = [];
     for (const shape of drawn) {
         const [x, y] = boxCenter(shape);
         const [width, height] = [boxWidth(shape), boxHeight(shape)];
@@ -511,14 +532,64 @@ function takeBullets(page) {
         const { isRound } = edgeOutline(shape.subpaths[0]);
         const text = isDash ? '–' : { true: { true: '•', false: '○' }, false: { true: '▪', false: '□' } }[Boolean(isRound)][Boolean(shape.fill)];
         page.chars.push(markLetter(page, { text, x0: shape.x0, x1: shape.x1, y: next.y, size: next.size, font: { ...next.font, id: 'mark', known: true, symbol: false }, color: next.color, solid: next.solid }));
-        used.add(shape.order);
+        used.push(shape);
     }
-    if (used.size === 0) return;
-    const isLeft = box => !used.has(box.order);
-    for (const name of ['rules', 'fills', 'drawings']) page[name] = page[name].filter(isLeft);
+    if (used.length === 0) return;
+    // All it is drawn as, but not a table's lines painted in the same step
+    const isLeft = (box, { order }) => !used.some(shape => shape.order === order && isWithin(box, growBox(shape, 0.5)));
+    page.rules = page.rules.filter(rule => isLeft(ruleBox(rule), rule));
+    for (const name of ['fills', 'drawings']) page[name] = page[name].filter(item => isLeft(item, item));
 }
 
 // ---- Drawings, charts and codes ----------------------------------------------------------------
+
+/**
+ * Put together the shading of table cells that Word paints in pieces: a strip at the left and at the
+ * right, as wide as the cell's margins, right after each other, an area for each line of text
+ * between them, and one above and below. Each piece alone could pass for a line, a drawing or a bar
+ * over a name. Thin strips are among the page's lines.
+ */
+function joinShading(page) {
+    const pieces = [...page.fills.filter(fill => !fill.isClear && !page.bars.has(fill.order)),
+        ...page.rules.filter(rule => rule.isArea).map(rule => ({ rule, color: rule.color, order: rule.order, path: rule.path, ...thickenRule(rule) }))].sort((a, b) => a.order - b.order);
+    const isAt = (a, b) => Math.abs(a - b) <= 0.4;
+    const isLevel = (a, b) => isAt(a.y0, b.y0) && isAt(a.y1, b.y1);
+    const isAbove = (a, b) => isAt(a.x0, b.x0) && isAt(a.x1, b.x1) && isAt(a.y1, b.y0);
+    const used = new Map(); // Each piece used, and the cell's whole area for its first
+    for (let i = 0; i + 2 < pieces.length; i++) {
+        const [start, end] = [pieces[i], pieces[i + 1]];
+        if (used.has(start) || start.color !== end.color || !isLevel(start, end) || start.x1 >= end.x0) continue;
+        const own = [start, end];
+        let reach = start.y0;
+        for (let k = i + 2; k < pieces.length && !isAt(reach, start.y1); k++) {
+            const line = pieces[k];
+            // (The one below comes before the lines)
+            if (line.color === start.color && isAt(line.x0, start.x1) && isAt(line.x1, end.x0) && isAt(line.y0, reach)) {
+                own.push(line);
+                reach = line.y1;
+            } else if (k > i + 2) {
+                break;
+            }
+        }
+        if (!isAt(reach, start.y1)) continue;
+        const cell = { x0: start.x0, x1: end.x1, y0: start.y0, y1: start.y1 };
+        const [before, after] = [pieces[i - 1], pieces[i + 2]];
+        if (before && !used.has(before) && before.color === start.color && isAbove(before, cell)) {
+            own.unshift(before);
+            cell.y0 = before.y0;
+        }
+        if (after.color === start.color && isAbove(cell, after)) {
+            own.push(after);
+            cell.y1 = after.y1;
+        }
+        for (const piece of own) used.set(piece, null);
+        used.set(own[0], { ...cell, color: start.color, order: own[0].order, path: own[0].path, isClear: false, isCell: true });
+    }
+    if (used.size === 0) return;
+    const rules = new Set([...used.keys()].map(({ rule }) => rule));
+    page.rules = page.rules.filter(rule => !rules.has(rule));
+    page.fills = [...page.fills.filter(fill => !used.has(fill)), ...[...used.values()].filter(Boolean)].sort((a, b) => a.order - b.order);
+}
 
 /** Whether a dark filled area is the shading of one of the squares of a table's grid, or more */
 function isCellShading(tables, fill) {

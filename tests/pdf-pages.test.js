@@ -18,9 +18,11 @@ const examples = (parsed, code) => Array.from((parsed.findings.find(entry => ent
 
 const WORDS = ('dava sözleşme taraf ödeme fesih ihtar belge tanık rapor karar kayıt teslim kusur zarar bedel süre talep cevap delil ortak ' +
     'şirket vekil madde hüküm kurul genel').split(' ');
-let seed = 0;
-/** A sentence of `count` words, another one each time, that names itself */
-const prose = (name, count = 60) => [name, ...Array.from({ length: count - 2 }, (_, i) => WORDS[(seed = (seed * 7 + i + 3) % 1009) % WORDS.length]), 'sonu.'].join(' ');
+/** A sentence of `count` words that begins with its name, another one for each name */
+const prose = (name, count = 60) => {
+    let seed = [...name].reduce((value, letter) => (value * 31 + letter.codePointAt(0)) % 1009, 7);
+    return [name, ...Array.from({ length: count - 2 }, (_, i) => WORDS[(seed = (seed * 7 + i + 3) % 1009) % WORDS.length]), 'sonu.'].join(' ');
+};
 
 /** Running text set justified between left and right: draws lines from `y` down to `bottom` and gives back the words left */
 function run(page, words, y, bottom, { left = 72, right = 523, leading = 16, size = 12, indent = 0 } = {}) {
@@ -223,4 +225,188 @@ test('a letterhead\'s picture missing from a page, or on every other page, is th
     }
     const { parsed } = await draw(i => i === 1 || i === 3);
     assert.equal(parsed.header, null);
+});
+
+// ---- Columns -------------------------------------------------------------------------------------
+
+const [FIRST, SECOND] = [{ left: 72, right: 287, justify: true, size: 11, leading: 13 }, { left: 308, right: 523, justify: true, size: 11, leading: 13 }];
+
+test('a column goes on below the end of the other, with its items, headings, tables and pictures', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(90, prose('Sol1', 90), FIRST);
+    y = page.paragraph(y + 5, prose('Sağ1', 20).replace('Sağ1', 'Sol2'), FIRST);
+    page.centered(y + 8, '');
+    page.text(140, y + 8, 'ARA BAŞLIK', { size: 11 });
+    y = page.paragraph(y + 26, prose('Sol3', 60), FIRST);
+    page.text(90, y + 5, 'a) Birinci belge', { size: 11 }).text(90, y + 18, 'b) İkinci belge', { size: 11 });
+    page.table([72, 180, 287], [y + 30, y + 48, y + 66], [['Kalem', 'Tutar'], ['Kira', '100 TL']], { size: 10 });
+    page.image(120, y + 76, 220, y + 116);
+    page.paragraph(y + 134, prose('Sol4', 60), FIRST);
+    page.paragraph(90, prose('Sağ1', 80), SECOND);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const found = texts(parsed.elements).map(text => text.split(' ')[0]);
+    assert.deepEqual(found, ['Sol1', 'Sol2', 'ARA', 'Sol3', 'a)', 'b)', '[Kalem', '[image]', 'Sol4', 'Sağ1']);
+});
+
+test('the last lines of a quotation set in within a column stay with it', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(90, prose('Sol1', 120), FIRST);
+    y = page.paragraph(y + 5, prose('Alıntı', 45), { ...FIRST, left: 108, right: 252 });
+    page.paragraph(90, prose('Sağ1', 110), SECOND);
+    page.paragraph(y + 5, prose('Sol2', 44), FIRST);
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements).map(text => text.split(' ')[0]), ['Sol1', 'Alıntı', 'Sol2', 'Sağ1']);
+    assert.ok(texts(parsed.elements).every(text => /sonu\.$/.test(text)));
+});
+
+test('a list of the page\'s whole width under the columns follows both, though its lines are short', async () => {
+    const page = new PdfPage();
+    const y = page.paragraph(90, prose('Sol1', 160), FIRST);
+    page.paragraph(90, prose('Sağ1', 155), SECOND);
+    page.text(72, y + 24, 'KAYNAKÇA', { size: 11, font: 'B' });
+    page.text(72, y + 42, 'Ad Soyad, Örnek Hukuku, Örnekova 2001, s. 10.', { size: 11 });
+    page.text(72, y + 60, 'Ad Soyad, Başka Örnekler, Örnekova 2005, s. 30-41.', { size: 11 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(texts(parsed.elements).map(text => text.split(' ')[0]), ['Sol1', 'Sağ1', 'KAYNAKÇA', 'Ad', 'Ad']);
+});
+
+// ---- Shaded cells --------------------------------------------------------------------------------
+
+/**
+ * A table whose first row is shaded as Word paints it: strips as wide as the cell's margins at both
+ * sides, one below and one above where the text leaves room, and one for each line of text
+ */
+function shadedHeading(page, xs, y, titles, { color, margin = 5.4, lines, border, rows, text = '1 g' }) {
+    const [size, step] = [10, 13.2];
+    const end = y + lines * step;
+    xs.slice(1).forEach((right, i) => {
+        const [x0, x1] = [xs[i] + 0.5, right];
+        const own = titles[i].split('/');
+        const top = y + Math.floor((lines - own.length) / 2) * step;
+        const bottom = top + own.length * step;
+        if (top > y) page.fill(x0, y, x1, top, color);
+        page.fill(x0, top, x0 + margin, bottom, color).fill(x1 - margin, top, x1, bottom, color);
+        if (bottom < end) page.fill(x0, bottom, x1, end, color);
+        own.forEach((title, k) => {
+            page.fill(x0 + margin, top + k * step, x1 - margin, top + (k + 1) * step, color);
+            page.text((x0 + x1 - widthOf(title, size)) / 2, top + k * step + 10, title, { size, color: text });
+        });
+    });
+    const ys = [y, ...rows.map((row, r) => end + r * 14.5), end + rows.length * 14.5];
+    rows.forEach((row, r) => row.forEach((cell, i) => page.text(xs[i] + 6, end + r * 14.5 + 11, cell, { size })));
+    if (border) for (const at of ys) page.line(xs[0], at, xs[xs.length - 1], at);
+    if (border) for (const at of xs) page.line(at, y, at, ys[ys.length - 1]);
+    return ys[ys.length - 1];
+}
+
+test('cells Word shades in pieces are cells with a color: no bars, pictures or thick lines', async () => {
+    const xs = [70, 219, 319, 419, 525];
+    const rows = [['Personel', '1.250,00', '300,00', '1.550,00'], ['Bakım', '90,00', '10,00', '100,00']];
+    const heads = [['Tür', 'Birim', 'Pay', 'Toplam'], ['Tür', 'Birim/toplamı', 'Genel/pay', 'Toplam'], ['Tür', 'Birim/toplamı', 'Genel/gider/payı', 'Toplam'],
+        ['Tür', 'Birim/toplamı', 'Başka/yere/verilen/payların/yıllık/tutarı', 'Toplam']];
+    const colors = [['0.27 0.45 0.77', '1 g'], ['0 g', '1 g'], ['0.85 g', '0 g']];
+    for (const titles of heads) for (const [color, text] of colors) for (const margin of [3.4, 5.4]) for (const border of [true, false]) {
+        const page = new PdfPage().text(70, 80, 'Örnek gider tablosu aşağıda gösterilmiştir.');
+        const lines = Math.max(...titles.map(title => title.split('/').length));
+        const end = shadedHeading(page, xs, 100, titles, { color: / g$/.test(color) ? Array(3).fill(color.split(' ')[0]).join(' ') : color, margin, lines, border, rows, text });
+        page.text(70, end + 40, 'Yukarıdaki tablo kabul edilmiştir.');
+        const { parsed, content } = await convertPdf(buildPdf([page]));
+        const name = `${lines} lines, ${color}, ${margin}, ${border}`;
+        const tables = Array.from(parsed.elements).filter(({ type }) => type === 'table');
+        assert.equal(tables.length, 1, name);
+        assert.deepEqual(texts(tables), [`[${[titles.map(title => title.replace(/\//g, ' / ')), ...rows].map(row => row.join(' | ')).join(' || ')}]`], name);
+        assert.ok(Array.from(tables[0].rows[0].cells).every(({ bgColor }) => bgColor), name);
+        assert.ok(!/█/.test(content) && !/<image/.test(content), name);
+        assert.ok(!codes(parsed).some(code => ['pdfDrawings', 'pdfFigureText', 'pdfCoveredText'].includes(code)), name);
+    }
+});
+
+test('names blacked out in and beside shaded cells stay blacked out', async () => {
+    const page = new PdfPage().text(70, 80, 'Örnek liste aşağıdadır.');
+    const xs = [70, 219, 319, 419, 525];
+    const end = shadedHeading(page, xs, 100, ['Ad', 'Birim', 'Pay', 'Toplam'], { color: '0.85 0.85 0.85', lines: 1, border: true, rows: [['Gizli Kişi', '1', '2', '3']], text: '0 g' });
+    page.fill(76, end - 13, 76 + widthOf('Gizli Kişi', 10), end - 1, '0 0 0');
+    page.text(70, end + 40, 'Tanık').text(110, end + 40, 'Saklı Ad').text(170, end + 40, 'dinlendi.').fill(109, end + 30, 160, end + 43, '0 0 0');
+    page.text(70, end + 54, 'Tanık').text(170, end + 54, 'gelmedi.').fill(109, end + 44, 160, end + 57, '0 0 0');
+    const { parsed, content } = await convertPdf(buildPdf([page]));
+    assert.ok(!/Gizli|Saklı/.test(content));
+    assert.equal((content.match(/█+/g) || []).length, 3);
+    assert.ok(codes(parsed).includes('pdfCoveredText'));
+});
+
+// ---- Tables over pages, forms --------------------------------------------------------------------
+
+/** Tables of rows of cells, one on each page, down to its foot */
+const tablePages = (sheets, xs = [72, 260, 523], height = 18) => sheets.map(rows => {
+    const page = new PdfPage();
+    const top = 780 - rows.length * height;
+    return page.table(xs, Array.from({ length: rows.length + 1 }, (_, i) => top + i * height), rows, { size: 11 });
+});
+const tablesIn = parsed => Array.from(parsed.elements).filter(({ type }) => type === 'table');
+const rowsIn = tables => tables.flatMap(table => Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs, textOf).join(' / ')).join(' | ')));
+
+test('a first row that is the same on two pages is left out only if something shows it is a heading', async () => {
+    const states = ['Geldi', 'Gelmedi', 'Özürlü'];
+    const names = ['Tanık', 'Bilirkişi', 'Davacı', 'Davalı', 'Vekil'];
+    const data = (k, count = 38) => Array.from({ length: count }, (_, i) => [names[(i * 3 + k) % 5], states[(i + k) % 3]]);
+    const count = async (first, sheets) => {
+        const { parsed } = await convertPdf(buildPdf(tablePages(sheets)));
+        const rows = rowsIn(tablesIn(parsed));
+        assert.equal(rows.length - rows.filter(row => row === first).length, sheets.flat().filter(row => row.join(' | ') !== first).length);
+        return rows.filter(row => row === first).length;
+    };
+    // The values stand further down too
+    const same = [data(0), data(1)].map(rows => [['Tanık', 'Gelmedi'], ...rows.filter(row => row.join() !== 'Tanık,Gelmedi')]);
+    assert.equal(await count('Tanık | Gelmedi', same), 2);
+    // Nothing tells the heading: twice is the safer error. On a third page it is one.
+    const plain = [0, 1, 2].map(k => [['Sıfatı', 'Durumu'], ...data(k)]);
+    assert.equal(await count('Sıfatı | Durumu', plain.slice(0, 2)), 2);
+    assert.equal(await count('Sıfatı | Durumu', plain), 1);
+    // Over numbers
+    const numbers = [0, 1].map(k => [['Kalem', 'Tutar'], ...data(k).map(([name], i) => [name, `${i + 1}.${k}00,00`])]);
+    assert.equal(await count('Kalem | Tutar', numbers), 1);
+});
+
+test('copies of a form on two pages stay two tables', async () => {
+    const labels = Array.from({ length: 30 }, (_, i) => `Alan ${WORDS[i % WORDS.length]} ${'abcdefghijklmnopqrstuvwxyzçğışöü'[i]}`);
+    const sheets = [0, 1].map(k => [['Mahkemesi', 'Örnek Mahkeme'], ...labels.map((label, i) => [label, `Yanıt ${k} ${i}`])]);
+    const { parsed } = await convertPdf(buildPdf(tablePages(sheets)));
+    assert.deepEqual(tablesIn(parsed).map(({ rows }) => rows.length), [31, 31]);
+});
+
+test('large boxes to tick in a table are check boxes, not columns', async () => {
+    const mark = { 0: '☐', 1: '☒' };
+    for (const [width, height] of [[22, 17], [24, 18], [23.25, 18]]) {
+        const page = new PdfPage().text(72, 80, 'Başvuru sahibinin ilişkisi:');
+        page.table([72, 230, 370, 523], [100, 150, 200], [['', '', ''], ['', '', '']]);
+        const labels = [['Çalışan', 'Müşteri', 'Ziyaretçi'], ['Aday', 'Ortak', 'Vatandaş']];
+        labels.forEach((row, r) => row.forEach((label, i) => {
+            const [x, y] = [[72, 230, 370][i] + 5, 108 + r * 50];
+            page.raw(`0 0 0 RG 1 w ${x} ${page.height - y - height} ${width} ${height} re S`);
+            if (r === 0 && i === 1) page.raw(`0 0 0 RG 1 w ${x + 5} ${page.height - y - 4} m ${x + width - 5} ${page.height - y - height + 4} l S ${x + 5} ${page.height - y - height + 4} m ${x + width - 5} ${page.height - y - 4} l S`);
+            page.text(x + width + 5, y + 12, label, { size: 10 });
+        }));
+        const { parsed } = await convertPdf(buildPdf([page]));
+        const [table, ...more] = tablesIn(parsed);
+        assert.equal(more.length, 0);
+        assert.deepEqual(rowsIn([table]).map(row => row.replace(/\s+/g, ' ').replace(/→/g, ' ')), labels.map((row, r) => row.map((label, i) => `${mark[r === 0 && i === 1 ? 1 : 0]} ${label}`).join(' | ')));
+    }
+});
+
+test('small cells before labels stay cells', async () => {
+    const page = new PdfPage().text(72, 80, 'Örnek liste');
+    page.table([72, 96, 300, 523], [100, 118, 136, 154], [['', 'Birinci', 'Var'], ['', 'İkinci', 'Yok'], ['', 'Üçüncü', 'Var']], { size: 11 });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(rowsIn(tablesIn(parsed)), [' | Birinci | Var', ' | İkinci | Yok', ' | Üçüncü | Var']);
+});
+
+test('a bullet painted in one step with a table\'s lines leaves them', async () => {
+    const page = new PdfPage();
+    const y = at => page.height - at;
+    const rule = (x0, y0, x1, y1) => `${x0} ${y(y1)} ${x1 - x0} ${y1 - y0} re`;
+    page.raw(`0 g ${rule(76, 93, 80, 97)} ${[140, 160, 180].map(at => rule(72, at, 400, at + 0.75)).join(' ')} ${[72, 200, 400].map(at => rule(at, 140, at + 0.75, 180.75)).join(' ')} f`);
+    page.text(90, 100, 'Tek madde').text(77, 154, 'Kalem').text(205, 154, 'Tutar').text(77, 174, 'Aidat').text(205, 174, '450,00');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.match(texts(parsed.elements)[0], /^▪→Tek madde$/);
+    assert.deepEqual(rowsIn(tablesIn(parsed)), ['Kalem | Tutar', 'Aidat | 450,00']);
 });

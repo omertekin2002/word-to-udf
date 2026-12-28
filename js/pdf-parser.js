@@ -589,6 +589,8 @@ class PdfParser {
         }
 
         let kind = this.isScan(page, letters) ? 'pdfScannedPages' : (isUnreadable ? 'pdfUnreadableText' : null);
+        this.takeBars(page);
+        joinShading(page);
         const barcodes = kind ? [] : this.barcodes(page);
         const drawn = [...barcodes, ...unread.boxes];
         let symbols = 0;
@@ -598,7 +600,6 @@ class PdfParser {
             page.chars = page.chars.filter(char => !drawn.some(({ chars }) => chars.has(char)));
             symbols = page.chars.filter(char => char.unread).length;
             page.chars = page.chars.filter(char => !char.unread);
-            this.takeBars(page);
             takeCheckBoxes(page);
             takeBullets(page);
             takeThinPictures(page);
@@ -1097,8 +1098,10 @@ class PdfParser {
         }
         if (page.fills.length > 0) {
             const tables = this.tablesOf(page);
+            // Part of a larger area that has text on it
+            const isPart = fill => page.fills.some(other => other !== fill && other.color === fill.color && boxesTouch(other, fill, 0.7) && lettersInBox(page, other).length > 0);
             for (const fill of page.fills) {
-                if (fill.isClear || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill) ||
+                if (fill.isClear || fill.isCell || isPart(fill) || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill) ||
                     page.pictures.some(picture => boxArea(intersectBoxes(picture, fill)) > boxArea(fill) * 0.5)) continue;
                 place(fill, fill.color, this.letterBeside(page, fill));
             }
@@ -2207,14 +2210,17 @@ class PdfParser {
                 if (!/^\d{1,4}$/.test(text) || pieces.length < 4) continue;
                 const edge = isLeft ? Math.min(...pieces.filter(piece => piece !== outer).map(piece => piece.x0)) : Math.max(...pieces.filter(piece => piece !== outer).map(piece => piece.x1));
                 if (isLeft ? edge - outer.x1 < 4 : outer.x0 - edge < 4) continue;
-                found.push({ page, isLeft, edge, chars: outer.chars, offset: Number(text) - page.number, y: outer.y1, margin: isLeft ? left : page.width - right });
+                // (Those above or below all text are in the header or footer: see edgeUnits)
+                const isBeside = pieces.some(piece => piece.y1 < outer.y0) && pieces.some(piece => piece.y0 > outer.y1);
+                found.push({ page, isLeft, isBeside, edge, chars: outer.chars, offset: Number(text) - page.number, y: outer.y1, margin: isLeft ? left : page.width - right });
             }
         }
         // On facing pages the margins change sides
         const isAlike = (a, b) => a.offset === b.offset && Math.abs(a.y - b.y) <= 6 && Math.abs(a.margin - b.margin) <= 8;
         for (const own of found) {
-            const count = new Set(found.filter(other => isAlike(own, other)).map(({ page }) => page)).size;
-            if (count < Math.max(2, pages.length * 0.4) || own.page.sideNumber) continue;
+            const alike = found.filter(other => isAlike(own, other));
+            if (new Set(alike.map(({ page }) => page)).size < Math.max(2, pages.length * 0.4) || own.page.sideNumber) continue;
+            if (alike.filter(({ isBeside }) => isBeside).length < alike.length * 0.5) continue;
             const { page, isLeft, edge, chars } = own;
             const [line] = this.buildLines(chars.map(char => ({ ...char })));
             [page.sideNumber] = this.pageNumbersIn({ lines: [line], table: null });
@@ -2503,10 +2509,11 @@ class PdfParser {
                 unit.isInRun = i <= last;
             });
         }
-        // Once most pages show it, it goes from all: on one of them the text can end close to it
+        // Once most pages show it, it goes from all: on one of them the text can end close to it. A
+        // number that goes up with the pages at one height is less in doubt.
         const agrees = key => {
             const votes = inside.get(key) || [];
-            return votes.filter(Boolean).length >= votes.length * 0.5 && votes.some(Boolean);
+            return votes.filter(Boolean).length >= votes.length * (typeof key === 'number' ? 0.2 : 0.5) && votes.some(Boolean);
         };
         // Pages that are all alike, such as copies of a form, would have nothing left
         const isLeft = own => own.some(unit => !unit.isInRun) || own.length === 0 || own[0].page.lines.length > sum(own.map(({ lines }) => lines.length)) || own[0].page.pictures.length > 0;
@@ -2518,7 +2525,7 @@ class PdfParser {
         const gone = new Set();
         for (const own of byPage.values()) {
             for (const unit of own) {
-                if (!isRunning(unit) || !agrees(keyOf(unit))) break;
+                if (!isRunning(unit) || !(agrees(keyOf(unit)) || (!unit.group && unit.isInRun))) break;
                 gone.add(unit);
             }
         }
@@ -3941,14 +3948,11 @@ class PdfParser {
                 const shared = text.filter(isShared);
                 const count = Math.min(...halves.map(half => half.filter(isShared).length));
                 if (count < 2) return;
-                const start = run.indexOf(shared[0]);
+                let start = run.indexOf(shared[0]);
+                // The right column can begin higher up
+                while (start > 0 && run[start - 1].x0 >= x && halves[1].some(line => line.y > run[start - 1].y && line.y - run[start - 1].y < line.size * 1.8)) start--;
                 const key = `${lines.indexOf(run[start])} ${count}`;
-                // Below where both columns run, only lines that start where a column does belong to them
-                const edges = [least(shared.map(line => line.x0)),
-                    least(shared.flatMap(line => line.words.filter(word => word.x0 >= x).slice(0, 1).map(word => word.x0)))];
-                let end = run.indexOf(shared[shared.length - 1]) + 1;
-                while (end < run.length && edges.some(edge => Math.abs(run[end].x0 - edge) <= (isText(run[end]) ? SAME_POSITION : 12)) &&
-                    (count >= 5 || run[end].y - run[end - 1].y < run[end].size * 3)) end++;
+                const end = run.indexOf(shared[shared.length - 1]) + 1 + this.columnTail(run, run.indexOf(shared[shared.length - 1]) + 1, x, count, area);
                 // Another strip beside this one can be clear of more lines
                 if (!candidates.has(key) || candidates.get(key).run.length < end - start) candidates.set(key, { x, run: run.slice(start, end), count });
             };
@@ -4000,6 +4004,43 @@ class PdfParser {
     }
 
     /**
+     * How many of the lines below the place where both columns run still belong to one of them. All
+     * stand on one side of the strip, and headings, items and tables there need not start at the
+     * column's edge. But a list of sources or an address under the columns, of the page's whole width,
+     * can have only short lines too: it begins after a gap, and no line from there on fills the column.
+     * @param {Array<Object>} run - Lines the strip at `x` runs clear of
+     * @param {number} from - The first of them below that place
+     * @param {number} count - How many lines the shorter column has there
+     */
+    columnTail(run, from, x, count, area) {
+        const sideOf = line => (line.x0 < x ? 0 : 1);
+        const [left, right] = [0, 1].map(side => run.slice(0, from).filter(line => sideOf(line) === side || line.x1 > x === (side === 1)));
+        const edges = [least(left.map(line => line.x0)), least(right.flatMap(line => line.words.filter(word => word.x0 >= x).slice(0, 1).map(word => word.x0)))];
+        const ends = [most(left.flatMap(line => line.words.filter(word => word.x1 <= x).slice(-1).map(word => word.x1))), most(right.map(line => line.x1))];
+        const last = [left, right].map(lines => lines[lines.length - 1]);
+        const isObject = line => Boolean(line.table || line.picture);
+        const tail = [];
+        for (const line of run.slice(from)) {
+            const side = sideOf(line);
+            const step = line.y - last[side].y;
+            const isAtEdge = Math.abs(line.x0 - edges[side]) <= (isObject(line) ? 12 : SAME_POSITION);
+            if (line.x0 < edges[side] - (isObject(line) ? 12 : 3) || (count < 5 && (isAtEdge ? line.y - run[from + tail.length - 1].y >= line.size * 3 : step >= line.size * 1.8))) break;
+            tail.push({ line, isApart: !isObject(line) && step > line.size * 2, isFull: isObject(line) || line.x1 - edges[side] > (ends[side] - edges[side]) * 0.85 });
+            last[side] = line;
+        }
+        // One that runs into the gutter is of the page's width, and so is all from the gap above it
+        const wide = tail.findIndex(({ line }) => !isObject(line) && sideOf(line) === 0 && line.x1 > ends[0] + SAME_POSITION);
+        const apart = wide < 0 ? -1 : tail.slice(0, wide + 1).map(({ isApart }) => isApart).lastIndexOf(true);
+        if (apart >= 0) tail.splice(apart);
+        // A column that goes on to the page's foot is one, unless wider text follows
+        const isAtFoot = tail.length > 0 && apart < 0 && run.length === from + tail.length && area.bottom - tail[tail.length - 1].line.y < area.size * 3 && tail.length > 3;
+        if (isAtFoot) return tail.length;
+        const lastFull = tail.map(({ isFull }) => isFull).lastIndexOf(true);
+        const cut = tail.findIndex(({ isApart }, i) => isApart && i > lastFull);
+        return cut < 0 ? tail.length : cut;
+    }
+
+    /**
      * Whether the texts on both sides of a strip are columns: each fills its side, or breaks its lines
      * where the next word wouldn't have fitted there. Beside a text that clearly does, notes in the
      * margin are a column too, unless they stand level with its lines, as labels do with their text.
@@ -4018,7 +4059,10 @@ class PdfParser {
         const wrapped = sides.map((half, i) => {
             const { wraps, close } = this.wrapsOf(half, areas[i].right, bounds[i]);
             const letters = sum(half.map(line => line.text.length)) / half.length;
-            const isLevel = half.filter(line => line.x0 - areas[i].left <= SAME_POSITION).length >= half.length * (half.length >= 6 ? 0.4 : 0.6);
+            // At the column's edge, or in a long one also where its items and quotations start
+            const isAt = start => half.filter(line => Math.abs(line.x0 - start) <= SAME_POSITION).length;
+            const isLevel = half.filter(line => line.x0 - areas[i].left <= SAME_POSITION).length >= half.length * (half.length >= 6 ? 0.4 : 0.6) ||
+                (half.length >= 12 && half.filter(line => isAt(line.x0) >= half.length * 0.2).length >= half.length * 0.7);
             const isProse = wraps >= 1 && wraps >= close * (wraps > 1 ? 0.3 : 0.5) && letters >= 18 && isLevel && widths[i] > page.width * 0.15 &&
                 median(half.map(line => line.words.length)) >= 3;
             return { wraps, isProse };
@@ -5185,7 +5229,7 @@ class PdfParser {
      */
     joinTables(table, next, page) {
         const xs = this.sharedColumns(table, next);
-        if (!xs) return false;
+        if (!xs || this.isSameForm(table, next)) return false;
         if (xs !== table.xs) for (const row of table.rows) this.fitColumns(row, xs);
         for (const row of next.rows) this.fitColumns(row, xs);
         Object.assign(table, { xs, columnWidths: this.widthsOf(xs) });
@@ -5195,6 +5239,9 @@ class PdfParser {
             table.headingRows = heading;
             for (const row of table.rows.slice(0, heading)) row.header = true;
             next.rows.splice(0, heading);
+            // What one page left in doubt, the third one with it settles
+            if (table.inDoubt) table.rows.splice(table.inDoubt, heading);
+            table.inDoubt = null;
         }
         if (table.rows.length > (table.headingRows || 0)) this.joinCutRow(table, next, page);
         for (const row of next.rows) table.rows.push(row);
@@ -5221,6 +5268,12 @@ class PdfParser {
         // A frame around text has only its sides, as every table has
         if (!isRepeated && (few.length < 3 || !few.every(x => isIn(x, many)))) return null;
         return [...a.xs, ...b.xs.filter(x => !isIn(x, a.xs))].sort((x, y) => x - y);
+    }
+
+    /** Whether both tables are copies of one form, filled in anew on each page: the same labels all the way down */
+    isSameForm(table, next) {
+        const [labels, others] = [table, next].map(({ rows }) => rows.map(row => this.cellText(row.cells[0])));
+        return labels.length > 2 && labels.length === others.length && labels.every((text, i) => /\p{L}{2}/u.test(text) && text === others[i]) && new Set(labels).size === labels.length;
     }
 
     /** Give the cells of a row the number of columns they span among others */
@@ -5272,20 +5325,26 @@ class PdfParser {
         };
         const isNumber = text => /\p{N}/u.test(text) && !/\p{L}{4}/u.test(text);
         const texts = body.flatMap(columnsOf);
-        const isNumeric = column => {
+        const isNumeric = (column, isIt = isNumber) => {
             const own = texts.filter(entry => entry.column === column);
-            return own.length > 0 && own.filter(({ text }) => isNumber(text)).length > own.length * 0.8;
+            return own.length > 0 && own.filter(({ text }) => isIt(text)).length > own.length * 0.8;
         };
         const [first] = table.rows;
         const isOwnLook = body.filter(row => lookOf(row) === lookOf(first)).length < body.length * 0.2;
-        const isHeading = (row, i) => {
-            const isPlain = !/\p{N}/u.test(this.rowText(row));
-            if (i === 0 && isPlain) return true;
-            return (i > 0 && isMerged(row)) || (isOwnLook && lookOf(row) === lookOf(first)) || columnsOf(row).some(({ column, text }) => !/\p{N}/u.test(text) && isNumeric(column)) ||
-                // Under a title, the first row with all columns names them
-                (isPlain && table.rows.slice(0, i).every(({ cells }) => cells.some(cell => cell.colspan > 1)));
-        };
-        const end = table.rows.slice(0, count).findIndex((row, i) => !isHeading(row, i));
+        const isPlain = row => !/\p{N}/u.test(this.rowText(row));
+        const isHeading = (row, i) => i < (table.headingRows || 0) || (i > 0 && isMerged(row)) || (isOwnLook && lookOf(row) === lookOf(first)) ||
+            // Not what the rows under it say too
+            columnsOf(row).some(({ column, text }) => !/\p{N}/u.test(text) && isNumeric(column, i === 0 ? other => /\p{N}/u.test(other) : isNumber) && !texts.some(other => other.column === column && other.text === text)) ||
+            // A title over all columns, and under one the first row with all of them names them
+            (isPlain(row) && (row.cells.length === 1 ? body.some(({ cells }) => cells.length > 1) : i > 0 && table.rows.slice(0, i).every(({ cells }) => cells.some(cell => cell.colspan > 1))));
+        const certain = table.rows.slice(0, count).map(isHeading);
+        // Over a heading's rows the first one without numbers is of it, though it doesn't tell by itself
+        const end = certain.findIndex((is, i) => !is && !(i === 0 && isPlain(first) && certain[1]));
+        if (end === 0 && isPlain(first) && count === 1) {
+            const { inDoubt } = table;
+            if (inDoubt && table.rows[inDoubt] && isSame(table.rows[inDoubt], first)) return 1;
+            table.inDoubt = table.rows.length;
+        }
         if (end >= 0) count = end;
         // Not in the middle of cells merged down
         while (count > 0 && next.rows[count] && isMerged(next.rows[count])) count--;

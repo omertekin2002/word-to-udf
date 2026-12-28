@@ -157,6 +157,10 @@ function thickRules(page, letters) {
         };
     });
     const all = [...rules, ...page.rules];
+    // A strip along all of a larger area of its color is part of that
+    const isPart = ({ parts: [strip], horizontal, thickness }) => page.fills.some(fill => fill !== strip && fill.color === strip.color &&
+        Math.min(boxWidth(fill), boxHeight(fill)) > thickness * 1.2 && boxesTouch(fill, strip, 0.3) &&
+        (horizontal ? Math.min(fill.x1, strip.x1) - Math.max(fill.x0, strip.x0) : Math.min(fill.y1, strip.y1) - Math.max(fill.y0, strip.y0)) > (horizontal ? boxWidth(strip) : boxHeight(strip)) * 0.9);
     const [across, down] = [true, false].map(horizontal => new RuleRows(all.filter(rule => rule.horizontal === horizontal)));
     return rules.filter(rule => {
         const others = rule.horizontal ? down : across;
@@ -165,7 +169,7 @@ function thickRules(page, letters) {
             Math.abs(end - other.at) <= Math.max(reach, other.thickness / 2 + 1));
         const alongside = [-1, 1].every(side => (rule.horizontal ? across : down).near(rule.at + side * rule.thickness / 2, 0.8)
             .some(other => other.thickness <= MAX_RULE_THICKNESS && other.from <= rule.from + 2 && other.to >= rule.to - 2));
-        return meets(rule.from) && meets(rule.to) && !alongside && letters.inBox(rule.parts[0]).length === 0;
+        return meets(rule.from) && meets(rule.to) && !alongside && letters.inBox(rule.parts[0]).length === 0 && !isPart(rule);
     });
 }
 
@@ -723,6 +727,29 @@ function shadedGrid(parts, page, letters) {
     return makeTable(across, down);
 }
 
+/**
+ * The rows without a color of their own under a heading whose cells have one, as in a table with
+ * white lines: lines of text that keep to the heading's columns, at least two in most rows
+ */
+function withPlainRows(heading, page) {
+    const { x0, x1, y1, xs } = heading;
+    const under = [];
+    let last = null;
+    for (const line of textSpans(page.lines, { x0: 0, x1: page.width, y0: y1, y1: page.height })) {
+        const isApart = line.y - (last ? last.y : y1) > line.size * 2.5;
+        if (isApart || line.spans.some(({ from, to }) => from < x0 - 1 || to > x1 + 1 || xs.slice(1, -1).some(x => from < x - 1 && to > x + 1))) break;
+        under.push(line);
+        last = line;
+    }
+    if (under.filter(({ spans }) => spans.length > 1).length < Math.max(2, under.length * 0.6)) return heading;
+    const begins = textRows(under, xs[1], true);
+    const rows = begins.map((from, i) => under.slice(from, begins[i + 1]));
+    if (rows.length < 2 || areProse(under, xs.slice(1, -1))) return heading;
+    const added = [...rows.slice(1).map(([first], i) => rowLine(rows[i], first, heading)), { at: last.y + last.size * 0.4, rules: [] }];
+    const ends = [y1, ...added.map(({ at }) => at)];
+    return makeTable([...heading.across, ...added], heading.down.map(({ at, rules }) => ({ at, rules: [...rules, ...added.map((line, i) => virtualRule(false, at, ends[i], ends[i + 1]))] })));
+}
+
 /** A table with the lines drawn along its grid, as some shaded tables have over and under their heading */
 function withDrawnRules(table, rules) {
     const own = rules.filter(rule => (rule.horizontal ? rule.from >= table.x0 - RULE_JOIN && rule.to <= table.x1 + RULE_JOIN
@@ -775,7 +802,7 @@ function shadedTables(fills, rules, page, letters) {
         const edgeFrom = (at, step) => wide.find(y => (y - at) * step > height * 0.6 && (y - at) * step < height * 2) || at + step * height;
         const edges = [edgeFrom(split.y0, -1), edgeFrom(split.y1, 1)];
         const [over, under] = [{ y0: edges[0], y1: split.y0 }, { y0: split.y1, y1: edges[1] }].map(band => isRow({ x0: split.x0, x1: split.x1, ...band }));
-        let result = split;
+        let result = split.ys.length === 2 && split.xs.length > 3 && parts.length === split.xs.length - 1 ? withPlainRows(split, page) : split;
         if (stack.length > 1 && (over || under)) {
             const across = [...(over ? [{ at: edges[0], rules: [] }] : []), ...split.across, ...(under ? [{ at: edges[1], rules: [] }] : [])];
             const down = split.down.map(({ at, rules }) => ({ at, rules: [...rules,
