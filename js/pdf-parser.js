@@ -1106,8 +1106,13 @@ class PdfParser {
         }
         if (page.fills.length > 0) {
             const tables = this.tablesOf(page);
-            // Part of a larger area that has text on it
-            const isPart = fill => page.fills.some(other => other !== fill && other.color === fill.color && boxesTouch(other, fill, 0.7) && lettersInBox(page, other).length > 0);
+            // Part of a larger area that has text on it. (A bar right under one with a label on it stands
+            // between words of its own line.)
+            const isPart = fill => {
+                if (!page.fills.some(other => other !== fill && other.color === fill.color && boxesTouch(other, fill, 0.7) && lettersInBox(page, other).length > 0)) return false;
+                const char = this.letterBeside(page, fill);
+                return !char || Math.max(char.x0 - fill.x1, fill.x0 - char.x1) > char.size * 0.75 || page.fills.some(other => other.color === fill.color && isWithin({ x0: char.x0, x1: char.x1, y0: char.y - char.size / 3, y1: char.y - char.size / 3 }, other));
+            };
             for (const fill of page.fills) {
                 if (fill.isClear || fill.isCell || isPart(fill) || !this.isBar(page, fill) || lettersInBox(page, fill).length > 0 || isCellShading(tables, fill) ||
                     page.pictures.some(picture => boxArea(intersectBoxes(picture, fill)) > boxArea(fill) * 0.5)) continue;
@@ -3997,8 +4002,11 @@ class PdfParser {
                 let start = run.indexOf(shared[0]);
                 // The right column can begin higher up
                 while (start > 0 && run[start - 1].x0 >= x && halves[1].some(line => line.y > run[start - 1].y && line.y - run[start - 1].y < line.size * 1.8)) start--;
+                // (but not under a line that has the same text's lines above beside a label)
+                const [first, above] = [run[start], lines[lines.indexOf(run[start]) - 1]];
+                if (above && isText(above) && first.y - above.y < first.size * 1.8 && above.words.slice(1).some(word => Math.abs(word.x0 - first.x0) <= SAME_POSITION)) start = run.indexOf(shared[0]);
                 const key = `${lines.indexOf(run[start])} ${count}`;
-                const end = run.indexOf(shared[shared.length - 1]) + 1 + this.columnTail(run, run.indexOf(shared[shared.length - 1]) + 1, x, count, area);
+                const end = run.indexOf(shared[shared.length - 1]) + 1 + this.columnTail(run, run.indexOf(shared[shared.length - 1]) + 1, x, count, area, page);
                 // Another strip beside this one can be clear of more lines
                 if (!candidates.has(key) || candidates.get(key).run.length < end - start) candidates.set(key, { x, run: run.slice(start, end), count });
             };
@@ -4013,7 +4021,7 @@ class PdfParser {
             consider();
         }
         let split = null;
-        for (const { x, run } of [...candidates.values()].sort((a, b) => b.count - a.count).slice(0, 12)) {
+        const splitAt = (run, x) => {
             const side = isSide => run.map(line => {
                 const words = line.words.filter(isSide);
                 return words.length === 0 ? null : isText(line) ? this.partOf(line, words) : line;
@@ -4024,8 +4032,21 @@ class PdfParser {
                 const right = most(text.map(line => line.x1));
                 return { ...area, middle: null, left: least(text.map(line => line.x0)), right, justified: area.justified || this.isJustifiedAt(right, text) };
             });
-            if (!this.areColumns(sides.map(half => half.filter(isText)), areas, area, page, depth)) continue;
-            split = { run, sides, areas };
+            return { run, sides, areas };
+        };
+        for (const { x, run } of [...candidates.values()].sort((a, b) => b.count - a.count).slice(0, 12)) {
+            const found = splitAt(run, x);
+            if (!this.areColumns(found.sides.map(half => half.filter(isText)), found.areas, area, page, depth)) continue;
+            split = found;
+            // Both sides can end and start again further down: columns of their own, or signatures
+            const end = this.columnsEnd(run, x);
+            if (end > 0) {
+                const below = splitAt(run.slice(end), x);
+                const isProse = below.sides.every((half, i) => median(half.map(line => line.words.length)) >= 3 && this.wrapsOf(half, below.areas[i].right, below.areas[i].right).wraps > 0);
+                // (Text on both sides with nothing between can have paragraphs that begin level by chance)
+                const isHeaded = run[end].words.every(word => word.x1 <= x);
+                if (!isProse || (isHeaded && this.splitsAgain(below.run, area, page, depth))) split = splitAt(run.slice(0, end), x);
+            }
             break;
         }
         if (!split) return whole;
@@ -4050,6 +4071,45 @@ class PdfParser {
     }
 
     /**
+     * Where columns end though the strip between them runs on: both sides stop at about one height,
+     * and further down start again on one line. Between them, a heading or a date of the whole page
+     * can stand on the left. Gaps of columns that run on can be level by chance: then sentences go on
+     * from the foot of the first to the top of the second, not from the gap.
+     * @param {Array<Object>} run - Lines the strip at `x` runs clear of
+     * @returns {number} The first line below them, or -1
+     */
+    columnsEnd(run, x) {
+        const [left, right] = [line => line.words.some(word => word.x1 <= x), line => line.words.some(word => word.x0 >= x)].map(isOn => run.filter(isOn));
+        const pitch = median(right.slice(1).map((line, i) => line.y - right[i].y));
+        const textIn = isOn => line => line.words.filter(isOn).map(word => word.text).join(' ');
+        const [leftOf, rightOf] = [textIn(word => word.x1 <= x), textIn(word => word.x0 >= x)];
+        // Whether one text can follow another: 2 plainly, 1 a name can go on in the sentence, 0 it can't
+        const follows = (before, after) => (/^["“”'‘(]?\p{Ll}/u.test(after) ? (SENTENCE_END.test(before) ? 0 : 2) : (SENTENCE_END.test(before) ? 2 : 1));
+        for (let i = 1; i < right.length; i++) {
+            const [above, next] = [right[i - 1], right[i]];
+            const { size } = next;
+            const gap = next.y - above.y;
+            if (gap < Math.max(size * 2.5, pitch * 1.8) || next.table || next.picture) continue;
+            const at = left.findIndex(line => Math.abs(line.y - next.y) <= 3);
+            if (at < 1) continue;
+            const isApart = k => left[k].y - left[k - 1].y >= Math.max(size * 1.8, pitch * 1.3);
+            const own = left.filter(line => line.y <= above.y + 3);
+            const [from, to] = [least(own.map(line => line.x0)), most(own.map(line => line.words.filter(word => word.x1 <= x).pop().x1))];
+            const isWhole = line => !line.table && !line.picture && (line.x1 - from < (to - from) * 0.85 || line.x1 > to + SAME_POSITION);
+            // The first line of a paragraph that goes on
+            if (!SENTENCE_END.test(leftOf(left[at - 1])) && left[at].y - left[at - 1].y < pitch * 1.15) continue;
+            for (let k = Math.max(1, at - 3); k <= at; k++) {
+                if (!isApart(k) || !left.slice(k, at).every(isWhole) || Math.abs(left[k - 1].y - above.y) > size * 4) continue;
+                if (k === at && Math.min(gap, left[k].y - left[k - 1].y) < Math.max(size * 3, pitch * 2.2)) continue;
+                const [foot, top, end] = [leftOf(left[k - 1]), rightOf(right[0]), leftOf(left[left.length - 1])];
+                if (follows(foot, top) + follows(end, rightOf(next)) < follows(foot, leftOf(left[k])) + follows(end, top)) continue;
+                return Math.min(run.indexOf(left[k]), run.indexOf(next));
+            }
+        }
+        return -1;
+    }
+
+    /**
      * How many of the lines below the place where both columns run still belong to one of them. All
      * stand on one side of the strip, and headings, items and tables there need not start at the
      * column's edge. But a list of sources or an address under the columns, of the page's whole width,
@@ -4058,7 +4118,7 @@ class PdfParser {
      * @param {number} from - The first of them below that place
      * @param {number} count - How many lines the shorter column has there
      */
-    columnTail(run, from, x, count, area) {
+    columnTail(run, from, x, count, area, page) {
         const sideOf = line => (line.x0 < x ? 0 : 1);
         const [left, right] = [0, 1].map(side => run.slice(0, from).filter(line => sideOf(line) === side || line.x1 > x === (side === 1)));
         const edges = [least(left.map(line => line.x0)), least(right.flatMap(line => line.words.filter(word => word.x0 >= x).slice(0, 1).map(word => word.x0)))];
@@ -4079,7 +4139,8 @@ class PdfParser {
         const apart = wide < 0 ? -1 : tail.slice(0, wide + 1).map(({ isApart }) => isApart).lastIndexOf(true);
         if (apart >= 0) tail.splice(apart);
         // A column that goes on to the page's foot is one, unless wider text follows
-        const isAtFoot = tail.length > 0 && apart < 0 && run.length === from + tail.length && area.bottom - tail[tail.length - 1].line.y < area.size * 3 && tail.length > 3;
+        // (the text can end further up on a short last page, or on the only one)
+        const isAtFoot = tail.length > 3 && apart < 0 && run.length === from + tail.length && tail[tail.length - 1].line.y > Math.max(area.bottom - area.size * 3, page.height * 0.8);
         if (isAtFoot) return tail.length;
         const lastFull = tail.map(({ isFull }) => isFull).lastIndexOf(true);
         const cut = tail.findIndex(({ isApart }, i) => isApart && i > lastFull);
@@ -5185,7 +5246,9 @@ class PdfParser {
         const [slackLeft, slackRight] = [
             least(paragraph.lines.map(line => line.x0)) - left, right - most(paragraph.lines.map(line => line.x1))];
         if (result.alignment === 'left' && !result.tabStops) {
-            if (Math.abs(slackLeft - slackRight) <= Math.max(3, width * 0.04) && slackLeft > insetLeft + 2.6) result.alignment = 'center';
+            // (Lines that begin at one place and end at others fill a cell with wide margins)
+            const isLevel = paragraph.lines.some(line => Math.abs((line.x0 - left) - (right - line.x1)) > Math.max(6, width * 0.08));
+            if (!isLevel && Math.abs(slackLeft - slackRight) <= Math.max(3, width * 0.04) && slackLeft > insetLeft + 2.6) result.alignment = 'center';
             else if (slackRight <= Math.max(7, insetRight + 1.5) && slackLeft > Math.max(12, width * 0.2) && paragraph.lines.length === 1) result.alignment = 'right';
         }
         // The longest line of any text ends where the cell's text does

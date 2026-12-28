@@ -385,23 +385,29 @@ function meetingRules(rules) {
 // ---- Tables ruled in part, or only shaded ----------------------------------------------------
 
 const columnEdges = new WeakMap(); // See isColumnGap
+// What stands before an item of a list
+const ITEM_NUMBER = /^(?:[\p{L}\p{N}]{1,3}[.):-]+|\P{L}?)$/u;
 
 /**
  * Whether a space hardly wider than one between words parts two columns, as where the text of a cell
- * fills it: two other lines near have a wide space that starts or ends there, or one just like it
- * that isn't the space after an item's number
+ * fills it: two other lines near have a wide space that starts or ends there, or begin there, or have
+ * one just like it that isn't the space after an item's number
  */
 function isColumnGap(lines, line, from, to) {
     if (!columnEdges.has(lines)) {
         const edges = [];
         for (const { words, size, y } of lines) {
-            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.55) edges.push({ y, from: words[i].x1, to: word.x0, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: /^(?:[\p{L}\p{N}]{1,3}[.):-]+|\P{L}?)$/u.test(words[i].text) }); });
+            edges.push({ y, from: -Infinity, to: words[0].x0, isWide: true, isMarker: false });
+            words.slice(1).forEach((word, i) => { if (word.x0 - words[i].x1 >= size * 0.55) edges.push({ y, from: words[i].x1, to: word.x0, isWide: word.x0 - words[i].x1 >= size * 0.9, isMarker: ITEM_NUMBER.test(words[i].text) }); });
         }
         columnEdges.set(lines, edges);
     }
     const near = columnEdges.get(lines).filter(edge => Math.abs(edge.y - line.y) > line.size * 0.5 && Math.abs(edge.y - line.y) < line.size * 20);
     const isAt = (a, b) => Math.abs(a - b) <= 1.5;
-    return near.filter(edge => edge.isWide && isAt(edge.to, to)).length > 1 || near.filter(edge => edge.isWide && isAt(edge.from, from)).length > 1 ||
+    // (Of an item's number, the lines under its first one begin there)
+    const [marker] = line.words.filter(word => isAt(word.x1, from));
+    const isItem = marker === line.words[0] && ITEM_NUMBER.test(marker.text);
+    return near.filter(edge => edge.isWide && (edge.from > -Infinity || !isItem) && isAt(edge.to, to)).length > 1 || near.filter(edge => edge.isWide && isAt(edge.from, from)).length > 1 ||
         near.filter(edge => !edge.isMarker && isAt(edge.from, from) && isAt(edge.to, to)).length > 1;
 }
 
@@ -512,7 +518,9 @@ function tableRows(lines, start) {
     const begins = textRows(lines, start, false);
     const steps = lines.slice(1).map((line, i) => line.y - lines[i].y);
     const isEven = most(steps) <= least(steps) * 1.25;
-    if (begins.length < 3 || (isEven && begins.length < lines.length * 0.8)) return null;
+    // The rest of a sentence in another column than the first begins no row
+    const isRest = ({ spans }) => spans.every(({ from, words }) => from >= start && /^\p{Ll}/u.test(words[0].text));
+    if (begins.length < 3 || (isEven && begins.length < lines.length * 0.8 && !lines.every((line, i) => begins.includes(i) || isRest(line)))) return null;
     if (!begins.every(i => lines[i].spans.length > 1 && lines[i].spans[0].from < start)) return null;
     return begins.map((from, i) => lines.slice(from, begins[i + 1]));
 }
@@ -621,7 +629,9 @@ function openTables(rules, fills, page, letters) {
             const box = { x0: stack[0].from, x1: stack[0].to };
             const isRow = stack.slice(1).map((rule, i) => {
                 const own = textSpans(page.lines, { ...box, y0: stack[i].at, y1: rule.at });
-                return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && joinSpans(own.flatMap(line => line.spans), own[0].size * 0.9).length > 1;
+                // (An item's number stands as close to its text as some columns do, but there are only the two)
+                const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
+                return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });
             for (let from = 0, to; from < isRow.length; from = to + 1) {
                 to = from;
