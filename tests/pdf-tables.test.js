@@ -1323,3 +1323,19 @@ test('a justified text stays so in a cell with more room at one side than the ta
     const [table] = tablesOf(await convert(target));
     assert.deepEqual(Array.from(table.rows.slice(1), row => Array.from(row.cells, cell => blocksOf(cell).map(({ alignment }) => alignment).join(' ')).join(' · ')), ['justify · justify', 'justify · justify']);
 });
+
+test('the first line of a name over the level of the row\'s other cells is no heading over them', async () => {
+    const xs = [72, 137, 222, 297, 402];
+    const target = across(page(), [120, 150, 168, 186], [72, 402]);
+    target.text(142, 132, 'Kâzım').text(77, 145, 'Kâtip').text(142, 145, 'Erdoğmuş').text(227, 145, 'Salon').text(302, 145, 'B-8');
+    write(target, xs, [150, 168, 186], [['Taraf', 'Yayıncılık', 'Talep', '196,88 TL'], ['Harç', '268,66 TL', 'Celse', '4']]);
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]), ['Kâtip · Kâzım Erdoğmuş · Salon · B-8', 'Taraf · Yayıncılık · Talep · 196,88 TL', 'Harç · 268,66 TL · Celse · 4']);
+});
+
+test('numbers of two and three digits in the middle of their column are centered though one ends where the heading does', async () => {
+    const xs = [72, 172, 234, 372];
+    const rows = [['Kalem', 'Miktar', 'Tutar'], ['Nakliye', '243', '1.507.818,63'], ['Tesisat', '47', '605,09'], ['Boya', '97', '45.250,00'], ['Çatı', '157', '1.250,00']];
+    const target = set(across(page(), levels(5), [72, 372]), xs, 120, rows, ['lll', 'lcr'], 5.4);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(alignedOf(table).slice(1), ['lcr', 'lcr', 'lcr', 'lcr']);
+});

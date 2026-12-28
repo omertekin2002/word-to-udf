@@ -1163,6 +1163,8 @@ function columnsUnder([cut, ...rows], table, drawn) {
         if (!shared || shared.every(own => own.length === 1)) return null;
         const first = [...upper.map((span, i) => ({ span, own: shared[i] })), ...[...alone, ...levels.beside].map(span => ({ span, own: [placeOf(span)] }))]
             .sort((a, b) => a.span.from - b.span.from);
+        // (One text alone over all columns can be the first line of a cell)
+        if (first.length < 2) return null;
         groups = first.map(({ own }) => own);
         const lineOf = own => ({ ...lines.find(({ y, size }) => y - size / 3 === own[0].y), spans: own });
         heading = [{ ...lineOf(upper), spans: first.map(({ span }) => span) }, lineOf(levels.lower)];
@@ -1214,21 +1216,25 @@ const virtualRule = (horizontal, at, from, to) => ({ horizontal, at, from, to, t
  * How texts one under the other are aligned, as they show it by what they have in common though they
  * differ in width: where they begin, where they end or their middle. Texts all as wide show nothing.
  * @param {Array<{x0: number, x1: number}>} texts - Those of a column, or the lines of a paragraph
- * @returns {Array<?{alignment: string, count: number}>} For each text; count: how many widths say so
+ * @returns {Array<?{alignment: string, count: number, isSure: boolean}>} For each text; count: how many
+ *   widths say so; isSure: whether those are three, or two of several texts each, which is no chance
  */
 function sharedAlignments(texts) {
     const places = { left: ({ x0 }) => x0, right: ({ x1 }) => x1, center: ({ x0, x1 }) => (x0 + x1) / 2 };
     return texts.map(text => {
         const found = Object.entries(places).map(([alignment, place]) => {
             const own = texts.filter(other => Math.abs(place(other) - place(text)) <= 0.7);
-            let [count, last] = [0, -Infinity];
+            const widths = [];
             for (const width of own.map(({ x0, x1 }) => x1 - x0).sort((a, b) => a - b)) {
-                if (width - last > 1.5) [count, last] = [count + 1, width];
+                const last = widths[widths.length - 1];
+                if (last && width - last[0] <= 1.5) last.push(width);
+                else widths.push([width]);
             }
-            return { alignment, count, isUsual: own.length >= texts.length * 0.5 || count > 3 };
-        }).sort((a, b) => b.count - a.count);
-        const [{ alignment, count, isUsual }, second] = found;
-        return count > 1 && count > second.count && isUsual ? { alignment, count } : null;
+            const count = widths.length;
+            return { alignment, count, size: own.length, isSure: count > 2 || (count > 1 && widths.every(alike => alike.length > 1)), isUsual: own.length >= texts.length * 0.5 || count > 3 };
+        }).sort((a, b) => b.count - a.count || b.size - a.size);
+        const [{ alignment, count, size, isSure, isUsual }, second] = found;
+        return count > 1 && (count > second.count || size > second.size) && isUsual ? { alignment, count, isSure } : null;
     });
 }
 

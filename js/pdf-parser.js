@@ -7880,7 +7880,7 @@ class PdfParser {
                 // (Texts indented alike can stand in the middle of a cell by chance)
                 else if (isClear && !cell.isOpen && !(nearest === 'center' && found && found.count > 2)) text.alignment = nearest;
                 // What only two texts share can be chance, unless the cell's edges say so too
-                else if (found && (found.count > 2 || !isClear || text.fits.includes(found.alignment))) text.alignment = found.alignment;
+                else if (found && (found.isSure || !isClear || text.fits.includes(found.alignment))) text.alignment = found.alignment;
                 else if (isClear) text.alignment = nearest;
             }
             const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0));
