@@ -122,18 +122,17 @@ test('a paragraph style\'s and a character style\'s run properties win over the 
 });
 
 test('the default paragraph style (Normal) that sets a run property wins over the table style, as for paragraph properties', async () => {
-    const styles = paragraphStyle('Normal', '<w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/>', { basedOn: null, isDefault: true }) +
+    const styles = paragraphStyle('Normal', '<w:rFonts w:ascii="Calibri"/><w:sz w:val="26"/>', { basedOn: null, isDefault: true }) +
         NORMAL_TABLE + KUCUK;
     const result = await convertBody(tbl([[p(r('Normal hücre')), p(r('Normal hücre2'))]]), { styles });
 
-    assert.deepEqual(runs(result, ['Normal hücre']), [['Calibri', '11', 'true', null, null, argb('1F3864')]]);
+    assert.deepEqual(runs(result, ['Normal hücre']), [['Calibri', '13', 'true', null, null, argb('1F3864')]]);
 });
 
-test('bold and italic toggle across the table, paragraph and character styles (ECMA-376 17.7.3)', async () => {
-    // 17.7.3: in a style, turning a toggle property on flips the value the levels before it give,
-    // and turning it off leaves it unchanged; direct formatting sets it outright. Bold is on in
-    // Kucuk, so a paragraph style that also turns it on gives off, and a character style a third
-    // time gives on again.
+test('a paragraph style\'s bold and italic replace a table style\'s, and a character style\'s toggle them', async () => {
+    // ECMA-376 17.7.3 has each style level flip what is under it; Word resets a table style's value in a
+    // paragraph style (MS-OI29500, 17.7.8), and toggles only in a character style. Direct formatting sets it
+    // outright. Bold is on in Kucuk.
     const styles = STYLES +
         paragraphStyle('Kalin', '<w:b/><w:i/>') +
         paragraphStyle('KalinDegil', '<w:b w:val="0"/>') +
@@ -144,9 +143,9 @@ test('bold and italic toggle across the table, paragraph and character styles (E
     ]), { styles });
 
     assert.deepEqual(runs(result, ['İki kez', 'Üç kez', 'Kapalı stil', 'Doğrudan açık'], ['bold', 'italic']), [
-        [null, 'true'],
         ['true', 'true'],
-        ['true', null],
+        [null, 'true'],
+        [null, null],
         ['true', 'true']
     ]);
 
@@ -210,7 +209,7 @@ test('a firstRow format (w:tblStylePr) layers over the whole-table run propertie
 
 test('a table style\'s hidden text is left out of its cells and reported, and a style level can show it again', async () => {
     const styles = NORMAL + NORMAL_TABLE + tableStyle('Gizli', { rPr: '<w:vanish/>' }) +
-        paragraphStyle('Goster', '<w:vanish/>');
+        paragraphStyle('Goster', '<w:vanish w:val="0"/>');
     const result = await convertBody(p(r('Görünür')) + tbl([[p(r('Gizli metin')), p(r('Açık metin'), pStyle('Goster'))]], 'Gizli'),
         { styles });
 

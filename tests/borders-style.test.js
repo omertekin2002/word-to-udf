@@ -107,26 +107,32 @@ test('colors become signed ARGB with full alpha; auto is black', () => {
     assert.equal(color('FFFFFF'), -1);
 });
 
-test('the heavier line is the wider one, then double > solid > dashed > dotted', () => {
+test('the heavier line is the one with the greater width times Word\'s number for its style', () => {
     const l = (val, size = 4) => ({ val, size, color: 'auto' });
     assert.equal(heavierBorderLine(null, null), null);
     assert.equal(heavierBorderLine(undefined, null), null);
     const single = l('single');
     assert.equal(heavierBorderLine(single, null), single);
     assert.equal(heavierBorderLine(null, single), single);
+    // Dotted and dashed lines weigh 1 at any width
     const wideDotted = l('dotted', 12);
-    assert.equal(heavierBorderLine(single, wideDotted), wideDotted);
-    assert.equal(heavierBorderLine(wideDotted, l('double', 8)), wideDotted);
-    const order = ['dotted', 'dashed', 'single', 'double'].map(val => l(val));
+    assert.equal(heavierBorderLine(single, wideDotted), single);
+    assert.equal(heavierBorderLine(wideDotted, l('double', 8)).val, 'double');
+    assert.equal(heavierBorderLine(l('single', 12), l('double', 6)).val, 'double');
+    const order = ['dashed', 'dotted', 'single', 'double'].map(val => l(val));
     for (let i = 0; i < order.length; i++) {
         for (let j = 0; j < order.length; j++) {
             assert.equal(heavierBorderLine(order[i], order[j]), order[Math.max(i, j)], `${order[i].val} vs ${order[j].val}`);
         }
     }
-    // An approximated style weighs as solid; on a tie the first line is kept
     const wave = l('wave');
     assert.equal(heavierBorderLine(wave, single), wave);
-    assert.equal(heavierBorderLine(single, wave), single);
+    assert.equal(heavierBorderLine(single, wave), wave);
+    // Of equal weights the style named first wins, then the darker color, then the first line
+    assert.equal(heavierBorderLine(l('thick', 3), l('single', 6)).val, 'single');
+    const red = { ...single, color: 'FF0000' };
+    assert.equal(heavierBorderLine(red, single), single);
+    assert.equal(heavierBorderLine(red, { ...red }), red);
 });
 
 test("Word's default line is single, 4 eighths, automatic or black", () => {
@@ -218,7 +224,7 @@ test('two cells sharing an edge with different lines both get the heavier line',
     const tables = [...doc.querySelectorAll('elements table')].map(tableEl =>
         [...tableEl.querySelectorAll('cell')].map(cell => [cell.getAttribute('borderSpec'), ...LINE_ATTRIBUTES.map(n => cell.getAttribute(n))]));
     assert.deepEqual(tables[0], [['2', 'borderStyle-double', '1.5', '-65536'], ['8', 'borderStyle-double', '1.5', '-65536']]);
-    assert.deepEqual(tables[1], [['2', 'borderStyle-dashed', '1.0', BLACK], ['8', 'borderStyle-dashed', '1.0', BLACK]]);
+    assert.deepEqual(tables[1], [['2', 'borderStyle-dotted', '1.0', BLACK], ['8', 'borderStyle-dotted', '1.0', BLACK]]);
     assert.deepEqual(tables[2], [['4', 'borderStyle-double', '0.5', BLACK], ['1', 'borderStyle-double', '0.5', BLACK]]);
 });
 
