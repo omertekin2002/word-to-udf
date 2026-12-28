@@ -5457,7 +5457,8 @@ class PdfParser {
         for (const pair of pairs) {
             const { cell, own, other, text } = pair;
             const isMerged = own.vMergeStart || own.vMergeContinue;
-            if (!isMerged || !(text === '' ? other.vMergeStart : carriesOn(pair))) continue;
+            // A number alone is the first row's under a heading merged down
+            if (!isMerged || !(text === '' ? other.vMergeStart : carriesOn(pair) && /\p{L}/u.test(text))) continue;
             if (text !== '') append(pair);
             const { box } = other;
             for (const row of next.rows) {

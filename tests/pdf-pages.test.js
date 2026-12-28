@@ -504,3 +504,22 @@ test('a paragraph too long for a row is written without its box, in its place, a
     assert.deepEqual(order.map(text => text.split(' ')[0]), ['[Bir', 'İki', '[Üç']);
     assert.ok(codes(parsed).includes('pdfDrawings'));
 });
+
+test('a number at the top of a page is not the rest of a heading merged down at the foot of the page before', async () => {
+    const xs = [72, 108, 300, 523];
+    const page = new PdfPage();
+    run(page, prose('Metin', 560).split(' '), 90, 700);
+    const centered = (sheet, i, y, text, to = i + 1) => sheet.text((xs[i] + xs[to] - widthOf(text, 10)) / 2, y, text, { size: 10 });
+    for (const [y, from] of [[720, 72], [740, 108], [760, 72]]) page.line(from, y, 523, y);
+    for (const x of xs) page.line(x, x === 300 ? 740 : 720, x, 760);
+    centered(page, 0, 744, 'Gün');
+    centered(page, 1, 734, 'Tutar', 3);
+    centered(page, 1, 754, 'Talep');
+    centered(page, 2, 754, 'Kabul');
+    const next = new PdfPage();
+    for (const y of [74, 94, 114]) next.line(72, y, 523, y);
+    for (const x of xs) next.line(x, 74, x, 114);
+    [['13', '100,00', '90,00'], ['14', '200,00', '80,00']].forEach((row, r) => row.forEach((text, i) => centered(next, i, 88 + r * 20, text)));
+    const { parsed } = await convertPdf(buildPdf([page, next]));
+    assert.deepEqual(rowsIn(tablesIn(parsed)), ['Gün | Tutar', ' | Talep | Kabul', '13 | 100,00 | 90,00', '14 | 200,00 | 80,00']);
+});
