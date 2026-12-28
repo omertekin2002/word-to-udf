@@ -2040,14 +2040,7 @@ function withoutOrientation(bytes, format) {
 function withoutMetadata(bytes, format) {
     const parts = format === 'PNG' ? pngPictureParts(bytes) : format === 'JPEG' || format === CMYK_JPEG ? jpegPictureParts(bytes) : null;
     const length = parts ? parts.reduce((sum, part) => sum + part.length, 0) : bytes.length;
-    if (length === bytes.length) return bytes;
-    const copy = new Uint8Array(length);
-    let at = 0;
-    for (const part of parts) {
-        copy.set(part, at);
-        at += part.length;
-    }
-    return copy;
+    return length === bytes.length ? bytes : joinedBytes(parts);
 }
 
 /**
@@ -4574,6 +4567,177 @@ function vmlMemberBox(shape, outermost) {
     return box;
 }
 
+/** The checksum of a PNG chunk's type and data */
+function pngChecksum(bytes) {
+    let sum = 0xFFFFFFFF;
+    for (const byte of bytes) {
+        sum ^= byte;
+        for (let bit = 0; bit < 8; bit++) sum = sum & 1 ? sum >>> 1 ^ 0xEDB88320 : sum >>> 1;
+    }
+    return ~sum >>> 0;
+}
+
+/** What a PNG row's filter predicts a byte from: those left of it, above it and above left of it */
+function pngPrediction(filter, left, above, corner) {
+    if (filter === 1) return left;
+    if (filter === 2) return above;
+    if (filter === 3) return (left + above) >> 1;
+    if (filter !== 4) return 0;
+    const [a, b, c] = [Math.abs(above - corner), Math.abs(left - corner), Math.abs(left + above - 2 * corner)];
+    return a <= b && a <= c ? left : b <= c ? above : corner;
+}
+
+// The passes of an interlaced PNG: its first column and row, and the steps between them
+const PNG_PASSES = [[0, 0, 8, 8], [4, 0, 8, 8], [0, 4, 4, 8], [2, 0, 4, 4], [0, 2, 2, 4], [1, 0, 2, 2], [0, 1, 1, 2]];
+
+/**
+ * The pixels of a PNG that may be transparent
+ * @param {Uint8Array} bytes
+ * @returns {Promise<{data: Uint8Array, step: number, passes: Array<{start: number, width: number, height: number, stride: number}>,
+ *   alphaAt: function(number, number): number, indexAt: Function|null}|{alphaAt: null}|null>} data: its rows, each after
+ *   its filter's number, with the filters undone; step: the bytes from one pixel to the next; passes: where the rows are; alphaAt:
+ *   the opacity, 0 to 255, of a pixel by its row's start in data and its column, null when no pixel can be transparent; indexAt: its
+ *   color's place in the palette, if it has one. null for a picture that can't be read, or has one color made transparent
+ */
+async function pngPixels(bytes) {
+    if (bytes.length < 29) return null;
+    const chunks = pngChunks(bytes);
+    const { width, height } = pixelSize(bytes, 'PNG') || { width: 0, height: 0 };
+    const [depth, colorType, interlaced] = [bytes[24], bytes[25], bytes[28] === 1];
+    const alphas = chunks.find(({ type }) => type === 'tRNS');
+    // Color type 4 is gray with alpha, 6 color with alpha, 3 a palette, whose entries tRNS makes transparent
+    if (![4, 6].includes(colorType) && !alphas) return { alphaAt: null };
+    const channels = { 3: 1, 4: 2, 6: 4 }[colorType];
+    if (!channels || width === 0 || height === 0 || !(colorType === 3 ? [1, 2, 4, 8] : [8, 16]).includes(depth)) return null;
+    const step = Math.max(1, channels * depth / 8);
+    const passes = [];
+    let length = 0;
+    for (const [left, top, across, down] of interlaced ? PNG_PASSES : [[0, 0, 1, 1]]) {
+        const size = { width: Math.ceil((width - left) / across), height: Math.ceil((height - top) / down) };
+        if (size.width <= 0 || size.height <= 0) continue;
+        const stride = Math.ceil(size.width * channels * depth / 8) + 1;
+        passes.push({ ...size, stride, start: length });
+        length += stride * size.height;
+    }
+    const parts = chunks.filter(({ type }) => type === 'IDAT').map(({ start, end }) => bytes.subarray(start + 8, end - 4));
+    const data = await inflatePdfStream(joinedBytes(parts));
+    if (data.length < length) return null;
+
+    for (const { start, height: rows, stride } of passes) {
+        for (let y = 0; y < rows; y++) {
+            const row = start + y * stride + 1;
+            const filter = data[row - 1];
+            if (filter === 0) continue;
+            for (let x = 0; x < stride - 1; x++) {
+                const left = x >= step ? data[row + x - step] : 0;
+                const above = y > 0 ? data[row + x - stride] : 0;
+                data[row + x] += pngPrediction(filter, left, above, x >= step && y > 0 ? data[row + x - step - stride] : 0);
+            }
+        }
+    }
+    if (colorType !== 3) {
+        // The alpha comes last in a pixel, its high byte first; the lowest opacity there is isn't none
+        const at = step - depth / 8;
+        return { data: data.subarray(0, length), step, passes, indexAt: null,
+            alphaAt: (row, x) => data[row + x * step + at] || (depth === 16 && data[row + x * step + at + 1] ? 1 : 0) };
+    }
+    const palette = bytes.subarray(alphas.start + 8, alphas.end - 4);
+    const indexAt = (row, x) => data[row + (x * depth >> 3)] >> (8 - depth - x * depth % 8) & (1 << depth) - 1;
+    return { data: data.subarray(0, length), step, passes, indexAt,
+        alphaAt: (row, x) => { const index = indexAt(row, x); return index < palette.length ? palette[index] : 255; } };
+}
+
+/** Call a function with each pixel's row's start and its column (see pngPixels) */
+function forEachPixel({ passes }, look) {
+    for (const { start, width, height, stride } of passes) {
+        for (let y = 0; y < height; y++) {
+            for (let x = 0; x < width; x++) look(start + y * stride + 1, x);
+        }
+    }
+}
+
+/**
+ * A PNG without the colors of its fully transparent pixels: some image editors keep what was erased there, and
+ * it can be read again without the transparency. Everything else of the picture stays exactly as it was.
+ * @param {Uint8Array} bytes
+ * @returns {Promise<Uint8Array>} The same array when those pixels have one color, or the picture can't be read; else a copy
+ */
+async function withoutErasedPixels(bytes) {
+    const picture = typeof CompressionStream === 'undefined' ? null : await pngPixels(bytes);
+    if (!picture || !picture.alphaAt) return bytes;
+    const { data, step, passes, alphaAt, indexAt } = picture;
+    const depth = bytes[24];
+    const colorAt = (row, x) => {
+        if (indexAt) return indexAt(row, x);
+        let color = 0;
+        for (let i = 0; i < step; i++) color = color * 256 + data[row + x * step + i];
+        return color;
+    };
+    let first = null;
+    let differ = false;
+    forEachPixel(picture, (row, x) => {
+        if (differ || alphaAt(row, x) !== 0) return;
+        const color = colorAt(row, x);
+        if (first === null) first = color;
+        else if (color !== first) differ = true;
+    });
+    if (!differ) return bytes;
+
+    forEachPixel(picture, (row, x) => {
+        if (alphaAt(row, x) !== 0) return;
+        if (!indexAt) data.fill(0, row + x * step, row + (x + 1) * step);
+        else {
+            // One of the palette's transparent colors stands for them all
+            const at = row + (x * depth >> 3);
+            const shift = 8 - depth - x * depth % 8;
+            data[at] = data[at] & ~((1 << depth) - 1 << shift) | first << shift;
+        }
+    });
+    // Each row filtered as it was, from the last byte back, as a filter looks at the bytes before
+    for (const { start, height, stride } of passes) {
+        for (let y = height - 1; y >= 0; y--) {
+            const row = start + y * stride + 1;
+            const filter = data[row - 1];
+            if (filter === 0) continue;
+            for (let x = stride - 2; x >= 0; x--) {
+                const left = x >= step ? data[row + x - step] : 0;
+                const above = y > 0 ? data[row + x - stride] : 0;
+                data[row + x] -= pngPrediction(filter, left, above, x >= step && y > 0 ? data[row + x - step - stride] : 0);
+            }
+        }
+    }
+    const packed = await deflateBytes(data);
+    const chunk = new Uint8Array(packed.length + 12);
+    const view = new DataView(chunk.buffer);
+    view.setUint32(0, packed.length);
+    chunk.set([0x49, 0x44, 0x41, 0x54], 4);
+    chunk.set(packed, 8);
+    view.setUint32(packed.length + 8, pngChecksum(chunk.subarray(4, packed.length + 8)));
+    const chunks = pngChunks(bytes);
+    const at = chunks.findIndex(({ type }) => type === 'IDAT');
+    const others = chunks.filter(({ type }) => type !== 'IDAT').map(({ start, end }) => bytes.subarray(start, end));
+    return joinedBytes([bytes.subarray(0, 8), ...others.slice(0, at), chunk, ...others.slice(at)]);
+}
+
+/** Bytes packed as zlib does, which a PNG's picture data is */
+async function deflateBytes(bytes) {
+    const { readable, writable } = new CompressionStream('deflate');
+    const writer = writable.getWriter();
+    writer.write(bytes).catch(() => {});
+    writer.close().catch(() => {});
+    const reader = readable.getReader();
+    const parts = [];
+    for (let { done, value } = await reader.read(); !done; { done, value } = await reader.read()) parts.push(value);
+    return joinedBytes(parts);
+}
+
+/** Several byte arrays as one */
+function joinedBytes(parts) {
+    const whole = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
+    parts.reduce((at, part) => (whole.set(part, at), at + part.length), 0);
+    return whole;
+}
+
 /**
  * Whether a picture hides what is under it: a JPEG, BMP or TIFF does, and a PNG that has no transparency or hardly uses it
  * @param {Uint8Array} bytes
@@ -4582,46 +4746,14 @@ function vmlMemberBox(shape, outermost) {
  */
 async function isOpaquePicture(bytes, format) {
     if (format !== 'PNG') return ['JPEG', CMYK_JPEG, 'BMP', 'TIFF'].includes(format);
-    if (bytes.length < 29) return false;
-    const chunks = pngChunks(bytes);
+    const picture = await pngPixels(bytes);
+    if (!picture) return false;
+    if (!picture.alphaAt) return true;
     const { width, height } = pixelSize(bytes, format);
-    const [depth, colorType] = [bytes[24], bytes[25]];
-    const alphas = chunks.find(({ type }) => type === 'tRNS');
-    // Color type 4 is gray with alpha, 6 color with alpha, 3 a palette, whose entries tRNS makes transparent
-    if (![4, 6].includes(colorType) && !alphas) return true;
-    const channels = { 3: 1, 4: 2, 6: 4 }[colorType];
-    if (!channels || bytes[28] !== 0 || depth < 8 || (colorType === 3 && depth !== 8)) return false;
-    const parts = chunks.filter(({ type }) => type === 'IDAT').map(({ start, end }) => bytes.subarray(start + 8, end - 4));
-    const packed = new Uint8Array(parts.reduce((sum, part) => sum + part.length, 0));
-    parts.reduce((at, part) => (packed.set(part, at), at + part.length), 0);
-    const data = await inflatePdfStream(packed);
-    const step = channels * depth / 8;
-    const stride = width * step + 1;
-    if (width === 0 || height === 0 || data.length < stride * height) return false;
-    const palette = colorType === 3 ? bytes.subarray(alphas.start + 8, alphas.end - 4) : null;
     let clear = 0;
-    for (let y = 0; y < height; y++) {
-        const row = y * stride + 1;
-        const filter = data[row - 1];
-        for (let x = 0; x < stride - 1; x++) {
-            const before = x >= step ? data[row + x - step] : 0;
-            const above = y > 0 ? data[row + x - stride] : 0;
-            if (filter === 1) data[row + x] += before;
-            else if (filter === 2) data[row + x] += above;
-            else if (filter === 3) data[row + x] += (before + above) >> 1;
-            else if (filter === 4) {
-                const corner = x >= step && y > 0 ? data[row + x - step - stride] : 0;
-                const [a, b, c] = [Math.abs(above - corner), Math.abs(before - corner), Math.abs(before + above - 2 * corner)];
-                data[row + x] += a <= b && a <= c ? before : b <= c ? above : corner;
-            }
-        }
-        // The alpha comes last in a pixel, its high byte first
-        for (let x = step - depth / 8; x < stride - 1; x += step) {
-            const value = data[row + x];
-            const alpha = palette ? (value < palette.length ? palette[value] : 255) : value;
-            if (alpha < COVER_OPACITY * 255) clear++;
-        }
-    }
+    forEachPixel(picture, (row, x) => {
+        if (picture.alphaAt(row, x) < COVER_OPACITY * 255) clear++;
+    });
     return clear <= width * height * (1 - COVER_OPACITY);
 }
 
@@ -6728,7 +6860,17 @@ class DocxParser {
                 continue;
             }
             this.imageFormats[path] = imageFormat(data);
-            this.images[path] = arrayBufferToBase64(withoutMetadata(data, this.imageFormats[path]));
+            let shown = withoutMetadata(data, this.imageFormats[path]);
+            if (this.imageFormats[path] === 'PNG') {
+                try {
+                    shown = await withoutErasedPixels(shown);
+                } catch (error) {
+                    // A picture that can't be read that far is embedded as it is
+                    rethrowFatal(error);
+                    console.warn(`Could not look through ${path}:`, error);
+                }
+            }
+            this.images[path] = arrayBufferToBase64(shown);
             this.imageSizes[path] = pixelSize(data, this.imageFormats[path]);
             if (isCutShort(data, this.imageFormats[path])) this.damagedImages.add(path);
         }

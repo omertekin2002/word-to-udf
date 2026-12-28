@@ -19,7 +19,7 @@ const { DOMParser, XMLSerializer } = new JSDOM('').window;
  * @returns {{DocxParser: Function, PdfParser: Function, PdfFile: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number, equationFieldText: Function}}
  */
 function loadConverter() {
-    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL, DecompressionStream });
+    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL, DecompressionStream, CompressionStream });
     for (const file of SCRIPTS) {
         const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
         vm.runInContext(code, context, { filename: file });
