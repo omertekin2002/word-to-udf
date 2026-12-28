@@ -413,7 +413,38 @@ test('a deleted paragraph in a text box is left out, and reported at the anchori
 test('a paragraph whose mark and runs are deleted but which anchors a text box is left out; the text box is kept', async () => {
     await assertConvertsLike(
         p(r('Önce')) + p(del('Silinen') + textBox(p(r('Kutu'))), markDeleted) + p(r('Sonra')),
-        p(r('Önce')) + p(textBox(p(r('Kutu')))) + p(r('Sonra')));
+        p(r('Önce')) + p(r('Kutu')) + p(r('Sonra')));
+});
+
+test('a deleted numbered paragraph takes no number, however the text box anchored in it is written', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="MADDE %1 -"/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>';
+    const numPr = '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>';
+    const both = textBox(p(r('Kutu')));
+    const boxes = {
+        'DrawingML with a fallback': both,
+        DrawingML: `<w:r>${both.match(/<w:drawing>.*?<\/w:drawing>/)[0]}</w:r>`,
+        inline: `<w:r>${both.match(/<w:drawing>.*?<\/w:drawing>/)[0].replaceAll('wp:anchor', 'wp:inline')}</w:r>`,
+        VML: `<w:r>${both.match(/<w:pict>.*?<\/w:pict>/)[0]}</w:r>`
+    };
+    const clauses = middle => p(r('bir'), numPr) + middle + p(r('iki'), numPr);
+    for (const [name, box] of Object.entries(boxes)) {
+        const { doc, content, parsed } = await convertBody(clauses(p(del('silinen') + box, numPr + markDeleted)), { numbering });
+        assert.deepEqual(bodyParagraphs(doc, content).map(text => text.replace(/\s+/g, ' ').trim()), ['MADDE 1 - bir', 'Kutu', 'MADDE 2 - iki'], name);
+        assert.equal(finding(parsed).count, 1, name);
+        assert.equal(finding(parsed, 'textBoxes').count, 1, name);
+    }
+    // An empty clause nobody deleted keeps its number
+    const kept = await convertBody(clauses(p(both, numPr)), { numbering });
+    assert.ok(bodyParagraphs(kept.doc, kept.content).at(-1).startsWith('MADDE 3 -'));
+});
+
+test('a deleted footnote paragraph that anchors a text box leaves no empty line in the note', async () => {
+    const note = middle => ({ footnotes: { 1: p(r('Birinci')) + middle + p(r('İkinci')) } });
+    const body = p(r('Metin') + '<w:r><w:footnoteReference w:id="1"/></w:r>');
+    const [changed, accepted] = await Promise.all([p(del('Silinen') + textBox(p(r('Kutu'))), markDeleted), p(r('Kutu'))]
+        .map(middle => convertBody(body, note(middle))));
+    assert.equal(changed.xml, accepted.xml);
 });
 
 test('in the converted header, a deleted paragraph is left out and changes are reported at the header', async () => {

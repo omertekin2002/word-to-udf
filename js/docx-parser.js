@@ -5876,6 +5876,17 @@ function showsNothing(items) {
 }
 
 /**
+ * Whether Word's Accept All removes a parsed paragraph: its mark is deleted and nothing is left in it.
+ * What stands for a drawing holding text boxes doesn't count, as the boxes are written on their own.
+ * @param {Element} para - The w:p element
+ * @param {Array<Object>} items - Its parsed items (see parseRun)
+ * @returns {boolean}
+ */
+function removedByAccept(para, items) {
+    return paragraphMarkDeleted(para) && nothingLeft(items.filter(item => !item.holdsBoxes));
+}
+
+/**
  * Whether a written paragraph has a line that can be seen, and so could break in another place: text, a
  * picture or another object, a list marker, or a line drawn by blanks or tabs
  * @param {Array<Object>} items - Its items (see parseRun)
@@ -8468,7 +8479,7 @@ class DocxParser {
                 markBackdrop(parsed, backdrop);
                 // A paragraph Word's Accept All removes (see parseParagraphBlocks) is left out, and
                 // what was joined to it goes on to the paragraph after it
-                const removed = paragraphMarkDeleted(para) && nothingLeft(parsed.filter(item => item.type !== 'noteMark'));
+                const removed = removedByAccept(para, parsed.filter(item => item.type !== 'noteMark'));
                 const own = removed ? [] : breakNotePages(parsed).filter(item => NOTE_RUN_TYPES.includes(item.type));
                 const before = carried.get(para);
                 const items = [...(before ? before.items : []), ...own];
@@ -10416,7 +10427,7 @@ class DocxParser {
         });
         for (const example of this.unrecognizedExamples(unrecognized)) this.addFinding('unrecognizedContent', example);
         let paragraph = this.parseParagraph(para, runs, inCell);
-        if ((paragraphMarkDeleted(para) && nothingLeft(paragraph.runs)) || this.onlyBreaks.has(paragraph)) paragraph = null;
+        if (removedByAccept(para, paragraph.runs) || this.onlyBreaks.has(paragraph)) paragraph = null;
         const blocks = paragraph ? [paragraph] : [];
         // A text box is a story of its own: a cell's table style doesn't reach its paragraphs
         const { tableParagraph, tableRun, boxFill, backgroundFill } = this;
@@ -10793,7 +10804,7 @@ class DocxParser {
 
         // Content controls still showing their placeholder text, written as Word shows it (see
         // meetPlaceholders), in a paragraph that is converted: not one Word's Accept All removes
-        const removed = paragraphMarkDeleted(para) && nothingLeft(paragraph.runs);
+        const removed = removedByAccept(para, paragraph.runs);
         if (!removed) this.meetPlaceholders(para);
         if (!removed) for (const example of this.refreshedIn(para)) this.addFinding('boundControls', example);
 
@@ -13116,7 +13127,8 @@ class DocxParser {
      * reported once as groupedDrawings. A floating drawing (wp:anchor) is reported once as
      * floatingImages, a group's pictures together.
      * @param {Element} drawing - The drawing element
-     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture
+     * @returns {Array<Object>} Parsed images; one with no data when the drawing shows no picture, with
+     *   holdsBoxes when it has text boxes (see removedByAccept)
      */
     parseDrawing(drawing) {
         const extent = extentPoints(drawing.getElementsByTagNameNS(WORDML_DRAWING_NS, 'extent')[0]);
@@ -13137,7 +13149,7 @@ class DocxParser {
                     this.nearestParagraphText(drawing));
             }
             return [{ type: 'image', ...pictureSize(extent, null, null), data: null }]
-                .map(({ guessed, ...image }) => image);
+                .map(({ guessed, ...image }) => (boxes.length > 0 && !isDiagram ? { ...image, holdsBoxes: true } : image));
         }
 
         // A lone picture (or a shape filled with one) is sized from wp:extent, its whole box. A
@@ -13218,6 +13230,7 @@ class DocxParser {
      */
     meetFloating(paragraph, runs, styleRun) {
         if (this.inDiscardedCell) return;
+                const items = [...(block.marker || []), ...block.runs];
         const holds = [...PICTURE_ELEMENTS, 'AlternateContent'];
         for (const run of runs) {
             if (!Array.from(run.children).some(child => holds.includes(child.localName))) continue;
