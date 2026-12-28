@@ -674,6 +674,11 @@ const USUAL_SINGLE_LINE_SHARE = 1.15;
 // How far, as a share, a line may be from the height its paragraph is set to and still look the same
 const LINE_HEIGHT_TOLERANCE = 0.03;
 
+// How much higher than its exactly spaced line a picture is for Word to cut off a part that matters: as a
+// share of the line's height, and in points
+const CUT_PICTURE_SHARE = 1.25;
+const CUT_PICTURE_HEIGHT = 3;
+
 // Run items a header or footer paragraph keeps: page breaks (see headerFooterItems) and note references have no place there
 const HEADER_FOOTER_RUN_TYPES = ['text', 'tab', 'break', 'image'];
 
@@ -4390,6 +4395,20 @@ function fixedLineHeight({ line, lineRule }, items, mark, numbered = false) {
 }
 
 /**
+ * Whether Word cuts off a part of a picture on an exactly spaced line: such a line is no higher than it
+ * is told, and shows only the lowest strip of a higher picture in it
+ * @param {{line: number, lineRule: string}} height - line in twentieths of a point
+ * @param {Array<Object>} items - The paragraph's parsed items
+ * @param {WeakSet} floating - Pictures that aren't on the line
+ * @returns {boolean}
+ */
+function cutsPicture({ line, lineRule }, items, floating) {
+    const points = line / 20;
+    return lineRule === 'exact' && items.some(item => item.type === 'image' && item.data && !floating.has(item) &&
+        item.height > points * CUT_PICTURE_SHARE && item.height - points >= CUT_PICTURE_HEIGHT);
+}
+
+/**
  * About how high a paragraph's text is, taking a letter as half as wide as its size
  * @param {Object} paragraph - A parsed paragraph, its line spacing settled
  * @param {number} width - Its lines' width in points
@@ -6535,8 +6554,14 @@ class DocxParser {
         // The w:txbxContent each of those is in, the outermost one, and the w:br each page break was read
         // from: which of the two comes first tells the box's page (see putBoxesBeforeBreaks)
         this.boxOfBlock = new WeakMap();
-        // The text boxes and table cells of a fixed height, with their own blocks and where they are (see reportClippedText)
+        // The text boxes, table cells and frames of a fixed height, with their own blocks and where they are (see reportClippedText)
         this.fixedBoxes = [];
+        // The paragraphs with a picture an exact line height cuts off, with where they are (see cutsPicture)
+        this.cutPictures = [];
+        // The paragraphs in frames of an exact height to report as textFrames, by paragraph and in document order, each
+        // with its frame, and the last such frame of each container's children (see meetExactFrame)
+        this.exactFrames = new Map();
+        this.openFrames = new WeakMap();
         // The table rows to report as rowHeights, each with its cells among fixedBoxes (see reportRowHeights)
         this.tallRows = [];
         // The paragraphs of text boxes and frames that hold only page breaks (see parseParagraphBlocks)
@@ -6681,6 +6706,9 @@ class DocxParser {
             this.textBoxBlocks = new WeakSet();
             this.boxOfBlock = new WeakMap();
             this.fixedBoxes = [];
+            this.cutPictures = [];
+            this.exactFrames = new Map();
+            this.openFrames = new WeakMap();
             this.tallRows = [];
             this.onlyBreaks = new WeakSet();
             this.pageBreakElements = new WeakMap();
@@ -6828,6 +6856,7 @@ class DocxParser {
                 console.warn('Could not tell what the drawings hide:', error);
             }
             this.reportRowHeights();
+            this.reportExactFrames();
 
             // Cut cropped pictures, the header's and footer's included, down to what they show,
             // and turn and mirror them as Word does
@@ -8636,6 +8665,7 @@ class DocxParser {
                     const { spacing, changed } = fixedLineHeight(lineHeight, items, { fontSize: NOTE_FONT_SIZE }, Boolean(numbering));
                     layout.lineSpacing = spacing;
                     if (changed) layoutFindings.push(['lineSpacing', example()]);
+                    if (cutsPicture(lineHeight, items, this.floatingImages)) layoutFindings.push(['clippedText', '']);
                 }
                 // A paragraph holding a positional tab reports its stops once they are settled, below
                 const positional = items.some(item => item.type === 'tab' && item.positional);
@@ -9644,7 +9674,13 @@ class DocxParser {
         // DROP_CAP_STYLES), else 'frame', a text frame. A later layer's w:framePr replaces an
         // inherited one whole. See paragraphFrame.
         const framePr = childElement(pPr, 'framePr');
-        if (framePr) props.frame = DROP_CAP_STYLES.includes(framePr.getAttribute('w:dropCap')) ? 'dropCap' : 'frame';
+        if (framePr) {
+            props.frame = DROP_CAP_STYLES.includes(framePr.getAttribute('w:dropCap')) ? 'dropCap' : 'frame';
+            const [width, height] = ['w:w', 'w:h'].map(name => this.measureToPoints(framePr.getAttribute(name)));
+            // Paragraphs with the same attributes are in one frame (see meetExactFrame)
+            props.exactFrame = framePr.getAttribute('w:hRule') === 'exact' && height > 0
+                ? { width, height, key: JSON.stringify(Array.from(framePr.attributes, ({ name, value }) => [name, value]).sort()) } : null;
+        }
 
         return props;
     }
@@ -10342,8 +10378,31 @@ class DocxParser {
             if (current.paragraph.numbering) delete current.paragraph.cutHang;
             else this.settleLabelStop(current.paragraph, current.paragraph.runs);
             this.settleLineHeight(current.paragraph);
+            this.meetExactFrame(current, children, i);
         }
         return current;
+    }
+
+    /**
+     * Put a paragraph in a frame of an exact height among the text reportClippedText looks at. Word
+     * draws consecutive paragraphs with the same frame properties in one frame.
+     * @param {{paragraph: Object, next: number}} parsed - See parseParagraphAt
+     * @param {Array<Element>} children - Its container's children
+     * @param {number} i - The index of its w:p
+     */
+    meetExactFrame({ paragraph, next }, children, i) {
+        const frame = this.exactFrames.get(paragraph);
+        if (!frame) return;
+        const open = this.openFrames.get(children);
+        if (open && open.key === frame.key && nextBlockIndex(children, open.next) === i) {
+            frame.box = open.box;
+            frame.box.blocks.push(paragraph);
+        } else {
+            const room = { width: frame.width > 0 ? frame.width : this.textWidth, height: frame.height };
+            frame.box = { room, blocks: [paragraph], location: frame.location, cutsLines: true, clipped: null };
+            this.fixedBoxes.push(frame.box);
+        }
+        this.openFrames.set(children, { key: frame.key, next, box: frame.box });
     }
 
     /**
@@ -10383,6 +10442,9 @@ class DocxParser {
             for (const run of paragraph.runs) run.fontSize = fitted(run.fontSize);
         }
         if (changed && height.report) this.addFinding('lineSpacing', shortExample(paragraphText(paragraph)), height.location);
+        if (height.report && !this.inDiscardedCell && cutsPicture(height, paragraph.runs, this.floatingImages)) {
+            this.cutPictures.push({ paragraph, location: height.location });
+        }
     }
 
     /**
@@ -10975,8 +11037,9 @@ class DocxParser {
         delete paragraph.shading;
         // A frame isn't positioned: a drop cap is joined to the paragraph after it (see
         // parseParagraphAt), and a text frame is written in reading order and reported below
-        const frame = paragraph.frame;
+        const { frame, exactFrame } = paragraph;
         delete paragraph.frame;
+        delete paragraph.exactFrame;
 
         // Tab stops: each layer adds to or clears the stops of the layers under it
         delete paragraph.tabs;
@@ -11136,7 +11199,12 @@ class DocxParser {
                     this.reportLostBox(box);
                 }
             }
-            if (frame === 'frame' && !this.pageNumberParagraphs.has(paragraph)) this.addFinding('textFrames', shortExample(paragraphText(paragraph)));
+            if (frame === 'frame' && !this.pageNumberParagraphs.has(paragraph)) {
+                const example = shortExample(paragraphText(paragraph));
+                if (!exactFrame || removed || this.inDiscardedCell || this.isInTextBox(para, null)) this.addFinding('textFrames', example);
+                // Not quoted if the frame hides a part of its text (see reportClippedText)
+                else this.exactFrames.set(paragraph, { ...exactFrame, example, location: copyLocation(this.location), box: null });
+            }
             if (rightToLeft && paragraphText(paragraph).trim() !== '') this.addFinding('rightToLeft', shortExample(paragraphText(paragraph)));
             // Reported once the paragraph's text is known, a join's included (see settleLineHeight), if it is written
             if (lineHeight) lineHeight.report = !this.pageNumberParagraphs.has(paragraph);
@@ -13716,20 +13784,20 @@ class DocxParser {
     }
 
     /**
-     * Report each text box and table cell of a fixed height with a line below its bottom edge, where Word doesn't show it:
-     * all of its text is written. Where the lines are is only estimated, so the text is kept; the finding doesn't quote it,
+     * Report each text box, table cell and frame of a fixed height with a line below its bottom edge, where Word doesn't show
+     * it, and each picture an exact line height cuts off: all of the text and the whole picture are written. Where the lines are is only estimated, so the text is kept; the finding doesn't quote it,
      * as it would show what was hidden. Each box gets clipped: whether it was reported.
      * @param {number|undefined} defaultTabStop - See readDefaultTabStop
      */
     reportClippedText(defaultTabStop) {
         for (const box of this.fixedBoxes) {
-            const { room, blocks, location, inRow } = box;
+            const { room, blocks, location, cutsLines } = box;
             const column = { left: 0, width: Math.max(room.width, MIN_TEXT_COLUMN) };
             const { lines } = this.storyLayout(blocks, 0, defaultTabStop > 1 ? defaultTabStop : 36, column);
             const shown = lines.filter(({ spans, pictures }) => spans.length > 0 || pictures.length > 0);
             const last = shown[shown.length - 1];
-            if (inRow) {
-                // A row may be set lower than a single line, to hide it: one can't be read when no more than the tips of
+            if (cutsLines) {
+                // A row or frame may be set lower than a single line, to hide it: one can't be read when no more than the tips of
                 // its small letters show. Word puts the space of a wider line spacing under the line.
                 const readableFrom = ({ start, height, size }) => start.flow * (1 - LAYOUT_DRIFT) +
                     (size > 0 ? Math.max(0, Math.min(height, size * SINGLE_LINE_HEIGHT) - size * (DESCENT + SMALL_LETTERS * (1 - READABLE_SHARE))) : 0);
@@ -13738,6 +13806,20 @@ class DocxParser {
                 box.clipped = shown.length > 1 && last.start.flow * (1 - LAYOUT_DRIFT) >= room.height;
             }
             if (box.clipped) this.addFinding('clippedText', '', location);
+        }
+        const reported = new Set(this.fixedBoxes.filter(({ clipped }) => clipped).flatMap(({ blocks }) => blocks));
+        for (const { paragraph, location } of this.cutPictures) {
+            if (!reported.has(paragraph)) this.addFinding('clippedText', '', location);
+        }
+    }
+
+    /**
+     * Report the paragraphs in frames of an exact height, as those in other frames are where they are parsed. One in a
+     * frame that hides text in Word isn't quoted (see reportClippedText, which comes first).
+     */
+    reportExactFrames() {
+        for (const { example, location, box } of this.exactFrames.values()) {
+            this.addFinding('textFrames', box && box.clipped === false ? example : '', location);
         }
     }
 
@@ -13786,7 +13868,7 @@ class DocxParser {
                 if (blocks.some(block => block.type === 'table')) return;
                 blocks = blocks.map(block => ({ ...block, runs: [...block.runs] }));
             }
-            boxes.push({ room, blocks, location: locationOf(j), inRow: true, clipped: null });
+            boxes.push({ room, blocks, location: locationOf(j), cutsLines: true, clipped: null });
         });
         return boxes;
     }
