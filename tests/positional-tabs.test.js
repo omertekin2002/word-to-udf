@@ -117,7 +117,9 @@ test('relativeTo="indent" measures between the paragraph\'s written indents', as
 
     // From 36 to 453.6 - 72 = 381.6: the centre is 208.8
     assert.equal(tabSetOf(result, 'Girintili'), '208.8:1:0,380.5:2:0');
-    assert.equal(tabSetOf(result, 'Karışık'), '208.8:1:0,453.6:2:0');
+    // The right stop is past the right indent, which would wrap its text: this one line is written without it
+    assert.equal(tabSetOf(result, 'Karışık'), '208.8:1:0,452.5:2:0');
+    assert.deepEqual([...result.doc.querySelectorAll('elements paragraph')].map(el => el.getAttribute('RightIndent')), ['72.0', '0.0', '0.0']);
     assert.equal(tabSetOf(result, 'Kenarda'), '452.5:2:0');
     assert.deepEqual(codes(result.parsed), ['marginIndents']);
 });

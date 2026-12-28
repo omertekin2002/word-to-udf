@@ -64,7 +64,8 @@ test('any exact height above 0 is reported; an at-least height only above 567 tw
     ];
     for (const [name, trPr, reported] of rows) {
         const { parsed } = await convertBody(oneCell(trPr, name));
-        assert.deepEqual(examples(parsed, 'rowHeights'), reported ? [name] : [], name);
+        // A row too low for its text hides it, so it isn't quoted
+        assert.deepEqual(examples(parsed, 'rowHeights'), reported ? [name === 'tam 1' ? '' : name] : [], name);
     }
     // All in one document: one count per row (occurrences keep the first 5)
     const { parsed } = await convertBody(rows.map(([name, trPr]) => oneCell(trPr, name)).join(p(r('-'))));
@@ -147,4 +148,62 @@ test('the petition fixtures give no rowHeights note', async () => {
         const parsed = await new DocxParser().parse(await petition.build());
         assert.ok(!plain(parsed.findings).some(f => f.code === 'rowHeights'), petition.name);
     }
+});
+
+test('text an exact row height hides in Word is reported as clippedText, and not quoted by either note', async () => {
+    const line = '<w:spacing w:line="480" w:lineRule="auto"/>';
+    const one = (trPr, cell) => table({ rows: [{ trPr, cells: [cell] }] });
+    const wide = 'Davacı vekili olarak duruşma gününün bildirilmesini talep ederiz.';
+    for (const [name, xml] of [
+        ['a row of 1 pt', oneCell(height(20, 'exact'), 'GİZLİ')],
+        ['a row of 0.2 cm, with only the tips of its letters', oneCell(height(113, 'exact'), 'GİZLİ')],
+        ['a line below the edge', one(height(300, 'exact'), p(r('Görünen')) + p(r('İkinci')) + p(r('GİZLİ')))],
+        ['a line cut at its top', one(height(300, 'exact'), p(r('Görünen')) + p(r('GİZLİ')))],
+        ['a wrapped line', one(height(300, 'exact'), p(r(wide)))],
+        ['pushed out by the space above', one(height(400, 'exact'), p(r('GİZLİ'), '<w:spacing w:before="600"/>'))],
+        ['pushed out by the cell margin', one(height(400, 'exact'), `<w:tcPr><w:tcMar><w:top w:w="400" w:type="dxa"/></w:tcMar></w:tcPr>${p(r('GİZLİ'))}`)],
+        ['a nested table', one(height(300, 'exact'), table({ rows: [[p(r('Görünen'))], [p(r('GİZLİ'))]] }) + p(''))]
+    ]) {
+        const { content, parsed } = await convertBody(p(r('Önce')) + xml);
+        assert.deepEqual(finding(parsed, 'clippedText'), { code: 'clippedText', count: 1, examples: [],
+            occurrences: [{ example: '', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }] }, name);
+        assert.deepEqual(finding(parsed, 'rowHeights').examples, [], name);
+        // The place is only estimated, so the text stays
+        assert.match(content, name === 'a wrapped line' ? /talep ederiz/ : /GİZLİ/, name);
+    }
+
+    // Located at the cell itself; the rows below are quoted as before
+    const { parsed } = await convertBody(table({ rows: [
+        { trPr: height(300, 'exact'), cells: [p(r('Açık')), p(r('Açık')) + p(r('GİZLİ'))] },
+        { trPr: height(300, 'exact'), cells: [p(r('Kira')), p(r('Harç'))] }
+    ] }));
+    assert.deepEqual(occurrences(parsed, 'clippedText'), [{ example: '', location: { kind: 'cell', table: 1, row: 1, cell: 2 } }]);
+    assert.deepEqual(examples(parsed, 'rowHeights'), ['', 'Kira']);
+
+    const plainRow = await convertBody(one(height(600, 'exact'), p(r('Kira'), line)));
+    assert.equal(finding(plainRow.parsed, 'clippedText'), undefined);
+});
+
+test('exact rows that show their text, spacer rows and rows that grow give no clippedText note', async () => {
+    const one = (trPr, cell) => table({ rows: [{ trPr, cells: [cell] }] });
+    const two = p(r('Birinci')) + p(r('İkinci'));
+    const merged = (first, second) => table({ rows: [
+        { trPr: first, cells: [`<w:tcPr><w:vMerge w:val="restart"/></w:tcPr>${two}`, p(r('a'))] },
+        { trPr: second, cells: [`<w:tcPr><w:vMerge/></w:tcPr>${p('')}`, p(r('b'))] }
+    ] });
+    for (const [name, xml] of [
+        ['a little lower than its line', oneCell(height(200, 'exact'))],
+        ['an empty spacer', one(height(20, 'exact'), p(''))],
+        ['a spacer of blanks', one(height(20, 'exact'), p(r('   ')) + p(''))],
+        ['at least', oneCell(height(20, 'atLeast'))],
+        ['tiny text in a tiny row', one(height(40, 'exact'), p('<w:r><w:rPr><w:sz w:val="4"/></w:rPr><w:t>a</w:t></w:r>'))],
+        ['merged over exact rows', merged(height(300, 'exact'), height(300, 'exact'))],
+        ['merged with a row that grows', merged(height(300, 'exact'), '')],
+        ['vertical text', one(height(300, 'exact'), `<w:tcPr><w:textDirection w:val="btLr"/></w:tcPr>${two}`)]
+    ]) {
+        const { parsed } = await convertBody(xml);
+        assert.equal(finding(parsed, 'clippedText'), undefined, name);
+    }
+    const low = await convertBody(merged(height(160, 'exact'), height(160, 'exact')));
+    assert.deepEqual(occurrences(low.parsed, 'clippedText'), [{ example: '', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }]);
 });

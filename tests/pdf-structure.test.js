@@ -529,3 +529,465 @@ test('text of a font whose letters have no width stays where it is, and the line
     assert.equal(textOf(own[own.length - 1]), line);
     assert.equal(own.length, 3);
 });
+
+// ---- Lines that look like others by chance ----------------------------------------------------
+
+/** Words of so many letters in all, parted by so many spaces: a line as wide as a test needs */
+function sized(letters, spaces, start = '') {
+    const source = `${start}belgesiyledefterkayıtlarındakitutarlarınuyuşmadığıtespitedilerekdurumsatıcıyabildirilmiştir`;
+    const each = Math.floor(letters / (spaces + 1));
+    return Array.from({ length: spaces + 1 }, (_, i) => source.slice(i * each, i < spaces ? (i + 1) * each : letters)).join(' ');
+}
+
+test('an indented first line that ends as far from the edge as it starts stays with its paragraph', async () => {
+    const page = new PdfPage();
+    const ragged = { right: RIGHT, indent: 28 };
+    let y = 80;
+    for (const start of ['Birinci', 'İkinci', 'Üçüncü', 'Dördüncü']) y = page.paragraph(y, `${start} ${BODY}`, ragged) + 6;
+    for (const next of ['aa', 'Aa']) {
+        // Both lines have their middle in the middle of the text: 100 to 496, and 72 to 522
+        page.text(100, y, sized(60, 12, 'Son')).text(72, y + 18, sized(70, 10, next)).text(72, y + 36, 'bildirilmiştir.');
+        y += 60;
+    }
+    page.text(100, y, `${sized(60, 12, 'Tek')}.`);
+    const own = written(await convert(page));
+    assert.deepEqual(own.map(paragraph => paragraph.alignment), Array(7).fill('left'));
+    assert.ok(own.every(paragraph => Math.round(paragraph.firstLineIndent) === 28));
+});
+
+test('a number that wrapped to the start of a stretched line of a narrow column has no tab after it', async () => {
+    const page = new PdfPage();
+    const [left, right] = [[72, 280], [315, 523]];
+    const lines = [['Site', 'yönetimi', 'aidatlara', 'ilişkin'], ['634', 'sayılı', 'Kanun\u2019un'.replace('\u2019', "'")], ['44.', 'maddesinin', 'birinci', 'bendi'], ['(b)', 'uyarınca', 'takip', 'açmıştır']];
+    for (const [from, to] of [left, right]) {
+        page.paragraph(80, BODY, { left: from, right: to, justify: true });
+        lines.forEach((words, i) => justified(page, from, 250 + i * 18, words.join(' '), { right: to }));
+        page.paragraph(322, `ve ${BODY}`, { left: from, right: to, justify: true });
+    }
+    const all = texts(await convert(page)).join('|');
+    assert.ok(all.includes("634 sayılı Kanun'un 44. maddesinin birinci bendi (b) uyarınca takip"), all);
+    assert.ok(!all.includes('→'));
+});
+
+test('a heading at the top of a page is no part of the sentence that ended the page before', async () => {
+    for (const heading of ['C) Teslim Süresinin Hesabı', 'MADDE 12 - TESLİM SÜRESİ']) {
+        const [first, second] = [new PdfPage(), new PdfPage()];
+        let y = 80;
+        while (y < 700) y = first.paragraph(y, BODY, { right: RIGHT, justify: true });
+        // One line that fills the width and ends its sentence
+        justified(first, 72, y, 'Yukarıdaki hüküm deneme süresi içinde işe alınanlar hakkında da uygulanır.');
+        second.text(72, 80, heading, { font: 'B' });
+        second.paragraph(98, BODY, { right: RIGHT, justify: true });
+        assert.ok(texts(await convert(first, second)).includes(heading));
+    }
+    // A sentence in bold goes on over the page
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    let y = 80;
+    while (y < 700) y = first.paragraph(y, BODY, { right: RIGHT, justify: true });
+    justified(first, 72, y, 'Yukarıdaki hüküm deneme süresi içinde işe alınanlar hakkında uygulanan', { font: 'B' });
+    second.text(72, 80, 'Teslim Süresinin Hesabı', { font: 'B' });
+    second.paragraph(98, BODY, { right: RIGHT, justify: true });
+    assert.ok(texts(await convert(first, second)).some(text => text.endsWith('uygulanan Teslim Süresinin Hesabı')));
+});
+
+test('a short line that ends past the right margin is right-aligned, not indented so far that it wraps', async () => {
+    const page = new PdfPage();
+    page.right(545, 60, 'SAY 2031/04');
+    page.paragraph(100, `${BODY} ${BODY}`, { right: RIGHT, justify: true });
+    const paragraph = find(await convert(page), 'SAY');
+    assert.deepEqual(layoutOf(paragraph), ['right', 0, 0, 0]);
+});
+
+test('lines of a signature that start at one place move together where one ends past the right margin', async () => {
+    const page = new PdfPage();
+    for (const y of [80, 200]) page.paragraph(y, BODY, { right: RIGHT, justify: true });
+    ['Kemal Durukan', 'Örnek Barosu', 'Davacı Vekili ve Kefil'].forEach((line, i) => page.text(420, 320 + i * 18, line));
+    const own = written(await convert(page)).slice(2);
+    assert.equal(own.length, 3);
+    const [indent] = own.map(paragraph => paragraph.leftIndent);
+    assert.deepEqual(own.map(layoutOf), Array(3).fill(['left', indent, 0, 0]));
+    assert.ok(indent > 300 && indent + widthOf('Davacı Vekili ve Kefil', 12) <= RIGHT - 72 + 0.5, String(indent));
+});
+
+test('a hyphen before İLE and İLA in capitals stays', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'DAVALININ ÖDEMEDİĞİ KİRA VE AİDAT BEDELİNİN TÜMÜYLE FAİZİ, ANAPARA-').text(72, 98, 'İLE GECİKME ZAMMI TALEBİMİZİN KABULÜNE KARAR VERİLMESİ İSTENİR, ÜÇ-').text(72, 116, 'İLA BEŞ GÜN İÇİNDE.');
+    const all = texts(await convert(page)).join(' ');
+    assert.ok(all.includes('ANAPARA- İLE') && all.includes('ÜÇ- İLA'), all);
+});
+
+test('a word of more than three letters is not split before ile, also where the document splits its words', async () => {
+    const page = new PdfPage();
+    const ends = [['tasar-', 'ruf'], ['karşı-', 'lık'], ['yarı-', 'yıl'], ['ödeme-', 'nin'], ['ALACAK-', 'İLE'], ['alt-', 'ila'], ['ANAPARA-', 'İLE']];
+    ends.forEach(([end, start], i) => page.spread(72, 80 + i * 42, `${i + 1}. maddede davacı tarafın açık beyanı ile dosyaya sunulan ${end}`, { spacing: 0, gap: 3 }).text(72, 98 + i * 42, `${start} yönünden talepler incelendi.`));
+    const all = texts(await convert(page)).join(' ');
+    assert.ok(['tasarruf', 'karşılık', 'ALACAK- İLE', 'alt- ila', 'ANAPARA- İLE'].every(text => all.includes(text)), all);
+});
+
+test('raised letters as large as their line are superscript, a line set higher as a whole isn\'t', async () => {
+    const page = new PdfPage();
+    const after = widthOf('Taşınmaz 482 m', 12);
+    page.text(72, 80, 'Taşınmaz 482 m').text(72 + after, 74.7, '2', { size: 11.8 }).text(72 + after + 9, 80, 'alanlıdır.');
+    page.text(72, 110, 'Tutar').text(72 + widthOf('Tutar ', 12), 106.6, '125 TL');
+    page.text(72, 140, 'Bedel').text(72 + widthOf('Bedel', 12) + 1, 136.7, '125');
+    const own = written(await convert(page));
+    assert.deepEqual(own.map(paragraph => Array.from(paragraph.runs).filter(run => run.superscript).map(run => run.text)), [['2'], [], []]);
+});
+
+test('justified lines whose spaces were hardly changed are justified, ragged ones as long aren\'t', async () => {
+    const lines = ['Taraflar arasındaki sözleşme bir yıl için düzenlenmiş olup taşınmaz ocak', 'ayında kiracıya teslim edilmiştir ve anahtarlar tutanakla verilmiştir bu'];
+    for (const isSet of [true, false]) {
+        const page = new PdfPage();
+        page.text(72, 80, sized(70, 10, 'Kira'));
+        const set = (y, text, right) => (isSet ? justified(page, 72, y, text, { right }) : page.text(72, y, text));
+        lines.forEach((text, i) => set(120 + i * 14, text, 72 + widthOf(lines[0], 12) + 1.5));
+        page.text(72, 148, 'nedenle dava açılmıştır.');
+        const paragraph = find(await convert(page), 'Taraflar');
+        assert.equal(paragraph.alignment, isSet ? 'justify' : 'left');
+    }
+});
+
+test('the margin of a page with little but a list is that of the other pages', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    let y = 80;
+    while (y < 700) y = first.paragraph(y, BODY, { right: RIGHT, justify: true });
+    second.text(72, 80, 'Teslim eden kişi: Kemal Durukan');
+    for (let i = 0; i < 5; i++) second.text(90, 110 + i * 18, `${i + 1}.`).text(108, 110 + i * 18, `Belge örneği ve eki olan kayıt ${'abcde'[i]}`);
+    // Wrapped as far from the right as the list starts from the left
+    second.paragraph(200, `f) ${BODY}`, { left: 90, right: 505 });
+    second.text(90, 280, 'Gereğini saygılarımla arz ederim.');
+    const parsed = await convert(first, second);
+    assert.equal(find(parsed, 'Teslim eden').firstLineIndent || 0, 0);
+    assert.equal(find(parsed, '1.').leftIndent, 18);
+    assert.equal(find(parsed, 'Gereğini').leftIndent, 18);
+});
+
+test('right-aligned lines in a font with wide spaces show the margin, and stay right-aligned', async () => {
+    const page = new PdfPage();
+    // As Courier has: letters and spaces 0.6 of the size wide
+    const mono = `<< /Type /Font /Subtype /Type1 /BaseFont /Courier /FirstChar 1 /LastChar 255 /Widths [${'600 '.repeat(255)}] /Encoding /WinAnsiEncoding >>`;
+    const rows = ['Saat ondörtte ambarda bulunan mallar tek tek sayılmıştır, eksik', 'olan kalemler listede gösterilmiş ve bu tutanak düzenlenerek üç', 'nüsha hâlinde imza altına alınmıştır, birer nüshası taraflara', 'verilmiş olup asıl nüsha dosyada saklanacaktır.'];
+    const text = value => value.replace(/[ıİşŞğĞ]/g, 'i');
+    rows.forEach((row, i) => page.text(72, 80 + i * 14, text(row), { font: 'M', size: 12 }));
+    // Right before where the first word of a next line would still have fitted
+    const right = Math.min(...rows.slice(1).map((row, i) => 72 + (rows[i].length + 1 + row.split(' ')[0].length) * 7.2)) - 1;
+    for (const [i, name] of ['Tutanak yazan', 'Ad Soyad'].entries()) page.text(right - name.length * 7.2, 160 + i * 14, name, { font: 'M', size: 12 });
+    const { parsed } = await convertPdf(buildPdf([page], { fonts: { M: mono } }));
+    assert.deepEqual(['Tutanak', 'Ad Soyad'].map(start => find(parsed, start).alignment), ['right', 'right']);
+});
+
+// ---- Lines drawn under text --------------------------------------------------------------------
+
+test('a value of several words on dots or underscores leaves none of them between its words', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, `Bedeli ${'.'.repeat(60)}`).text(155.5, 80, '4 500 TL');
+    page.text(72, 104, `Adresi ${'.'.repeat(60)}`).text(155.5, 104, 'Örnek Mah. 14. Sok. No 3');
+    page.text(72, 128, `Tarih ${'_'.repeat(50)}`).text(155.5, 128, '7 Mayıs 2025');
+    page.text(72, 152, `İlk ${'.'.repeat(20)}`).text(110, 152, 'Bir').text(260, 152, `son ${'.'.repeat(20)}`).text(300, 152, 'İki');
+    const own = written(await convert(page));
+    const [amount, address, date, two] = own.map(textOf);
+    assert.match(amount, /^Bedeli \.+ ?4 500 TL ?\.+$/);
+    assert.match(address, /^Adresi \.+ ?Örnek Mah\. 14\. Sok\. No 3 ?\.+$/);
+    assert.match(date, /^Tarih _+ ?7 Mayıs 2025 ?_+$/);
+    assert.match(two, /^İlk \.+ ?Bir ?\.+.*son \.+ ?İki ?\.+$/);
+    assert.equal(Array.from(own[2].runs).filter(run => run.underline).map(run => run.text).join(''), '7 Mayıs 2025');
+});
+
+test('the border under a line with a text at each end doesn\'t underline them, a line drawn as an underline does', async () => {
+    const page = new PdfPage();
+    page.text(72, 80, 'Dosya No: 2024/7').right(RIGHT, 80, 'Celse: 12.05.2024').line(72, 84, RIGHT, 84);
+    page.text(72, 110, 'Dosya No: 2023/9').right(RIGHT, 110, 'Celse: 11.04.2024').line(72, 111.4, RIGHT, 111.4);
+    page.paragraph(140, `${BODY} ${BODY}`, { right: RIGHT, justify: true });
+    const result = await convertPdf(buildPdf([page]));
+    const isUnderlined = start => Array.from(find(result.parsed, start).runs).some(run => run.underline);
+    assert.deepEqual(['Dosya No: 2024', 'Dosya No: 2023'].map(isUnderlined), [false, true]);
+    assert.ok(result.codes.includes('pdfDrawings'));
+});
+
+test('a line under the heading of a column is no blank after it, a name on a line after a label still is', async () => {
+    const page = new PdfPage();
+    const columns = [[72, 280], [315, 523]];
+    columns.forEach(([left, right], i) => {
+        page.paragraph(80 - i * 2, BODY, { left, right, justify: true });
+        page.text(left, 250 - i * 2, 'Hesaplama Yöntemi', { font: 'B', size: 13 }).line(left, 254 - i * 2, right, 254 - i * 2);
+        page.paragraph(272 - i * 2, BODY, { left, right, justify: true });
+    });
+    const parsed = await convert(page);
+    assert.equal(texts(parsed).filter(text => text === 'Hesaplama Yöntemi').length, 2);
+    assert.ok(!texts(parsed).some(text => text.includes('_')));
+    const form = new PdfPage();
+    form.text(72, 80, 'Ad Soyad:').text(130, 80, 'Kemal Durukan', { font: 'B' }).line(130, 82, 400, 82);
+    assert.match(texts(await convert(form))[0], /^Ad Soyad: *Kemal Durukan *_+$/);
+});
+
+test('a column goes on where its text starts further out than the list beside the other column', async () => {
+    const page = new PdfPage();
+    let y = 80;
+    for (let i = 1; i <= 9; i++) y = page.paragraph(y, `${i}) ${BODY.split(' ').slice(i, i + 9).join(' ')}.`, { left: 85, right: 280, leading: 13.8 });
+    y = page.paragraph(y + 5, `Kalan ${BODY}`, { left: 72, right: 280, leading: 13.8 });
+    page.paragraph(y + 5, `Sonra ${BODY}`, { left: 72, right: 280, leading: 13.8 });
+    page.paragraph(80, `Sağdaki ${BODY}`, { left: 315, right: 523, leading: 13.8 });
+    const starts = texts(await convert(page)).map(text => text.split(' ')[0]);
+    assert.deepEqual(starts, ['1)', '2)', '3)', '4)', '5)', '6)', '7)', '8)', '9)', 'Kalan', 'Sonra', 'Sağdaki']);
+});
+
+test('a heading in the first column ends no columns where the next number already stands in the second', async () => {
+    const page = new PdfPage();
+    const [first, second] = [{ left: 72, right: 280, leading: 14 }, { left: 315, right: 523, leading: 14 }];
+    const wrapped = `${BODY} Taraflar bunu kabul etmiştir.`;
+    let left = page.paragraph(80, `Önce ${wrapped}`, first);
+    let right = page.text(315, 80, '3. Tebligat', { font: 'B' }).paragraph(98, `Sağda ${wrapped}`, second);
+    // Both columns have a gap at one height by chance
+    const y = Math.max(left, right) + 30;
+    page.text(72, y - 4, '2. Hesaplama', { font: 'B' });
+    page.paragraph(y + 22, `Kalan ${wrapped}`, first);
+    page.paragraph(y + 22, `Sonra ${wrapped}`, second);
+    const starts = texts(await convert(page)).map(text => text.split(/\s/).slice(0, 2).join(' '));
+    assert.deepEqual(starts.map(text => text.replace(/^(\D\S+) .*/, '$1')), ['Önce', '2. Hesaplama', 'Kalan', '3. Tebligat', 'Sağda', 'Sonra']);
+});
+
+// ---- Labels and tables of few lines -------------------------------------------------------------
+
+/** Each table's rows with the text of their cells */
+const tablesIn = parsed => Array.from(parsed.elements).filter(element => element.type === 'table')
+    .map(table => Array.from(table.rows, row => Array.from(row.cells, cell => Array.from(cell.paragraphs || cell.elements).map(textOf).join(' / ').trim())));
+
+test('a label that wrapped in its column stays one label, wherever its value stands', async () => {
+    const page = new PdfPage();
+    const [x, start] = [72, 172];
+    const field = (y, label, value) => page.text(x, y, label).text(start, y, value);
+    field(80, 'Alacaklı', ': Belgin Sarıtaş');
+    // Its value beside its last line, in the middle and beside its first
+    page.text(x, 102, 'Borçlunun açık');
+    field(116, 'adresi', ': Papatya Cad. No 19 Göktepe');
+    page.text(x, 138, 'İşyeri olarak').text(start, 145, ': Işıklar Cad. No 7 Göktepe').text(x, 152, 'kullanılan yer');
+    field(174, 'Vergi No', ': 1234567890');
+    field(196, 'Talebin özeti', ': Aidat borcunun kapatılmaması nedeniyle açılan takibe yapılan itirazın');
+    field(210, 'ile konusu', 'iptali ile takibin devamı, icra inkâr tazminatı ve yargılama giderleri');
+    field(232, 'Tarih', ': 12.05.2024');
+    page.paragraph(270, BODY, { right: RIGHT });
+    assert.deepEqual(texts(await convert(page)).slice(0, -1).map(text => text.replace(/ ?→ ?/, '→')), [
+        'Alacaklı→: Belgin Sarıtaş', 'Borçlunun açık adresi→: Papatya Cad. No 19 Göktepe', 'İşyeri olarak kullanılan yer→: Işıklar Cad. No 7 Göktepe',
+        'Vergi No→: 1234567890',
+        'Talebin özeti ile konusu→: Aidat borcunun kapatılmaması nedeniyle açılan takibe yapılan itirazın iptali ile takibin devamı, icra inkâr tazminatı ve yargılama giderleri',
+        'Tarih→: 12.05.2024'
+    ]);
+});
+
+test('labels under each other that are entries of their own aren\'t joined', async () => {
+    const page = new PdfPage();
+    const rows = [['Borçlunun açık', ': Kemal Durukan'], ['Adresi', ': Papatya Cad. No 19'], ['Vergi No', ': 1234567890'], ['Konusu', ': Kira alacağı']];
+    rows.forEach(([label, value], i) => page.text(72, 80 + i * 14, label).text(150, 80 + i * 14, value));
+    assert.equal(texts(await convert(page)).length, 4);
+});
+
+test('a label left empty in a form is not the end of the one above it', async () => {
+    const forms = [
+        [['HACİZ İSTEYEN', ': Kemal Durukan'], ['VEKİLİ'], ['BORÇLU ŞİRKET', ': Örnek Yapı A.Ş.'], ['VEKİLİ', ': Av. Selin Aras'], ['ADRESİ', ': Örnek Mah.']],
+        [['DAVACILAR'], ['KEMAL DURUKAN', ': 1. Sokak'], ['SELİN ARAS', ': 2. Sokak'], ['DAVALILAR'], ['ÖRNEK YAPI', ': 3. Sokak'], ['DENEME GIDA', ': 4. Sokak']]
+    ];
+    for (const rows of forms) {
+        const page = new PdfPage();
+        rows.forEach(([label, value], i) => {
+            page.text(72, 80 + i * 18, label, { font: 'B' });
+            if (value) page.text(165, 80 + i * 18, value);
+        });
+        page.paragraph(230, BODY, { right: RIGHT });
+        assert.deepEqual(texts(await convert(page)).slice(0, -1).map(text => text.replace(/ ?→ ?/, '→')), rows.map(row => row.join('→')));
+    }
+    // One that can't stand by itself is
+    const page = new PdfPage();
+    const rows = [['BORÇLUNUN', ': Örnek Mah. 3'], ['ADRESİ'], ['KONUSU', ': Alacak'], ['TARİHİ', ': 1.2.2024'], ['SAYISI', ': 12']];
+    rows.forEach(([label, value], i) => {
+        page.text(72, 80 + i * 14, label, { font: 'B' });
+        if (value) page.text(140, 80 + i * 14, value);
+    });
+    assert.match(texts(await convert(page))[0], /^BORÇLUNUN ADRESİ ?→: Örnek Mah\. 3$/);
+});
+
+test('rows of a table with lines around its heading are told by a little room between them', async () => {
+    const page = new PdfPage();
+    page.line(72, 80, RIGHT, 80).line(72, 100, RIGHT, 100);
+    page.text(78, 94, 'Başlık', { font: 'B' }).text(190, 94, 'Açıklama', { font: 'B' });
+    const rows = [['Devir Yasağı'], ['Kişisel Verilerin', 'Korunması'], ['Yıllık İzin'], ['Uyuşmazlığın', 'Çözümü']];
+    const value = ['Taraflar bu sözleşmeden doğan haklarını karşı tarafın', 'onayı olmadan başkasına devredemez ve bu yasağa', 'aykırı davranan taraf doğan zararı karşılar.'];
+    let y = 115;
+    for (const label of rows) {
+        label.forEach((text, i) => page.text(78, y + i * 14.4, text));
+        value.forEach((text, i) => page.text(190, y + i * 14.4, text));
+        y += 2 * 14.4 + 17.6;
+    }
+    page.line(72, y - 10, RIGHT, y - 10);
+    const [table] = tablesIn(await convert(page));
+    assert.deepEqual(table.map(row => row[0]), ['Başlık', 'Devir Yasağı', 'Kişisel Verilerin Korunması', 'Yıllık İzin', 'Uyuşmazlığın Çözümü']);
+    assert.deepEqual(table.slice(1).map(row => row[1].replace(' / ', ' ')), rows.map(() => value.join(' ')));
+});
+
+const CLAIMS = [
+    ['Davacı taşınmazın teslim edildiğini', 've bedelin iki aydır ödenmediğini,', 'sözleşmeyi feshettiğini söylemiştir.'],
+    ['Davalı bedelin elden ödendiğini ve', 'belgenin verilmediğini bildirmiştir.']
+];
+/** Two cells side by side, each with lines of its own; returns the last line's baseline */
+function claims(page, y) {
+    CLAIMS.forEach((lines, k) => lines.forEach((text, i) => page.text([78, 304][k], y + i * 14, text)));
+    return y + 28;
+}
+
+test('a table with a line under each row only has its heading and its last row, one row included', async () => {
+    for (const count of [1, 3]) {
+        const page = new PdfPage();
+        let y = page.paragraph(80, BODY, { right: RIGHT });
+        page.text(170, y + 14, 'İddia', { font: 'B' }).text(395, y + 14, 'Yanıt', { font: 'B' });
+        y += 20;
+        page.line(72, y, RIGHT, y);
+        for (let i = 0; i < count; i++) {
+            y = claims(page, y + 15) + 6;
+            page.line(72, y, RIGHT, y);
+        }
+        page.paragraph(y + 20, BODY, { right: RIGHT });
+        const parsed = await convert(page);
+        const [table] = tablesIn(parsed);
+        assert.ok(table, `${count} rows`);
+        assert.deepEqual(table[0], ['İddia', 'Yanıt']);
+        assert.equal(table.length, count + 1);
+        assert.ok(table.slice(1).every(([a, b]) => a === CLAIMS[0].join(' ') && b === CLAIMS[1].join(' ')));
+        assert.equal(written(parsed).length, 2);
+    }
+});
+
+test('a table that has only its heading and a row at the foot of a page is one with the rest', async () => {
+    const xs = [72, 180, 340, RIGHT];
+    const row = (page, y, cells, options) => cells.forEach((text, i) => page.text(xs[i] + 8, y, text, options));
+    const values = i => [`${i}.`, `0${i}.02.2024`, `${i}75,83 TL`];
+    for (const style of ['lines', 'shaded']) {
+        const [first, second] = [new PdfPage(), new PdfPage()];
+        const heading = (page, y) => {
+            if (style === 'lines') page.line(72, y, RIGHT, y).line(72, y + 20, RIGHT, y + 20);
+            else xs.slice(1).forEach((x, i) => page.fill(xs[i], y, x, y + 20, '0.85 0.85 0.85'));
+            row(page, y + 14, ['Taksit', 'Vade', 'Tutar'], { font: 'B' });
+        };
+        let y = 80;
+        while (y < 660) y = first.paragraph(y, BODY, { right: RIGHT }) + 6;
+        heading(first, 720);
+        row(first, 754, values(1));
+        heading(second, 72);
+        for (let i = 2; i < 9; i++) {
+            if (style === 'shaded' && i % 2 === 0) xs.slice(1).forEach((x, k) => second.fill(xs[k], 92 + (i - 2) * 20, x, 112 + (i - 2) * 20, '0.95 0.95 0.95'));
+            row(second, 106 + (i - 2) * 20, values(i));
+        }
+        if (style === 'lines') second.line(72, 232, RIGHT, 232);
+        second.paragraph(270, BODY, { right: RIGHT });
+        const parsed = await convert(first, second);
+        const tables = tablesIn(parsed);
+        assert.equal(tables.length, 1, style);
+        assert.deepEqual(tables[0].map(([cell]) => cell), ['Taksit', '1.', '2.', '3.', '4.', '5.', '6.', '7.', '8.'], style);
+        assert.ok(!texts(parsed).some(text => /_|Taksit/.test(text)), style);
+    }
+});
+
+test('rows shaded in turn stay rows, however few lines the shaded ones have, and the last keeps all its lines', async () => {
+    const page = new PdfPage();
+    const shade = (from, to, gray) => page.fill(72, from, 298, to, gray).fill(298, from, RIGHT, to, gray);
+    const [dark, light] = ['0.85 0.85 0.85', '0.95 0.95 0.95'];
+    let y = page.paragraph(80, BODY, { right: RIGHT });
+    shade(y, y + 19, dark);
+    page.text(78, y + 13, 'İddia', { font: 'B' }).text(304, y + 13, 'Yanıt', { font: 'B' });
+    y = claims(page, claims(page, y + 34) + 14) + 5;
+    shade(y, y + 19, light);
+    page.text(78, y + 13, 'Belge sunulmamıştır.').text(304, y + 13, 'Belge ektedir.');
+    y = claims(page, y + 34) + 5;
+    shade(y, y + 19, light);
+    page.text(78, y + 13, 'Tanık dinlenmelidir.').text(304, y + 13, 'Tanık yoktur.');
+    y = claims(page, y + 34);
+    page.paragraph(y + 26, BODY, { right: RIGHT });
+    const parsed = await convert(page);
+    const [table] = tablesIn(parsed);
+    const claim = [CLAIMS[0].join(' '), CLAIMS[1].join(' ')];
+    const twice = claim.map(text => `${text} ${text}`);
+    assert.deepEqual(table.map(row => row.map(text => text.replace(/[\s/]+/g, ' '))), [['İddia', 'Yanıt'], twice, ['Belge sunulmamıştır.', 'Belge ektedir.'], claim, ['Tanık dinlenmelidir.', 'Tanık yoktur.'], claim]);
+    assert.equal(written(parsed).length, 2);
+});
+
+test('rows whose steps differ a little by rounding stay rows of their own', async () => {
+    const page = new PdfPage();
+    const names = ['Ada Örnek', 'Efe Deneme', 'Su Örnek', 'Can Deneme', 'Ece Örnek', 'Ali Deneme', 'Oya Örnek'];
+    page.line(72, 88, 523, 88).line(72, 110, 523, 110);
+    page.text(78, 102, 'Sıra', { font: 'B' }).text(130, 102, 'Ad', { font: 'B' }).text(330, 102, 'Görev', { font: 'B' });
+    let y = 124;
+    names.forEach((name, i) => {
+        page.text(78, y, String(i + 1)).text(130, y, name).text(330, y, i % 2 > 0 ? 'Üye' : 'Başkan');
+        y += i % 2 > 0 ? 20.1 : 18.2;
+    });
+    page.line(72, y - 10, 523, y - 10);
+    const [table] = tablesIn(await convert(page));
+    assert.deepEqual(table.slice(1).map(row => row[1]), names);
+});
+
+test('a row without a color under a heading that a page repeats keeps all its lines', async () => {
+    const page = new PdfPage();
+    const shade = (y, gray) => page.fill(72, y, 298, y + 14, gray).fill(298, y, RIGHT, y + 14, gray);
+    const heading = y => {
+        shade(y, '0.85 0.85 0.85');
+        page.text(160, y + 11, 'İddia', { font: 'B' }).text(390, y + 11, 'Yanıt', { font: 'B' });
+    };
+    page.paragraph(80, BODY, { right: RIGHT });
+    heading(660);
+    page.fill(72, 674, 298, 720, '0.95 0.95 0.95').fill(298, 674, RIGHT, 720, '0.95 0.95 0.95');
+    claims(page, 687);
+    const next = new PdfPage();
+    next.fill(72, 72, 298, 86, '0.85 0.85 0.85').fill(298, 72, RIGHT, 86, '0.85 0.85 0.85');
+    next.text(160, 83, 'İddia', { font: 'B' }).text(390, 83, 'Yanıt', { font: 'B' });
+    const y = claims(next, 98);
+    next.paragraph(y + 40, BODY, { right: RIGHT });
+    const tables = tablesIn(await convert(page, next));
+    const claim = [CLAIMS[0].join(' '), CLAIMS[1].join(' ')];
+    assert.deepEqual(tables, [[['İddia', 'Yanıt'], claim, claim]]);
+});
+
+test('sentences that end on the same line in both columns begin no row where the next word had no room', async () => {
+    const page = new PdfPage();
+    const rows = [
+        ['Davacı kira bedelinin iki aydır davalıca ödenmediğini belirtti. Taşınmazın boş teslimini ve giderlerin davalıdan alınmasını istemiştir.',
+            'Davalı bedelin tamamını elden ve zamanında ödediğini bildirdi. Tanıkların dinlenmesini ve davanın bütünüyle reddini istemiştir.'],
+        ['Onarım giderleri sözleşmeye göre davacıya aittir ve fatura dosyaya sunulmuştur.', 'Giderlere ilişkin hiçbir belge yoktur ve fatura davalıya gönderilmemiştir.'],
+        ['Depozito iade edilmemiş ve borca sayıldığı da bildirilmemiştir.', 'Depozito son iki ayın kirasına ve ortak giderlere sayılmıştır.']
+    ];
+    const wrap = text => text.split(' ').reduce((lines, word) => {
+        const line = [...lines.slice(-1), word].join(' ');
+        return lines.length > 0 && widthOf(line, 12) <= 210 ? [...lines.slice(0, -1), line] : [...lines, word];
+    }, []);
+    // Both first sentences end with a line, and the next word had no room there
+    assert.ok(rows[0].every(text => wrap(text)[1].endsWith('.')), rows[0].map(wrap).join(' | '));
+    page.line(72, 88, 523, 88).line(72, 104, 523, 104);
+    page.text(160, 100, 'İddia', { font: 'B' }).text(390, 100, 'Yanıt', { font: 'B' });
+    let y = 116;
+    for (const row of [...rows, ...rows]) {
+        row.forEach((text, k) => wrap(text).forEach((line, i) => page.text([78, 304][k], y + i * 14, line)));
+        y += Math.max(...row.map(text => wrap(text).length)) * 14;
+    }
+    page.line(72, y - 9, 523, y - 9);
+    const [table] = tablesIn(await convert(page));
+    assert.deepEqual(table.slice(1), [...rows, ...rows]);
+});
+
+test('an underlined heading keeps its underline over a table at the foot of a page and beside another column', async () => {
+    const page = new PdfPage();
+    const underlined = parsed => parsed.elements.filter(element => element.type === 'paragraph').flatMap(({ runs }) => runs.filter(run => run.underline).map(run => run.text)).join(' ');
+    const heading = (target, y) => target.line(72, y - 11, 523, y - 11).line(72, y + 4, 523, y + 4).text(78, y, 'Başlık', { font: 'B' }).text(304, y, 'Değerlendirme', { font: 'B' });
+    page.paragraph(80, BODY, { right: RIGHT });
+    page.text(72, 684, 'Hesaplama', { font: 'B' }).line(72, 686, 72 + widthOf('Hesaplama', 12), 686);
+    page.line(72, 695, 523, 695).text(78, 706, 'Başlık', { font: 'B' }).text(304, 706, 'Değerlendirme', { font: 'B' }).text(78, 722, 'Kira').text(304, 722, 'Bedelin ödendiği anlaşılmıştır.');
+    const next = new PdfPage();
+    heading(next, 83).text(78, 99, 'Aidat').text(304, 99, 'Belge sunulmamıştır.').text(78, 115, 'Gider').text(304, 115, 'Fatura ektedir.').line(72, 103, 523, 103).line(72, 120, 523, 120);
+    next.paragraph(160, BODY, { right: RIGHT });
+    assert.equal(underlined(await convert(page, next)), 'Hesaplama');
+
+    // Its baseline is a little over that of the line in the other column, and a rule is drawn under both
+    const columns = new PdfPage();
+    const text = ['Müvekkil kira bedelini her ay', 'zamanında ödemiş ve bunun', 'belgelerini de saklamıştır ve', 'davalı bunları görmüştür ama', 'yine de ihtarname göndermiş', 've tahliye istemiştir, oysa', 'sözleşme sürmektedir ve bir', 'aykırılık bulunmamaktadır.'];
+    text.forEach((line, i) => columns.text(72, 80 + i * 15, line).text(310, i < 3 ? 80 + i * 15 : 108 + i * 15, line));
+    const y = 80 + 3 * 15 - 3.8;
+    columns.text(310, y, 'Ödeme', { font: 'B', size: 14 });
+    columns.line(310, y + 1, 310 + widthOf('Ödeme', 14), y + 1, 0.5).line(310, y + 4, 310 + widthOf(text[4], 12), y + 4, 0.5);
+    assert.equal(underlined(await convert(columns)), 'Ödeme');
+});

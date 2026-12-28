@@ -6,7 +6,7 @@ const { convertBody } = require('./helpers');
 // Text Word hides without marking it hidden. A box, picture or text box drawn over a line: the UDF can't put anything
 // over text, so what it covered can be read, and a coveredText note says so. Text in the color of what is behind it: it
 // stays unseen in the UDF, also where the shading behind it can't be written, and is a sameColorText note.
-// Neither note quotes the text.
+// Words too small to be seen are written in their size, with a tinyText note. None of the notes quotes the text.
 
 const EMU = 12700;
 const p = (inner, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${inner}</w:p>`;
@@ -329,4 +329,45 @@ test('a list marker with a transparent fill stays unseen with its text', async (
     const { doc, content, parsed } = await convertBody(p(r('Metin'), '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>'), { numbering });
     assert.equal(contents(doc, content).find(([text]) => text.startsWith('Tanık'))[1], WHITE);
     assert.equal(found(parsed, 'sameColorText').count, 1);
+});
+
+test('yellow too pale to be read on white is reported, a full yellow isn\'t', async () => {
+    const pale = await convertBody(p(r('Soluk ad', color('FFFFC0'))) + p(r('Son')));
+    assert.ok(pale.content.includes('Soluk ad'));
+    assert.equal(found(pale.parsed, 'sameColorText').count, 1);
+    const yellow = await convertBody(p(r('Sarı ad', color('FFFF00'))) + p(r('Son')));
+    assert.equal(found(yellow.parsed, 'sameColorText'), undefined);
+});
+
+test('words of 1 point or less are written in their size and reported without being quoted', async () => {
+    const size = halves => `<w:sz w:val="${halves}"/><w:szCs w:val="${halves}"/>`;
+    const tiny = p(r('Metin ') + r('Gizli ad', size(2)));
+    const styles = `<w:style w:type="character" w:styleId="Minik"><w:name w:val="Minik"/><w:rPr>${size(1)}</w:rPr></w:style>`;
+    const note = '<w:r><w:footnoteReference w:id="1"/></w:r>';
+    const cases = {
+        body: [tiny],
+        style: [p(r('Gizli ad', '<w:rStyle w:val="Minik"/>')), { styles }],
+        cell: [table([[tiny]])],
+        'text box': [p(r('Önce') + box(solid('FFFFFF'), { text: r('Gizli ad', size(2)) }))],
+        header: [p(r('Metin')), { parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: tiny }],
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>' }],
+        footnote: [p(r('Metin') + note), { footnotes: { 1: tiny } }]
+    };
+    for (const [name, [body, options]] of Object.entries(cases)) {
+        const { doc, content, parsed } = await convertBody(body + p(r('Son')), options);
+        const written = [...doc.querySelectorAll('content')].find(el =>
+            content.substr(Number(el.getAttribute('startOffset')), Number(el.getAttribute('length'))).includes('Gizli ad'));
+        assert.ok(Number(written.getAttribute('size')) <= 1, name);
+        assert.deepEqual([found(parsed, 'tinyText')?.count, found(parsed, 'tinyText')?.examples], [1, []], name);
+    }
+    const quiet = {
+        'readable, if small': p(r('Ad', size(3))),
+        'blanks and dots that make room': p(r('  ', size(2)) + r('.....', size(2)) + r('Ad')),
+        superscript: p(r('Ad') + r('2', '<w:vertAlign w:val="superscript"/>')),
+        'an empty paragraph': p('', `<w:rPr>${size(2)}</w:rPr>`),
+        hidden: p(r('Ad') + r('Gizli ad', `<w:vanish/>${size(2)}`))
+    };
+    for (const [name, body] of Object.entries(quiet)) {
+        assert.equal(found((await convertBody(body + p(r('Son')))).parsed, 'tinyText'), undefined, name);
+    }
 });

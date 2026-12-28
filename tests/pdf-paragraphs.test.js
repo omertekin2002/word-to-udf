@@ -867,3 +867,18 @@ test('text on white painted over a dark area has no background', async () => {
     const marked = new PdfPage().fill(72, 90, 400, 112, '0.1 0.2 0.4').fill(78, 94, 160, 110, '1 1 0').text(80, 106, 'Vurgulu söz');
     assert.deepEqual(Array.from(find(await convert(marked), 'Vurgulu').runs, ({ background }) => background), ['#FFFF00']);
 });
+
+test('a blank of small dots set far apart is written, a pattern of them isn\'t', async () => {
+    const dots = (page, y, gap, count = 60) => {
+        for (let i = 0; i < count; i++) page.fill(130 + i * gap, y - 0.8, 130.8 + i * gap, y, '0 0 0');
+        return page;
+    };
+    const body = 'Taraflar bu tutanağı birlikte okuyup imzalamıştır.';
+    for (const gap of [3, 5]) {
+        const parsed = await convert(dots(new PdfPage().text(72, 80, body).text(72, 120, 'Ad Soyad:'), 120, gap).text(72, 160, body));
+        assert.ok(texts(parsed).some(text => /^Ad Soyad:.*_{8}/.test(text)), `${gap}: ${texts(parsed).join('|')}`);
+    }
+    const pattern = new PdfPage().text(72, 80, body);
+    for (let row = 0; row < 12; row++) dots(pattern, 200 + row * 4, 4);
+    assert.ok(!texts(await convert(pattern)).join('').includes('___'));
+});
