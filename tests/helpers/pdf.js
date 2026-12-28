@@ -230,7 +230,7 @@ function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts:
     }
     // Numbered before they are written, as they can refer to each other
     const ownIds = Object.fromEntries(Object.keys(ownObjects).map(name => [name, add('')]));
-    const resolve = body => body.replace(/@([\w-]+)/g, (reference, name) => `${ownIds[name]} 0 R`);
+    const resolve = body => body.replace(/@([\w-]+)/g, (reference, name) => (ownIds[name] ? `${ownIds[name]} 0 R` : reference));
     for (const [name, body] of Object.entries(ownObjects)) {
         objects[ownIds[name] - 1] = typeof body === 'string' ? resolve(body) : stream(resolve(body.dictionary), latin1(body.data));
     }

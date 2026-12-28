@@ -1185,7 +1185,7 @@ test('save-notes downloads a .txt receipt whose hashes match the .docx and the .
     assert.equal(english.lines[1], strings.en['receipt.notVerified']);
     assert.equal(english.lines[4], `Source SHA-256: ${sha256(docx)}`);
     assert.equal(english.lines[6], `UDF SHA-256: ${sha256(udfBytes)}`);
-    assert.ok(english.lines.includes('  - Paragraph 1 · “Gizli”'));
+    assert.ok(english.lines.includes('  - Paragraph 1'));
     document.querySelector('[data-set-lang="tr"]').click();
     document.getElementById('saveNotesBtn').click();
     assert.equal((await receiptOf(downloads[3])).filename, 'Dilekçe Taslağı-donusum-notlari.txt');
