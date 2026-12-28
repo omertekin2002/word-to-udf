@@ -5592,10 +5592,18 @@ class PdfParser {
      * @returns {{found: ?Array<Object>, rest: Array<Object>}} found: regions, or null
      */
     columnsBefore(lines, areas, isNext) {
-        const columnOf = ({ x0, x1 }) => areas.findIndex(({ left, right }) => x0 >= left - 3 && x1 <= right + 3);
+        // (A table's lines stand outside its texts, by the margin of its cells)
+        const columnOf = ({ x0, x1, chars }) => {
+            const slack = chars.length === 0 ? 8 : 3;
+            return areas.findIndex(({ left, right }) => x0 >= left - slack && x1 <= right + slack);
+        };
+        // (A table or picture among them reaches further than its middle)
+        const footOf = ({ y, y1, table, picture }) => (table || picture ? y1 : y);
+        const headOf = ({ y, y0, table, picture }) => (table || picture ? y0 : y);
         let end = 0;
+        let foot = 0;
         while (end < lines.length && lines[end].words.every(word => columnOf(word) >= 0) &&
-            (end === 0 || lines[end].y - lines[end - 1].y < Math.max(lines[end].size, 12) * 3.5)) end++;
+            (end === 0 || headOf(lines[end]) - foot < Math.max(lines[end].size, 12) * 3.5)) foot = Math.max(foot, footOf(lines[end++]));
         const run = lines.slice(0, end);
         const parts = areas.map((area, i) => run.flatMap(line => {
             const words = line.words.filter(word => columnOf(word) === i);

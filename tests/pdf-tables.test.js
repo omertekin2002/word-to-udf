@@ -1355,3 +1355,24 @@ test('a column whose texts begin nearer to its line than the others\' gets no ne
     const [table] = tablesOf(await convert(target));
     assert.ok(table.rows.every(({ cells }) => cells.every(cell => blocksOf(cell).every(block => block.alignment === 'left' && !(block.firstLineIndent < 0) && !(block.leftIndent < 0)))));
 });
+
+test('the columns of the page before go on beside a tall table, so what is cut by the end of the first is read first', async () => {
+    const text = (name, count) => Array.from({ length: count }, (_, i) => `${name}${i}`).join(' ');
+    const column = (own, left, top, words) => own.paragraph(top, `${words} biter.`, { left, right: left + 210, size: 11, leading: 15 });
+    const draw = (own, left, top, some) => own.table([left, left + 110, left + 165, left + 210], Array.from({ length: some.length + 1 }, (_, i) => top + i * 26), some, { size: 10 });
+    const first = new PdfPage();
+    column(first, 72, 90, text('davacının', 170));
+    column(first, 313, 90, text('davalının', 170));
+    const heading = ['Sorumlu', 'Kusur', 'Pay'];
+    const rows = Array.from({ length: 8 }, (_, i) => [`Kurum${i + 1}`, `%${30 + i}`, `${i + 1}/20`]);
+    const second = new PdfPage();
+    column(second, 72, 90, text('bilirkişinin', 20));
+    // (The first column ends here, as one of a section that ends on the page does)
+    draw(second, 72, 262, [heading, rows[0]]);
+    draw(second, 313, 78, [heading, ...rows.slice(1)]);
+    column(second, 313, 312, text('mahkemenin', 20));
+    const result = await convert([first, second]);
+    const told = JSON.stringify(result.blocks || result);
+    const places = ['bilirkişinin19', 'Kurum1"', 'Kurum2"', 'Kurum8"', 'mahkemenin0'].map(word => told.indexOf(word));
+    assert.ok(places.every((at, i) => at >= 0 && (i === 0 || at > places[i - 1])), String(places));
+});
