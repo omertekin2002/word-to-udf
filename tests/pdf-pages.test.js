@@ -1402,14 +1402,23 @@ test('a heading in the middle of the tables under it is centered, where nothing 
 });
 
 test('a title in the middle over the line of a footer is centered, though the margins differ and the line left the text', async () => {
-    const page = new PdfPage();
-    // Margins of 50 and 80 points, and no line of text that shows the right one
-    page.text(282.5 - widthOf('ÖRNEK BEYAN BAŞLIĞI', 12) / 2, 70, 'ÖRNEK BEYAN BAŞLIĞI', { font: 'B' });
-    ['Birinci kısa paragraf burada biter.', 'İkinci paragraf biraz daha uzundur ama o da kısa kalır.', 'Üçüncü paragraf.'].forEach((text, i) => page.text(50, 110 + i * 34, text));
-    page.line(50, 800, 515, 800).text(50, 812, 'Örnek Cad. No: 5', { size: 9 });
-    const { parsed } = await convertPdf(buildPdf([page]));
-    const [title] = parsed.elements;
-    assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Cad. No: 5']);
-    assert.deepEqual([textOf(title), title.alignment, title.leftIndent || 0], ['ÖRNEK BEYAN BAŞLIĞI', 'center', 0]);
-    assert.ok(Math.abs(parsed.pageSetup.rightMargin - 80) < 2, String(parsed.pageSetup.rightMargin));
+    const short = page => ['Birinci kısa paragraf burada biter.', 'İkinci paragraf biraz daha uzundur ama o da kısa kalır.', 'Üçüncü paragraf.']
+        .forEach((text, i) => page.text(50, 110 + i * 34, text));
+    // Lines that wrapped fit the margin that mirrors the left one as well: they end up to 10 points before it
+    const ragged = page => {
+        for (let i = 0; i < 4; i++) page.text(50, 110 + i * 16, 'o'.repeat(20) + ' ' + 'o'.repeat(20) + ' ' + 'o'.repeat([41, 40, 39, 9][i]));
+    };
+    // No line of text shows the right margin
+    for (const [body, right] of [[short, 80], [ragged, 40]]) {
+        const page = new PdfPage();
+        const middle = (50 + 595.28 - right) / 2;
+        page.text(middle - widthOf('ÖRNEK BEYAN BAŞLIĞI', 12) / 2, 70, 'ÖRNEK BEYAN BAŞLIĞI', { font: 'B' });
+        body(page);
+        page.line(50, 800, 595.28 - right, 800).text(50, 812, 'Örnek Cad. No: 5', { size: 9 });
+        const { parsed } = await convertPdf(buildPdf([page]));
+        const [title] = parsed.elements;
+        assert.deepEqual(texts(parsed.footer).slice(1), ['Örnek Cad. No: 5']);
+        assert.deepEqual([textOf(title), title.alignment, title.leftIndent || 0], ['ÖRNEK BEYAN BAŞLIĞI', 'center', 0], String(right));
+        assert.ok(Math.abs(parsed.pageSetup.rightMargin - right) < 2, String(parsed.pageSetup.rightMargin));
+    }
 });

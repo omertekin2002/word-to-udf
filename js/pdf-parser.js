@@ -3973,8 +3973,10 @@ class PdfParser {
         }
         // A line in the middle between two places shows that the text goes from the one to the other
         const isBetween = to => lines.some(line => line.x0 > left + 20 && Math.abs(line.x0 + line.x1 - left - to) <= 1);
-        if (!isSure) {
-            const drawn = strokes.filter(({ from, to }) => Math.abs(from - left) <= 1 && to >= furthest - 1 && to - from > width * 0.5 && isBetween(to));
+        if (!justified) {
+            // (Lines that wrapped show between which two places it ends)
+            const isOpen = to => to >= furthest - 1 && (!isSure || to < edge.to);
+            const drawn = strokes.filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
             if (drawn.length > 0) right = drawn[0].to;
         }
 
