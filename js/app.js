@@ -181,7 +181,7 @@ const FINDING_TIERS = {
     pageNumbers: 'content',
     comments: 'content',
     hiddenText: 'content',
-    // Text a shape hid in Word, which the UDF shows
+    // Text or a part of a picture a shape hid in Word, which the UDF shows
     coveredText: 'content',
     sameColorText: 'content',
     missingImage: 'content',

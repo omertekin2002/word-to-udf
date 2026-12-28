@@ -169,6 +169,64 @@ test('a picture in front of a line covers it unless it is seen through', async (
     assert.equal(await covers(p(picture({ x: 330, width: 80 }) + NAME), media(png(() => 255))), 0, 'beside the text');
 });
 
+const INLINE_PICTURE = `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${200 * EMU}"/><wp:docPr id="3" name="Ekran"/>` +
+    `${/<a:graphic>.*<\/a:graphic>/.exec(picture())[0]}</wp:inline></w:drawing></w:r>`;
+const opaque = { media: { 'image1.png': png(() => 255) } };
+
+test('a shape over a part of a picture is reported, as the whole picture shows in the UDF', async () => {
+    const bar = options => box(solid('000000'), { x: 50, y: 60, width: 80, height: 14, ...options });
+    const cases = {
+        'in its paragraph': p(bar() + INLINE_PICTURE),
+        'in the paragraph after it': p(INLINE_PICTURE) + p(bar({ y: -100 }) + r('Ek-1')),
+        'in a cell': table([[p(r('Ek'))], [p(bar() + INLINE_PICTURE)]]),
+        'larger than the picture': p(bar({ x: -10, y: -10, width: 330, height: 220 }) + INLINE_PICTURE),
+        'the text wraps around the picture': p(picture({ width: 200, height: 150, wrap: '<wp:wrapSquare wrapText="bothSides"/>', depth: 1 }) + bar({ depth: 9 }))
+    };
+    for (const [name, body] of Object.entries(cases)) assert.equal(await covers(body, opaque), 1, name);
+});
+
+test('an outline, an arrow or a caption by a picture, and a picture on another or behind a text box, cover no picture', async () => {
+    const caption = options => box(solid('FFFFFF'), { text: r('Ek-1'), ...options });
+    const cases = {
+        'red frame': p(box('<a:noFill/>', { x: 50, y: 50, width: 80, height: 40, line: `<a:ln w="28575">${solid('FF0000')}</a:ln>` }) + INLINE_PICTURE),
+        'red arrow': p(box(solid('FF0000'), { prst: 'rightArrow', x: 50, y: 50, width: 80, height: 40 }) + INLINE_PICTURE),
+        'caption beside it': p(caption({ x: 305, y: 50, width: 100, height: 40 }) + INLINE_PICTURE),
+        'caption under it': p(caption({ y: 204, width: 300 }) + INLINE_PICTURE),
+        'picture on a picture': p(picture({ width: 150, height: 100, depth: 1 }) + picture({ x: 100, y: 20, width: 150, height: 100, depth: 2 })),
+        'page background': p(picture({ from: ['page', 'page'], width: 595, height: 842, behind: 1, depth: 1 }) +
+            caption({ from: ['page', 'page'], x: 200, y: 500, depth: 9 }))
+    };
+    for (const [name, body] of Object.entries(cases)) assert.equal(await covers(body, opaque), 0, name);
+});
+
+test('a member of an inline group covers the text box or picture below it in the group', async () => {
+    const GROUP = 'http://schemas.microsoft.com/office/word/2010/wordprocessingGroup';
+    const place = (x, width, more = '') => `<a:xfrm><a:off x="${x * EMU}" y="0"/><a:ext cx="${width * EMU}" cy="${40 * EMU}"/>${more}</a:xfrm>`;
+    const group = members => `<w:r><w:drawing><wp:inline><wp:extent cx="${300 * EMU}" cy="${40 * EMU}"/><wp:docPr id="4" name="Grup"/><a:graphic>` +
+        `<a:graphicData uri="${GROUP}"><wpg:wgp xmlns:wpg="${GROUP}"><wpg:grpSpPr>${place(0, 300, `<a:chOff x="0" y="0"/><a:chExt cx="${300 * EMU}" cy="${40 * EMU}"/>`)}</wpg:grpSpPr>` +
+        `${members}</wpg:wgp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    const name = wsp('<a:noFill/>', { text: NAME, xfrm: place(0, 140) });
+    const photo = /<pic:pic>.*<\/pic:pic>/.exec(picture())[0].replace('<pic:spPr/>', `<pic:spPr>${place(0, 140)}</pic:spPr>`);
+    const bar = x => wsp(solid('000000'), { xfrm: place(x, 100) });
+    assert.equal(await covers(p(group(name + bar(0)))), 1, 'text box');
+    assert.equal(await covers(p(group(photo + bar(0))), opaque), 1, 'picture');
+    assert.equal(await covers(p(group(name + bar(150)))), 0, 'beside it');
+    assert.equal(await covers(p(group(bar(0) + name))), 0, 'below it');
+
+    const old = left => '<w:r><w:pict><v:group style="width:400pt;height:20pt" coordorigin="0,0" coordsize="4000,200">' +
+        `<v:rect style="position:absolute;left:0;top:0;width:1000;height:200"><v:textbox><w:txbxContent>${p(NAME)}</w:txbxContent></v:textbox></v:rect>` +
+        `<v:rect style="position:absolute;left:${left};top:0;width:1000;height:200" fillcolor="black"/></v:group></w:pict></w:r>`;
+    assert.equal(await covers(p(old(0))), 1);
+    assert.equal(await covers(p(old(1500))), 0);
+});
+
+test('a long document with thousands of shapes is looked through in a moment', async () => {
+    const body = p(box(solid('000000'), { x: 600, y: -400, height: 5 }) + r(LONG.repeat(3))).repeat(1500);
+    const start = Date.now();
+    assert.equal(await covers(body), 0);
+    assert.ok(Date.now() - start < 12000);
+});
+
 const contents = (doc, content) => [...doc.querySelectorAll('content')].map(el => [content.substr(Number(el.getAttribute('startOffset')), Number(el.getAttribute('length'))),
     el.getAttribute('foreground'), el.getAttribute('background')]);
 const BLACK = '-16777216';
