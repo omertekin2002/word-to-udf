@@ -1297,3 +1297,20 @@ test('a sentence the page\'s end cuts before a capital goes back to its cell whe
     assert.deepEqual(viewOf(table).slice(1), ['Kefil hisse devrini yalnızca iş saatleri dışında onarmış ve bunu 4967 sayılı Kanunun 159. maddesinin ilk fıkrasına dayandırmıştır. · Hak kaybı doğmuştur.',
         'Belediye arsa payını düzeltmiştir. · Bu husus kabul edilmiştir.']);
 });
+
+test('a row the page\'s end cuts stays whole in a table with one line down and none at its sides', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    for (const y of [690, 708, 726]) first.line(72, y, 522, y);
+    first.line(172, 690, 172, 772);
+    write(first, [72, 172], [690, 708, 726], [['Başlık', 'Değerlendirme'], ['Fazla Çalışma', 'Aidat borcu avans almaksızın ödenmiştir.']]);
+    first.text(77, 740, 'Ödeme Planı');
+    ['Site sakinleri onaylı projeye aykırı bölümü görmezden', 'gelmiştir ve bunun üzerine başka bir açıklama da bugüne', 'kadar getirilmemiştir, aksine arsa payının düzeltilmesi'].forEach((text, i) => first.text(177, 740 + i * 14, text));
+    for (const y of [72, 104, 122]) second.line(72, y, 522, y);
+    second.line(172, 72, 172, 122);
+    second.text(177, 86, 'için ayrıca dava açılmıştır.').text(77, 118, 'Devir Yasağı').text(177, 118, 'Borçlu şirket levhayı düzeltmiştir.');
+    second.paragraph(200, BODY);
+    const [table, ...others] = tablesOf(await convert([first, second]));
+    assert.equal(others.length, 0);
+    assert.deepEqual(viewOf(table).slice(2), ['Ödeme Planı · Site sakinleri onaylı projeye aykırı bölümü görmezden gelmiştir ve bunun üzerine başka bir açıklama da bugüne ' +
+        'kadar getirilmemiştir, aksine arsa payının düzeltilmesi için ayrıca dava açılmıştır.', 'Devir Yasağı · Borçlu şirket levhayı düzeltmiştir.']);
+});

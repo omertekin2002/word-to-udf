@@ -362,7 +362,9 @@ function gridOf(rules, page, letters, reach = DOUBLE_LINE) {
             const values = upright.map(({ from, to }) => (isTop ? from : to));
             const at = heaviestGroup(values.map(value => [value, 1]), 2).value;
             const edge = across.length > 0 ? across[isTop ? 0 : across.length - 1].at : null;
-            if (agreeing(values, at) < Math.max(2, upright.length * 0.5) || (edge !== null && (isTop ? edge - at : at - edge) <= 5)) continue;
+            // (With none at its sides, the one between two columns tells it if several rows have a line)
+            const fewest = upright.length === 1 && across.length > 2 ? 1 : 2;
+            if (agreeing(values, at) < Math.max(fewest, upright.length * 0.5) || (edge !== null && (isTop ? edge - at : at - edge) <= 5)) continue;
             const strip = isTop ? { x0, x1, y0: at, y1: edge === null ? Infinity : edge } : { x0, x1, y0: edge === null ? at - 1 : edge, y1: at };
             if (edge !== null && letters.inBox(strip).length === 0) continue;
             across = isTop ? [open(at), ...across] : [...across, open(at)];
