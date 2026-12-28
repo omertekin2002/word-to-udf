@@ -689,7 +689,7 @@ test('lines of their own in a narrow cell aren\'t joined to one word, amount or 
             lines.forEach((line, k) => target.text(77, ys[i] + 14 + k * 14, line));
             target.text(xs[1] + 5, ys[i] + 14, 'Not');
         });
-        for (let i = 0; isSpaced && i < 5; i++) target.text(72, 600 + i * 18, 'Bu satır uzun bir paragrafın parçasıdır ve sonunda boşluk vardır her zaman ama ');
+        for (let i = 0; isSpaced && i < 12; i++) target.text(72, 500 + i * 18, 'Bu satır uzun bir paragrafın parçasıdır ve sonunda boşluk vardır her zaman ama ');
         return viewOf(tablesOf(await convert(target))[0]).map(row => row.split(' · ')[0].replace('|', ' '));
     };
     assert.deepEqual(await firstOf([['Başvuru', 'tarihi'], ['Sicil', 'kaydı']]), ['Başvuru tarihi', 'Sicil kaydı']);
