@@ -97,7 +97,7 @@ test('shading uses the run shading color rule: the pattern color of a solid patt
         p(r('Desen'), '<w:shd w:val="pct25" w:color="auto" w:fill="FFFF00"/>') +
         p(r('Dolu otomatik'), '<w:shd w:val="solid" w:color="auto" w:fill="auto"/>') +
         p(r('Yüzde otomatik'), '<w:shd w:val="pct10" w:color="auto" w:fill="auto"/>'));
-    assert.deepEqual(examples(parsed, 'paragraphBoxes'), ['Dolu', 'Desen', 'Yüzde otomatik']);
+    assert.deepEqual(examples(parsed, 'paragraphBoxes'), ['Dolu', 'Desen', 'Dolu otomatik', 'Yüzde otomatik']);
 });
 
 test('paragraph shading resolves through the paragraph style chain and the document defaults, and nil clears it', async () => {

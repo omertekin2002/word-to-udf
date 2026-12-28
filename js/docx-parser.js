@@ -2749,7 +2749,7 @@ function withLuminance(hex, scale, offset = 0) {
  * background fill (w:fill)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#RRGGBB'; null when it draws nothing ("nil", or an "auto" or
- *   missing color), which overrides an earlier layer; undefined without the element, or for a
+ *   missing fill), which overrides an earlier layer; undefined without the element, or for a
  *   color that isn't 6 hex digits, which is ignored
  */
 function shadingColor(shd) {
@@ -2760,15 +2760,17 @@ function shadingColor(shd) {
 }
 
 /**
- * The color a shading that isn't a pattern draws: a solid one its pattern color (w:color), unless
- * that is "auto", and any other its background fill (w:fill)
+ * The color a shading that isn't a pattern draws: a solid one its pattern color (w:color), black for an
+ * "auto" or missing one as in a percentage pattern, and any other its background fill (w:fill). A solid
+ * pattern hides its fill, and Word's Solid (100%) in the Automatic color is a black bar.
  * @param {Element} shd - The w:shd element
- * @returns {string|null|undefined} '#RRGGBB'; null for an "auto" or missing color; undefined for one
+ * @returns {string|null|undefined} '#RRGGBB'; null for an "auto" or missing fill; undefined for a color
  *   that can't be read (see hexColor)
  */
 function solidOrFill(shd) {
-    const solidColor = shd.getAttribute('w:val') === 'solid' ? hexColor(shd.getAttribute('w:color') || 'auto') : null;
-    return solidColor === null ? hexColor(shd.getAttribute('w:fill') || 'auto') : solidColor;
+    if (shd.getAttribute('w:val') !== 'solid') return hexColor(shd.getAttribute('w:fill') || 'auto');
+    const color = hexColor(shd.getAttribute('w:color') || 'auto');
+    return color === null ? '#000000' : color;
 }
 
 /** Whether a table's grid has more than one column, all equally wide, as programs write one without laying the table out */
@@ -2778,8 +2780,8 @@ function equalColumns(grid) {
 
 /**
  * The fill a cell shading (w:shd in a cell's or table style's w:tcPr) gives the cell: its w:fill,
- * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell, unless
- * that is "auto" (as shadingColor), or for a percentage, stripe or cross pattern its pattern color
+ * or for a solid pattern its pattern color (w:color), which Word draws over the whole cell (see
+ * solidOrFill), or for a percentage, stripe or cross pattern its pattern color
  * mixed into its fill (see patternShade)
  * @param {Element|null} shd - The w:shd element
  * @returns {string|null|undefined} '#RRGGBB'; null when it is "auto" or missing, which

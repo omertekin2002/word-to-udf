@@ -278,6 +278,36 @@ test('text that can be seen isn\'t reported: automatic color, readable or merely
     }
 });
 
+test('a solid shading in the automatic color is a black bar: black text in it stays unseen, automatic text is white', async () => {
+    const solids = ['w:color="auto" w:fill="auto"', 'w:color="auto" w:fill="FFFF00"', 'w:fill="auto"', '']
+        .map(rest => `<w:shd w:val="solid" ${rest}/>`);
+    const places = {
+        run: (rPr, bar) => p(r('Gizli ad', rPr + bar)),
+        paragraph: (rPr, bar) => p(r('Gizli ad', rPr), bar),
+        cell: (rPr, bar) => table([[p(r('Gizli ad', rPr)), bar]])
+    };
+    for (const [place, body] of Object.entries(places)) {
+        for (const bar of solids) {
+            const black = await convertBody(body(color('000000'), bar) + p(r('Son')));
+            const [, foreground, background] = contents(black.doc, black.content).find(([text]) => text === 'Gizli ad');
+            // A shaded paragraph is written as a one-cell table
+            const behind = place === 'run' ? background : black.doc.querySelector('cell').getAttribute('fillColor');
+            assert.deepEqual([foreground, behind], [BLACK, BLACK], `${place} ${bar}`);
+            assert.equal(found(black.parsed, 'sameColorText')?.count, 1, `${place} ${bar}`);
+
+            const automatic = await convertBody(body('', bar) + p(r('Son')));
+            assert.equal(found(automatic.parsed, 'sameColorText'), undefined, `${place} ${bar}`);
+            assert.equal(contents(automatic.doc, automatic.content).find(([text]) => text === 'Gizli ad')[1], '-1', `${place} ${bar}`);
+        }
+    }
+    // The theme's color wins over black, and one that can't be read is ignored as before
+    const theme = '<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:themeElements><a:clrScheme name="x"><a:accent1><a:srgbClr val="FFC000"/></a:accent1></a:clrScheme></a:themeElements></a:theme>';
+    const seen = await convertBody(p(r('Tema', color('000000') + '<w:shd w:val="solid" w:color="auto" w:themeColor="accent1" w:fill="auto"/>') +
+        r('Bozuk', color('000000') + '<w:shd w:val="solid" w:color="12" w:fill="FF0000"/>')), { theme });
+    assert.deepEqual(contents(seen.doc, seen.content).filter(([text]) => ['Tema', 'Bozuk'].includes(text)), [['Tema', BLACK, String(0xFFFFC000 | 0)], ['Bozuk', BLACK, null]]);
+    assert.equal(found(seen.parsed, 'sameColorText'), undefined);
+});
+
 const W14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"';
 const fill = (alpha, name = 'srgbClr', val = '000000') => `<w14:textFill ${W14}><w14:solidFill><w14:${name} w14:val="${val}">` +
     `${alpha === null ? '' : `<w14:alpha w14:val="${alpha}"/>`}</w14:${name}></w14:solidFill></w14:textFill>`;
