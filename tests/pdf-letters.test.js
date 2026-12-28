@@ -248,10 +248,10 @@ test('text a font can\'t be opened for is reported', async () => {
     }
 });
 
-test('text too small to be seen is left out and quoted in a note', async () => {
+test('text too small to be seen is left out, with a note that doesn\'t quote it', async () => {
     const result = await convert(new PdfPage().text(72, 100, 'Okunan satır').text(72, 120, 'küçük işaret', { size: 0.8 }));
     assert.deepEqual(texts(result), ['Okunan satır']);
-    assert.deepEqual(examples(result, 'pdfTinyText'), ['küçük işaret']);
+    assert.deepEqual(examples(result, 'pdfTinyText'), ['']);
 });
 
 test('a space drawn without a width, or covered by the next letter, doesn\'t split a word', async () => {
