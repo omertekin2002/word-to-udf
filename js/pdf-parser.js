@@ -6787,7 +6787,7 @@ class PdfParser {
         const needed = this.neededRoom(last, line);
         // (A sentence in a cell has less room than the cell where a column nobody drew follows)
         const isSentence = Boolean(last.cellWidth) && last.words.length > 5 && /[\p{L},]$/u.test(last.text) && /^\p{Ll}{2}/u.test(line.text);
-        const isFull = isSentence || last.x1 + needed >= right - 1.5 ||
+        const isFull = isSentence || (goesOn && last.x1 + needed >= last.reach) || last.x1 + needed >= right - 1.5 ||
             (!SENTENCE_END.test(last.text) && last.x1 + this.neededRoom(last, line, true) >= right - 1.5);
         // A few words of another size can fill a line of their own
         const isAlike = Math.max(last.size, line.size) <= Math.min(last.size, line.size) * 1.6;
@@ -7614,6 +7614,10 @@ class PdfParser {
         // The lines of text next to each other in the cells show their spacing, not the page's
         const pitchOf = this.pitchesOf(cells.map(cell => cell.lines));
         for (const cell of cells) cell.area = this.cellArea(cell, page.area, pitchOf);
+        // Where nothing shows a column's right edge, its widest line tells how much room there is
+        for (const cell of cells.filter(({ borders }) => !borders.right)) {
+            cell.reach = most(cells.filter(({ column, right }) => column === cell.column && right === cell.right).flatMap(({ lines }) => lines.map(({ x1 }) => x1)));
+        }
         for (const cell of cells) cell.blocks = this.cellBlocks(cell, page);
         this.alignCells(cells);
 
@@ -7767,7 +7771,7 @@ class PdfParser {
             else if (above > 8 && above > below * 2.5) cell.vAlign = 'bottom';
         }
 
-        for (const line of lines) Object.assign(line, { cellWidth: cell.x1 - cell.x0, cellLines: lines.length });
+        for (const line of lines) Object.assign(line, { cellWidth: cell.x1 - cell.x0, cellLines: lines.length, reach: cell.reach });
         this.markTabs(lines, area);
         const blocks = [];
         // A picture or a table parts the text over it from the text under it
@@ -7876,7 +7880,8 @@ class PdfParser {
             for (const text of column) if (!text.alignment && text.fits.includes(usual)) text.alignment = usual;
         }
         for (const row of grouped(({ cell }) => cell.row)) {
-            const usual = this.sharedOf(row);
+            // (One text beside another says little)
+            const usual = row.filter(({ alignment }) => alignment).length > 1 ? this.sharedOf(row) : null;
             for (const text of row) {
                 const { cell } = text;
                 // (Not where it would move the text)
