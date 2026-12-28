@@ -739,6 +739,31 @@ test('claims beside their answers go on over the page in the same table, with th
     ]);
 });
 
+test('claims beside their answers go on over the page where only one side of the cut row does', async () => {
+    const first = new PdfPage();
+    for (let y = 72; y < 560; y += 16) first.text(76, y, 'Boş satır.');
+    const end = writeRows(first, SIDES, CLAIMS, 590).pop();
+    writeRows(first, SIDES, [['Zarar hiç doğmamıştır.', 'Zarar bir raporla açıkça ortaya konmuş']], end);
+    const second = new PdfPage();
+    const next = writeRows(second, SIDES, [['', 'olup bu rapor dosyaya sunulmuş ve karşı tarafa da usulünce tebliğ edilmiştir.'], ...CLAIMS], 86).pop();
+    second.paragraph(next + 20, `Sonuç bölümü. ${BODY} ${BODY}`, { left: 76, right: 518 });
+    const parsed = await convert([first, second]);
+    const [table, ...others] = tablesOf(parsed);
+    assert.equal(others.length, 0);
+    assert.deepEqual(viewOf(table).slice(-4).map(row => row.replace(/\|/g, ' ')), [
+        'Zarar hiç doğmamıştır. · Zarar bir raporla açıkça ortaya konmuş olup bu rapor dosyaya sunulmuş ve karşı tarafa da usulünce tebliğ edilmiştir.',
+        ...CLAIMS.map(row => row.join(' · '))
+    ]);
+    assert.ok(outline(parsed).pop().startsWith('Sonuç bölümü.'));
+});
+
+test('claims beside answers on a wide page, each as wide as the other, are no two pages', async () => {
+    const target = new PdfPage({ size: [842, 595] });
+    // On both sides of the sheet's middle, with the same margins
+    writeRows(target, [{ left: 60, right: 360 }, { left: 481, right: 781 }], [...CLAIMS, ...CLAIMS], 80, { gap: 4 });
+    assert.deepEqual(tablesOf(await convert(target)).map(viewOf), [[...CLAIMS, ...CLAIMS].map(row => row.join(' · '))]);
+});
+
 test('two texts in columns under one headline and between two rules are read one after the other', async () => {
     const target = new PdfPage().line(72, 60, 523, 60).centered(80, 'Örnek Bülten', { font: 'B', size: 16 }).line(72, 90, 523, 90);
     const side = (rows, area) => rows.reduce((y, text) => target.paragraph(y, text, { ...area, size: 11, leading: 14, justify: true }), 110);
@@ -815,6 +840,29 @@ test('rows under one label at the left stay rows, with lines between them or wit
     }
 });
 
+test('a line over the sum of a few columns parts only the sum from the rows over it', async () => {
+    const xs = [72, 230, 330, 430];
+    const rows = [['Kalem', 'Miktar', 'Birim', 'Tutar'], ['Boya', '4', '1.250,00', '5.000,00'], ['Sıva', '3', '840,50', '2.521,50'], ['Kapı', '6', '2.000,00', '12.000,00'], ['Pencere', '1', '3.400,00', '3.400,00'], ['Toplam', '', '', '22.921,50']];
+    const target = page();
+    rows.forEach((row, i) => row.forEach((text, j) => text && target.text(xs[j], 116 + i * 14, text, { size: 11 })));
+    target.line(72, 104, 522, 104).line(72, 120, 522, 120).line(330, 176, 522, 176).line(72, 193, 522, 193);
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rows.map(row => row.join(' · ')));
+    assert.equal(edgesOf(table.rows[5].cells[3]), 'tb');
+    assert.equal(edgesOf(table.rows[5].cells[0]), 'b');
+});
+
+test('rows under one label keep their own where the label or a text goes on in the next line', async () => {
+    const xs = [77, 205, 350, 440];
+    const target = page();
+    for (const y of [102, 121, 222]) target.line(72, y, 522, y);
+    const lines = [[115, ['Grup', 'Kalem', 'Tarih', 'Tutar']], [134, ['Taşınma ve', 'Nakliye', '01.02.2024', '1.250,00']], [147, ['depolama']], [152, ['', 'Depo kirası', '03.02.2024', '840,50']], [170, ['', 'Sigorta', '05.02.2024', '300,00']],
+        [188, ['Onarım', 'Boya ile duvarların', '07.02.2024', '7.410,00']], [201, ['', 'sıvanması']], [217, ['', 'Tesisat', '09.02.2024', '150,75']]];
+    for (const [y, texts] of lines) texts.forEach((text, j) => text && target.text(xs[j], y, text, { size: 11 }));
+    assert.deepEqual(viewOf(tablesOf(await convert(target))[0]).map(row => row.replace('|', ' ')), ['Grup · Kalem · Tarih · Tutar', 'Taşınma ve depolama · Nakliye · 01.02.2024 · 1.250,00', ' · Depo kirası · 03.02.2024 · 840,50',
+        ' · Sigorta · 05.02.2024 · 300,00', 'Onarım · Boya ile duvarların sıvanması · 07.02.2024 · 7.410,00', ' · Tesisat · 09.02.2024 · 150,75']);
+});
+
 test('the rest of a row the page\'s end cuts goes back to it where its label isn\'t written again', async () => {
     const xs = [72, 208, 522];
     const [first, second] = [page({ after: 0 }), new PdfPage()];
@@ -873,6 +921,19 @@ test('a label at the middle of its value is written before it, one at its top st
             y += lines.length * 12.6 + 2;
         }
         assert.deepEqual(outline(await convert(target)).slice(1, -1), expected, isMiddle ? 'middle' : 'top');
+    }
+});
+
+test('numbers and labels under the end of another text stay with their own', async () => {
+    // The rest of the text before can be as full as a value's own lines, at the top of a page above all
+    const before = 'Kira bedelinin ödenmediği banka kayıtlarından da açıkça anlaşılmakta ve';
+    for (const [labels, end] of [[['2.', '3.', '4.'], ''], [['b)', 'c)', 'd)'], ''], [['Vekili', 'Davalı', 'Konu'], ''], [['Vekili', 'Davalı', 'Konu'], '.']]) {
+        const second = new PdfPage().text(150, 72, before.slice(0, end ? -3 : undefined) + end);
+        [[labels[0], 88], [labels[1], 120], [labels[2], 136]].forEach(([label, y]) => second.text(72, y, label));
+        second.text(150, 88, 'Müvekkil bu nedenle takip başlatmak zorunda kalmış, takip ise').text(150, 104, 'itirazla durmuştur.').text(150, 120, 'Görüşmeler sonuçsuz kalmıştır.').text(150, 136, 'Dava açılmıştır.');
+        second.paragraph(170, BODY);
+        const text = outline(await convert([page({ after: 0 }), second])).join(' ');
+        assert.match(text, new RegExp(`${end ? 'anlaşılmakta\\.' : 'anlaşılmakta ve'}.*${labels[0].replace(/[.)]/, '\\$&')}→Müvekkil`), labels[0] + end);
     }
 });
 

@@ -677,10 +677,11 @@ function areProse(lines, xs) {
  * @param {Array<Object>} lines - See textSpans; the strip isn't crossed in them
  * @param {number} x - Where the strip is
  * @param {boolean} [isRuled] - Whether lines drawn around the text or across both sides show a table
+ * @param {boolean} [isRest] - Whether they go on from rows on the page before, so that one is enough
  * @returns {?{rows: Array<Array<Object>>, end: number}} end: the number of the first line under the
  *   rows; null where the text isn't in rows
  */
-function levelRows(lines, x, isRuled = false) {
+function levelRows(lines, x, isRuled = false, isRest = false) {
     const sides = [span => span.to <= x, span => span.from >= x].map(isOn => lines.map(({ y, size, spans }, i) => {
         const own = spans.filter(isOn);
         return own.length === 0 ? null : { i, y, size, to: own[own.length - 1].to, words: own.flatMap(({ words }) => words) };
@@ -717,7 +718,9 @@ function levelRows(lines, x, isRuled = false) {
         if (!own) continue;
         const other = (a && b) || levelWith(own, sides[a ? 1 : 0], 1.5);
         if (other && other.i < i) continue;
-        if (other && own.canStart && other.canStart && (own.starts || other.starts)) {
+        // (A little more room on both sides at once is a row's, however little)
+        const isRoomy = other && [own, other].every(({ step }) => step > pitch * 1.15);
+        if (other && own.canStart && other.canStart && (own.starts || other.starts || isRoomy)) {
             begins.push(i);
             gaps.push(yBefore(i));
             if (Math.abs(own.step - other.step) > pitch * 0.5) uneven++;
@@ -734,7 +737,7 @@ function levelRows(lines, x, isRuled = false) {
     }
     const count = begins.length - 1;
     const isHeaded = sides.every(([first, second]) => isBold(first) && !isBold(second));
-    const isRows = isRuled ? count >= 1 && (count > 1 || uneven > 0) && against <= count / 3
+    const isRows = isRest ? against <= count / 3 : isRuled ? count >= 1 && (count > 1 || uneven > 0) && against <= count / 3
         : against <= count / 5 && ((count >= 2 && uneven > 0) || (count >= 3 && isHeaded));
     if (!isRows) return null;
     const rows = begins.map((from, k) => lines.slice(from, Math.min(end, begins[k + 1] ?? end)));
@@ -777,10 +780,16 @@ function cutAtRules(lines, rules) {
     return rules.map((rule, i) => i).concat(rules.length).map(place => lines.filter(line => placeOf(line) === place)).filter(own => own.length > 0);
 }
 
-/** The line drawn between a row of text and the first line of the next, if there is one of some */
-function drawnBetween(rules, above, first) {
+/**
+ * The line drawn between a row of text and the first line of the next, if there is one of some. Where
+ * the next row has text beside it, a label of its own, that is parted from the row above too.
+ */
+function drawnBetween(rules, above, first, { x0 }) {
     const own = rules.filter(({ at }) => at > above[above.length - 1].y - 1 && at < first.y);
-    return own.length > 0 ? { at: own[0].at, rules: own } : null;
+    if (own.length === 0) return null;
+    const [{ at }] = own;
+    const from = least(own.map(rule => rule.from));
+    return { at, rules: first.spans.some(span => span.to < from) ? [virtualRule(true, at, x0, from), ...own] : own };
 }
 
 /**
@@ -801,7 +810,8 @@ function valueRows(lines, xs) {
             !lines.some(({ spans }) => /^\p{Ll}/u.test(spans[0].words[0].text)) && !carriedOn(lines.map(line => ({ ...line, spans: line.spans.slice(0, 1) })), xs).includes(true))) continue;
         const isRow = ({ spans }) => spans.some(span => columnOf(span) === column && isNumber(span)) && spans.some(span => columnOf(span) > 0 && columnOf(span) !== column);
         // A label that begins beside no number is one of its own height, or goes on in the next line
-        if (!starts.every(isRow) || lines.some((line, i) => !hasValue[i] && (line.spans.length > 1 || columnOf(line.spans[0]) === 0))) continue;
+        const isLabel = line => columnOf(line.spans[0]) === 0 && !/^\p{Ll}/u.test(line.spans[0].words[0].text);
+        if (!starts.every(isRow) || lines.some((line, i) => !hasValue[i] && (line.spans.length > 1 || isLabel(line)))) continue;
         const begins = lines.map((line, i) => i).filter(i => hasValue[i]);
         // An amount too wide for its column goes on in the next line: "90.603,2" and "2 TL"
         const textAt = i => lines[i].spans.filter(span => columnOf(span) === column).flatMap(({ words }) => words.map(({ text }) => text)).join(' ');
@@ -858,18 +868,24 @@ function splitByText(table, page) {
         columns = textColumns(rows) || textColumns(rows.flat().map(line => [line]));
         if (!columns) return null;
         rows = rows.map(own => joinCells(own, columns.xs));
-        const parts = rows.map((own, i) => {
+        // (One line over a sum parts no more than the sum from the rows above it)
+        const pieces = rows.map((own, i) => {
             const cuts = own.length > 1 ? partialRules(table, page, columns.xs, across[i], across[i + 1]) : [];
             drawn.push(...cuts);
-            if (cuts.length > 0) return cutAtRules(own, cuts);
-            return (own.length > 2 ? tableRows(own, columns.xs) || proseRows(own, columns.xs) : null) || valueRows(own, columns.xs) || [own];
+            return cuts.length > 0 ? cutAtRules(own, cuts) : [own];
         });
+        const split = pieces.map(own => own.map(piece => {
+            const found = (piece.length > 2 && (tableRows(piece, columns.xs) || proseRows(piece, columns.xs))) || [piece];
+            const values = valueRows(piece, columns.xs);
+            return values && values.length > found.length ? values : found;
+        }));
+        const parts = split.map(own => own.flat());
         // Several rows that can't be told apart are better left as lines than put into one
         const isMixed = own => own.length > 2 && !areProse(own, columns.xs) && carriedOn(own, columns.xs)
             .filter((isCarried, i) => !isCarried && own[i].spans.length > 1 && own[i].spans[0].from < columns.xs[0]).length > 2;
-        if (parts.some(([own, ...more]) => more.length === 0 && isMixed(own))) return null;
+        if (split.flat().some(([own, ...more]) => more.length === 0 && isMixed(own))) return null;
         lines = lines.flatMap((line, i) => [line, ...(parts[i] || []).slice(1).map(([first], k) =>
-            drawnBetween(drawn, parts[i][k], first) || rowLine(parts[i][k], first, table))]);
+            drawnBetween(drawn, parts[i][k], first, table) || rowLine(parts[i][k], first, table))]);
         rows = parts.flat();
     }
     const added = columns.xs.map(x => ({
@@ -1491,7 +1507,11 @@ function addLabels(table, page, tables) {
             labels = labelsBeside(table, page, isLeft, page.width * 0.4);
             const isAlike = other => other !== table && Math.abs(other.x0 - x0) <= 2 && Math.abs(other.x1 - x1) <= 2;
             const isLevel = others => others && Math.abs(others[0].x0 - labels[0].x0) <= 2;
-            if (!labels || !tables.some(other => isAlike(other) && isLevel(labelsBeside(other, page, isLeft, 60)))) continue;
+            if (!labels) continue;
+            const alike = tables.filter(isAlike);
+            // (or as those of a form with several more fields, all of them as far off)
+            if (!alike.some(other => isLevel(labelsBeside(other, page, isLeft, 60))) &&
+                alike.filter(other => isLevel(labelsBeside(other, page, isLeft, page.width * 0.25))).length < 3) continue;
         }
         const from = isLeft ? least(labels.map(label => label.x0)) - 2 : x1;
         const to = isLeft ? x0 : most(labels.map(label => label.x1)) + 2;

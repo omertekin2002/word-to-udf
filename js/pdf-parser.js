@@ -2789,7 +2789,14 @@ class PdfParser {
             // A bold one alone could be a section's: it has to stand in the margin, on several pages
             if (!isAlone || !isBoldNumber(number)) return true;
             const alike = alikeOf({ y, page }, number, other => other.isAlone && isBoldNumber(other) && other.isBetween === number.isBetween);
-            return y < page.height * 0.075 && new Set(alike.map(unit => unit.page)).size >= (number.isBetween ? 2 : 3);
+            // Right over a bold line on every page, it is that one's number: "2" over "DELİLLER"
+            const isOverHeading = unit => {
+                const own = unit.page.lines.filter(line => line.y > unit.y + 1);
+                const next = own.reduce((first, line) => (first && first.y <= line.y ? first : line), null);
+                return Boolean(next) && next.y - unit.y < number.line.size * 3 && next.words.every(word => word.chars.every(char => char.bold));
+            };
+            return y < page.height * 0.075 && new Set(alike.map(unit => unit.page)).size >= (number.isBetween ? 2 : 3) &&
+                (number.isBetween || !alike.every(isOverHeading));
         };
         const rows = [];
         const plausible = units.map(unit => unit.numbers.filter(number => isPlausible({ ...unit, number })));
@@ -2935,9 +2942,12 @@ class PdfParser {
             if (lines.length === 0) continue;
             const tables = this.tablesOf(page);
             const letters = new LetterRows(page.chars);
-            // (What a line of its own was written for isn't an underline, too)
+            // (What a line of its own was written for isn't an underline, too, nor is the line across the
+            // page under two texts at its sides)
             const strokes = this.strokesOf(page);
-            page.strokes = strokes.filter(stroke => !stroke.rules.some(rule => rule.used));
+            const isAcross = stroke => this.isWideRule(stroke, page.area) && lines.some(line => stroke.at > line.y && stroke.at < line.y + line.size &&
+                sum(line.words.map(word => Math.max(0, Math.min(word.x1, stroke.to) - Math.max(word.x0, stroke.from)))) < (stroke.to - stroke.from) * 0.6);
+            page.strokes = strokes.filter(stroke => !isAcross(stroke) && !stroke.rules.some(rule => rule.used));
             this.styleWords(page, tables, shadeCells(tables, page, letters), letters, lines);
             page.strokes = strokes;
         }
@@ -3825,12 +3835,14 @@ class PdfParser {
      * Put labels that stand at the middle of a value of several lines before its first line, as forms
      * without lines have them: there they would be read inside the value's sentence. Other labels under
      * or over each other, with their values beside them, tell what is one; where any of them stands at
-     * the first of several lines, they all do.
+     * the first of several lines, they all do. What the page before ends with can go on at a page's top,
+     * so the first lines there may not be the label's.
      */
-    raiseLabels(lines) {
+    raiseLabels(lines, isFirstPage) {
         const isNear = (a, b) => Math.abs(a - b) <= 1.5;
         // What stands before each wide gap of a line: "Label   34   1.250,00" has two
-        const labelled = lines.map(line => line.words.flatMap((word, i) => (i > 0 && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
+        // (Not the number of an item, which always stands at its first line)
+        const labelled = lines.map(line => line.words.flatMap((word, i) => (i > 0 && !LIST_MARKER.test(line.words[0].text) && i <= 5 && word.x0 - line.words[i - 1].x1 > line.size * 1.2
             ? [{ label: line.words.slice(0, i), x: line.x0, start: word.x0 }] : [])));
         // (a label alone between two lines of its value stands before them, too)
         lines.forEach((line, i) => {
@@ -3861,6 +3873,8 @@ class PdfParser {
                 const goesOn = (a, b) => {
                     const above = lines[a];
                     const first = isBeside && b === i ? line.words[beside.label.length] : lines[b].words[0];
+                    // A sentence's end over a label can be the end of another value
+                    if (/[.!?]["”’)]?$/.test(above.text) && !/^\p{Ll}/u.test(first.text)) return false;
                     return yOf(lines[b]) - yOf(above) <= pitch * 1.1 && above.x1 + above.size * 0.2 + first.x1 - first.x0 > right - 1.5;
                 };
                 if (!isBeside && !goesOn(from, to)) return;
@@ -3877,7 +3891,7 @@ class PdfParser {
                     return gaps.length === 0 || gaps[0] <= line.size * 1.2 || (gaps.length > 1 && gaps[0] < gaps[1] * 1.5);
                 });
                 const isAtTop = Math.abs(yOf(lines[from]) - labelY) <= pitch * 0.15;
-                values.push({ pitch, isAtTop, isRaised: from < i && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
+                values.push({ pitch, isAtTop, isRaised: from < i && (from > 0 || isFirstPage) && isMiddle && isLast, line, first: lines[from], value: value.slice(1), label: isBeside ? beside.label : line.words, rest: isBeside ? line.words.slice(beside.label.length) : [] });
             });
             // Lines further apart than the closest are values of one line in rows under each other
             const own = values.filter(({ pitch }) => pitch <= least(values.map(value => value.pitch)) * 1.3);
@@ -3901,7 +3915,7 @@ class PdfParser {
      */
     textAndTables({ lines: all, area }, parsed, page) {
         const middleOf = line => line.y - line.size / 3;
-        const lines = this.raiseLabels(all.filter(line => !line.table && !line.picture));
+        const lines = this.raiseLabels(all.filter(line => !line.table && !line.picture), page.number === 1);
         const blocks = [];
         // The lines from one table's edge to the next, with the room they have beside it
         let from = 0;
@@ -4500,12 +4514,20 @@ class PdfParser {
         // A row starts at each label of a narrow first column, or where both sides start anew
         const isLabelled = xs.length > 3 && xs[1] - xs[0] < (xs[2] - xs[1]) * 0.5;
         const labels = isLabelled ? rest.map((line, i) => i).filter(i => i > 0 && columnOf(rest[i].words[0]) === 1) : [];
-        const levels = isLabelled ? null : levelRows(under, x, true);
-        const rows = levels && levels.end === under.length ? levels.rows : [0, ...labels].map((from, i, all) => under.slice(from, all[i + 1]));
+        let rows = [0, ...labels].map((from, i, all) => under.slice(from, all[i + 1]));
+        if (!isLabelled) {
+            // The row that the page cut can go on in one column only, over the first row of the page's own
+            const [left, right] = [span => span.to <= x, span => span.from >= x].map(isOn => under.filter(({ spans: own }) => own.some(isOn)));
+            const from = left.length > 0 && right.length > 0 ? under.indexOf(left[0].y > right[0].y ? left[0] : right[0]) : 0;
+            const levels = levelRows(under.slice(from), x, true, true);
+            if (levels) rows = [under.slice(0, from), ...levels.rows].filter(row => row.length > 0);
+            else if (under.length - from > 2) return null;
+            to -= under.length - rows.flat().length;
+        }
         const [left, right] = [xs[0], xs[xs.length - 1]];
         const across = this.strokesOf(page).filter(stroke => !stroke.isCurve && stroke.from < left + 12 && stroke.to > right - 12);
         const found = proseTable([...(isRepeated ? [spans.slice(0, 1)] : []), ...rows], x, across.map(stroke => ({ ...stroke, horizontal: true, parts: stroke.rules })), table);
-        const letters = own.flatMap(line => line.words.flatMap(word => word.chars));
+        const letters = lines.slice(0, to).flatMap(line => line.words.flatMap(word => word.chars));
         if (fillTables([found], writtenPieces(letters)).size < letters.length) return null;
         for (const stroke of across) if (stroke.rules.some(rule => found.rules.has(rule))) for (const rule of stroke.rules) rule.used = true;
         return { table: found, to };
@@ -4736,6 +4758,8 @@ class PdfParser {
             const text = sides.map(own => own.filter(line => !line.table && !line.picture));
             const level = text[0].filter(line => text[1].some(other => Math.abs(other.y - line.y) < 0.5)).length;
             if (wraps.some(count => count === 0) || (wraps.some(count => count < 3) && level > Math.min(...text.map(own => own.length)) * 0.8)) return null;
+            // Claims beside the answers to them can be as wide as each other, too
+            if (levelRows(textSpans(lines.filter(line => !line.table && !line.picture), { x0: -Infinity, x1: Infinity, y0: -Infinity, y1: Infinity }, page.lines), middle)) return null;
             this.sheet = { width: page.width, left: Math.min(ends[0].left, ends[1].left), right: Math.max(ends[0].right, ends[1].right) };
         }
         const { left, right } = this.sheet;

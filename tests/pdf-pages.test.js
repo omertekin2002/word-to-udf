@@ -292,9 +292,9 @@ test('a bold number alone at the top of several pages is the page\'s, a section\
         assert.ok(parsed.pageNumber, own(2));
         assert.ok(!texts(parsed.elements).some(text => text === own(2)));
     }
-    // Where the text begins, or on a page or two only
-    for (const [count, y] of [[4, 75], [2, 40]]) {
-        const { parsed } = await convertPdf(buildPdf(runningPages(count, (page, i) => page.centered(y, String(i + 1), { font: 'B' }).centered(y + 16, `Bölüm adı ${'abcd'[i]}`, { font: 'B' }), { top: 120 })));
+    // Where the text begins, on a page or two only, or right over a heading on every page
+    for (const [count, y, step = 16] of [[4, 75], [2, 40], [4, 58, 22]]) {
+        const { parsed } = await convertPdf(buildPdf(runningPages(count, (page, i) => page.centered(y, String(i + 1), { font: 'B' }).centered(y + step, `Bölüm adı ${'abcd'[i]}`, { font: 'B' }), { top: 120 })));
         assert.ok(texts(parsed.elements).some(text => text.startsWith('2')), `${count} pages`);
     }
 });
@@ -334,6 +334,10 @@ test('underlined, struck and highlighted text of a header or footer keeps its lo
     const ruled = await running(page => page.text(72, 40, 'Örnek Hukuk Bürosu', { size: 10 }).line(72, 52, 523, 52));
     assert.ok(!has(ruled.header[0].runs, 'underline'));
     assert.match(texts(ruled.header)[1], /^_+$/);
+    // Under texts at both ends of it, too
+    const both = await running(page => page.text(72, 40, 'Örnek Hukuk Bürosu', { size: 10 }).right(523, 40, 'Dosya 2024/1', { size: 10 }).line(72, 43, 523, 43));
+    assert.ok(!both.header[0].runs.some(run => run.underline));
+    assert.ok(codes(both).includes('pdfDrawings'));
 });
 
 test('a heading at the top of a page takes what follows it there, a table and a picture too', async () => {
@@ -389,6 +393,9 @@ test('short labels further from their fields than the others are labels too', as
     const names = ['Adı Soyadı:', 'T.C. Kimlik No:', 'Doğum Tarihi:', 'Adres:', 'E-posta:'];
     const { parsed } = await convertPdf(buildPdf([fields(0, names)]));
     assert.deepEqual(rowsIn(tablesIn(parsed)), names.map((name, i) => `${name} | Değer ${i + 1}`));
+    // Further off than that, but alike in all rows of the form
+    const wide = await convertPdf(buildPdf([fields(50, names)]));
+    assert.deepEqual(rowsIn(tablesIn(wide.parsed)), names.map((name, i) => `${name} | Değer ${i + 1}`));
     // All of them far off: texts of their own
     const far = await convertPdf(buildPdf([fields(140, names)]));
     assert.ok(rowsIn(tablesIn(far.parsed)).every(row => !row.includes(':')));
