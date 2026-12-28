@@ -15,7 +15,7 @@ const { convertBody } = require('./helpers');
 const utils = vm.createContext({});
 vm.runInContext(fs.readFileSync(path.resolve(__dirname, '..', 'js', 'utils.js'), 'utf8'), utils,
     { filename: 'js/utils.js' });
-const { cellBorderLine, heavierBorderLine, isDefaultBorderLine } = utils;
+const { cellBorderLine, heavierBorderLine, winningBorderLine, isDefaultBorderLine } = utils;
 
 const p = text => `<w:p><w:r><w:t>${text}</w:t></w:r></w:p>`;
 
@@ -107,32 +107,54 @@ test('colors become signed ARGB with full alpha; auto is black', () => {
     assert.equal(color('FFFFFF'), -1);
 });
 
-test('the heavier line is the one with the greater width times Word\'s number for its style', () => {
+test('the heavier line is the wider one, then double > solid > dashed > dotted', () => {
     const l = (val, size = 4) => ({ val, size, color: 'auto' });
     assert.equal(heavierBorderLine(null, null), null);
     assert.equal(heavierBorderLine(undefined, null), null);
     const single = l('single');
     assert.equal(heavierBorderLine(single, null), single);
     assert.equal(heavierBorderLine(null, single), single);
-    // Dotted and dashed lines weigh 1 at any width
     const wideDotted = l('dotted', 12);
-    assert.equal(heavierBorderLine(single, wideDotted), single);
-    assert.equal(heavierBorderLine(wideDotted, l('double', 8)).val, 'double');
-    assert.equal(heavierBorderLine(l('single', 12), l('double', 6)).val, 'double');
-    const order = ['dashed', 'dotted', 'single', 'double'].map(val => l(val));
+    assert.equal(heavierBorderLine(single, wideDotted), wideDotted);
+    assert.equal(heavierBorderLine(wideDotted, l('double', 8)), wideDotted);
+    const order = ['dotted', 'dashed', 'single', 'double'].map(val => l(val));
     for (let i = 0; i < order.length; i++) {
         for (let j = 0; j < order.length; j++) {
             assert.equal(heavierBorderLine(order[i], order[j]), order[Math.max(i, j)], `${order[i].val} vs ${order[j].val}`);
         }
     }
+    // An approximated style weighs as solid; on a tie the first line is kept
     const wave = l('wave');
     assert.equal(heavierBorderLine(wave, single), wave);
-    assert.equal(heavierBorderLine(single, wave), wave);
+    assert.equal(heavierBorderLine(single, wave), single);
+});
+
+test('of two lines that meet, Word shows the one with the greater width times Word\'s number for its style', () => {
+    const l = (val, size = 4) => ({ val, size, color: 'auto' });
+    assert.equal(winningBorderLine(null, null), null);
+    assert.equal(winningBorderLine(undefined, null), null);
+    const single = l('single');
+    assert.equal(winningBorderLine(single, null), single);
+    assert.equal(winningBorderLine(null, single), single);
+    // Dotted and dashed lines weigh 1 at any width
+    const wideDotted = l('dotted', 12);
+    assert.equal(winningBorderLine(single, wideDotted), single);
+    assert.equal(winningBorderLine(wideDotted, l('double', 8)).val, 'double');
+    assert.equal(winningBorderLine(l('single', 12), l('double', 6)).val, 'double');
+    const order = ['dashed', 'dotted', 'single', 'double'].map(val => l(val));
+    for (let i = 0; i < order.length; i++) {
+        for (let j = 0; j < order.length; j++) {
+            assert.equal(winningBorderLine(order[i], order[j]), order[Math.max(i, j)], `${order[i].val} vs ${order[j].val}`);
+        }
+    }
+    const wave = l('wave');
+    assert.equal(winningBorderLine(wave, single), wave);
+    assert.equal(winningBorderLine(single, wave), wave);
     // Of equal weights the style named first wins, then the darker color, then the first line
-    assert.equal(heavierBorderLine(l('thick', 3), l('single', 6)).val, 'single');
+    assert.equal(winningBorderLine(l('thick', 3), l('single', 6)).val, 'single');
     const red = { ...single, color: 'FF0000' };
-    assert.equal(heavierBorderLine(red, single), single);
-    assert.equal(heavierBorderLine(red, { ...red }), red);
+    assert.equal(winningBorderLine(red, single), single);
+    assert.equal(winningBorderLine(red, { ...red }), red);
 });
 
 test("Word's default line is single, 4 eighths, automatic or black", () => {
@@ -308,4 +330,13 @@ test('a table nested past the depth limit, flattened to paragraphs, gives no bor
         `<w:tr><w:tc>${content}${p('')}</w:tc></w:tr></w:tbl>`;
     const { parsed } = await convertBody(wrap(wrap(wrap(inner))), { styles: NORMAL_TABLE });
     assert.equal(borderFinding(parsed), undefined);
+});
+
+test('a cell whose sides are drawn differently keeps its first line when they weigh the same, not the darker one', async () => {
+    const line = (edge, color) => `<w:${edge} w:val="single" w:sz="4" w:space="0" w:color="${color}"/>`;
+    const borders = ['top', 'bottom', 'right', 'insideH', 'insideV'].map(edge => line(edge, 'FFFFFF')).join('') + line('left', '4F81BD');
+    const cell = text => `<w:tc><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+    const { doc } = await convertBody(`<w:tbl><w:tblPr><w:tblBorders>${borders}</w:tblBorders></w:tblPr>` +
+        `<w:tblGrid><w:gridCol w:w="3000"/><w:gridCol w:w="3000"/></w:tblGrid><w:tr>${cell('Ad')}${cell('Tutar')}</w:tr></w:tbl><w:p/>`);
+    assert.deepEqual([...doc.querySelectorAll('elements cell')].map(el => el.getAttribute('borderColor')), ['-1', '-1']);
 });

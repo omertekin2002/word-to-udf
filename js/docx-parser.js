@@ -17086,7 +17086,7 @@ class DocxParser {
      * set overrides that, an edge its conditional formats set overrides those (see
      * conditionalCellBorders), and an edge the cell's own w:tcBorders sets overrides all. An edge two
      * cells share then has a line when either cell's edge does, and the heavier of their lines
-     * is set on both (see heavierBorderLine). Cells above and below each other share an edge
+     * is set on both (see winningBorderLine). Cells above and below each other share an edge
      * where their grid columns (w:gridSpan included) overlap; such a line is set on a cell only
      * when it runs along that cell's whole edge, so it doesn't reach past a narrower cell along
      * a wider one. A row's cells start after the grid columns it leaves out (row.gridBefore).
@@ -17151,12 +17151,12 @@ class DocxParser {
         }));
 
         // A conditional w:val="nil" suppresses a shared edge when it wins the cascade over the
-        // opposing cell's border (MS-OI29500 2.1.169); otherwise the heavier drawn line wins. A cell's own nil
+        // opposing cell's border (MS-OI29500 2.1.169); otherwise Word's weights decide. A cell's own nil
         // doesn't, whatever 2.1.169 says: Word itself writes a grid, such as one pasted from Excel, with a line in
         // one cell and nil in the next one.
         const resolveShared = (a, b) => {
             if ((a.nil && a.layer > b.layer) || (b.nil && b.layer > a.layer)) return { suppressed: true, line: null };
-            const line = heavierBorderLine(a.line, b.line);
+            const line = winningBorderLine(a.line, b.line);
             return line ? { suppressed: false, line } : null;
         };
 

@@ -338,6 +338,14 @@ const CELL_BORDER_STYLES = new Map([
   ['double', 'borderStyle-double']
 ]);
 
+// How heavy each <cell borderStyle> is, for lines of equal width: double > solid > dashed > dotted
+const CELL_BORDER_STYLE_WEIGHTS = new Map([
+  ['borderStyle-dotted', 1],
+  ['borderStyle-dashed', 2],
+  ['borderStyle-solid', 3],
+  ['borderStyle-double', 4]
+]);
+
 // The number Word weighs a border style by where two cells' lines meet (MS-OI29500, 17.4.66), in the order
 // that decides between equal weights. Dotted and dashed lines always weigh 1.
 const BORDER_NUMBERS = new Map([
@@ -402,14 +410,31 @@ function borderLineRank({ val, size, color }) {
  * undefined (no line).
  * @param {Object|null|undefined} a - A parsed border line
  * @param {Object|null|undefined} b - A parsed border line
- * @returns {Object|null} The heavier line, or null when neither draws one
+ * @returns {Object|null} The line that wins, or null when neither draws one
  */
-function heavierBorderLine(a, b) {
+function winningBorderLine(a, b) {
   if (!a) return b || null;
   if (!b) return a;
   const [first, second] = [borderLineRank(a), borderLineRank(b)];
   const differs = first.findIndex((value, i) => value !== second[i]);
   return differs >= 0 && second[differs] > first[differs] ? b : a;
+}
+
+/**
+ * The heavier of two border lines: the wider one, else the one whose <cell borderStyle> is
+ * heavier (double > solid > dashed > dotted), else the first. For the one line a cell can have;
+ * where two cells' lines meet, Word's rule decides (see winningBorderLine). Either may be null or
+ * undefined (no line).
+ * @param {Object|null|undefined} a - A parsed border line
+ * @param {Object|null|undefined} b - A parsed border line
+ * @returns {Object|null} The heavier line, or null when neither draws one
+ */
+function heavierBorderLine(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  if (a.size !== b.size) return a.size > b.size ? a : b;
+  const weight = line => CELL_BORDER_STYLE_WEIGHTS.get(cellBorderLine(line).borderStyle);
+  return weight(b) > weight(a) ? b : a;
 }
 
 /**
