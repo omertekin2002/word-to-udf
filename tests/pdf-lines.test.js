@@ -492,3 +492,25 @@ test('a bold heading at the margin right under names at the margin isn\'t part o
     page.paragraph(192, BODY, { right: RIGHT, justify: true, leading: 14 });
     assert.deepEqual(texts(await convert(page)).slice(1, 4), [...names.map(row => row.join('→')), 'EKLER:']);
 });
+
+test('an address goes on in a line with "No:8", which is no label in bold', async () => {
+    const page = new PdfPage();
+    page.table([72, 200, 330, 520], [100, 142, 164], [['Kiracı', '', 'Bedel'], ['Aidat', 'Şubat ayı', '310,50']]);
+    page.text(205, 114, 'Örnekköy Hayaliyetler Mah.').text(205, 128, 'Alemdar Cad. No:8 Ada 5');
+    page.paragraph(200, BODY, { right: RIGHT, justify: true, leading: 14 });
+    const { elements } = await convert(page);
+    const cells = Array.from(elements).filter(({ type }) => type === 'table').flatMap(({ rows }) => Array.from(rows[0].cells));
+    assert.deepEqual(Array.from(cells[1].paragraphs).map(textOf), ['Örnekköy Hayaliyetler Mah. Alemdar Cad. No:8 Ada 5']);
+});
+
+test('items of several levels stay apart, though line breaks stretched the lines over them', async () => {
+    const page = new PdfPage();
+    const items = ['7.1.3. Cihazların yedek parça dahil bakım ve onarım giderleri,', '7.1.4. Cihazların merkeze ve müdürlüklere teslimine ilişkin giderler,', '7.1.5. Cihazların kayıt ve tesciline ilişkin tüm giderler,'];
+    let y = page.paragraph(80, `${BODY} ${BODY}`, { right: RIGHT, justify: true, leading: 14 });
+    for (const item of items) {
+        justified(page, 72, y, item);
+        y += 14;
+    }
+    page.paragraph(y + 14, BODY, { right: RIGHT, justify: true, leading: 14 });
+    assert.deepEqual(texts(await convert(page)).slice(1, 4), items);
+});

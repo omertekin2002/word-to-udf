@@ -6738,7 +6738,7 @@ class PdfParser {
         if (/^(?:(?:Ek|EK|Geçici|GEÇİCİ) )?(?:Madde|MADDE) \d{1,3}\s*[-–—.:]/.test(line.text) && (isDone || /[._…]{8,}$/.test(above.text))) return true;
         // So does a label in bold: "Cevap:"
         const label = line.words.findIndex(({ text: own }) => own.endsWith(':'));
-        if (isDone && LABEL.test(line.text) && line.words.slice(0, label + 1).every(({ chars }) => chars.every(char => char.bold)) && !above.words.at(-1).chars.at(-1).bold) return true;
+        if (isDone && label >= 0 && LABEL.test(line.text) && line.words.slice(0, label + 1).every(({ chars }) => chars.every(char => char.bold)) && !above.words.at(-1).chars.at(-1).bold) return true;
         if (!line.isItem) return false;
         const [first, last] = [group[0], group[group.length - 1]];
         const { text } = line.words[0];
@@ -6749,7 +6749,8 @@ class PdfParser {
         const hangs = group.length > 1 && Math.abs(group[1].x0 - first.x0) > SAME_POSITION && Math.abs(line.x0 - group[1].x0) <= SAME_POSITION;
         if (hangs && startsAlike) return false;
         // An ordinal in the middle of a sentence can happen to go on from an item's number: "Örnekköy / 3. Noterliğinde"
-        if (!SENTENCE_END.test(last.text) && (isWrapped || line.hangsAlike)) return false;
+        if (/^\d{1,3}\.$/.test(text) && /[\p{L}\d]$/u.test(last.text) && isWrapped) return false;
+        if (line.hangsAlike && !SENTENCE_END.test(last.text)) return false;
         return Boolean(line.inSequence) || (Boolean(line.isFirst) && SENTENCE_END.test(last.text));
     }
 
