@@ -1640,7 +1640,10 @@ function openTables(rules, fills, page, letters) {
                 // One table right under another shares its line: the rows over it and those under it have other columns
                 const linesFrom = (start, end) => Array.from({ length: end - start }, (_, k) => linesOf(start + k)).flat();
                 // (A name over several columns, or a text alone, shows fewer than its table has)
-                const stripsOf = own => emptyStrips(own.filter(({ spans }) => spans.length >= most(own.map(line => line.spans.length)) * 0.6)).length;
+                const stripsOf = own => {
+                    const counts = own.map(({ spans, size }) => joinSpans(spans, size * 0.6).length);
+                    return emptyStrips(own.filter((line, i) => counts[i] >= most(counts) * 0.6)).length;
+                };
                 const isOther = at => {
                     const [above, below] = [linesFrom(from, at), linesFrom(at, to)];
                     return above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1;

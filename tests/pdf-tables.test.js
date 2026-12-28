@@ -1904,7 +1904,7 @@ test('a ruled table whose heading has names over two columns each is one table, 
     ys.forEach((y, i) => xs.slice(1).forEach((x, k) => { if (i !== 1 || k > 0) target.line(xs[k], y, x, y); }));
     const right = (x, y, text) => target.text(x - 4 - widthOf(text, 9.5), y, text, { size: 9.5 });
     const center = (from, to, y, text) => target.text((from + to - widthOf(text, 9.5)) / 2, y, text, { size: 9.5, font: 'B' });
-    center(172, 356, 131.5, 'Ödenen');
+    center(172, 356, 131.5, 'Ödenen Tutarlar');
     center(356, 539, 131.5, 'Ödenmesi Gereken');
     center(56, 172, 141, 'Dönem');
     ['Asıl', 'Ek', 'Asıl', 'Ek'].forEach((text, i) => center(xs[i + 1], xs[i + 2], 151, text));
