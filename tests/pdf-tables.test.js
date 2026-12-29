@@ -1518,6 +1518,25 @@ test('a paragraph between a page header\'s line and a table of that width stays 
     assert.equal(table.rows.length, 4);
 });
 
+test('the last lines of columns of prose over a line are no heading of the labels under it', async () => {
+    const target = new PdfPage().line(85, 476, 510, 476);
+    target.paragraph(80, `${BODY} ${BODY} ${BODY}`, { left: 85, right: 510, size: 10 });
+    [['Ankara', 366, 'Ece Misal'], ['Tarih: 01.02.2024', 367, 'Veli Deneme'], ['Sayı: 46', 335, 'Can Deneme']].forEach(([left, x, right], i) => target.text(85, 329 + i * 14.3, left, { size: 10 }).text(x, 329 + i * 14.3, right, { size: 10 }));
+    // Justified: where the spaces of a few lines come to stand one under the other, they look like columns
+    const columns = [[['Ücret 85 ödeme 120 dosya 154 vekil. 189 İtiraz 229 talep 269'], ['dosya 85 madde 121 kanun 156 işçi 192 davacı 222 itiraz 263'], ['taraf 85 ihtar. 121 Delil 162 madde 197 madde 233 rapor 269'],
+        ['bilirkişi 85 kira 142 işçi 171 belge. 200 Kira 240 delil 269'], ['itiraz 85 rapor 121 sözleşme. 151']],
+    [['Dosya 311 süre 346 rapor 376 madde 412 taraf 447 madde 483'], ['dosya 311 itiraz 347 ödeme. 389 Vekil 430 tazminat 466'], ['madde 311 delil 350 sözleşme 389 ücret 444 vekil 483'],
+        ['bilirkişi. 311 Ücret 369 noter 400 tanık 430 bilirkişi 461'], ['beyan 311 tebliğ 344 fesih 383 itiraz 416 tanık 455 kira 488'], ['rapor 311 fesih 343 dosya 375 fesih. 407 Taraf 445 bordro 477'], ['belge 311 sözleşme 341 madde 388 talep 418 322. 449']]];
+    const read = columns.map(lines => lines.map(([line], i) => {
+        const pairs = Array.from(line.matchAll(/(\S+) (\d+)(?: |$)/g));
+        for (const [, word, x] of pairs) target.text(Number(x), 377 + i * 14.3, word, { size: 10 });
+        return pairs.map(([, word]) => word).join(' ');
+    }).join(' '));
+    writeCells(target, [85, 198], [['Davacı', ': Ece Misal'], ['Vekili', ': Ece Deneme'], ['Davalı', ': Ali Misal']], 494, { step: 16, size: 10 });
+    const found = outline(await convert(target)).join('\n').replace(/\s+/g, ' ');
+    for (const text of read) assert.ok(found.includes(text), found);
+});
+
 test('blanks to sign on over names are no heading of a table', async () => {
     const target = page().line(72, 160, 522, 160).line(95, 160.2, 195, 160.2).line(330, 160.2, 430, 160.2);
     writeCells(target, [95, 330], [['Davacı Vekili', 'Davalı'], ['Ali Deneme', 'Veli Örnek'], ['01.02.2024', '01.02.2024']], 174, { step: 14, size: 11 });

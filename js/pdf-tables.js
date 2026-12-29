@@ -1700,6 +1700,9 @@ function underHeading(over, under, top) {
     const isSentence = ({ spans }) => spans.some(({ from, to }) => to - from > width * 0.6);
     let count = 1;
     while (count < Math.min(over.length, 4) && !over[count].isOut && !isCaption(over[count]) && !isSentence(over[count]) && over[count - 1].y - over[count].y <= near.size * 1.9 && isBold(over[count]) === isBold(near)) count++;
+    // Plain lines in which sentences end are the last ones of columns of prose
+    const endsSentence = ({ spans }) => spans.some(({ words }) => words.some(({ text }) => /\p{Ll}{3}\.$/u.test(text)));
+    if (count > 1 && !isBold(near) && over.slice(0, count).filter(endsSentence).length > 1) return null;
     for (; count > 0; count--) {
         const heading = over.slice(0, count).reverse();
         const names = heading.findLast(({ spans }) => spans.length > 1);
