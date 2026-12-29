@@ -4070,7 +4070,9 @@ class PdfParser {
         const before = lines.filter(line => line.x0 < left - SAME_POSITION).sort((a, b) => a.x0 - b.x0);
         for (const x0 of new Set(before.map(line => line.x0))) {
             const own = before.filter(line => line.x0 >= x0 && line.x0 <= x0 + SAME_POSITION);
-            const isHanging = own.every(line => LIST_MARKER.test(line.words[0].text)) && own.length < starts.weight * 0.2;
+            // (The entries of a table of contents, with dots up to a page number, start at the margin)
+            const isContents = own.length > 2 && own.every(line => /(?:[.…·]\s?){4,}\s*\d+$/.test(line.text));
+            const isHanging = own.every(line => LIST_MARKER.test(line.words[0].text)) && own.length < starts.weight * 0.2 && !isContents;
             // (One is enough where all others start with a list's marker or hang under it)
             const isOverList = own.length === 1 && !own.some(startsWithMarker) && !own.every(isCentered) &&
                 lines.every(line => own.includes(line) || startsWithMarker(line) || line.x0 > left + SAME_POSITION);
@@ -4134,6 +4136,8 @@ class PdfParser {
             const isOpen = to => to >= furthest - 1 && (!isSure || to < edge.to);
             const drawn = strokes().filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
             if (drawn.length > 0) right = drawn[0].to;
+            // (and so does the longest line, past where most seemed to end)
+            else if (isSure && furthest > right + SAME_POSITION && isBetween(furthest)) right = furthest;
         }
 
         // Next to no text outside the tables: they show the margins better than a heading does

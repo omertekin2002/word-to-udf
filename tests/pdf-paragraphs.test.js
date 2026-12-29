@@ -1522,3 +1522,41 @@ test('a line stretched to the edge goes on in the next one, though that stands a
     const found = texts(await convert(page));
     assert.ok(found.some(text => text.includes('imzalamıştır. Uzlaştırmacılardan')), found.join(' / '));
 });
+
+test('the entries of a table of contents over a text set in further show the margin', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [72, 523, 10];
+    const middle = (y, text) => page.text((left + right - widthOf(text, size)) / 2, y, text, { size, font: 'B' });
+    middle(80, 'ÖRNEK SÖZLEŞMESİ');
+    middle(104, 'İÇİNDEKİLER');
+    let y = 130;
+    for (const [i, name] of ['Gizlilik', 'Haklar ve Yükümlülükler', 'Beyanlar', 'Görev ve Yetki', 'Genel Hükümler'].entries()) {
+        const entry = `${i + 1}. ${name}`;
+        const dots = '.'.repeat(Math.floor((right - left - widthOf(`${entry}8`, size)) / widthOf('.', size)));
+        page.text(left, y, `${entry}${dots}`, { size }).right(right, y, String(i + 3), { size });
+        y += 13;
+    }
+    y += 10;
+    for (let i = 1; i < 14; i++) {
+        page.text(79.7, y, `1.${i}`, { size });
+        y = page.paragraph(y, prose('Örnek', 26, i), { left: 102, right, size, leading: 13, justify: true }) + 6;
+    }
+    const parsed = await convert(page);
+    assert.ok(Math.abs(parsed.pageSetup.leftMargin - left) <= 1.5, String(parsed.pageSetup.leftMargin));
+    assert.equal(find(parsed, 'İÇİNDEKİLER').alignment, 'center');
+});
+
+test('a title in the middle shows that uneven text goes as far as its longest line', async () => {
+    const page = new PdfPage({ size: [842, 595] });
+    const [left, right] = [85, 771];
+    const title = 'UZLAŞMA PROTOKOLÜ';
+    page.text((left + right - widthOf(title, 13)) / 2, 80, title, { size: 13 });
+    // Lines that end where the next, short word had no room, and one much further out than they do
+    const words = ['örnek', 've', 'bu', 'da', 'belge', 'ile', 'o', 'gün', 'de', 'taraf'];
+    const y = page.paragraph(110, `Deneme ${Array.from({ length: 260 }, (_, i) => words[(i * 7 + Math.floor(i / 9)) % 10]).join(' ')}.`, { left, right: 757 });
+    const last = 'Uzun satır burada biter ve belgenin sonunda bir başka cümle daha yer alır ki o da burada sona erer';
+    page.text(left, y + 8, last, { wordSpacing: (770.3 - left - widthOf(last, 12)) / (last.split(' ').length - 1) });
+    const parsed = await convert(page);
+    assert.ok(Math.abs(parsed.pageSetup.rightMargin - (842 - right)) <= 2, String(parsed.pageSetup.rightMargin));
+    assert.equal(find(parsed, title).alignment, 'center');
+});
