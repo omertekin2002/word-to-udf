@@ -4258,9 +4258,9 @@ class PdfParser {
             linesOf(page).some(({ x0 }) => x0 < area.left - 4 && x0 >= main.left - SAME_POSITION &&
                 (Math.abs(x0 - main.left) <= SAME_POSITION || starts.some((own, i) => group[i] !== page && isAt(own, x0) > 1)));
         // (A few lines alone on a page, set in on both sides, are the rest of a quotation, and so are more of them
-        // over a date or a signature that ends at the other pages' right margin)
+        // over a date or a signature that ends at the other pages' right margin, or among lines that go on past it)
         const isQuotation = ({ page, area }) => area.left > main.left + 4 && area.right < main.right - 4 &&
-            (linesOf(page).length <= 8 || linesOf(page).some(line => Math.abs(line.x1 - main.right) <= 1.5));
+            (linesOf(page).length <= 8 || linesOf(page).some(({ x1 }) => Math.abs(x1 - main.right) <= 1.5 || (x1 > area.right + 4 && x1 <= main.right + 3)));
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && !area.isFurthest && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;
@@ -5615,7 +5615,8 @@ class PdfParser {
         const last = wide(before).filter(({ at }) => at > before.height * 0.6);
         if (!first.some((rule, i) => first.slice(i + 1).some(other => isLevel(rule, other)) && last.some(other => isLevel(rule, other)))) return;
         const [own, previous] = [page, before].map(({ chars, ...rest }) => ({ ...rest, tables: null, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
-        page.end = tableEnd(own, { ...previous, chars: before.chars });
+        const { table, top } = tableEnd(own, { ...previous, chars: before.chars });
+        Object.assign(page, { end: table, tableTop: top });
     }
 
     /**
@@ -5640,6 +5641,8 @@ class PdfParser {
         const alone = [];
         const strikes = this.strikesOf(strokes, lines);
         for (const [i, stroke] of strokes.entries()) {
+            // (The line a table that goes on from the page before starts with is no blank)
+            if (page.tableTop && Math.abs(stroke.at - page.tableTop.at) <= RULE_JOIN && Math.abs(stroke.from - page.tableTop.from) <= RULE_JOIN) continue;
             if (strikes.has(stroke) || this.isNoteRule(stroke, lines, size, page) || lines.some(line => this.isHeadingRule(stroke, line, lines))) continue;
             // The second line of a double one
             const isTwin = strokes.slice(0, i).some(other => stroke.at - other.at < 4 && Math.abs(other.from - stroke.from) < 3 && Math.abs(other.to - stroke.to) < 3);

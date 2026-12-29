@@ -2080,3 +2080,32 @@ test('what follows a last row without a line under it isn\'t in the table, thoug
     assert.equal(viewOf(table).at(-1), 'Temmuz 2019 · 523.440,14 · 533.441,14 · 543.442,14');
     assert.ok(!viewOf(table).some(text => /Örnek/.test(text)), viewOf(table).join(' / '));
 });
+
+test('the line over a table\'s further rows on the next page is not written as a blank', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const [left, right, size] = [72, 540, 10];
+    const starts = [77, 120, 440];
+    const heading = (target, y) => {
+        ['No', 'İş Tanımı', 'Bitiş'].forEach((text, i) => target.text(starts[i], y + 12, text, { size, font: 'B' }));
+        target.line(left, y, right, y);
+    };
+    let y = first.paragraph(80, Array(22).fill(BODY).join(' ')) + 10;
+    assert.ok(y > 560 && y < 700, String(y));
+    heading(first, y);
+    for (let i = 1; i < 4; i++) {
+        y += 17;
+        first.line(left, y, right, y);
+        [String(i), 'Örnek belge ve ekleri', `0${i}.05.2021`].forEach((text, k) => first.text(starts[k], y + 12, text, { size }));
+    }
+    first.line(left, y + 17, right, y + 17);
+    heading(second, 72);
+    // (A name over all columns and a row of two lines stand between them)
+    second.text(77, 118, 'B. Örnek Kapsamı ve Garanti Belgeleri', { size, font: 'B' });
+    [[4, 101], [5, 135], [6, 164]].forEach(([i, at]) => [String(i), 'Deneme sözleşmesi ve ekleri', `0${i}.06.2021`].forEach((text, n) => second.text(starts[n], at, text, { size })));
+    second.text(120, 147, 've buna ilişkin belgeler', { size });
+    second.line(left, 170, right, 170);
+    second.paragraph(210, BODY);
+    const parsed = await convert([first, second]);
+    const lines = Array.from(parsed.elements).filter(({ type }) => type === 'paragraph').map(({ runs }) => runs.map(({ text }) => text || '').join(''));
+    assert.ok(!/^_{10}/.test(lines.find(text => /_{10}|Deneme/.test(text)) || ''), lines.join(' / '));
+});

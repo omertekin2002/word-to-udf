@@ -1488,3 +1488,22 @@ test('a list whose items stand close does not hide that paragraphs have space be
     const found = texts(parsed);
     assert.ok(found.some(text => text.includes('belgelemiş. Bu')), found.join(' / '));
 });
+
+test('a page of little but a list and a quotation set in keeps the margins of the others where lines go on past the quotation', async () => {
+    const pages = [new PdfPage(), new PdfPage(), new PdfPage()];
+    const [left, right] = [72, 530];
+    for (const page of pages.slice(0, 2)) {
+        let y = 80;
+        for (const start of ['Birinci', 'İkinci', 'Üçüncü', 'Dördüncü', 'Beşinci']) y = page.paragraph(y, prose(start, 50), { left, right }) + 8;
+    }
+    const [, , last] = pages;
+    let y = 80;
+    for (const [i, count] of [12, 3, 2, 11, 3, 4].entries()) {
+        last.text(106, y, `${String.fromCharCode(97 + i)})`);
+        y = last.paragraph(y, prose('Örnek', count, i), { left: 124, right }) + 6;
+    }
+    y = last.paragraph(y + 8, prose('Alıntı', 40), { left: 112, right: 510, justify: true }) + 8;
+    for (const text of ['Satış vaadi örneği', 'Hesap ekstresi', 'Bakım kartı örneği']) y = last.text(106, y, text) && y + 24;
+    const quote = layoutOf(find(await convert(...pages), 'Alıntı'));
+    assert.ok(Math.abs(quote[1] - 40) <= 2 && Math.abs(quote[3] - (right - 510)) <= 5, quote.join(' '));
+});

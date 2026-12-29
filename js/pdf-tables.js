@@ -1941,25 +1941,27 @@ function tableStart(page, next) {
  * two lines as wide as the table that ends the page before, with its texts in that one's columns
  * @param {Object} page
  * @param {Object} before - The page before it, both with their lines
- * @returns {?Object} The table
+ * @returns {{table: ?Object, top: ?Object}} The table; or only the line over it, where there is more to it than that
  */
 function tableEnd(page, before) {
+    const none = { table: null, top: null };
     const over = findPageTables(before).tables.pop();
-    if (!over || over.xs.length < 3 || over.ys.length < 3 || over.y1 < before.height * 0.6) return null;
+    if (!over || over.xs.length < 3 || over.ys.length < 3 || over.y1 < before.height * 0.6) return none;
     const { x0, x1, xs } = over;
     const isBeside = ({ from, to }) => Math.abs(from - x0) <= RULE_JOIN && Math.abs(to - x1) <= RULE_JOIN;
     // (Only a footer can stand under it on that page, and only a header over it on this one)
-    if (before.lines.some(line => line.y > over.y1 + line.size && line.y < before.height * 0.92)) return null;
+    if (before.lines.some(line => line.y > over.y1 + line.size && line.y < before.height * 0.92)) return none;
     const drawn = joinRules(page.rules.filter(rule => rule.horizontal)).filter(isBeside).sort((a, b) => a.at - b.at);
     const [top, bottom] = drawn;
-    if (drawn.length !== 2 || page.lines.some(line => line.y < top.at && line.y > page.height * 0.12)) return null;
+    if (!bottom || page.lines.some(line => line.y < top.at && line.y > page.height * 0.12)) return none;
     const lines = cutSpans(textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0: top.at, y1: bottom.at }), xs.slice(1, -1));
     const spans = lines.flatMap(line => line.spans);
     const isInColumn = ({ from, to }) => xs.some((x, i) => i > 0 && from >= xs[i - 1] - 1 && to <= x + 1);
-    if (spans.length === 0 || !spans.every(isInColumn) || !lines.every(line => isSetAsIn(over, before, line))) return null;
     // (One text all along the first column can be anything between two lines)
-    if (spans.every(({ from }) => from < xs[1])) return null;
-    return makeTable([top, bottom].map(rule => ({ at: rule.at, rules: [rule] })), xs.map(at => ({ at, rules: [virtualRule(false, at, top.at, bottom.at)] })));
+    const isRow = drawn.length === 2 && spans.every(isInColumn) && lines.every(line => isSetAsIn(over, before, line)) && spans.some(({ from }) => from >= xs[1]);
+    if (!isRow) return { table: null, top };
+    const table = makeTable([top, bottom].map(rule => ({ at: rule.at, rules: [rule] })), xs.map(at => ({ at, rules: [virtualRule(false, at, top.at, bottom.at)] })));
+    return { table, top };
 }
 
 /** Whether a text begins, ends or has its middle where one of some others does */
