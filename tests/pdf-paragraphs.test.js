@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { assertOffsetsInBounds } = require('./helpers');
+const { assertOffsetsInBounds, loadConverter } = require('./helpers');
 const { PdfPage, buildPdf, convertPdf, widthOf } = require('./helpers/pdf');
 
 // Where paragraphs of a PDF begin and end, and how they are aligned, indented and spaced. A PDF only
@@ -1747,4 +1747,17 @@ test('a quotation goes on over a page where only one of its lines is at the foot
     second.paragraph(158, prose('Örnekoğlu', 40), { justify: true, right: 523, leading: 15 });
     const all = texts(await convert(first, second));
     assert.ok(all.some(text => text.startsWith('Örnek kuruluşu') && text.endsWith('oluşmuştur.')), all.join('\n'));
+});
+
+test('a drawn line and a title in the middle show where uneven text ends, also a little past where most lines had to', () => {
+    const { PdfParser } = loadConverter();
+    const size = 12;
+    const lineAt = (y, x0, x1, first) => ({ y, size, x0, x1, text: 'Örnek', words: [{ text: 'Örnek', x0, x1: x0 + first, gap: 0, chars: [] }, { text: 'metin', x0: x1 - 30, x1, gap: 3, chars: [] }] });
+    const title = lineAt(60, 250, 340, 40);
+    const body = [500, 512, 524, 505, 518, 510, 526.5, 502].map((x1, i) => lineAt(100 + i * 18, 63.5, x1, 40));
+    const parser = new PdfParser();
+    parser.edgeAt = line => (line.x0 < 100 && line.x1 < 526 ? { from: line.x1, to: 540, isFlush: false } : null);
+    parser.commonEdge = () => ({ from: 524.3, to: 524.4, count: 7 });
+    const { right } = parser.measureEdges([[title, ...body]], [], 595, () => [{ from: 63.4, to: 526.5 }]);
+    assert.ok(Math.abs(right - 526.5) <= 0.6, String(right));
 });

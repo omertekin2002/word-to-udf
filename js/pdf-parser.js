@@ -4141,8 +4141,8 @@ class PdfParser {
         // drawn there does, a table under its title, or a footer with a text at each end
         const isBetween = to => lines.some(line => isSetIn(line) && Math.abs(line.x0 + line.x1 - left - to) <= 1);
         if (!justified && lines.some(isSetIn)) {
-            // (Lines that wrapped show between which two places it ends)
-            const isOpen = to => to >= furthest - 1 && (!isSure || to < edge.to);
+            // (Lines that wrapped show between which two places it ends, unless the longest goes past both)
+            const isOpen = to => to >= furthest - 1 && (!isSure || to < Math.max(edge.to, furthest + 1));
             const drawn = [...strokes(), ...tables.map(({ x0, x1 }) => ({ from: x0, to: x1 }))].filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
             if (drawn.length > 0) right = drawn[0].to;
             // (and so does the longest line, past where most seemed to end)
