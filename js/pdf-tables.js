@@ -1819,13 +1819,35 @@ function isRuledGrid({ xs, rows }) {
 }
 
 /**
+ * The lines of a table with the last of the shorter ones under them, which part the rows that one label
+ * goes for: of the same length as those between its lines, and no further apart
+ */
+function withShorterEnd(own, bounds, page) {
+    const [first, last] = [own[0], own[own.length - 1]];
+    if (own.length < 2 || first.rules.length === 0) return own;
+    const [x0, x1] = [least(first.rules.map(({ from }) => from)), most(first.rules.map(({ to }) => to))];
+    const shorter = page.rules.filter(({ horizontal, at, from, to }) => horizontal && at > first.at + 3 && from > x0 + 6 && Math.abs(to - x1) <= RULE_JOIN).sort((a, b) => a.at - b.at);
+    const inner = shorter.filter(({ at }) => at < last.at - 3);
+    if (inner.length === 0) return own;
+    const ats = [...own, ...inner].map(({ at }) => at).sort((a, b) => a - b);
+    const step = most(ats.slice(1).map((at, i) => at - ats[i])) * 1.2;
+    let end = last;
+    for (const rule of shorter.filter(({ at, from }) => at > last.at + 3 && at < bounds.y1 && Math.abs(from - inner[0].from) <= RULE_JOIN)) {
+        if (rule.at - end.at > step) break;
+        end = { at: rule.at, rules: [rule] };
+    }
+    return end === last ? own : [...own, end];
+}
+
+/**
  * The table of some lines across the page, one under the other or a single one under a heading: the
  * text between them and, right over and under them, the rows that have no line of their own there
- * @param {Array<{at: number, rules: Array<Object>}>} own - The lines, as wide as each other
+ * @param {Array<{at: number, rules: Array<Object>}>} lined - The lines, as wide as each other
  * @param {{y0: number, y1: number}} bounds - Where the next such lines are that aren't the table's
  * @returns {?Object}
  */
-function rowTable(own, bounds, page, edges) {
+function rowTable(lined, bounds, page, edges) {
+    const own = withShorterEnd(lined, bounds, page);
     const wide = own.flatMap(({ rules }) => rules);
     const [x0, x1] = [least(wide.map(({ from }) => from)), most(wide.map(({ to }) => to))];
     const linesIn = (y0, y1) => textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0, y1 }, page.lines).map(line => {

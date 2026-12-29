@@ -1551,6 +1551,19 @@ test('columns of prose between lines are read one after the other also under a s
     for (const lines of columns) assert.ok(found.includes(lines.join(' ')), found);
 });
 
+test('the last rows of a label stay in the table where only shorter lines part them', async () => {
+    const target = page().line(72, 120, 522, 120).line(72, 160, 522, 160).line(72, 200, 522, 200);
+    [140, 180, 220, 240].forEach(y => target.line(172, y, 522, y));
+    writeCells(target, [76, 176, 400], [['Taraf', 'Delil', 'Durumu']], 114, { font: 'B' });
+    target.text(76, 143, 'Davacı', { size: 10 }).text(76, 183, 'Davalı', { size: 10 }).text(76, 233, 'Müdahil', { size: 10 });
+    const rows = [['Bilirkişi raporu', 'Celp edilecek'], ['Veraset ilamı', 'Sunuldu'], ['İmza sirküleri', 'Bekleniyor'], ['Banka dekontu', 'Celp edilecek'], ['Tapu kaydı', 'Bekleniyor'], ['Keşif tutanağı', 'Celp edilecek'], ['Kira sözleşmesi', 'Sunuldu']];
+    writeCells(target, [176, 400], rows, 133, { step: 20 });
+    const parsed = await convert(target);
+    const texts = tablesOf(parsed).flatMap(viewOf);
+    for (const row of rows) assert.ok(texts.some(text => text.includes(row.join(' · '))), texts.join('\n'));
+    assert.ok(!outline(parsed).join('').includes('__'));
+});
+
 test('blanks to sign on over names are no heading of a table', async () => {
     const target = page().line(72, 160, 522, 160).line(95, 160.2, 195, 160.2).line(330, 160.2, 430, 160.2);
     writeCells(target, [95, 330], [['Davacı Vekili', 'Davalı'], ['Ali Deneme', 'Veli Örnek'], ['01.02.2024', '01.02.2024']], 174, { step: 14, size: 11 });
