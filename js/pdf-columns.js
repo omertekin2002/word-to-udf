@@ -383,6 +383,14 @@ function gridOfRows(run, stretches, rules) {
     });
     const narrow = own => gaps.forEach(gap => gap.from = most(own.chars.filter(char => char.x0 < gap.to - 1).map(({ x1 }) => x1), gap.from));
     let [top, bottom] = [least(stretches.slice(from, to).map(({ y0 }) => y0)), most(stretches.slice(from, to).map(({ y }) => y))];
+    // (A label in the middle of its row's height is drawn before the texts beside it, though it stands under their first lines)
+    const isBeside = (own, set) => {
+        const beside = stretches.slice(set.from, set.to);
+        const columns = columnsOf(own);
+        return columns.size === 1 && columns.has(0) && !beside.some(other => columnsOf(other).has(0)) &&
+            own.y0 > least(beside.map(({ y0 }) => y0)) - 1 && own.y < most(beside.map(({ y }) => y)) + 1;
+    };
+    if (from > 0 && isOne(stretches[from - 1]) && isBeside(stretches[from - 1], run[0])) from--;
     // (The last line of a paragraph over the table can have a space right where two columns part)
     const isEnd = (own, above) => Boolean(above) && !above.table && columnsOf(own).size > 1 && Math.abs(above.x0 - own.x0) <= 0.6 && own.y > above.y && own.y - above.y < own.size * 1.8 && !isOne(above);
     for (let next; (next = stretches[from - 1]) && isOne(next) && !isEnd(next, stretches[from - 2]) && next.y <= top && top - next.y < next.size * 2; from--) {
@@ -414,8 +422,9 @@ function gridOfRows(run, stretches, rules) {
         const [line, below] = set ? set.sides[0] : [];
         const isTop = isUnder && (below && below.y > line.y ? stretches[i].y - row.y <= (below.y - line.y) * 1.05 + 0.3
             : stretches[i].y - row.y < stretches[i].size * 2 && least(set.sides.slice(1).flat().map(({ y0 }) => y0)) < stretches[i].y0 - stretches[i].size * 0.3);
-        const isSame = row && (set ? row.set === set || isTop : goesOn);
-        if (isTop) row.set = set;
+        const isLabel = row && set && !row.set && isBeside(stretches[i - 1], set);
+        const isSame = row && (set ? row.set === set || isTop || isLabel : goesOn);
+        if (isTop || isLabel) row.set = set;
         if (!isSame) rows.push(own);
         const { cells } = isSame ? Object.assign(row, { y0: Math.min(row.y0, own.y0), y: Math.max(row.y, own.y) }) : own;
         for (const column of columns) {

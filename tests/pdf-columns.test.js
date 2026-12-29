@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PdfPage, buildPdf, convertPdf, widthOf } = require('./helpers/pdf');
+const { loadConverter } = require('./helpers');
 
 // Columns as programs draw them, each to its foot before the next: every sentence stays whole, and the
 // texts come in the order they are read in, whatever stands in, over, between and under the columns
@@ -669,4 +670,43 @@ test('the last line of a quotation right over a table without lines is not its f
     const parsed = await convert(page);
     assert.ok(tablesOf(parsed.elements).length > 0);
     assert.ok(!tablesOf(parsed.elements).some(table => texts([table]).join(' ').includes('sunulmuştur')));
+});
+
+test('a row\'s number drawn first, in the middle of its height, stands beside the texts of its long cells', async () => {
+    const page = new PdfPage();
+    const size = 11;
+    page.text(96, 90, 'Madde', { size, font: 'B' }).text(207, 90, 'Mevcut Metin', { size, font: 'B' }).text(404, 90, 'Önerilen Metin', { size, font: 'B' }).line(85, 97, 538, 97);
+    let top = 118;
+    const cells = [];
+    const textOf = (mark, count) => `${mark} ${Array.from({ length: count }, (_, n) => WORDS[(count + n * 5) % WORDS.length]).join(' ')} ${mark}`;
+    for (const [i, [left, right]] of [[24, 10], [16, 22], [26, 27], [17, 13]].entries()) {
+        const texts = [textOf(`Eski${i}`, left), textOf(`Yeni${i}`, right)];
+        const options = [{ left: 143, right: 335 }, { left: 343, right: 535 }].map(own => ({ ...own, size, leading: 13.4, justify: true }));
+        const ends = texts.map((text, k) => new PdfPage().paragraph(0, text, options[k]));
+        const height = Math.max(...ends);
+        page.text(107, top + (height - 13.4) / 2, String(22 + i), { size, font: 'B' });
+        texts.forEach((text, k) => page.paragraph(top + (height - ends[k]) / 2, text, options[k]));
+        cells.push(...texts);
+        top += height + 14;
+    }
+    const all = texts((await convert(page)).elements).join('→');
+    for (const text of cells) assert.ok(all.includes(text), `${text}\n${all}`);
+});
+
+test('cells of several lines beside a row\'s further cells fill their side as a column does, rows of one line each don\'t', () => {
+    const { PdfParser } = loadConverter();
+    const size = 11;
+    const wordsAt = (y, ...spans) => spans.map(([x0, x1, text], i) => ({ text, x0, x1, gap: i > 0 ? x0 - spans[i - 1][1] : 0, spaces: 0, spacesWidth: 0, chars: [{ y, size, font: {}, text }] }));
+    const lineAt = (y, ...spans) => ({ y, size, x0: spans[0][0], x1: spans[spans.length - 1][1], text: spans.map(([, , text]) => text).join(' '), words: wordsAt(y, ...spans) });
+    const label = i => lineAt(140 + i * 13, [80, 130, 'Örnek'], [133, 170, 'belge'], [173, 230, 'sunulan']);
+    const value = i => lineAt(140 + i * 13, [246, 300, 'kısım'], [470, 495, 'on'], [498, 519, 'lira']);
+    const areas = [{ left: 78, right: 232 }, { left: 246, right: 519 }];
+    const page = { width: 595, height: 842 };
+    const parser = new PdfParser();
+    parser.areRows = () => false;
+    parser.splitsAgain = () => false;
+    const areColumns = (first, second) => parser.areColumns([first, second], areas, { left: 71, right: 524 }, page, 0);
+    const lines = Array.from({ length: 18 }, (_, i) => i);
+    assert.equal(areColumns(lines.map(label), lines.filter(i => i % 3 === 0).map(value)), true);
+    assert.equal(areColumns(lines.map(label), lines.map(value)), false);
 });

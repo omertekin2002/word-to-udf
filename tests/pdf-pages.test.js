@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { PdfPage, buildPdf, convertPdf, widthOf } = require('./helpers/pdf');
+const { loadConverter } = require('./helpers');
 
 // What stands around the text of a PDF's pages, and how it runs on over them: drawn lines at the
 // pages' edges, letterheads right against the text, page numbers in tables and margins, columns of
@@ -1722,4 +1723,17 @@ test('a list between a table\'s last line and the line under a title is no row',
     const { parsed } = await convertPdf(buildPdf([page]));
     assert.ok(tablesIn(parsed).every(({ rows }) => rows.length < 2));
     assert.ok(texts(parsed.elements).some(text => /^-.*Bildirimler: /.test(text)), texts(parsed.elements).join('\n'));
+});
+
+test('what only the page before shows to be a table is one part\'s of a page read in columns', () => {
+    const { PdfParser } = loadConverter();
+    const lineAt = (y, column) => ({ y, size: 10, x0: 60, x1: 200, text: 'Örnek', words: [], column });
+    const lines = [lineAt(85, 'a'), lineAt(85, 'b'), lineAt(300, undefined)];
+    const rule = (at, from, to, horizontal) => ({ at, from, to, horizontal, virtual: true });
+    const across = [70, 100].map(at => ({ at, rules: [rule(at, 50, 540, true)] }));
+    const down = [50, 200, 540].map(at => ({ at, rules: [rule(at, 70, 100, false)] }));
+    const end = { x0: 50, x1: 540, y0: 70, y1: 100, xs: [50, 200, 540], ys: [70, 100], across, down, rules: [], inner: [], cells: [] };
+    const columns = [{ key: 'a' }, { key: 'b' }].map((own, i) => ({ ...own, x0: 50 + i * 250, x1: 290 + i * 250, y0: 70, y1: 100 }));
+    const page = { number: 2, width: 595, height: 842, chars: [], lines, rules: [], fills: [], sets: [{ columns, y0: 70, y1: 100, top: 70, bottom: 100 }], end, area: { left: 50, right: 540 } };
+    assert.equal(new PdfParser().tablesOf(page).length, 1);
 });

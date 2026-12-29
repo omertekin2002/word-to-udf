@@ -3702,8 +3702,9 @@ class PdfParser {
         if (lacking.some(isTaken)) return false;
         // (A page number written with its word, in the same line or the one beside it, tells however close the text is)
         const isNumbered = ({ page, size }) => byPage.get(page).some(({ number, group, y: at }) => number && number.hasWord && number.value === page.place && group && group.units.length === units.length && Math.abs(at - y) <= size * 1.6);
-        // (Nor does any text begin in the outer half of the margin at the top)
-        const isOuter = ({ y: at, size, page: { area } }) => at - size * 0.75 < area.left * 0.55;
+        // (Nor does any text begin in the outer half of the margin at the top, but where the first page's does)
+        const isStart = byPage.get(lacking[0]).some(({ text, y: from }) => text !== '' && Math.abs(from - y) <= 4);
+        const isOuter = ({ y: at, size, page: { area } }) => !isStart && at - size * 0.75 < area.left * 0.55;
         if (isAfterFirst) return units.every(({ blockGap, size }) => blockGap > size * 0.8) || (units.length > 1 && (units.every(isNumbered) || units.every(isOuter)));
         // (Of so many pages, a few can have their text right up to it)
         if (pages.length > 4 && units.length >= pages.length * 0.6 && clear.length >= units.length * 0.8) return true;
@@ -3882,7 +3883,12 @@ class PdfParser {
     tablesOf(page) {
         if (page.tables) return page.tables;
         const { table: over, lines: before } = (page.lines && this.tableAtEnd && this.tableAtEnd.page === page.number - 1 && this.tableAtEnd) || {};
-        const found = columnParts(page).map(part => {
+        const parts = columnParts(page);
+        // (What the page before shows to be a table's is one part's, or its text would be written once for each)
+        const holdsEnd = ({ lines }) => !lines || lines.some(({ y, x0 }) => y > page.end.y0 && y < page.end.y1 && x0 > page.end.x0 - 1 && x0 < page.end.x1);
+        const holder = page.end && parts.find(holdsEnd);
+        const found = parts.map(whole => {
+            const part = whole === holder || !page.end ? whole : { ...whole, end: null };
             const own = findPageTables(over ? { ...part, over, before } : part);
             for (const table of own.tables) if (part.column) table.column = part.column;
             return own;
@@ -6653,8 +6659,10 @@ class PdfParser {
         };
         const hasGaps = (half, i) => half.filter(line => line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1).some(word => word.gap > line.size * 2) && !isStretched(line, areas[i])).length > half.length * 0.3;
         const widths = areas.map(({ left, right }) => right - left);
-        // (Rows of a table fill a side as well, but not with one text)
-        const isFull = !sides.some(hasGaps) && sides.every((half, i) => widths[i] > page.width * 0.15 && half.length >= 5 &&
+        // (Rows of a table fill a side as well, but not with one text, and line by line, unless its cells hold several)
+        const level = sides[0].filter(line => sides[1].some(({ y }) => Math.abs(y - line.y) <= 1)).length;
+        const areLevel = sides.some(hasGaps) && level > most(sides.map(half => half.length)) * 0.8;
+        const isFull = !areLevel && sides.every((half, i) => widths[i] > page.width * 0.15 && half.length >= 5 &&
             half.filter(line => line.x1 - line.x0 > widths[i] * 0.75 && line.words.length > 2).length > half.length * 0.5);
         if (isFull) return true;
         // Spaces of justified text can stand one under the other, too
@@ -6678,8 +6686,8 @@ class PdfParser {
         const main = wrapped.findIndex(({ isProse, wraps }, i) => isProse && wraps >= 6 && widths[i] > page.width * 0.3 && !hasGaps(sides[i], i));
         if (main < 0) return false;
         const other = sides[1 - main];
-        const level = other.filter(line => sides[main].some(({ y }) => Math.abs(y - line.y) <= 1)).length;
-        return other.length >= 2 && level <= other.length * 0.4 && !hasGaps(other, 1 - main);
+        const beside = other.filter(line => sides[main].some(({ y }) => Math.abs(y - line.y) <= 1)).length;
+        return other.length >= 2 && beside <= other.length * 0.4 && !hasGaps(other, 1 - main);
     }
 
     /**

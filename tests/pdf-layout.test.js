@@ -133,6 +133,18 @@ test('two lines repeated at the very top of both pages are the header, with the 
     assert.deepEqual(texts(parsed.header), ['Ref: 534-92→Örnek Enerji A.Ş.', 'Örnek Mahallesi, Deneme Sokak No: 1']);
 });
 
+test('a heading of each annex stays in the text where the cover\'s text begins as close to the top', async () => {
+    const pages = [0, 1, 2, 3].map(i => {
+        const page = new PdfPage().text(85, 28, 'T.C. ÖRNEK İLÇESİ', { size: 9 });
+        page.text(i === 0 ? 215 : 85, 40.5, i === 0 ? 'KAPAK SAYFASI' : 'EK LİSTESİ', { size: 11, font: 'B' });
+        for (let k = 0; k < 5 + i * 3; k++) page.text(120, 57 + k * 16.7, `Madde ${i * 20 + k + 1} hakkında belgeler incelenmiş ve bildirilmiştir.`, { size: 11 });
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.equal(texts(parsed.elements).filter(text => text === 'EK LİSTESİ').length, 3);
+    assert.deepEqual(texts(parsed.header), ['T.C. ÖRNEK İLÇESİ']);
+});
+
 test('two lines at the very top of all pages but the first are the header, with the text right under them', async () => {
     const pages = [0, 1, 2].map(i => {
         const page = new PdfPage();

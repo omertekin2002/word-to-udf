@@ -2644,7 +2644,9 @@ function tableEnd(page, before) {
     // (Only a footer can stand under it on that page, and only a header over it on this one)
     if (before.lines.some(line => line.y > over.y1 + line.size && line.y < before.height * 0.92)) return none;
     const drawn = joinRules(page.rules.filter(rule => rule.horizontal && !rule.isRunning)).filter(isBeside).sort((a, b) => a.at - b.at);
-    const [top, bottom] = drawn;
+    const [top, next] = drawn;
+    // (A line further down ends the rows of a whole table, not one)
+    const bottom = next && next.at < page.height * 0.4 ? next : null;
     if (!top || page.lines.some(line => line.y < top.at && line.y > page.height * 0.12)) return none;
     const under = cutSpans(textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0: top.at, y1: bottom ? bottom.at : Infinity }), xs.slice(1, -1));
     // Without a line under them, only the first ones, as close as in a cell, in a column further on: the rest of a row
