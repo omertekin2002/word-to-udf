@@ -655,3 +655,18 @@ test('the line under a table without lines is never cut where the table is parte
     assert.match(text, /bozuk kombiyi\s+gerekli özeni göstererek/);
     assert.match(text, /Zemin etüdü→ay→147→441,40/);
 });
+
+test('the last line of a quotation right over a table without lines is not its first row', async () => {
+    const page = new PdfPage();
+    const row = (y, cells) => cells.forEach(([x0, x1, text]) => page.text(x0, y, text, { size: 11, wordSpacing: (x1 - x0 - widthOf(text, 11)) / Math.max(1, text.split(' ').length - 1) }));
+    ['"Gerekçesiz doğmuş eksik birlikte faiziyle iade değerlendirilmemiş dava', 'olup açma tarihinde ayrıca nedenle, sonra ayrıca olup, bu kanun', 'incelemesi düzenlenmiş için alacağın anahtarını gerekçesiz birlikte',
+        'faiziyle faiziyle zorunluluğu sunulan bedelin kiracı yazılı olarak', 'sonuçsuz iade birlikte alacağın sunulan iade doğmuş, edilmemiş'].forEach((text, i) => row(170 + i * 12.8, [[141, 525, text]]));
+    page.text(141, 234.4, 'düzenleme yazısı sunulmuştur."', { size: 11 });
+    // Cell after cell, each with all its lines
+    const cells = [[108, ['Değerlendirilen', 'olup sıra']], [193.5, ['Kanun için kiracı da', 'alacağın açma açma', 'nedenle kiracı']], [360, ['Da açma iade vermiş bedelin', 'tutanak açma başvuru']]];
+    for (const [x, y, text] of [[112, 256, 'Fakat birlikte'], [130, 269, 'sıra'], [238, 256, 'Müvekkil'], [360, 256, 'Belge sırası']]) page.text(x, y, text, { size: 11 });
+    for (let n = 0; n < 5; n++) for (const [x0, lines] of cells) lines.forEach((text, i) => page.text(x0, 289 + n * 44 + i * 12.8, text, { size: 11 }));
+    const parsed = await convert(page);
+    assert.ok(tablesOf(parsed.elements).length > 0);
+    assert.ok(!tablesOf(parsed.elements).some(table => texts([table]).join(' ').includes('sunulmuştur')));
+});

@@ -383,7 +383,9 @@ function gridOfRows(run, stretches, rules) {
     });
     const narrow = own => gaps.forEach(gap => gap.from = most(own.chars.filter(char => char.x0 < gap.to - 1).map(({ x1 }) => x1), gap.from));
     let [top, bottom] = [least(stretches.slice(from, to).map(({ y0 }) => y0)), most(stretches.slice(from, to).map(({ y }) => y))];
-    for (let next; (next = stretches[from - 1]) && isOne(next) && next.y <= top && top - next.y < next.size * 2; from--) {
+    // (The last line of a paragraph over the table can have a space right where two columns part)
+    const isEnd = (own, above) => Boolean(above) && !above.table && columnsOf(own).size > 1 && Math.abs(above.x0 - own.x0) <= 0.6 && own.y > above.y && own.y - above.y < own.size * 1.8 && !isOne(above);
+    for (let next; (next = stretches[from - 1]) && isOne(next) && !isEnd(next, stretches[from - 2]) && next.y <= top && top - next.y < next.size * 2; from--) {
         narrow(next);
         top = next.y0;
     }
