@@ -1613,3 +1613,16 @@ test('titles over one another in the middle show the right margin where a table\
     assert.deepEqual(titles.map(({ alignment }) => alignment), ['center', 'center', 'center'], String(parsed.pageSetup.rightMargin));
     assert.ok(Math.abs(parsed.pageSetup.rightMargin - (595.28 - right)) < 1.5, String(parsed.pageSetup.rightMargin));
 });
+
+test('a last page of quotations over a date and a signature at the right keeps the margins of the others', async () => {
+    const [first, second, third] = [new PdfPage(), new PdfPage(), new PdfPage()];
+    run(first, prose('Başlangıç', 500).split(' '), 90, 740);
+    run(second, prose('Kiracı', 500).split(' '), 90, 740);
+    third.text(90, 80, 'I. ÖRNEK BAŞLIK', { font: 'B', size: 14 });
+    let y = 110;
+    for (const start of ['Alıntı', 'Aktarma']) y = third.paragraph(y, prose(start, 60), { left: 112, right: 500, size: 10, justify: true }) + 14;
+    for (const text of ['18.04.2010', 'Bilirkişi', 'Av. Örnek Kişi']) third.right(523, y += 20, text);
+    const { parsed } = await convertPdf(buildPdf([first, second, third]));
+    const named = start => Array.from(parsed.elements).find(({ runs }) => runs && Array.from(runs).some(({ text }) => text && text.startsWith(start)));
+    for (const start of ['Alıntı', 'Aktarma']) assert.ok(named(start).leftIndent > 30, `${start} ${named(start).leftIndent}`);
+});

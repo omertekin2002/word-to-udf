@@ -4253,8 +4253,10 @@ class PdfParser {
         const isSetIn = ({ page, area }) => area.left > main.left + 4 && linesOf(page).every(line => line.x1 <= main.right + 3) &&
             linesOf(page).some(({ x0 }) => x0 < area.left - 4 && x0 >= main.left - SAME_POSITION &&
                 (Math.abs(x0 - main.left) <= SAME_POSITION || starts.some((own, i) => group[i] !== page && isAt(own, x0) > 1)));
-        // (A few lines alone on a page, set in on both sides, are the rest of a quotation)
-        const isQuotation = ({ page, area }) => linesOf(page).length <= 8 && area.left > main.left + 4 && area.right < main.right - 4;
+        // (A few lines alone on a page, set in on both sides, are the rest of a quotation, and so are more of them
+        // over a date or a signature that ends at the other pages' right margin)
+        const isQuotation = ({ page, area }) => area.left > main.left + 4 && area.right < main.right - 4 &&
+            (linesOf(page).length <= 8 || linesOf(page).some(line => Math.abs(line.x1 - main.right) <= 1.5));
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;

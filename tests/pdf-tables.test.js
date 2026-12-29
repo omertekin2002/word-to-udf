@@ -1972,3 +1972,29 @@ test('a label with an empty value is a row where every cell has a line of its ow
     assert.equal(tables.length, 1);
     assert.equal(tables[0].rows.length, 5);
 });
+
+test('the last line of a row that a page\'s end cut belongs to it, though nothing stands beside it on the next page', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const [left, right, size] = [72, 470, 10];
+    const row = (target, y, number, lines, answer) => {
+        const middle = y + 12 + (lines.length - 1) * 6.5;
+        lines.forEach((text, i) => target.text(100, y + 12 + i * 13, text, { size }));
+        if (number) target.text(77, middle, number, { size }).text(436, middle, answer, { size });
+        target.line(left, y, right, y);
+        return y + lines.length * 13 + 5;
+    };
+    const texts = ['Örnek heyet depodaki sayım farkını avans almaksızın gündeme almış', 've buna ilişkin yeni bir tarih de belirlenmemiştir.'];
+    first.paragraph(80, `${BODY} ${BODY} ${BODY}`);
+    let y = 660;
+    y = row(first, y, '1', texts, 'Evet');
+    y = row(first, y, '2', texts, 'Hayır');
+    y = row(first, y, '3', ['Deneme firması farkın örneğini ekte sunulan yazıyla almış ve bu'], 'Evet');
+    first.line(left, y, right, y);
+    y = row(second, 72, '', ['belgeye göre rayiç değer esas alınmalıdır.'], '');
+    y = row(second, y, '4', texts, 'Kısmen');
+    y = row(second, y, '5', texts, 'Evet');
+    second.line(left, y, right, y).paragraph(y + 40, BODY);
+    const [table, ...others] = tablesOf(await convert([first, second]));
+    assert.equal(others.length, 0);
+    assert.ok(viewOf(table).some(text => /yazıyla almış ve bu belgeye göre rayiç/.test(text)), viewOf(table).join(' / '));
+});

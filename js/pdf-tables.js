@@ -1671,6 +1671,14 @@ function openTables(rules, fills, page, letters) {
                 const own = isOne === false ? textSpans(page.lines, { ...box, y0: stack[i].at, y1: stack[i + 1].at }) : [];
                 if (own.length === 1 && own[0].spans.length === 1 && cellsOf(stack[i]) && cellsOf(stack[i]) === cellsOf(stack[i + 1]) && [i - 1, i + 1].some(k => isRow[k] === true && cellsOf(stack[k]) === cellsOf(stack[k + 1]) && cellsOf(stack[k]) === cellsOf(stack[i]))) isRow[i] = 'filled';
             });
+            // The rest of a row of the page before can have text only in a further column, where the next rows have it as well
+            if (stack[0].at < page.height * 0.25 && isRow[0] === false && isRow[1] === true) {
+                const [rest, next] = [0, 1].map(k => textSpans(page.lines, { ...box, y0: stack[k].at, y1: stack[k + 1].at }));
+                const all = next.flatMap(({ spans }) => spans.map(({ from }) => from));
+                const starts = all.filter(x => x > least(all) + 12);
+                // (At the page's top: whether that page ends with a table isn't known yet)
+                if (rest.length > 0 && rest.every(({ spans }) => spans.length === 1 && starts.some(x => Math.abs(x - spans[0].from) <= 1.5))) isRow[0] = 'filled';
+            }
             // Right under a heading, the rest of a row that the page's end cut can be empty
             isRow.forEach((isOne, i) => {
                 if (!isOne && isRow[i + 1] && textSpans(page.lines, { ...box, y0: stack[i].at, y1: stack[i + 1].at }).length === 0 && headingLine(stack[i], stack[i + 2], page)) isRow[i] = 'empty';
