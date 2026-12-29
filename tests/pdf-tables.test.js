@@ -2158,3 +2158,46 @@ test('labels in the middle of their rows have a column of their own under the na
     assert.equal(table.columnWidths.length, 3);
     assert.equal(table.rows.length, 5);
 });
+
+test('the title of a part that ends right before the next column\'s texts leaves the columns apart', async () => {
+    const ys = [100, 115, 130, 145, 160, 175, 190, 205, 220];
+    const target = across(page(), ys);
+    const rows = [['No', 'Tanım', 'Bitiş'], ['A. Yıllık İzin'], ['1', 'Muayene kaydı', '06.09.2009'], ['2', 'Hizmet dökümü', '14.12.2021'], ['3', 'Kira formu', '14.04.2011'], ['B. Tebligat Adresleri'], ['4', 'Yangın raporu', '26.12.2012'], ['5', 'İrsaliye', '13.06.2022']];
+    // The first title ends 0.1 pt before where the second column's texts begin
+    const second = 79 + widthOf('A. Yıllık İzin', 9) + 0.1;
+    rows.forEach((row, i) => row.forEach((text, k) => target.text([i > 0 && row.length > 1 ? 95 : 79, second, 438][k], ys[i] + 10.5, text, { size: 9 })));
+    const [table] = tablesOf(await convert(target));
+    assert.equal(table.columnWidths.length, 3);
+    assert.deepEqual(viewOf(table).filter(row => /^\d/.test(row)), rows.filter(([first]) => /^\d/.test(first)).map(row => row.join(' · ')));
+});
+
+test('no row of a table with rows shaded in turn goes over the edge of a color, however far apart its lines are', async () => {
+    const target = new PdfPage().line(72, 100, 446, 100).line(72, 325, 446, 325);
+    const rows = [[['Demirbaşlar'], ['Kombi', 'Ankastre fırın', '2 adet klima']], [['Kiralananın', 'Cinsi'], ['Mesken']], [['Depozito'], ['699.468,65 TL']], [['Kira', 'Başlangıcı'], ['07.03.2014']], [['Aylık Kira'], ['6.255,21 TL']], [['Ödeme'], ['Banka havalesi']]];
+    let y = 100;
+    rows.forEach(([label, value], i) => {
+        const height = Math.max(label.length, value.length) * 20.4;
+        if (i % 2 === 1) target.fill(72, y, 446, y + height, '0.87 0.92 0.97');
+        // (The label stands level with the last line of its value, and the lines of a list have space between them)
+        [[label, 75, 'B'], [value, 160, 'T']].forEach(([lines, x, font]) => lines.forEach((text, k) =>
+            target.text(x, y + height - 5 - (lines.length - 1 - k) * (lines.length > 2 ? 23 : 20.4), text, { size: 11, font })));
+        y += height;
+    });
+    const [table] = tablesOf(await convert(target));
+    assert.deepEqual(viewOf(table), rows.map(row => row.map(lines => lines.join(lines.length > 2 ? '|' : ' ')).join(' · ')));
+});
+
+test('a table that a title stands in the middle over shows where uneven lines of text end', async () => {
+    const target = new PdfPage();
+    // (Their next words had no room before 535, where the text would end with margins alike)
+    ['Davaya ilişkin belgeler ekte sunulmuş olup bunların tamamının burada tek tek', 'değerlendirilmesi talep olunur.', 'Müvekkil şirketin kayıtları bilirkişi tarafından yerinde incelenmiştir ve ek', 'raporlandırılmıştır.'].forEach((text, i) => target.text(60, 90 + i * 18, text));
+    const title = 'Çizelge 4: Alacaklar';
+    target.text((60 + 510 - widthOf(title, 12)) / 2, 196, title);
+    across(target, [204, 224, 304], [60, 510]);
+    [['No', 'Açıklama', 'Tutar'], ['1', 'Kira alacağı', '12.500,00'], ['2', 'Aidat borcu', '1.250,00'], ['3', 'Yakıt gideri', '750,00'], ['4', 'Onarım', '3.400,00']]
+        .forEach((row, i) => row.forEach((text, k) => target.text([64, 120, 420][k], 218 + i * 20, text, { size: 11, font: i === 0 ? 'B' : 'T' })));
+    const parsed = await convert(target);
+    assert.equal(tablesOf(parsed).length, 1);
+    const caption = Array.from(parsed.elements).find(element => element.runs && textOf(element) === title);
+    assert.equal(caption.alignment, 'center');
+});

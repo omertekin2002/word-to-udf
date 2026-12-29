@@ -4028,13 +4028,13 @@ class PdfParser {
             right = Math.max(left + 1, trimmed, mirrored);
         }
         // A line in the middle between two places shows that the text goes from the one to the other, as a line
-        // drawn there does, or a footer with a text at each end
+        // drawn there does, a table under its title, or a footer with a text at each end
         const isSetIn = line => line.x0 > left + 20;
         const isBetween = to => lines.some(line => isSetIn(line) && Math.abs(line.x0 + line.x1 - left - to) <= 1);
         if (!justified && lines.some(isSetIn)) {
             // (Lines that wrapped show between which two places it ends)
             const isOpen = to => to >= furthest - 1 && (!isSure || to < edge.to);
-            const drawn = strokes().filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
+            const drawn = [...strokes(), ...tables.map(({ x0, x1 }) => ({ from: x0, to: x1 }))].filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
             if (drawn.length > 0) right = drawn[0].to;
         }
 
