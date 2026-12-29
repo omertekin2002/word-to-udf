@@ -1508,6 +1508,37 @@ test('a page of little but a list and a quotation set in keeps the margins of th
     assert.ok(Math.abs(quote[1] - 40) <= 2 && Math.abs(quote[3] - (right - 510)) <= 5, quote.join(' '));
 });
 
+test('a last page of twelve lines of a quotation, set in as far on both sides, keeps the margins of the others', async () => {
+    const pages = [new PdfPage(), new PdfPage(), new PdfPage()];
+    const [left, right] = [72, 530];
+    for (const page of pages.slice(0, 2)) {
+        let y = 80;
+        for (const start of ['Birinci', 'İkinci', 'Üçüncü', 'Dördüncü']) y = page.paragraph(y, prose(start, 60), { left, right, justify: true }) + 8;
+    }
+    let y = pages[2].paragraph(80, prose('Alıntı', 75), { left: 112, right: 490, justify: true }) + 8;
+    pages[2].text(114, y, 'Gereğini saygılarımla arz ederim.').text(150, y + 30, 'Av. Örnek Kişi').text(140, y + 46, 'Davacı Vekili Avukat');
+    const quote = layoutOf(find(await convert(...pages), 'Alıntı'));
+    assert.ok(Math.abs(quote[1] - 40) <= 2 && Math.abs(quote[3] - 40) <= 2, quote.join(' '));
+});
+
+test('a sentence that ends an indented first line over a frame is followed as those of the text under it are', async () => {
+    const page = new PdfPage();
+    const [left, right, indent] = [85, 538, 14];
+    const start = (y, title, text) => page.text(left + indent, y, title, { font: 'B' }).text(left + indent + widthOf(title, 12, 'B') + 4, y, text);
+    start(100, '1. ZARAR:', 'Örnek sayılı kanunun ilgili maddesi gereğince temerrüt oluştu.');
+    page.text(left, 115.8, 'Uzlaştırmacı, örnek tarihte internet sitesindeki yazıyı noter').text(left, 131.6, 'aracılığıyla imzalamıştır.');
+    for (const y of [150, 210]) page.line(left, y, right, y);
+    for (const x of [left, right]) page.line(x, 150, x, 210);
+    page.paragraph(166, prose('Kutu', 20), { left: 91, right: 532, leading: 14.4 });
+    let y = 235;
+    for (const title of ['2. USUL:', '3. TAZMİNAT:', '4. SÜRE:', '5. TANIM:']) {
+        start(y, title, 'Örnek şirket ile diğer taraf arasında yapılan sözleşme uyarınca bu');
+        y = page.paragraph(y + 15.8, prose('ödenen', 30), { left, right: 520, leading: 15.8 }) + 6;
+    }
+    const found = texts(await convert(page));
+    assert.ok(found.some(text => text.includes('oluştu. Uzlaştırmacı')), found.join(' / '));
+});
+
 test('a line stretched to the edge goes on in the next one, though that stands a little further down', async () => {
     const page = new PdfPage();
     const [left, right, leading] = [72, 524, 15.75];

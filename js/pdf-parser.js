@@ -4208,7 +4208,8 @@ class PdfParser {
                     if (left < edges.left - SAME_POSITION) edges.left = left;
                     if (right > edges.right + SAME_POSITION) edges.right = right;
                 }
-                const area = { ...edges, indents: own.flatMap(textsOf).flatMap(lines => this.indentsOf(lines)), size, pitchOf, top, bottom, paper, ...this.reachOfPictures(own, { ...edges, top, bottom }) };
+                const area = { ...edges, indents: own.flatMap(textsOf).flatMap(lines => this.indentsOf(lines).map(line => line.x0)),
+                    pitches: own.flatMap(textsOf).flatMap(lines => this.indentsOf(lines).map(line => lines[lines.indexOf(line) + 1].y - line.y)), size, pitchOf, top, bottom, paper, ...this.reachOfPictures(own, { ...edges, top, bottom }) };
                 // Text that starts further down than the margin written is moved there with space
                 return { ...area, writtenTop: Math.min(area.pageTop, MAX_PDF_VERTICAL_MARGIN) };
             };
@@ -4264,8 +4265,10 @@ class PdfParser {
                 (Math.abs(x0 - main.left) <= SAME_POSITION || starts.some((own, i) => group[i] !== page && isAt(own, x0) > 1)));
         // (A few lines alone on a page, set in on both sides, are the rest of a quotation, and so are more of them
         // over a date or a signature that ends at the other pages' right margin, or among lines that go on past it)
+        // (nor are twice as many proof of margins, where both sides are set in alike)
+        const isEven = ({ left, right }) => Math.abs((left - main.left) - (main.right - right)) <= 1;
         const isQuotation = ({ page, area }) => area.left > main.left + 4 && area.right < main.right - 4 &&
-            (linesOf(page).length <= 8 || linesOf(page).some(({ x1 }) => Math.abs(x1 - main.right) <= 1.5 || (x1 > area.right + 4 && x1 <= main.right + 3)));
+            (linesOf(page).length <= (isEven(area) ? 16 : 8) || linesOf(page).some(({ x1 }) => Math.abs(x1 - main.right) <= 1.5 || (x1 > area.right + 4 && x1 <= main.right + 3)));
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && !area.isFurthest && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;
@@ -7105,9 +7108,14 @@ class PdfParser {
         for (let i = lines.length - 2; i >= 0; i--) mark(lines[i], null, [lines[i + 1]]);
     }
 
-    /** Where the first lines start that are indented: the next line goes on further out */
+    /** Whether a line is set in as the first lines of other paragraphs are, over one as far down as sentences go on */
+    isIndentedAs(first, line, area) {
+        return Boolean(first.isIndentedAlike) && [first.pitches || [], area.pitches || []].some(pitches => pitches.filter(pitch => Math.abs(pitch - (line.y - first.y)) <= 0.3).length > 1);
+    }
+
+    /** The first lines that are indented: the next line goes on further out */
     indentsOf(lines) {
-        return lines.slice(0, -1).filter((line, i) => line.x0 - lines[i + 1].x0 > 8 && this.goesOn(line, lines[i + 1])).map(line => line.x0);
+        return lines.slice(0, -1).filter((line, i) => line.x0 - lines[i + 1].x0 > 8 && this.goesOn(line, lines[i + 1]));
     }
 
     /**
@@ -7127,7 +7135,7 @@ class PdfParser {
             return line.isItem;
         });
         const going = lines.slice(0, -1).filter((line, i) => this.goesOn(line, lines[i + 1])).map(line => ({ x0: line.x0, further: line.x0 - lines[lines.indexOf(line) + 1].x0 }));
-        const indents = this.indentsOf(lines);
+        const indents = this.indentsOf(lines).map(line => line.x0);
         for (const line of lines) {
             const countIn = places => places.filter(x => Math.abs(x - line.x0) <= 1).length;
             const count = countIn(indents);
@@ -7424,7 +7432,7 @@ class PdfParser {
         const isFurtherOut = first.isItem && line.x0 < first.x0 - SAME_POSITION;
         const isEnded = /[.!?…]["”’')\]]*$/.test(last.text) ? !ORDINAL_END.test(last.text) : first.isEntry && !first.isFollowed;
         // (A line stretched to the edge, or that ends right at it, isn't a paragraph's last)
-        if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && isEnded && !(last.isFlush && (this.isStretched(last) || Math.abs(last.x1 - area.right) <= 0.1))) return false;
+        if (isFurtherOut && !isInside && !acrossPages && !goesOn && !isSplit && !first.startsIn && !(group.length === 1 && this.isIndentedAs(last, line, area)) && isEnded && !(last.isFlush && (this.isStretched(last) || Math.abs(last.x1 - area.right) <= 0.1))) return false;
         // Where paragraphs start further in than their other lines, a line that does so starts one, but in a
         // quotation, all of which stands there (nor does it under one just as far in, stretched to the edge)
         // (nor does an amount or a date for which a line that stops in the middle of a sentence had no room)
@@ -7635,7 +7643,7 @@ class PdfParser {
                 line.y > last.y && line.y - last.y <= last.y - group[group.length - 2].y + 0.7;
             // (nor back at the margin under a first line set in as the others are, as far down as sentences go on)
             const isBack = group.length === 1 && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
-                ((Boolean(last.isIndentedAlike) && (last.pitches || []).filter(other => Math.abs(other - (line.y - last.y)) <= 0.3).length > 1) ||
+                (this.isIndentedAs(last, line, area) ||
                     (Boolean(last.startsIn) && !line.startsIn && line.y - last.y <= last.size * 1.2));
             if (area.justified && !isClose && !isUnderItem && !isBack && !this.isOneHeading(last, line) && (isFinished || !this.isRagged(last, line, ahead))) return true;
         }
