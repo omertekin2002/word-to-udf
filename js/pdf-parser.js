@@ -5471,7 +5471,7 @@ class PdfParser {
         const isAtEdge = x => line.words.some(word => x > word.x0 - margin && x < word.x1 + margin);
         const isOnSpace = x => page.chars.some(char => char.text === ' ' && Math.abs(char.y - line.y) < line.size * 0.3 && x >= char.x0 - 1 && x <= char.x1 + 1);
         const isEnd = x => isAtEdge(x) || isOnSpace(x);
-        if (stroke.to < line.x0 || stroke.from > line.x1 || this.isBorder(stroke, line, page) || this.isHeadingRule(stroke, line, page.lines)) return false;
+        if (stroke.to < line.x0 || stroke.from > line.x1 || this.isBorder(stroke, line, page) || this.isHeadingRule(stroke, line, page.lines) || this.isTableTop(stroke, line, page)) return false;
         // One from the start of a word on can go a little past the last one, as under a space or a tab
         const isStart = line.words.some(word => Math.abs(word.x0 - stroke.from) < line.size * 0.15);
         const isPast = isStart && stroke.to > line.x1 && stroke.to < line.x1 + line.size * 2;
@@ -5491,6 +5491,17 @@ class PdfParser {
         const isWide = left !== undefined && stroke.from <= left + SAME_POSITION && stroke.to >= right - SAME_POSITION;
         return isWide && stroke.at - line.y > line.size * 0.25 && line.words.some(word => word.gap > line.size * 3) &&
             sum(line.words.map(word => word.x1 - word.x0)) < (stroke.to - stroke.from) * 0.6;
+    }
+
+    /**
+     * Whether a line close under a title further out, that goes on far past its end, is the first one of a table:
+     * another as wide is drawn below, and all the text between the two stands over them
+     */
+    isTableTop({ at, from, to }, line, page) {
+        if (from < line.x0 + line.size || to < line.x1 + line.size * 4) return false;
+        const next = page.rules.filter(rule => rule.horizontal && rule.at > at + line.size && Math.abs(rule.from - from) <= 1 && Math.abs(rule.to - to) <= 1).sort((a, b) => a.at - b.at)[0];
+        const rows = next ? page.lines.filter(({ y }) => y > Math.max(at, line.y) && y < next.at) : [];
+        return rows.length > 1 && rows.every(({ x0, x1 }) => x0 >= from - 1 && x1 <= to + 1);
     }
 
     /**
@@ -5620,7 +5631,7 @@ class PdfParser {
                 else alone.push(stroke);
                 continue;
             }
-            if (this.isTopOfRows(stroke, line, lines) || this.isUnderColumn(stroke, line)) continue;
+            if (this.isTopOfRows(stroke, line, lines) || this.isTableTop(stroke, line, { rules: page.rules, lines }) || this.isUnderColumn(stroke, line)) continue;
             const isLevel = stroke.at < line.y + line.size * 0.45;
             const over = line.words.filter(word => word.x1 > stroke.from + 1 && word.x0 < stroke.to - 1);
             if (isTwin || !(this.isFilledIn(stroke, line, lines) || (isLevel && over.length === 0))) continue;
@@ -5735,7 +5746,12 @@ class PdfParser {
             const above = lines.filter(line => line.y < at && line.x1 - line.x0 > page.width * 0.4 && !page.tables.some(table => line.y > table.y0 && line.y - line.size / 2 < table.y1));
             return above.length === 0 || above.some(line => line.size > this.textSize - 0.3);
         };
-        const isSmaller = (first.size <= size - 0.7 || (first.size <= this.textSize - 0.7 && isTextAbove()));
+        // (Or not smaller, on a page of little but tables in small type: a short line at the margin over the number
+        // that is raised after a word further up shows it)
+        const markOf = line => [...this.raisedLetters(line)].map(char => char.text).join('');
+        const isMarked = () => to - from < page.width * 0.4 && first === under && Math.abs(first.x0 - from) <= SAME_POSITION && first.size <= size && first.words.length > 2 &&
+            /^\d+$/.test(first.words[0].text) && lines.some(line => line.y < at && markOf(line) === first.words[0].text && !this.raisedLetters(line).has(line.words[0].chars[0]));
+        const isSmaller = first.size <= size - 0.7 || (first.size <= this.textSize - 0.7 && isTextAbove()) || isMarked();
         if (!isSmaller || at <= page.height * 0.4 || to - from <= 30) return false;
         const isNote = (to - from < page.width * 0.55 && (goesOn || this.noteMark(first) !== null)) || (this.noteRulePage === page.number - 1 && first.y - at < size * 3);
         if (isNote) this.noteRulePage = page.number;

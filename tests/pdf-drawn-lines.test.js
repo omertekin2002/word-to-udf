@@ -198,3 +198,31 @@ test('the first line of a table under a list\'s last item is no blank after the 
     form.text(72, 200, '1.').line(90, 202, 300, 202).text(72, 230, 'Son satır burada biter.');
     assert.ok(texts(await convert(form)).some(text => /^1\.[→\s]*_{5,}$/.test(text)));
 });
+
+test('the first line of a table close under its title further out is neither an underline nor a blank', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, 'Tarafların sunduğu belgeler incelenmiş ve sözleşmenin feshine ilişkin ihtarnamenin süresinde gönderilmediği anlaşılmıştır.');
+    page.text(72, 140, 'Çizelge 17: Yürürlük').line(122, 146, 424, 146).line(122, 284, 424, 284);
+    [['Teminat', '8.612.022,40 TL'], ['Bedel', '3.948.929,64 TL'], ['Süre', '24 ay'], ['Ek Koşullar', ''], ['Kapsam', 'Örnek belge ve ekleri']]
+        .forEach(([label, value], i) => { page.text(128, 160 + i * 24, label, { size: 10 }); if (value) page.text(219, 160 + i * 24, value, { size: 10 }); });
+    page.paragraph(320, 'Deneme beyanı kabul edilmiştir.');
+    const { parsed } = await convertPdf(buildPdf([page]));
+    const title = Array.from(parsed.elements).find(({ runs }) => runs && Array.from(runs).some(({ text }) => text && text.includes('Çizelge')));
+    assert.equal(Array.from(title.runs, ({ text }) => text).join(''), 'Çizelge 17: Yürürlük');
+    assert.ok(Array.from(title.runs).every(({ underline }) => !underline));
+});
+
+test('a footnote no smaller than the text of a page of tables is one by its number after a word', async () => {
+    const page = new PdfPage();
+    const [size, raised] = [11, { size: 7 }];
+    const rows = [['Duruşma Tarihi', '02/10/2012'], ['Taraf', 'Örnek Yazılım'], ['Süre', '2 hafta'], ['Harç', '640,39 TL']];
+    for (const top of [80, 200, 320]) page.table([105, 290, 489], [0, 1, 2, 3, 4].map(i => top + i * 22), rows, { size });
+    const text = 'Belgelerin bir örneği dosyada mevcuttur ve ektedir.';
+    page.text(72, 600, text, { size: 11.5 }).text(72 + widthOf(text, 11.5), 596, '1', raised);
+    page.line(72, 751, 185, 751).text(72, 766, '1', { size: 13 }).text(82, 766, 'Örnek tanık, tarihinde raporu gerekçe göstermeksizin istemiştir.', { size });
+    // (The document's own text is larger, on its other page)
+    const next = new PdfPage();
+    next.paragraph(90, `${BODY} ${BODY} ${BODY} ${BODY}`, { size: 13 });
+    const { parsed } = await convertPdf(buildPdf([page, next]));
+    assert.ok(Array.from(parsed.findings, ({ code }) => code).includes('pdfFootnotes'));
+});
