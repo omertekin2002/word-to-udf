@@ -7508,7 +7508,7 @@ class PdfParser {
             return pitch <= own + slack(own) && (goesOn || pitch > own * 0.8);
         }
         const usual = Math.max(area.pitchOf(size), size * SINGLE_LINE);
-        if (pitch <= usual + slack(usual) || (isFull && last.pitchInside && pitch <= last.pitchInside + 0.7 && pitch <= size * 2.1)) return true;
+        if ((isBack && isNearer) || pitch <= usual + slack(usual) || (isFull && last.pitchInside && pitch <= last.pitchInside + 0.7 && pitch <= size * 2.1)) return true;
         // Lines further apart than the document's usual ones, evenly. Paragraphs of one line can stand so, too:
         // then each ends its sentence.
         const isEven = Boolean(ahead) && Math.abs(ahead.y - line.y - pitch) <= 0.7 && Math.abs(ahead.x0 - line.x0) <= SAME_POSITION &&
