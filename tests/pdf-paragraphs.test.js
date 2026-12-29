@@ -1560,3 +1560,25 @@ test('a title in the middle shows that uneven text goes as far as its longest li
     assert.ok(Math.abs(parsed.pageSetup.rightMargin - (842 - right)) <= 2, String(parsed.pageSetup.rightMargin));
     assert.equal(find(parsed, title).alignment, 'center');
 });
+
+test('items on a page of their own stand in from the margin of the text, where their uneven lines can end alike', async () => {
+    const words = 'uzlaştırmacıların sözleşmenin ve bilirkişi raporundaki değerlendirme taraflarca kabul edilmediğinden yeniden incelenmesi gerekmiş olup davalının itirazları'.split(' ');
+    let state = 2;
+    const text = count => `Taraf ${Array.from({ length: count }, () => words[(state = (state * 31 + 17) % 9973) % words.length]).join(' ')}.`;
+    const pages = [0, 1].map(() => {
+        const page = new PdfPage();
+        for (let i = 0, y = 80; i < 9; i++) y = page.paragraph(y, text(28), { left: 56, right: 497 }) + 4;
+        return page;
+    });
+    const page = new PdfPage();
+    let y = 80;
+    for (let i = 0; i < 10; i++) {
+        page.text(84, y, `${i + 1}.`);
+        y = page.paragraph(y, text(12 + (i % 3) * 2), { left: 120, right: 502 }) + 4;
+    }
+    const last = 'Taraf sözleşmenin ve bilirkişi raporunun aslını dosyaya eksiksiz sunmuştur';
+    page.text(84, y, '11.').text(120, y, last, { wordSpacing: (516 - 120 - widthOf(last, 12)) / 9 });
+    const parsed = await convert(...pages, page);
+    const item = find(parsed, '1.');
+    assert.ok(Math.abs(item.leftIndent - 64) <= 1.5, String(item.leftIndent));
+});

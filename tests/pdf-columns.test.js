@@ -609,3 +609,49 @@ test('numbered rows shaded in turn stay apart where a short cell stands beside o
         assert.deepEqual(expected.filter(row => !cells.some(own => own.replace(/\/+$/, '') === row)), [], `shaded ${isShaded}`);
     }
 });
+
+test('a table without lines that has several totals under it is read row by row', async () => {
+    const page = new PdfPage();
+    const size = 10;
+    const row = (y, name, unit, count, price, sum) => {
+        page.text(70, y, name, { size });
+        page.text(222 - widthOf(unit, size) / 2, y, unit, { size });
+        page.text(262, y, count, { size });
+        page.right(400, y, price, { size }).right(515, y, sum, { size });
+    };
+    row(100, 'Hizmet Kalemi', 'Birim', 'Miktar', 'Birim Fiyat', 'Tutar');
+    const names = ['Mantolama', 'İhbar tazminatı', 'Kıdem tazminatı', 'Asansör revizyonu', 'Hafta tatili ücreti'];
+    names.forEach((name, i) => row(114 + i * 14, name, ['ay', 'saat', 'ad.', 'm²', 'ay'][i], String(75 + i * 31), `${479 + i},80 TL`, `${6 + i}.742.310,90 TL`));
+    ['Ara Toplam', 'KDV (%20)', 'Genel Toplam'].forEach((name, i) => page.right(400, 184 + i * 14, name, { size }).right(515, 184 + i * 14, `${32 + i}.385,31 TL`, { size }));
+    page.paragraph(250, `Kefil ${Array.from({ length: 40 }, (_, i) => WORDS[(i * 5) % WORDS.length]).join(' ')}.`, { left: 70, right: 525 });
+    const parsed = await convert(page);
+    const text = texts(parsed.elements).join('→');
+    assert.match(text, /Mantolama→ay→75→479,80 TL→6\.742\.310,90 TL→/);
+    assert.match(text, /Genel Toplam→34\.385,31 TL/);
+});
+
+test('the line under a table without lines is never cut where the table is parted', async () => {
+    const page = new PdfPage();
+    const size = 10;
+    const row = (y, name, unit, count, price) => {
+        page.text(72, y, name, { size });
+        page.text(222 - widthOf(unit, size) / 2, y, unit, { size });
+        page.text(274, y, count, { size });
+        page.right(400, y, price, { size });
+        page.right(515, y, price, { size });
+    };
+    row(100, 'Hizmet Kalemi', 'Birim', 'Miktar', 'Tutar');
+    ['Güvenlik hizmeti', 'Hafta tatili ücreti', 'Güvenlik hizmeti', 'Zemin etüdü'].forEach((name, i) => row(114 + i * 14, name, ['ad.', 'ay', 'ay', 'ay'][i], String(54 + i * 31), `${438 + i},40`));
+    // Drawn word by word, with a wide space right under the strip
+    let x = 72;
+    for (const word of ['Muhasebe', 'yetkilisi,', 'bozuk', 'kombiyi', 'gerekli', 'özeni', 'göstererek', 'belgelendirmiştir;', 'durum']) {
+        if (word === 'gerekli') x += 9;
+        page.text(x, 186, word);
+        x += widthOf(word, 12) + 4;
+    }
+    page.text(72, 204, 'fotoğraflarla ortaya konmuştur ve karşılıksız kalmıştır.');
+    const parsed = await convert(page);
+    const text = texts(parsed.elements).join('→');
+    assert.match(text, /bozuk kombiyi\s+gerekli özeni göstererek/);
+    assert.match(text, /Zemin etüdü→ay→147→441,40/);
+});

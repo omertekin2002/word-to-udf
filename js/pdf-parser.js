@@ -4268,11 +4268,12 @@ class PdfParser {
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
             .filter(({ page, area }) => area.isSure && !area.isFurthest && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;
-        // (Where uneven lines only show between which places they end, the other's edge can be among those,
+        // (Where uneven lines only show between which places they end, both can end at one place among those,
         // unless it is as far off as the left one, as with margins that change sides)
-        const canEndAt = (area, x) => Boolean(area.ragged) && x >= area.ragged.from - 1.5 && x <= area.ragged.to + 1.5;
+        const endsOf = area => (area.ragged ? [area.ragged.from, area.ragged.to] : [area.right, area.right]);
+        const canEndAlike = (a, b) => Boolean(a.ragged || b.ragged) && Math.max(endsOf(a)[0], endsOf(b)[0]) <= Math.min(endsOf(a)[1], endsOf(b)[1]) + 1.5;
         const isMoved = (a, b) => Math.abs((a.left - b.left) - (a.right - b.right)) <= 4;
-        const differs = (a, b) => Math.abs(a.left - b.left) > 4 && (isMoved(a, b) || (!canEndAt(a, b.right) && !canEndAt(b, a.right))) && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
+        const differs = (a, b) => Math.abs(a.left - b.left) > 4 && (isMoved(a, b) || !canEndAlike(a, b)) && Math.abs(a.right - b.right) > (a.justified && b.justified ? 4 : 12);
         const sets = [];
         for (const { page, area } of own) {
             const set = sets.find(others => !differs(others[0].area, area) && Math.abs(others[0].area.left - area.left) <= 4);
@@ -6610,8 +6611,15 @@ class PdfParser {
     areColumns(sides, areas, area, page, depth) {
         if (this.areRows(sides, areas)) return false;
         if (this.runsOver(sides, areas, page)) return true;
+        // (The gap before a side's first word is the strip. A justified line of few words is stretched evenly)
+        const isStretched = (line, { left, right }) => {
+            const gaps = line.words.slice(1).map(word => word.gap);
+            return Math.abs(line.x0 - left) <= line.size * 4 && line.x1 >= right - 1.5 && least(gaps) >= most(gaps) * 0.8;
+        };
+        const hasGaps = (half, i) => half.filter(line => line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1).some(word => word.gap > line.size * 2) && !isStretched(line, areas[i])).length > half.length * 0.3;
         const widths = areas.map(({ left, right }) => right - left);
-        const isFull = sides.every((half, i) => widths[i] > page.width * 0.15 && half.length >= 5 &&
+        // (Rows of a table fill a side as well, but not with one text)
+        const isFull = !sides.some(hasGaps) && sides.every((half, i) => widths[i] > page.width * 0.15 && half.length >= 5 &&
             half.filter(line => line.x1 - line.x0 > widths[i] * 0.75 && line.words.length > 2).length > half.length * 0.5);
         if (isFull) return true;
         // Spaces of justified text can stand one under the other, too
@@ -6630,12 +6638,6 @@ class PdfParser {
                 (median(half.map(line => line.words.length)) >= 3 || (wraps >= 8 && wraps >= close * 0.8)); // (a narrow column holds two)
             return { wraps, isProse };
         });
-        // (The gap before a side's first word is the strip. A justified line of few words is stretched evenly)
-        const isStretched = (line, { left, right }) => {
-            const gaps = line.words.slice(1).map(word => word.gap);
-            return Math.abs(line.x0 - left) <= line.size * 4 && line.x1 >= right - 1.5 && least(gaps) >= most(gaps) * 0.8;
-        };
-        const hasGaps = (half, i) => half.filter(line => line.words.slice(LIST_MARKER.test(line.words[0].text) ? 2 : 1).some(word => word.gap > line.size * 2) && !isStretched(line, areas[i])).length > half.length * 0.3;
         if (sides.every((half, i) => (hasGaps(half, i) ? this.splitsAgain(half, areas[i], page, depth) : wrapped[i].isProse)) &&
             wrapped[0].wraps + wrapped[1].wraps >= 3) return true;
         const main = wrapped.findIndex(({ isProse, wraps }, i) => isProse && wraps >= 6 && widths[i] > page.width * 0.3 && !hasGaps(sides[i], i));
@@ -6670,9 +6672,13 @@ class PdfParser {
      * where the next word had no room or ending at one edge. Numbers, dates and amounts are always rows.
      */
     areRows(halves, areas) {
-        // (A total under them, on one side only, is no row to judge the others by)
+        // (Totals under them, on one side only, are no rows to judge the others by)
         const isTotal = (line, other) => line.words.length > 1 && line.y > other[other.length - 1].y + line.size && /\d(?:\s*(?:TL|TRY|[₺$€]))?$/.test(line.text) && line.words.some(word => word.gap > line.size * 1.2);
-        const sides = halves.map((half, i) => (half.length > 3 && isTotal(half[half.length - 1], halves[1 - i]) ? half.slice(0, -1) : half));
+        const sides = halves.map((half, i) => {
+            let end = half.length;
+            while (end > 3 && isTotal(half[end - 1], halves[1 - i])) end--;
+            return half.slice(0, end);
+        });
         const [first, second] = sides;
         const level = first.filter(line => second.some(({ y }) => Math.abs(y - line.y) <= 1)).length;
         // (A total under them can have no number, or a date none beside it)
