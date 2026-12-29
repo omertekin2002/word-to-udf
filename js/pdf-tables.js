@@ -1651,7 +1651,10 @@ function openTables(rules, fills, page, letters) {
                 const isAtMargin = ({ spans }) => spans.length === 1 && spans[0].from < box.x0 + 8;
                 const isHeadingOver = (line, k) => k > 0 && k < own.length - 1 && isAtMargin(line) && line.y - own[k - 1].y > line.size * 1.8 && own[k + 1].y - line.y > own[k + 1].size * 1.5;
                 const isBetweenTables = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[0].spans.length > 1 && own[own.length - 1].spans.length > 1 && own.some(isHeadingOver);
-                if (isTitle || areApart || isBetweenTables) return null;
+                // (nor are lines of text all across, such as a note and a list, over those names)
+                const isAcross = line => joinSpans(line.spans, line.size * 1.5).length === 1 && line.spans[0].from < box.x0 + (box.x1 - box.x0) * 0.2;
+                const areOver = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[own.length - 1].spans.length > 2 && own.slice(0, -1).every(isAcross);
+                if (isTitle || areApart || isBetweenTables || areOver) return null;
                 const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });

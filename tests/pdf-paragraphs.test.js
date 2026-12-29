@@ -1436,3 +1436,55 @@ test('the last word of an item back at the margin is no label of the items aroun
     const parsed = await convert(page);
     assert.equal(texts(parsed).filter(text => text.endsWith('bugün geri almıştır.')).length, 3, texts(parsed).join(' / '));
 });
+
+test('a label with its value right after it does not take in the label under it, which a tab parts from its own', async () => {
+    const page = new PdfPage();
+    page.text(200, 60, 'ÖRNEKKENT 1. İŞ MAHKEMESİNE', { font: 'B' });
+    page.text(71, 82, 'Dosya No: 2019/499', { size: 11 });
+    [['Vergi No', ': 1234567890'], ['Olay Tarihi', ': 9 Ocak 2020'], ['İlgili Dosya', ': 2018/9505'], ['Alacaklı', ': Örnek Kişi']]
+        .forEach(([label, value], i) => page.text(71, 94.7 + i * 17.7, label, { size: 11 }).text(176, 94.7 + i * 17.7, value, { size: 11 }));
+    page.paragraph(180, prose('Birinci', 60), { size: 11 });
+    const found = texts(await convert(page));
+    assert.ok(found.includes('Dosya No: 2019/499') && found.includes('Vergi No→: 1234567890'), found.join(' / '));
+});
+
+test('a last page of a quotation and a list keeps their places though one item reaches further than the quotation', async () => {
+    const pages = [new PdfPage(), new PdfPage(), new PdfPage()];
+    for (const page of pages.slice(0, 2)) {
+        let y = 80;
+        for (const start of ['Birinci', 'İkinci', 'Üçüncü', 'Dördüncü']) y = page.paragraph(y, prose(start, 50), { left: 57, right: 540, size: 11, leading: 14, indent: 35 }) + 8;
+    }
+    const [, , last] = pages;
+    last.text(75, 80, 'CEZA KOŞULU', { font: 'B', size: 11 });
+    let y = last.paragraph(100, prose('Alıntı', 55), { left: 113.6, right: 511.3, justify: true, size: 11, leading: 13 }) + 12;
+    last.text(75, y, 'SONUÇ', { font: 'B', size: 11 });
+    y += 24;
+    for (const mark of ['a)', 'b)', 'c)']) {
+        last.text(84, y, mark, { size: 11 });
+        y = last.paragraph(y, prose('Örnek', 26, mark === 'b)' ? 5 : 0), { left: 96.8, right: 524, size: 11, leading: 17 }) + 10;
+    }
+    last.text(92.4, y + 10, prose('Bu', 6), { size: 11 });
+    const quote = layoutOf(find(await convert(...pages), 'Alıntı'));
+    assert.ok(Math.abs(quote[1] - (113.6 - 57)) <= 2 && Math.abs(quote[3] - (540 - 511.3)) <= 4, quote.join(' '));
+});
+
+test('a list whose items stand close does not hide that paragraphs have space between them', async () => {
+    const page = new PdfPage();
+    const block = { left: 47, right: 532, leading: 15 };
+    const [one, two, three] = ['Birinci', 'İkinci', 'Üçüncü'].map((start, i) => prose(start, 44, i * 3));
+    let y = page.paragraph(80, one, block) + 8;
+    // Its first line ends a sentence a little short of the edge, where the next word had no room
+    const first = 'Diğer taraftan devralan ortak depodaki sayım örneği ekte sunulan yazıyla belgelemiş.';
+    const end = 47 + widthOf(first, 12);
+    assert.ok(end > 515 && end < 524, String(end));
+    page.text(47, y, first);
+    y = page.paragraph(y + 15, prose('Bu', 40), block) + 8;
+    for (const [i, start] of ['Aynı', 'Kayda', 'Ortak'].entries()) {
+        page.text(65, y, '-');
+        y = page.paragraph(y, prose(start, 13, i * 2), { ...block, left: 83 });
+    }
+    page.paragraph(page.paragraph(y + 8, two, block) + 8, three, block);
+    const parsed = await convert(page);
+    const found = texts(parsed);
+    assert.ok(found.some(text => text.includes('belgelemiş. Bu')), found.join(' / '));
+});

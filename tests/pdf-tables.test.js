@@ -1998,3 +1998,26 @@ test('the last line of a row that a page\'s end cut belongs to it, though nothin
     assert.equal(others.length, 0);
     assert.ok(viewOf(table).some(text => /yazıyla almış ve bu belgeye göre rayiç/.test(text)), viewOf(table).join(' / '));
 });
+
+test('a note and a list between a ruled table and the names over the next one belong to neither', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [72, 520, 9.5];
+    const rows = [['Tarih', 'Açıklama', 'Belge No', 'Tutar'], ['05.01.2022', 'Baskı ve cilt', 'C-4719', '48.882,02'], ['22.01.2025', 'Yazılım bakımı', 'A-2169', '38.677,77'], ['TOPLAM', '', '', '1.712.482,69']];
+    let y = page.paragraph(80, BODY) + 20;
+    const place = (cells, starts, at, options) => cells.forEach((text, i) => text && page.text(starts[i], at, text, options));
+    page.line(left, y, right, y);
+    for (const cells of rows) {
+        place(cells, [77, 200, 360, 450], y + 12, { size });
+        y += 17;
+        page.line(left, y, right, y);
+    }
+    page.text(77, y + 12, '* Tutarlara örnek vergi dâhil değildir.', { size: 8 });
+    ['a. Örnek kişiler ölçüm sonuçlarını kurala aykırı olarak sunmuştur.', 'b. Deneme kişisi adına sözleşme düzenlenmiştir ve sunulmuştur.', 'c. Kuruluş fatura asıllarını gerekçe göstermeksizin geri almıştır.']
+        .forEach((text, i) => page.text(77, y + 38 + i * 13, text, { size }));
+    y += 90;
+    place(['No', 'Vade Tarihi', 'Ödenecek Tutar', 'Bakiye'], [110, 230, 350, 470], y, { size: 8, font: 'B' });
+    page.line(left, y + 4, right, y + 4);
+    for (let i = 0; i < 6; i++) place([`${i + 1}`, `0${i + 1}.02.2021`, `${i + 2}13,78`, `${i + 4}31,98`], [112, 230, 350, 470], y + 15 + i * 12, { size: 8 });
+    const tables = tablesOf(await convert([page]));
+    assert.ok(!tables.flatMap(viewOf).some(text => /Örnek kişiler|Tutarlara|Kuruluş/.test(text)), tables.flatMap(viewOf).join(' / '));
+});

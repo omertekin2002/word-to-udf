@@ -4101,6 +4101,8 @@ class PdfParser {
         let right = furthest;
         let isSure = justified;
         let isApart = false;
+        // Whether only its longest line shows the right edge: what is justified ends further in
+        let isFurthest = false;
         if (titled !== undefined) {
             right = titled;
             isSure = true;
@@ -4110,6 +4112,7 @@ class PdfParser {
             // (Words too long for their lines run out of a text whose other lines all end level)
             const isLevel = long.filter(line => Math.abs(line.x1 - ends.value) <= 1.5).length >= long.length * 0.6 && !outer.some(at => at > ends.value + 1.5);
             right = [ends.value, ...outer.filter(at => at > ends.value)].find(isRare) || (isLevel ? ends.value : furthest);
+            isFurthest = right === furthest && furthest > ends.value + 1.5;
         } else if (edge.count >= 2 && edge.count >= outward.length * 0.6 && edge.from - left > width * 0.35 &&
             lines.filter(line => line.x1 > edge.to).length <= Math.max(1, lines.length * 0.1)) {
             // Anywhere up to where the next words would have fitted; equal margins are the likeliest
@@ -4157,7 +4160,7 @@ class PdfParser {
         const middle = !justified && Math.abs((left + right - width) / 2) < 12 ? width / 2 : null;
         // and so does any place between those where they may have ended
         const ragged = isSure && !justified ? { left, right, from: Math.min(right, edge.from), to: Math.max(right, edge.to) } : null;
-        return { left, right, justified, middle, ragged, isSure, isApart };
+        return { left, right, justified, middle, ragged, isSure, isApart, isFurthest };
     }
 
     /**
@@ -4258,7 +4261,7 @@ class PdfParser {
         const isQuotation = ({ page, area }) => area.left > main.left + 4 && area.right < main.right - 4 &&
             (linesOf(page).length <= 8 || linesOf(page).some(line => Math.abs(line.x1 - main.right) <= 1.5));
         const own = group.map(page => ({ page, area: areaOf([page], group) }))
-            .filter(({ page, area }) => area.isSure && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
+            .filter(({ page, area }) => area.isSure && !area.isFurthest && page.lines.length >= 5 && !isSetIn({ page, area }) && !isQuotation({ page, area }));
         if (own.length === 0) return;
         // (Where uneven lines only show between which places they end, the other's edge can be among those,
         // unless it is as far off as the left one, as with margins that change sides)
@@ -4890,6 +4893,8 @@ class PdfParser {
                 // (A date under a date is the next entry's)
                 const isDate = words => words.length === 1 && /^\d{1,2}[./-]\d{1,2}[./-]\d{4}$/.test(words[0].text);
                 if (isDate(over.label) && isDate(own.label)) return false;
+                // (Nor does one with its value right after it, "Dosya No: 2019/499")
+                if (over.label.some(word => /\p{L}:$/u.test(word.text))) return false;
                 return hasNoRoom(over.label, own.label[0], start - lines[i].size * 1.2) && !/[:.;]$/.test(over.label[over.label.length - 1].text) &&
                     !LIST_MARKER.test(over.label[0].text) && !LIST_MARKER.test(own.label[0].text) && isBold(over.label) === isBold(own.label);
             };
@@ -5498,8 +5503,8 @@ class PdfParser {
      * another as wide is drawn below, and all the text between the two stands over them
      */
     isTableTop({ at, from, to }, line, page) {
-        if (from < line.x0 + line.size || to < line.x1 + line.size * 4) return false;
-        const next = page.rules.filter(rule => rule.horizontal && rule.at > at + line.size && Math.abs(rule.from - from) <= 1 && Math.abs(rule.to - to) <= 1).sort((a, b) => a.at - b.at)[0];
+        if (from < line.x0 + line.size || to < line.x1 + line.size * 2) return false;
+        const next = joinRules(page.rules.filter(rule => rule.horizontal)).filter(rule => rule.at > at + line.size && Math.abs(rule.from - from) <= 1 && Math.abs(rule.to - to) <= 1).sort((a, b) => a.at - b.at)[0];
         const rows = next ? page.lines.filter(({ y }) => y > Math.max(at, line.y) && y < next.at) : [];
         return rows.length > 1 && rows.every(({ x0, x1 }) => x0 >= from - 1 && x1 <= to + 1);
     }
@@ -7134,7 +7139,10 @@ class PdfParser {
         const hanging = pairs.filter(([line, below]) => below.x0 - line.x0 > 8 && below.x0 - line.x0 < 100 && !startsWithMarker(line) && !startsWithMarker(below) &&
             !line.words.some(word => word.tab) && (!SENTENCE_END.test(line.text) || ORDINAL_END.test(line.text)) && isFull(line, below));
         for (const [line, below] of pairs) below.hangsAlike = hanging.filter(([first, next]) => isNear(first.x0, line.x0) && isNear(next.x0, below.x0)).length > 1;
-        const ends = pairs.filter(([line, below]) => Math.abs(line.size - below.size) <= 0.6 && !line.words.some(word => word.tab) && line.x1 + this.neededRoom(line, below) < line.right - line.size * 2);
+        // (A list's items stand close where paragraphs don't, and so does what is signed at the right)
+        const left = least(lines.map(({ x0 }) => x0));
+        const isApart = ([line, below]) => startsWithMarker(below) || line.x0 > left + (line.right - left) * 0.5;
+        const ends = pairs.filter(([line, below]) => !isApart([line, below]) && Math.abs(line.size - below.size) <= 0.6 && !line.words.some(word => word.tab) && line.x1 + this.neededRoom(line, below) < line.right - line.size * 2);
         const going = pairs.filter(([line, below]) => this.goesOn(line, below) && isFull(line, below)).map(([line, below]) => ({ size: line.size, pitch: below.y - line.y }));
         const wrapped = going.map(({ pitch }) => pitch);
         const isSpaced = ([line, below]) => below.y - line.y > median(wrapped) + 1.2;
