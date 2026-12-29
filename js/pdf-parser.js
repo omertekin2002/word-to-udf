@@ -7446,9 +7446,10 @@ class PdfParser {
         const isUnderItem = isFull && (isUsual || !(last.pitches || []).length) && startsWithMarker(first) && first.words.length > 1 && !startsWithMarker(line) && first.words[1].x0 > first.x0 + SAME_POSITION && Math.abs(line.x0 - first.words[1].x0) <= 0.6;
         // (nor does the value beside a label, where its next line starts right under it)
         const isUnderValue = isFull && isUsual && group.length === 1 && !line.words.some(word => word.tab) && first.words.some(word => word.tab && Math.abs(word.x0 - line.x0) <= 0.6);
-        // (and so does one back at the margin under a first line set in, as far below as other sentences go on)
+        // (and so does one back at the margin under a first line set in, as far below as other sentences go on: one
+        // of them will do under a line stretched to the edge, which no paragraph ends with)
         const isBack = isFull && group.length === 1 && !line.isItem && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
-            (last.pitches || []).filter(other => Math.abs(other - pitch) <= 0.3).length > 1;
+            (last.pitches || []).filter(other => Math.abs(other - pitch) <= 0.3).length > (last.right - last.x1 <= 0.5 && this.isStretched(last) ? 0 : 1);
         const isOpen = goesOn || isUnderItem || isUnderValue || isBack || (isFull && (!SENTENCE_END.test(last.text) || !this.isFinished(last, line)));
         const largest = Math.max(line.size, ...line.words.flatMap(word => word.chars.map(char => char.size)));
         const slack = usual => (isOpen || isUneven ? usual * 0.31 : 1.5) + (largest - line.size) * 1.2;

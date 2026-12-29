@@ -2109,3 +2109,26 @@ test('the line over a table\'s further rows on the next page is not written as a
     const lines = Array.from(parsed.elements).filter(({ type }) => type === 'paragraph').map(({ runs }) => runs.map(({ text }) => text || '').join(''));
     assert.ok(!/^_{10}/.test(lines.find(text => /_{10}|Deneme/.test(text)) || ''), lines.join(' / '));
 });
+
+test('a header under a line, a heading and a title over a table as wide are no row of it', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [50, 458, 9];
+    const middle = (y, text, options) => page.text((left + right - widthOf(text, options.size)) / 2, y, text, options);
+    page.line(left, 38, right, 38);
+    middle(47, 'Örnek Mahallesi, Deneme Sokak No:34/27', { size });
+    middle(59, 'EK-1 LİSTE VE ÇİZELGELER', { size: 9.5, font: 'B' });
+    page.text(left, 104, 'Kusur Oranları', { size: 9.5, font: 'B' });
+    const rows = [['Ödeme Şekli', 'Örnek belgeye göre belirlenir'], ['Demirbaşlar', 'Kombi'], ['Kefil', 'Örnek Kişi'], ['Kullanım Şekli', 'Konut olarak'], ['Adres', 'Deneme Sokak No:20']];
+    let y = 113;
+    page.line(left, y, right, y);
+    for (const [label, value] of rows) {
+        page.text(55, y + 15, label, { size, font: 'B' }).text(178, y + 15, value, { size });
+        if (label === 'Ödeme Şekli') page.text(178, y + 27, 've ayrıca bildirilir', { size });
+        y += label === 'Ödeme Şekli' ? 40 : 34;
+        page.line(left, y, right, y);
+    }
+    page.paragraph(y + 40, BODY);
+    const [table] = tablesOf(await convert([page]));
+    assert.equal(viewOf(table).length, rows.length, viewOf(table).join(' / '));
+    assert.ok(!viewOf(table).some(text => /Mahallesi|EK-1|Kusur/.test(text)), viewOf(table).join(' / '));
+});

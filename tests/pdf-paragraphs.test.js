@@ -1507,3 +1507,18 @@ test('a page of little but a list and a quotation set in keeps the margins of th
     const quote = layoutOf(find(await convert(...pages), 'Alıntı'));
     assert.ok(Math.abs(quote[1] - 40) <= 2 && Math.abs(quote[3] - (right - 510)) <= 5, quote.join(' '));
 });
+
+test('a line stretched to the edge goes on in the next one, though that stands a little further down', async () => {
+    const page = new PdfPage();
+    const [left, right, leading] = [72, 524, 15.75];
+    let y = 80;
+    for (const start of ['Birinci', 'İkinci', 'Üçüncü']) y = page.paragraph(y, prose(start, 40), { left, right, leading, justify: true, indent: 35 }) + 8;
+    const first = 'Bu nedenle örnek şirket gecikmiş kira bedelini kısmen imzalamıştır.';
+    page.text(left + 35, y, first, { wordSpacing: (right - left - 35 - widthOf(first, 12)) / (first.split(' ').length - 1) });
+    y = page.paragraph(y + 18, prose('Uzlaştırmacılardan', 4), { left, right, leading: 18 }) + 8;
+    // One more sentence goes on as far down
+    y = page.paragraph(y, prose('Eser', 13), { left, right, leading: 18, justify: true, indent: 35 }) + 8;
+    page.paragraph(y, prose('Dördüncü', 40), { left, right, leading, justify: true, indent: 35 });
+    const found = texts(await convert(page));
+    assert.ok(found.some(text => text.includes('imzalamıştır. Uzlaştırmacılardan')), found.join(' / '));
+});
