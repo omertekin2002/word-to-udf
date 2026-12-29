@@ -4130,12 +4130,12 @@ class PdfParser {
             right = Math.max(left + 1, trimmed, mirrored);
         }
         // A line in the middle between two places shows that the text goes from the one to the other, as a line
-        // drawn there does, or a footer with a text at each end
+        // drawn there does, a table under its title, or a footer with a text at each end
         const isBetween = to => lines.some(line => isSetIn(line) && Math.abs(line.x0 + line.x1 - left - to) <= 1);
         if (!justified && lines.some(isSetIn)) {
             // (Lines that wrapped show between which two places it ends)
             const isOpen = to => to >= furthest - 1 && (!isSure || to < edge.to);
-            const drawn = strokes().filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
+            const drawn = [...strokes(), ...tables.map(({ x0, x1 }) => ({ from: x0, to: x1 }))].filter(({ from, to }) => Math.abs(from - left) <= 1 && isOpen(to) && to - from > width * 0.5 && isBetween(to));
             if (drawn.length > 0) right = drawn[0].to;
             // (and so does the longest line, past where most seemed to end)
             else if (isSure && furthest > right + SAME_POSITION && isBetween(furthest)) right = furthest;
@@ -8347,7 +8347,8 @@ class PdfParser {
             type: 'table', rows, xs, areaLeft: page.area.left, openEdges: xs.filter((x, i) => table.down[i].rules.every(rule => rule.virtual)), top: table.y0, bottom: table.y1, columnWidths: this.widthsOf(xs), page: page.number,
             isOpenAtTop: isOpenAt(table, true), isOpenAtFoot: isOpenAt(table, false),
             // Rows with no line between them: then a page's end without one says nothing
-            hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual))
+            hasOpenRows: table.across.slice(1, -1).some(({ rules }) => rules.every(rule => rule.virtual)),
+            hasOpenColumns: table.down.length > 2 && table.down.slice(1, -1).every(({ rules }) => rules.every(rule => rule.virtual))
         };
     }
 
@@ -8669,8 +8670,9 @@ class PdfParser {
         }
         const xs = this.sharedColumns(table, next);
         if (!xs) return false;
-        if (xs !== table.xs) for (const row of table.rows) this.fitColumns(row, xs);
-        for (const row of next.rows) this.fitColumns(row, xs);
+        // (As many columns are the same ones, wherever each page's text put the places between them)
+        if (table.xs.length !== xs.length) for (const row of table.rows) this.fitColumns(row, xs);
+        if (next.xs.length !== xs.length) for (const row of next.rows) this.fitColumns(row, xs);
         Object.assign(table, { xs, columnWidths: this.widthsOf(xs) });
 
         const heading = this.repeatedRows(table, next);
@@ -8733,6 +8735,12 @@ class PdfParser {
         if (a.xs.length === b.xs.length && a.xs.every((x, i) => Math.abs(x - b.xs[i]) <= reachOf(i) || isBetweenTexts(i))) return a.xs;
         const isAsWide = Math.abs(a.xs[0] - b.xs[0]) <= reach && Math.abs(a.xs[a.xs.length - 1] - b.xs[b.xs.length - 1]) <= reach;
         if (!isAsWide) return null;
+        // Where no line parts the columns, each page's own text tells about where they part
+        if (a.xs.length === b.xs.length && a.hasOpenColumns && b.hasOpenColumns && !(this.isBoldRow(b.rows[0]) && this.rowText(a.rows[0]) !== this.rowText(b.rows[0]))) {
+            const isWithin = ({ rows }, xs) => rows.every(({ cells }) => cells.every(({ box }) => box.lines.every(({ x0, x1 }) => x0 >= xs[box.column] - 1 && x1 <= xs[box.right] + 1)));
+            const shared = isWithin(b, a.xs) ? a.xs : isWithin(a, b.xs) ? b.xs : null;
+            if (shared) return shared;
+        }
         const [few, many] = a.xs.length <= b.xs.length ? [a.xs, b.xs] : [b.xs, a.xs];
         const [first, second] = [a.rows[0], b.rows[0]].map(row => this.rowText(row));
         const isRepeated = /[\p{L}\p{N}]/u.test(first) && first === second;
@@ -8747,6 +8755,12 @@ class PdfParser {
         const isRepeated = next.rows.length > 1 && /[\p{L}\p{N}]/u.test(this.rowText(next.rows[0])) && table.type === 'table' && this.rowText(table.rows[0]) === this.rowText(next.rows[0]);
         const boxes = next.rows[isRepeated ? 1 : 0].cells.map(({ box }) => box.y1 - box.y0);
         return Math.max(usual, least(boxes) * 1.05);
+    }
+
+    /** Whether all of a row's text is bold, as a heading's */
+    isBoldRow(row) {
+        const lines = row.cells.flatMap(({ box }) => box.lines);
+        return lines.length > 0 && lines.every(({ words }) => words.every(({ chars }) => chars.every(char => char.bold)));
     }
 
     /** Whether both tables are copies of one form, filled in anew on each page: the same labels all the way down */
