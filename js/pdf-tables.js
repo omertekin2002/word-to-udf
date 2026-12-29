@@ -1298,8 +1298,8 @@ function rowsByText(lines, xs, isRuled = false, end = null) {
                             const step = own[i].y - own[known.last].y;
                             // (Further apart, they are paragraphs)
                             const wrap = isSpaced && step <= pitch + reach ? Math.min(0.6, wrapCost(known.cell, cell, widest[k], size)) : wrapCost(known.cell, cell, widest[k], size);
-                            // (A line without the row's label can begin a paragraph, with more room before it)
-                            if (own[i].cells[0] && k > 0) widestStep = Math.max(widestStep, step);
+                            // (A line without the row's label, or with one in the middle, can begin a paragraph, with more room before it)
+                            if (mode !== 'middle' && own[i].cells[0] && k > 0) widestStep = Math.max(widestStep, step);
                             inside += step < pitch - reach ? 4 : step <= pitch + reach ? wrap : step <= pitch * 2.1 ? 1.3 + (wrap > 2.2 ? wrap : 0) : 5;
                             Object.assign(known, { last: i, cell });
                         } else {
@@ -1458,7 +1458,13 @@ function gridByText(parts, known = [], end = null) {
     const spans = parts.flat().flatMap(line => line.spans);
     // Of a strip whose place the colors tell, the text's own guess isn't needed
     const isSame = (a, b) => !spans.some(({ from, to }) => ![a, b].some(x => from < x - 1 && to > x + 1) && (from + to) / 2 > Math.min(a, b) && (from + to) / 2 < Math.max(a, b));
-    let xs = [...known, ...(namedColumns(parts.flat()) || clearStrips(parts.flat())).filter(x => !known.some(other => isSame(x, other)))].sort((a, b) => a - b);
+    // Between two known edges, texts that are never beside each other are one column's: a name in its middle over those at its left
+    const isBeside = x => {
+        const [left, right] = [most(known.filter(other => other < x)), least(known.filter(other => other > x))];
+        const areIn = (line, from, to) => line.spans.some(span => span.from >= from - 1 && span.to <= to + 1);
+        return parts.some(lines => lines.some(line => areIn(line, left, x) && lines.some(other => Math.abs(other.y - line.y) < line.size * 0.95 && areIn(other, x, right))));
+    };
+    let xs = [...known, ...(namedColumns(parts.flat()) || clearStrips(parts.flat())).filter(x => !known.some(other => isSame(x, other)) && (known.length === 0 || isBeside(x)))].sort((a, b) => a - b);
     for (;;) {
         const cut = cutAtColumns(parts.flatMap((lines, part) => lines.map(line => ({ ...line, part }))), xs);
         let own = parts.map((lines, i) => partHeadings(joinCells(cut.filter(({ part }) => part === i), xs), xs));
@@ -1751,6 +1757,13 @@ function besideLines(between, over, under, own) {
     return { heading: rowAt(over, true).reverse(), rest: rowAt(under, false) };
 }
 
+/** The lines with texts that have room between them in one column, at the same places again (those of justified lines aren't): they are in columns of their own */
+function looseLines(lines, xs) {
+    const loose = lines.map(({ spans, size }) => spans.filter((span, i) => i > 0 && span.from - spans[i - 1].to > size && !xs.some(x => x >= spans[i - 1].to - 1 && x <= span.from + 1)));
+    const isAgain = (span, i) => loose.some((others, k) => k !== i && others.some(({ from }) => Math.abs(from - span.from) <= 1));
+    return lines.filter((line, i) => loose[i].some(span => isAgain(span, i)));
+}
+
 /**
  * Whether rows of text that only two lines or a frame show are a table's, not labels, a list, prose or a form
  * @param {Object} grid - See gridByText
@@ -1759,10 +1772,7 @@ function besideLines(between, over, under, own) {
 function isPlainGrid({ xs, parts, rows }, own) {
     const lines = parts.flat();
     const all = rows.flatMap(part => part.rows);
-    // Texts with room between them in one column, at the same places again (those of justified lines aren't), are a grid of their own
-    const loose = own.map(({ spans, size }) => spans.filter((span, i) => i > 0 && span.from - spans[i - 1].to > size && !xs.some(x => x >= spans[i - 1].to - 1 && x <= span.from + 1)));
-    const isAgain = (span, i) => loose.some((others, k) => k !== i && others.some(({ from }) => Math.abs(from - span.from) <= 1));
-    if (loose.filter((spans, i) => spans.some(span => isAgain(span, i))).length > Math.max(1, own.length * 0.2)) return false;
+    if (looseLines(own, xs).length > Math.max(1, own.length * 0.2)) return false;
     return all.length > 1 && all.filter(row => filledIn(row, xs) > 1).length >= Math.max(2, all.length * 0.6) && !isLabelList(lines, xs) && !areProse(lines, xs);
 }
 
@@ -1795,7 +1805,8 @@ function isNumberGrid({ xs, rows: [{ rows }] }) {
  */
 function isRuledGrid({ xs, rows }) {
     const parts = rows.filter(part => part.rows.length > 0);
-    const single = parts.filter(part => part.rows.length === 1 && filledIn(part.rows[0], xs) > 1);
+    // (With texts level with each other: a blank and the next title are no row)
+    const single = parts.filter(part => part.rows.length === 1 && part.rows[0].some(line => filledIn([line], xs) > 1));
     const all = parts.flatMap(part => part.rows);
     const names = parts[0].rows[parts[0].rows.length - 1];
     const body = all.slice(all.indexOf(names) + 1);
@@ -1831,9 +1842,9 @@ function rowTable(own, bounds, page, edges) {
     if (own.length === 1 && !named) return null;
     const isAlone = Boolean(named) && (own.length === 1 || named.heading.length === inside.length);
     const found = !isAlone ? besideLines(between, over, under, own) : own.length === 1 ? named : { ...named, heading: [] };
-    // (A page's header, its first text, reaches from one end of its line to the other, or isn't in bold)
+    // (A page's header, its first text, reaches from one end of its line to the other, isn't in bold or stands nearer to the paper's edge than text begins)
     const isHeader = found.heading.length > 0 && !page.lines.some(({ y }) => y < found.heading[0].y - found.heading[0].size * 0.5) &&
-        (found.heading.some(({ spans }) => spans.length > 1 && spans[0].from - x0 <= 2 && x1 - spans[spans.length - 1].to <= 2) || (!isAlone && !isBold(found.heading)));
+        (found.heading.some(({ spans }) => spans.length > 1 && spans[0].from - x0 <= 2 && x1 - spans[spans.length - 1].to <= 2) || (!isAlone && !isBold(found.heading)) || found.heading[0].y - found.heading[0].size < 42.5);
     const heading = isHeader && !isAlone ? [] : found.heading;
     // Text from one edge to the other, whatever its spaces, is a paragraph's after the table: a cell has margins
     const isStretched = ({ spans }) => spans[0].from - x0 <= 1.5 && x1 - spans[spans.length - 1].to <= 1.5;
@@ -1849,6 +1860,14 @@ function rowTable(own, bounds, page, edges) {
     const gridOfParts = () => gridByText([...(heading.length > 0 ? [heading] : []), ...between, ...(rest.length > 0 ? [rest] : [])], edges, x1);
     let grid = gridOfParts();
     if (isAlone) {
+        // Names to sign under can follow it, in columns of their own (but a justified line can have a wide space after each word)
+        const isStretchedOut = ({ spans }) => spans.length > grid.xs.length + 3 && spans.filter(({ words }) => words.length === 1).length > spans.length * 0.6;
+        const [apart] = looseLines(rest.filter(line => !isStretchedOut(line)), grid.xs);
+        if (apart) {
+            rest = rest.slice(0, rest.indexOf(apart));
+            if (rest.length === 0) return null;
+            grid = gridOfParts();
+        }
         // Its last row is the one before a wider step, or before a text by itself
         const { rows, gap } = grid.rows[1];
         const isNext = (row, step) => step <= gap * 1.1 + 1 || (step <= gap * 1.5 && filledIn(row, grid.xs) > Math.max(1, grid.xs.length * 0.6));
@@ -1858,6 +1877,11 @@ function rowTable(own, bounds, page, edges) {
         const kept = rest.slice(0, sum(rows.slice(0, count).map(row => row.length)));
         if (kept.length === 0) return null;
         if (kept.length < rest.length) {
+            // Texts whose next line had no room on their last aren't at their end there
+            const [above, below] = byColumn(rest.slice(kept.length - 1, kept.length + 1), grid.xs);
+            const widest = grid.xs.concat(0).map((_, k) => most(byColumn(kept, grid.xs).map(({ cells }) => (cells[k] ? cells[k].to - cells[k].from : 0)), 0));
+            const isCut = below.y - above.y <= above.size * 1.5 && below.cells.some((cell, k) => cell && above.cells[k] && above.cells[k].words.length > 4 && wrapCost(above.cells[k], cell, widest[k], above.size) === 0);
+            if (isCut) return null;
             rest = kept;
             grid = gridOfParts();
         }
@@ -1933,7 +1957,8 @@ function splitByText(table, page) {
     const inside = down.slice(1, -1);
     if (inside.some(({ rules }) => rules.some(rule => !rule.virtual))) return null;
     const parts = ys.slice(1).map((y, i) => textSpans(page.lines, { x0: table.x0, x1: table.x1, y0: ys[i], y1: y }));
-    if (across.length < 4 && inside.length === 0 && hasProseAcross(parts.flat(), table.x1 - parts.flat()[0].size * 0.5)) return null;
+    const [line] = parts.flat();
+    if (line && across.length < 4 && inside.length === 0 && hasProseAcross(parts.flat(), table.x1 - line.size * 0.5)) return null;
     cutFullCells(parts.flat());
     const grid = gridByText(parts, inside.map(({ at }) => at), table.x1);
     if (grid.xs.length === 0 || grid.xs.length >= MAX_TABLE_COLUMNS || (inside.length === 0 && cutsSentences(grid))) return null;
@@ -2332,8 +2357,7 @@ function tableStart(page, next) {
     }
     if (under.length === 0 || under[0].spans.length < 2) return null;
     const last = under[under.length - 1];
-    const begins = textRows(under, xs.slice(1, -1), true);
-    const rows = [[heading], ...begins.map((start, i) => under.slice(start, begins[i + 1]))];
+    const rows = [[heading], ...rowsByText(under, xs.slice(1, -1), false, x1).rows];
     const drawn = joinRules(page.rules.filter(rule => rule.horizontal && rule.from >= x0 - RULE_JOIN && rule.to <= x1 + RULE_JOIN));
     const edge = (at, low, high) => {
         const near = drawn.filter(rule => isBetween(rule.at, low, high)).sort((a, b) => Math.abs(a.at - at) - Math.abs(b.at - at));

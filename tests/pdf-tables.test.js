@@ -1462,6 +1462,52 @@ test('lines that part the sections of a page make no table of what stands betwee
     for (const text of texts) assert.ok(found.includes(text), found);
 });
 
+test('names to sign under after columns of prose under a line leave these whole', async () => {
+    const texts = ['Kira bedelleri aylardır ödenmemiş, davalıya gönderilen ihtar sonuçsuz kalmış ve kiralanan bugüne kadar boşaltılmamıştır. Alacak belgelerle sabittir.',
+        'Ödemeler elden yapılmış, davacı bunları kabul ederek makbuz vermemiştir. Tahliye istemi haksız olup davanın reddi gerekir. Tanıklarımız dinlenmelidir.'];
+    const target = page().line(72, 154, 522, 154);
+    writeCells(target, [72, 300], [['DAVACI', 'DAVALI']], 150, { size: 10, font: 'B' });
+    texts.forEach((text, i) => target.paragraph(168, text, { left: 72 + i * 228, right: 290 + i * 228, size: 10, leading: 13 }));
+    for (const x of [72, 220, 400]) target.line(x, 250, x + 100, 250);
+    writeCells(target, [72, 220, 400], [['01.02.2024', '01.02.2024', 'İmza'], ['Ali Deneme', 'Ece Deneme', 'Can Örnek'], ['Davacı Vekili', 'Davalı', 'Tanık']], 262, { step: 13, size: 10 });
+    const found = outline(await convert(target)).join('\n').replace(/\s+/g, ' ');
+    for (const text of texts) assert.ok(found.includes(text), found);
+});
+
+test('a frame around nothing, or around room for a picture, is read', async () => {
+    const parsed = await convert(down(across(page(), [150, 206]), [72, 522], [150, 206]));
+    assert.equal(outline(parsed).filter(text => text === BODY).length, 2);
+});
+
+test('the rows of a table are kept where the next page has another with the same heading', async () => {
+    const rows = [['Kira bedelleri aylardır ödenmemiş olup|alacak sabittir.', 'Ödemeler elden yapılmış ve davacı bunları|kabul ederek makbuz vermemiştir. Tahliye|istemi haksızdır.'],
+        ['Davalıya gönderilen ihtar sonuçsuz kalmış ve|kiralanan bugüne kadar boşaltılmamıştır.|Alacak belgelerle sabit olup kabulü|gerekir.', 'İhtar tebliğ edilmemiş olup temerrüt şartı|gerçekleşmemiştir. Tanıklar dinlenmelidir.'],
+        ['Kiralanan onarım gerektirecek biçimde|kullanılmış, bedeli ödenmemiştir.', 'Onarım bedeli kiraya verene aittir ve bu yönde|bir anlaşma yoktur.']];
+    const written = own => {
+        const target = page({ after: 0 }).fill(72, 120, 522, 133, '0.85 0.9 0.95').line(72, 120, 522, 120);
+        writeCells(target, [76, 317], [['İddia', 'Yanıt']], 130, { font: 'B' });
+        const end = writeCells(target, [76, 317], own, 143, { step: 12.5, leading: 10.4 });
+        return target.line(72, end - 8, 522, end - 8);
+    };
+    const parsed = await convert([written(rows), written([rows[2], rows[0], rows[1]])]);
+    const tables = Array.from(parsed.elements).filter(({ type }) => type === 'table');
+    assert.deepEqual(tables.map(({ rows }) => rows.length), [4, 4]);
+});
+
+test('a name in the middle over texts at the left of a colored column makes no column of its own', async () => {
+    const target = page().line(72, 120, 522, 120).line(72, 218, 522, 218);
+    const xs = [72, 184, 297, 410, 522];
+    xs.slice(1).forEach((x, i) => { for (const y of [120, 158, 182, 206]) target.fill(xs[i], y, x, y === 120 ? 146 : y + 12, y === 120 ? '0.8 0.85 0.9' : '0.9 0.95 1'); });
+    target.text(120, 136, 'Ay', { size: 9, font: 'B' }).text(265, 130, 'Kira Bedeli (TL)', { size: 9, font: 'B' }).text(456, 136, 'Fark', { size: 9, font: 'B' })
+        .text(225, 142, 'Ödenen', { size: 9, font: 'B' }).text(356, 142, 'Ödenecek', { size: 9, font: 'B' });
+    const rows = [['Nisan 2015', '793.550,67', '10.803,07', '26.343,99'], ['Mayıs 2017', '44.177,96', '415.410,06', '388,03'], ['Mart 2020', '540,53', '541,92', '36.934,55'],
+        ['Ekim 2021', '510,29', '22.103,54', '404.641,47'], ['Mart 2022', '888.964,36', '698.671,63', '961,35'], ['Eylül 2023', '998,36', '781,83', '444,71']];
+    writeCells(target, xs.map(x => x + 4), rows, 155, { step: 12, size: 9 });
+    const [table] = Array.from((await convert(target)).elements).filter(({ type }) => type === 'table');
+    assert.equal(table.columnWidths ? table.columnWidths.length : viewOf(table).at(-1).split(' · ').length, 4);
+    assert.ok(rows.every(row => viewOf(table).includes(row.join(' · '))), viewOf(table).join('\n'));
+});
+
 test('blanks to sign on over names are no heading of a table', async () => {
     const target = page().line(72, 160, 522, 160).line(95, 160.2, 195, 160.2).line(330, 160.2, 430, 160.2);
     writeCells(target, [95, 330], [['Davacı Vekili', 'Davalı'], ['Ali Deneme', 'Veli Örnek'], ['01.02.2024', '01.02.2024']], 174, { step: 14, size: 11 });
