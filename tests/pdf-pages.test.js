@@ -1693,7 +1693,7 @@ test('a name broken by the page\'s end over a line drawn again stays in its cell
     assert.ok(!all.some(text => text.includes('____')), all.join('\n').slice(-900));
     const [table] = tablesIn(parsed);
     assert.equal(table.rows.length, 4);
-    assert.ok(all.includes('Deneme Konut Yapı Kooperatifi Şubesi'), all.slice(-8).join('\n'));
+    assert.ok(all.some(text => text.includes('| Deneme Konut Yapı Kooperatifi Şubesi]')), all.slice(-8).join('\n'));
 });
 
 test('the line a page starts with again over the rest of a row is no blank in its sentence', async () => {

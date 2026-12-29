@@ -1613,3 +1613,30 @@ test('items on a page of their own stand in from the margin of the text, where t
     const item = find(parsed, '1.');
     assert.ok(Math.abs(item.leftIndent - 64) <= 1.5, String(item.leftIndent));
 });
+
+test('the only sentence set in under a table is one paragraph where its lines stand nearer than what follows', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [71, 524, 11];
+    for (const y of [100, 120, 140]) page.line(left, y, right, y);
+    for (const x of [left, 220, right]) page.line(x, 100, x, 140);
+    page.text(76, 114, 'Vade', { size }).text(225, 114, '25.01.2021', { size }).text(76, 134, 'Tutar', { size }).text(225, 134, '904,48 TL', { size });
+    const first = 'Örnek belge ile tapu kaydı birlikte değerlendirildiğinde temerrüt oluşmuştur.';
+    page.text(left + 35, 162, first, { size }).text(left, 181, 'Uzlaştırmacılar sonuçları süresinde almıştır.', { size });
+    page.text(left, 208, 'Evet / Hayır', { size }).text(left, 235, 'Adı Soyadı:', { size });
+    assert.ok(right - left - 35 - widthOf(first, size) < widthOf(' Uzlaştırmacılar', size));
+    const found = texts(await convert(page));
+    assert.ok(found.some(text => text.includes('oluşmuştur. Uzlaştırmacılar')), found.join(' / '));
+});
+
+test('a paragraph of one line that ends with the number of a note is no start of the next one', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [71, 524, 11];
+    let y = page.paragraph(80, prose('Birinci', 60), { left, right, size, leading: 13.3 }) + 4;
+    const first = 'Örnek kanunun ilgili maddesi gereğince sözleşme bütün taraflar için geçerliliğini korur.';
+    assert.ok(right - left - widthOf(first, size) < widthOf(' Uzlaştırmacıların', size));
+    page.text(left, y, first, { size }).text(left + widthOf(first, size), y - 4, '2', { size: 7 });
+    y = page.paragraph(y + 17.3, 'Uzlaştırmacıların yaptığı keşifte hesap bilirkişisi tapu senedini dürüstlük kuralına aykırı olarak talep etmiştir.', { left, right, size, leading: 13.3 }) + 4;
+    page.paragraph(y, prose('Üçüncü', 60), { left, right, size, leading: 13.3 });
+    const found = texts(await convert(page));
+    assert.ok(found.some(text => text.startsWith('Uzlaştırmacıların')), found.join(' / '));
+});

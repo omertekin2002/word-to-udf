@@ -6764,9 +6764,11 @@ class PdfParser {
 
     /** Whether a line ends a sentence: "5." and "Av." don't before small letters, nor does "m." before a number */
     isFinished(line, below) {
-        const { text } = line.words[line.words.length - 1];
+        const { chars, text } = line.words[line.words.length - 1];
+        // (The number of a note after the full stop is no word)
+        const mark = chars.length - 1 - chars.findLastIndex(char => !(/\d/.test(char.text) && char.size < line.size * 0.85 && char.y < line.y - line.size * 0.1));
         const isTied = TIED_WORD.test(text) && !/[)]$/.test(text) && (/^["“”'‘(]?\p{Ll}/u.test(below.text) || (/\p{Ll}\.$/u.test(text) && /^\d/.test(below.text)));
-        return SENTENCE_END.test(line.text) && !isTied && !ORDINAL_END.test(line.text);
+        return SENTENCE_END.test(mark > 0 ? line.text.slice(0, -mark) : line.text) && !isTied && !ORDINAL_END.test(line.text);
     }
 
     /**
@@ -7484,7 +7486,8 @@ class PdfParser {
         if (pitch <= 0) return false;
         const size = Math.max(line.size, last.size);
         // A raised mark or a larger word pushes lines apart; else the least more is space between paragraphs
-        const isUneven = [last, line].some(({ words, size: own }) => words.some(({ chars }) => chars.some(char => char.size > own * 1.05 || char.size < own * 0.85)));
+        // (one raised in the line above has its room over that one)
+        const isUneven = [last, line].some(({ words, y, size: own }) => words.some(({ chars }) => chars.some(char => char.size > own * 1.05 || (char.size < own * 0.85 && !(y === last.y && char.y < y - own * 0.1)))));
         // (a line that starts under the text of an item, whose own had no more room, goes on with it)
         const first = group[0];
         const isUsual = (last.pitches || []).some(other => Math.abs(other - pitch) <= 0.7);
@@ -7493,9 +7496,11 @@ class PdfParser {
         const isUnderValue = isFull && isUsual && group.length === 1 && !line.words.some(word => word.tab) && first.words.some(word => word.tab && Math.abs(word.x0 - line.x0) <= 0.6);
         // (and so does one back at the margin under a first line set in, as far below as other sentences go on: one
         // of them will do under a line stretched to the edge, which no paragraph ends with)
+        // (or nearer to it than to what follows, where no sentence shows how far that is)
+        const isNearer = !(last.pitches || []).length && !last.isItem && Boolean(ahead) && ahead.y - line.y > pitch + size * 0.4 && pitch <= size * 1.8 && this.weightOf(last) === this.weightOf(line) && this.isFinished(line, ahead);
         const isBack = isFull && group.length === 1 && !line.isItem && Math.abs(line.x0 - area.left) <= 0.6 && last.x0 > line.x0 + 8 &&
-            (last.pitches || []).filter(other => Math.abs(other - pitch) <= 0.3).length > (last.right - last.x1 <= 0.5 && this.isStretched(last) ? 0 : 1);
-        const isOpen = goesOn || isUnderItem || isUnderValue || isBack || (isFull && (!SENTENCE_END.test(last.text) || !this.isFinished(last, line)));
+            (isNearer || (last.pitches || []).filter(other => Math.abs(other - pitch) <= 0.3).length > (last.right - last.x1 <= 0.5 && this.isStretched(last) ? 0 : 1));
+        const isOpen = goesOn || isUnderItem || isUnderValue || isBack || (isFull && !this.isFinished(last, line));
         const largest = Math.max(line.size, ...line.words.flatMap(word => word.chars.map(char => char.size)));
         const slack = usual => (isOpen || isUneven ? usual * 0.31 : 1.5) + (largest - line.size) * 1.2;
         if (group.length > 1) {
