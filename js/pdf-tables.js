@@ -1913,9 +1913,11 @@ function rowTable(own, bounds, page, edges) {
             inside.some(({ y, size, spans }) => at - y > 0 && at - y < size * 1.5 && spans.some(span => span.from >= from - 1)));
         return shorter.some((rule, i) => shorter.some((other, k) => k > i && other.at - rule.at > 3 && Math.abs(other.from - rule.from) <= RULE_JOIN));
     };
-    if (own.length > 2 && edges.length === 0 && !isRuledGrid(grid) && !isParted()) return null;
+    // Columns of prose that weren't found as the page's own are read across outside a table, and one after the other in it
+    const hasColumns = () => grid.parts.some(part => part.filter(({ spans }) => spans.filter(({ words }) => words.length > 3).length > 1).length > 2);
+    if (own.length > 2 && edges.length === 0 && !isRuledGrid(grid) && !isParted() && !hasColumns()) return null;
     // Between a page's header over a line and one under the first part of its text, labels with their values are no table
-    if (!isAlone && heading.length > 0 && !isBold(heading) && xs.length < 3 && between.some(part => part.length > 2) && (isLabelList(inside, xs) || !standsOver(heading, inside, xs))) return null;
+    if (!isAlone && heading.length > 0 && !isBold(heading) && xs.length < 3 && between.some(part => part.length > 2) && (isLabelList(inside, xs) || !standsOver(heading, inside, xs)) && !hasColumns()) return null;
     const across = [
         ...(heading.length > 0 ? [{ at: heading[0].y - heading[0].size * 1.1, rules: [] }] : []), ...own,
         ...(rest.length > 0 ? [{ at: rest[rest.length - 1].y + rest[rest.length - 1].size * 0.4, rules: [] }] : [])

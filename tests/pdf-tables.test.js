@@ -1537,6 +1537,20 @@ test('the last lines of columns of prose over a line are no heading of the label
     for (const text of read) assert.ok(found.includes(text), found);
 });
 
+test('columns of prose between lines are read one after the other also under a signature', async () => {
+    const columns = [['Tazminat itiraz süre bordro. Fesih madde', 'delil fesih bordro davacı kanun ihtar kira', 'davacı ihtar davalı alacak. Bilirkişi noter', 'davalı davacı kira süre madde belge madde', 'işçi. Taraf tanık bordro davalı bordro madde', 'vekil ödeme belge ihtar tanık işçi belge', 'noter. Delil itiraz karar davacı tazminat', 'beyan rapor süre tanık.'],
+        ['Talep karar taraf taraf davalı davacı. Alacak', 'tebliğ taraf vekil sözleşme sözleşme delil', 'ücret kanun. Bilirkişi davacı beyan işçi alacak', 'belge.']];
+    const target = page({ after: 0 });
+    [436, 491, 657].forEach(y => target.line(72, y, 523, y));
+    writeCells(target, [72, 390], [['Sayı: 49', 'Can Misal'], ['Ankara', 'Naz Deneme']], 414, { step: 14 });
+    writeCells(target, [83, 346], [['01.02.2024', 'İmza'], ['Ece Misal', 'Can Misal'], ['Davacı Vekili', 'Davalı']], 450, { step: 14 });
+    target.text(72, 506, 'DAVACI', { size: 10, font: 'B' }).text(299, 506, 'DAVALI', { size: 10, font: 'B' });
+    columns.forEach((lines, k) => lines.forEach((line, i) => target.text(72 + k * 227, 521 + i * 13, line, { size: 10 })));
+    target.text(72, 632, 'Adresi:', { size: 10 }).text(72, 650, 'VEKİL SÜRE KARAR', { size: 10, font: 'B' });
+    const found = outline(await convert(target)).join('\n').replace(/\s+/g, ' ');
+    for (const lines of columns) assert.ok(found.includes(lines.join(' ')), found);
+});
+
 test('blanks to sign on over names are no heading of a table', async () => {
     const target = page().line(72, 160, 522, 160).line(95, 160.2, 195, 160.2).line(330, 160.2, 430, 160.2);
     writeCells(target, [95, 330], [['Davacı Vekili', 'Davalı'], ['Ali Deneme', 'Veli Örnek'], ['01.02.2024', '01.02.2024']], 174, { step: 14, size: 11 });
