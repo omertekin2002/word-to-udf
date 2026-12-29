@@ -1535,6 +1535,7 @@ class PdfParser {
         this.takeSideNumbers(written);
         this.partDrawnNumbers(written);
         this.textSize = heaviestGroup(written.flatMap(page => page.chars.map(char => [char.size, char.x1 - char.x0])), 0.3).value;
+        this.markRunningRules(written);
         for (const [i, page] of written.entries()) {
             if (await isStopped()) return null;
             this.keepLightText(page);
@@ -5608,6 +5609,28 @@ class PdfParser {
         if (!rowsOf(page.chars).some(row => after.has(keyOf(row)) && Math.abs(after.get(keyOf(row))[0].x0 - row[0].x0) <= 1.5)) return;
         const [own, follower] = [page, next].map(({ chars, ...rest }) => ({ ...rest, chars, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
         page.start = tableStart(own, follower);
+    }
+
+    /**
+     * Mark the one line across a page that parts its header or footer from the text, which can be as wide as
+     * a table's: another page has it at the same place, with the same text beyond it
+     */
+    markRunningRules(pages) {
+        const found = pages.flatMap(page => [true, false].flatMap(isTop => {
+            // From the page's edge on; a line can be drawn twice
+            const across = page.rules.filter(rule => rule.horizontal && rule.to - rule.from >= page.width * 0.3).sort((a, b) => (isTop ? a.at - b.at : b.at - a.at));
+            const [first] = across;
+            if (!first || (isTop ? first.at > page.height * 0.15 : first.at < page.height * 0.85)) return [];
+            const all = across.filter(rule => Math.abs(rule.at - first.at) <= 1);
+            const { at: next = NaN } = across[all.length] || {};
+            if (page.rules.some(rule => !rule.horizontal && rule.from < first.at + 1 && rule.to > first.at - 1)) return [];
+            const chars = page.chars.filter(char => char.text !== ' ' && (isTop ? char.y < first.at : char.y - char.size * 0.5 > first.at));
+            const text = chars.map(char => (/\d/.test(char.text) ? '' : `${char.text}${Math.round(char.y)}`)).sort().join('');
+            return text === '' ? [] : [{ page, isTop, text, all, next, at: first.at, from: first.from, to: most(all.map(({ to }) => to)) }];
+        }));
+        // (Two at the same places are a table's)
+        const isSame = (a, b) => a.page !== b.page && a.isTop === b.isTop && a.text === b.text && !(Math.abs(a.next - b.next) <= 0.6) && ['at', 'from', 'to'].every(key => Math.abs(a[key] - b[key]) <= 0.6);
+        for (const own of found) if (found.some(other => isSame(own, other))) for (const rule of own.all) rule.isRunning = true;
     }
 
     /** Find the last row of a table, or the rest of one, that only the page before shows to be a table's: see tableEnd */

@@ -1649,3 +1649,29 @@ test('a table goes on over a page whose foot had no room for its next row, thoug
     assert.equal(tables.length, 1);
     assert.equal(tables[0].rows.length, 8);
 });
+
+test('the line over a footer, as wide as the tables over it, is neither a table\'s nor a blank between its pages', async () => {
+    const pages = [new PdfPage(), new PdfPage()];
+    const size = 10;
+    const write = (page, ys, rows) => rows.forEach((row, i) => {
+        if (i === 0) page.line(72, ys[0], 523, ys[0]);
+        page.line(72, ys[i + 1], 523, ys[i + 1]);
+        row.forEach((text, k) => page.text([80, 200, 400][k], ys[i] + 13, text, { size, font: i === 0 ? 'B' : 'T' }));
+    });
+    const heading = ['Taraf', 'Delil', 'Durumu'];
+    for (const page of pages) page.line(72, 790, 523, 790).text(72, 804, 'İmza', { size }).right(523, 804, 'İmza', { size });
+    pages[0].paragraph(90, prose('Metin', 380));
+    write(pages[0], [690, 708, 726], [heading, ['Davalı', 'Vergi levhası', 'Celp edilecek']]);
+    write(pages[1], [72, 90, 108, 126], [heading, ['Davacı', 'Kira sözleşmesi', 'Sunuldu'], ['Davacı', 'Mesaj dökümü', 'Sunuldu']]);
+    pages[1].paragraph(170, prose('Kiracı', 40));
+    // One with lines only between its rows
+    [['Adresi', 'Zafer Mahallesi, İstasyon Sokak'], ['Kefil', 'Yok'], ['Bedeli', '26.150,78 TL'], ['Cinsi', 'Mesken']].forEach(([label, value], i) => {
+        const page = pages[1].text(79, 400 + i * 18, label, { size, font: 'B' }).text(215, 400 + i * 18, value, { size });
+        if (i < 3) page.line(72, 405 + i * 18, 523, 405 + i * 18);
+    });
+    pages[1].text(72, 466, '* Tutarlara KDV dâhil değildir.', { size: 9 });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.deepEqual(tablesIn(parsed).map(({ rows }) => rows.length), [4, 4]);
+    const all = texts(parsed.elements);
+    assert.ok(!all.some(text => text.includes('____')) && all.includes('* Tutarlara KDV dâhil değildir.'), all.join('\n').slice(-900));
+});

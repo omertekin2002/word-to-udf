@@ -2705,7 +2705,7 @@ function withoutFalseRows(table, chars) {
  */
 function findPageTables(page) {
     const letters = new LetterRows(page.chars);
-    const rules = joinRules([...page.rules, ...thickRules(page, letters)]);
+    const rules = joinRules([...page.rules.filter(rule => !rule.isRunning), ...thickRules(page, letters)]);
     const [across, down] = [true, false].map(horizontal => new RuleRows(rules.filter(rule => rule.horizontal === horizontal)));
     const ruling = rules.filter(rule => !isTextRule(rule, letters, across, down));
     let found = [];
