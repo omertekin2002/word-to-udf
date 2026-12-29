@@ -5639,12 +5639,13 @@ class PdfParser {
     /** Find the last row of a table, or the rest of one, that only the page before shows to be a table's: see tableEnd */
     markTableEnd(page, before) {
         if (!before || page.column || page.chars.length === 0 || before.chars.length === 0) return;
-        // Making lines takes time: only where the page starts between two lines as wide as one near the other's end
+        // Making lines takes time: only where the page starts between two lines as wide as one near the other's end, or under one
         const isLevel = (one, other) => Math.abs(one.from - other.from) <= RULE_JOIN && Math.abs(one.to - other.to) <= RULE_JOIN;
         const wide = ({ rules }) => joinRules(rules.filter(rule => rule.horizontal)).filter(({ from, to }) => to - from > page.width * 0.3);
         const first = wide(page).filter(({ at }) => at < page.height * 0.4);
         const last = wide(before).filter(({ at }) => at > before.height * 0.6);
-        if (!first.some((rule, i) => first.slice(i + 1).some(other => isLevel(rule, other)) && last.some(other => isLevel(rule, other)))) return;
+        const isFirst = ({ at }) => !page.chars.some(char => char.y < at && char.y > page.height * 0.12);
+        if (!first.some((rule, i) => (isFirst(rule) || first.slice(i + 1).some(other => isLevel(rule, other))) && last.some(other => isLevel(rule, other)))) return;
         const [own, previous] = [page, before].map(({ chars, ...rest }) => ({ ...rest, tables: null, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
         const { table, top } = tableEnd(own, { ...previous, chars: before.chars });
         Object.assign(page, { end: table, tableTop: top });
@@ -8880,13 +8881,20 @@ class PdfParser {
             others.every(({ cells }) => !cells[k] || cells[k].vMergeContinue || this.cellText(cells[k]) !== '');
         const isOnlyRest = isAlwaysFilled(0) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart &&
             written.every(({ cell, text }) => isProse(text) && isProse(this.cellText(cell)));
+        // or a name, whose next word had no room beside the last
+        const isBrokenName = written.length === 1 && isAlwaysFilled(0) && !above.cells[0].vMergeStart && !above.cells[0].vMergeContinue && !below.cells[0].vMergeStart && written.every(({ cell, other }) => {
+            const [last, first] = [cell.blocks[cell.blocks.length - 1], other.blocks[0]];
+            const [end] = (last.lines || []).slice(-1);
+            const [start] = first.lines || [];
+            return Boolean(end && start) && this.runsOnInto(last, first) && end.words.length > 1 && /\p{L}$/u.test(end.text) && /^\p{L}/u.test(start.text) && end.x1 + this.neededRoom(end, start) >= cell.box.area.right - 1.5;
+        });
         // Nor is a row begun where a sentence of several lines has no end yet and a cell that all others fill is done
         const isUnfinished = pairs.some((_, k) => isAlwaysFilled(k)) && written.every(({ cell, other, text }) => {
             const { lines, runs } = cell.blocks[cell.blocks.length - 1];
             return Boolean(lines) && lines.length > 1 && lines[0].words.length > 2 && /[\p{L},]\s*$/u.test(runs.map(run => run.text || '').join('')) &&
                 isProse(text) && this.runsOnInto(cell.blocks[cell.blocks.length - 1], other.blocks[0]);
         });
-        const isCut = written.length > 0 && (isOnlyRest || isUnfinished || (written.every(carriesOn) && (isUnlabelled || written.some(isLong))));
+        const isCut = written.length > 0 && (isOnlyRest || isBrokenName || isUnfinished || (written.every(carriesOn) && (isUnlabelled || written.some(isLong))));
         // Without a line at the page's end, the rows' other lines tell that a row goes on, if its
         // first text isn't followed by another one
         const isOpen = table.isOpenAtFoot && next.isOpenAtTop && !table.hasOpenRows && !next.hasOpenRows && written.length > 0 && written.every(pair => filled.includes(pair)) &&

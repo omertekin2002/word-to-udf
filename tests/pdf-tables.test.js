@@ -2841,3 +2841,18 @@ test('a table that a title stands in the middle over shows where uneven lines of
     const caption = Array.from(parsed.elements).find(element => element.runs && textOf(element) === title);
     assert.equal(caption.alignment, 'center');
 });
+
+test('a long stretched paragraph between lines drawn cell by cell is a row of the table over it', async () => {
+    const page = new PdfPage();
+    const ys = [100, 118, 136, 154, 172, 270];
+    for (const y of ys) page.line(72, y, 187, y).line(187, y, 523, y);
+    [['Yetki', 'Ankara'], ['Süre', 'Bir yıl'], ['Bedel', '12.500,00 TL'], ['Teslim', 'Elden']].forEach(([label, value], i) => page.text(77, ys[i] + 13, label, { size: 10, font: 'B' }).text(192, ys[i] + 13, value, { size: 10 }));
+    page.text(77, 186, 'Uyuşmazlık', { size: 10, font: 'B' });
+    ['Oysa muhasebe yetkilisi teklif mektubunu iş saatleri içinde', 'yenilemiştir ve kefil örneklerini sözleşmelerindeki', 'askıya almış olup bu nedenle ilgili birimin bilgisi dışında'].forEach((text, i) => {
+        page.text(192, 186 + i * 13, text, { size: 10, wordSpacing: (321 - widthOf(text, 10)) / (text.split(' ').length - 1) });
+    });
+    page.text(192, 225, 'teslim almıştır.', { size: 10 }).text(192, 248, 'Ayrıca teslim edilmiştir.', { size: 10 }).paragraph(300, BODY);
+    const [table] = tablesOf(await convert(page));
+    assert.equal(table.rows.length, 5);
+    assert.match(viewOf(table)[4], /^Uyuşmazlık · Oysa .* almıştır\.\|Ayrıca teslim edilmiştir\.$/);
+});

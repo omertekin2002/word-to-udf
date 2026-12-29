@@ -2251,7 +2251,15 @@ function tableRuns(stack, from, to, page) {
     };
     // Or columns of prose between them, which are read by themselves
     const hasColumns = i => (page.others || []).some(({ top, bottom }) => top > stack[from + i].at - 1 && bottom < stack[from + i + 1].at + 1);
-    const hasProse = i => hasColumns(i) || hasProseAcross(whole[i], stack[from].to);
+    // (nor are the items of a list, each a bullet beside text that goes on under itself, a row's)
+    const isList = lines => {
+        const items = lines.filter(({ spans: [first, ...rest] }) => rest.length > 0 && first.words.length === 1 && /^[^\p{L}\p{N}]$/u.test(first.words[0].text));
+        const starts = items.map(({ spans }) => spans[1].from);
+        const isUnder = ({ spans: [first] }) => Math.abs(first.from - starts[0]) <= 1.5;
+        const own = lines.slice(lines.indexOf(items[0]), lines.indexOf(items[items.length - 1]));
+        return items.length > 1 && own.length >= items.length && starts.every(x => Math.abs(x - starts[0]) <= 1.5) && own.every(line => items.includes(line) || isUnder(line));
+    };
+    const hasProse = i => hasColumns(i) || hasProseAcross(whole[i], stack[from].to) || isList(whole[i]);
     if (to - from < 2) return endsInHeading(0) || hasProse(0) ? [[from, from], [to, to]] : [[from, to]];
     const xs = clearStrips(parts.flat());
     const rows = parts.map(lines => rowsByText(joinCells(lines, xs), xs).rows);
@@ -2273,7 +2281,10 @@ function tableRuns(stack, from, to, page) {
     };
     // (Names in the middle over short texts at the left leave strips inside a column, and so do the wide spaces
     // of stretched text)
-    const isOther = (above, below) => above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1 && most(countsOf(above, 1.5)) !== most(countsOf(below, 1.5));
+    // (nor have lines drawn cell by cell, all with the same cells, two tables between them)
+    const cellsOf = ({ parts: own = [] }) => own.map(rule => Math.round(rule.from)).join();
+    const isOneGrid = (stack[from].parts || []).length > 1 && stack.slice(from, to + 1).every(rule => cellsOf(rule) === cellsOf(stack[from]));
+    const isOther = (above, below) => !isOneGrid && above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1 && most(countsOf(above, 1.5)) !== most(countsOf(below, 1.5));
     return starts.flatMap((start, k) => {
         const end = k < seams.length ? seams[k] : to - from;
         const own = [];
@@ -2598,6 +2609,21 @@ function tableStart(page, next) {
 }
 
 /**
+ * The line a page starts with again where a table broke, though nothing shows the table itself: as wide as the
+ * last one of the page before, with text right under both. Under a blank to write on is none
+ * @returns {?Object}
+ */
+function openTop(page, before) {
+    const linesOf = ({ rules }) => joinRules(rules.filter(rule => rule.horizontal && !rule.isRunning)).sort((a, b) => a.at - b.at);
+    const isOver = ({ at, from, to }, { lines }) => lines.some(line => line.y > at && line.y - at < line.size * 1.8 && line.x0 < to && line.x1 > from);
+    const [top] = linesOf(page);
+    const last = linesOf(before).pop();
+    const isLevel = top && last && last.at > before.height * 0.6 && Math.abs(top.from - last.from) <= RULE_JOIN && Math.abs(top.to - last.to) <= RULE_JOIN;
+    const isFirst = isLevel && !page.lines.some(line => line.y < top.at && line.y > page.height * 0.12);
+    return isFirst && isOver(top, page) && isOver(last, before) ? top : null;
+}
+
+/**
  * The end of a table at the top of a page, too short to be told by itself: one row, or the rest of one, between
  * two lines as wide as the table that ends the page before, with its texts in that one's columns
  * @param {Object} page
@@ -2605,23 +2631,30 @@ function tableStart(page, next) {
  * @returns {{table: ?Object, top: ?Object}} The table; or only the line over it, where there is more to it than that
  */
 function tableEnd(page, before) {
-    const none = { table: null, top: null };
+    const none = { table: null, top: openTop(page, before) };
     const over = findPageTables(before).tables.pop();
     if (!over || over.xs.length < 3 || over.ys.length < 3 || over.y1 < before.height * 0.6) return none;
     const { x0, x1, xs } = over;
     const isBeside = ({ from, to }) => Math.abs(from - x0) <= RULE_JOIN && Math.abs(to - x1) <= RULE_JOIN;
     // (Only a footer can stand under it on that page, and only a header over it on this one)
     if (before.lines.some(line => line.y > over.y1 + line.size && line.y < before.height * 0.92)) return none;
-    const drawn = joinRules(page.rules.filter(rule => rule.horizontal)).filter(isBeside).sort((a, b) => a.at - b.at);
+    const drawn = joinRules(page.rules.filter(rule => rule.horizontal && !rule.isRunning)).filter(isBeside).sort((a, b) => a.at - b.at);
     const [top, bottom] = drawn;
-    if (!bottom || page.lines.some(line => line.y < top.at && line.y > page.height * 0.12)) return none;
-    const lines = cutSpans(textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0: top.at, y1: bottom.at }), xs.slice(1, -1));
+    if (!top || page.lines.some(line => line.y < top.at && line.y > page.height * 0.12)) return none;
+    const under = cutSpans(textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0: top.at, y1: bottom ? bottom.at : Infinity }), xs.slice(1, -1));
+    // Without a line under them, only the first ones, as close as in a cell, in a column further on: the rest of a row
+    const isRest = (line, i) => line.spans.every(({ from }) => from >= xs[1] - 1) && line.y - (i > 0 ? under[i - 1].y : top.at) < line.size * 1.6;
+    const after = under.findIndex((line, i) => !isRest(line, i));
+    const lines = bottom || after < 0 ? under : under.slice(0, after);
+    if (lines.length === 0) return { table: null, top };
     const spans = lines.flatMap(line => line.spans);
     const isInColumn = ({ from, to }) => xs.some((x, i) => i > 0 && from >= xs[i - 1] - 1 && to <= x + 1);
     // (One text all along the first column can be anything between two lines)
-    const isRow = drawn.length === 2 && spans.every(isInColumn) && lines.every(line => isSetAsIn(over, before, line)) && spans.some(({ from }) => from >= xs[1]);
+    const isRow = drawn.length <= 2 && spans.every(isInColumn) && lines.every(line => isSetAsIn(over, before, line)) && spans.some(({ from }) => from >= xs[1]);
     if (!isRow) return { table: null, top };
-    const table = makeTable([top, bottom].map(rule => ({ at: rule.at, rules: [rule] })), xs.map(at => ({ at, rules: [virtualRule(false, at, top.at, bottom.at)] })));
+    const last = lines[lines.length - 1];
+    const end = bottom || virtualRule(true, last.y + last.size * 0.4, x0, x1);
+    const table = makeTable([top, end].map(rule => ({ at: rule.at, rules: [rule] })), xs.map(at => ({ at, rules: [virtualRule(false, at, top.at, end.at)] })));
     return { table, top };
 }
 

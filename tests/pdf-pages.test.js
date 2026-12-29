@@ -1675,3 +1675,51 @@ test('the line over a footer, as wide as the tables over it, is neither a table\
     const all = texts(parsed.elements);
     assert.ok(!all.some(text => text.includes('____')) && all.includes('* Tutarlara KDV dâhil değildir.'), all.join('\n').slice(-900));
 });
+
+test('a name broken by the page\'s end over a line drawn again stays in its cell', async () => {
+    const pages = [new PdfPage(), new PdfPage()];
+    const size = 11;
+    const xs = [77, 150, 320, 402];
+    pages[0].paragraph(80, prose('Metin', 380));
+    const rows = [['Kâtip', 'Ayşe Örnek', 'Süre', '2 hafta'], ['Tarihi', '19 Şubat 2015', 'Dosya No', '2015/509'], ['Talep', '542,12 TL', 'Celse', '4'], ['Harç', '570,95 TL', 'Taraf', 'Deneme Konut Yapı']];
+    rows.forEach((row, i) => {
+        const y = 690 + i * 20;
+        row.forEach((text, k) => pages[0].text(xs[k], y, text, { size, font: k % 2 ? 'T' : 'B' }));
+        pages[0].line(72, y - 14, 523, y - 14);
+    });
+    pages[1].line(72, 72, 523, 72).text(402, 85, 'Kooperatifi Şubesi', { size }).paragraph(120, prose('Kiracı', 60));
+    const { parsed } = await convertPdf(buildPdf(pages));
+    const all = texts(parsed.elements);
+    assert.ok(!all.some(text => text.includes('____')), all.join('\n').slice(-900));
+    const [table] = tablesIn(parsed);
+    assert.equal(table.rows.length, 4);
+    assert.ok(all.includes('Deneme Konut Yapı Kooperatifi Şubesi'), all.slice(-8).join('\n'));
+});
+
+test('the line a page starts with again over the rest of a row is no blank in its sentence', async () => {
+    const pages = [new PdfPage(), new PdfPage()];
+    const size = 9;
+    pages[0].paragraph(80, prose('Metin', 380), { right: 430 });
+    pages[0].line(72, 740, 430, 740).text(77, 751, '13-10-2023', { size, font: 'B' }).text(155, 751, 'Bu nedenle kurul üyesi internet sitesindeki yazıyı bu kez önceden', { size });
+    pages[1].line(72, 72, 430, 72).text(155, 83, 'haber vererek reddetmiştir.', { size }).text(155, 97, 'İcra memuru tapu senedini onay alınmadan ödememiştir.', { size });
+    pages[1].text(77, 110, '19/01/2020', { size, font: 'B' }).text(155, 110, 'Noter kâtibi anahtarları reddetmiştir.', { size }).line(72, 116, 430, 116).paragraph(150, prose('Kiracı', 60), { right: 430 });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    const all = texts(parsed.elements);
+    assert.ok(all.some(text => text.includes('önceden haber vererek')) && !all.some(text => text.includes('____')), all.slice(-7).join('\n'));
+});
+
+test('a list between a table\'s last line and the line under a title is no row', async () => {
+    const page = new PdfPage();
+    const size = 11;
+    page.line(72, 100, 523, 100).line(72, 126, 523, 126);
+    ['Ağustos 2015', '21.620,65', '20.723,43', '981,26'].forEach((text, k) => page.text([76, 200, 320, 440][k], 116, text, { size }));
+    let y = 150;
+    for (const start of ['Zamanaşımı:', 'Bildirimler:', 'Tanıklar:']) {
+        page.text(72, y, '-', { size });
+        y = page.paragraph(y, prose(start, 30), { left: 90, right: 523, size, justify: true }) + 6;
+    }
+    page.centered(y + 14, 'Manevi Tazminat', { size, font: 'B' }).line(72, y + 20, 523, y + 20).paragraph(y + 50, prose('Metin', 30), { size });
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.ok(tablesIn(parsed).every(({ rows }) => rows.length < 2));
+    assert.ok(texts(parsed.elements).some(text => /^-.*Bildirimler: /.test(text)), texts(parsed.elements).join('\n'));
+});
