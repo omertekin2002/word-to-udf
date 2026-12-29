@@ -2437,7 +2437,7 @@ class PdfParser {
             // The mark of an item right before the line it is level with, under a heading or another item's text
             const isMark = ([part]) => LIST_MARKER.test(part.chars.map(({ text }) => text).join('').trim()) && part.length <= 5 &&
                 block.some((line, i) => i > 0 && Math.abs(line.y - part.y) <= 0.5 && isBetween(line.x0 - part.x1, 0, line.size * 5) &&
-                    (BULLET.test(part.chars.map(({ text }) => text).join('').trim()) || Math.abs(line.x0 - block[0].x0) > 1.2 || this.hadRoom(block, i - 1) || (block[i - 1].chars.every(char => char.bold) && !line.chars.some(char => char.bold))));
+                    (BULLET.test(part.chars.map(({ text }) => text).join('').trim()) || Math.abs(line.x0 - block[0].x0) > 1.2 || this.hadRoom(block, i - 1) || (block[i - 1].chars.every(char => char.bold) && !line.chars.every(char => char.bold || char.text === ' '))));
             for (const column of this.textColumns(beside)) {
                 const rows = this.rowsBeside(block, column) || [];
                 const isOff = ({ label }) => label.every(part => block.every(({ y }) => Math.abs(y - part.y) > part.size * 0.17));
@@ -4443,7 +4443,7 @@ class PdfParser {
         if (!isFirst && previous && !previous.picture) {
             // Text and tables go on only from the foot of a page to the top of the next. A table also
             // stops where its next row didn't fit.
-            const nextRow = first.type === 'table' ? (first.bottom - first.top) / first.rows.length * 1.5 : 0;
+            const nextRow = first.type === 'table' ? this.roomForRow(first, last) : 0;
             const startsAtTop = first.top - area.top <= littleRoom;
             const runsOn = startsAtTop && room <= Math.max(littleRoom, nextRow);
             const next = previous.page.area.paper === area.paper && startsAtTop && room <= littleRoom ? this.joinedOver(last, first, page, blocks[1]) : null;
@@ -4782,7 +4782,7 @@ class PdfParser {
             if (last && last.type === 'table' && parts.length > 0 && parts[0].type === 'table') {
                 // (A table stops where its next row didn't fit)
                 const [first] = parts;
-                if (room < Math.max(area.pitchOf(area.size) * 1.6, (first.bottom - first.top) / first.rows.length * 1.5) && this.joinTables(last, first, page)) parts.shift();
+                if (room < Math.max(area.pitchOf(area.size) * 1.6, this.roomForRow(first, last)) && this.joinTables(last, first, page)) parts.shift();
             } else if (room < area.pitchOf(area.size) * 1.6) {
                 const joined = this.joinedOver(last, parts[0], page, parts[1]);
                 if (joined) {
@@ -7363,6 +7363,9 @@ class PdfParser {
         if (Math.abs(last.size - line.size) > 1 && !((goesOn || isSplit) && isFull && isAlike)) return false;
         if (!acrossPages && !this.isNextLine(group, line, area, { ahead, isFull, goesOn: goesOn || isSplit })) return false;
         if (this.endsRow(last, line, first)) return false;
+        // A date or a label with text beside it that goes on under itself starts an entry, whatever is over it
+        const isEntry = Boolean(ahead) && ahead.y > line.y && ahead.x0 > line.x0 + SAME_POSITION && line.words.some(word => word.tab && Math.abs(word.x0 - ahead.x0) <= 0.6);
+        if (isEntry && !goesOn && !isSplit && !last.words.some(word => word.tab) && Math.abs(last.x0 - ahead.x0) > SAME_POSITION) return false;
 
         const block = this.centeredBlock([last, line, ...(ahead ? [ahead] : [])], area);
         if (block && !isSplit) return last.x1 - last.x0 + needed >= block.right - block.left - 1.5;
@@ -8705,6 +8708,14 @@ class PdfParser {
         // A frame around text has only its sides, as every table has
         if (!isRepeated && (few.length < 3 || !few.every(x => isIn(x, many)))) return null;
         return [...a.xs, ...b.xs.filter(x => !isIn(x, a.xs))].sort((x, y) => x - y);
+    }
+
+    /** How much room a table's next row can have needed on the page before: under the heading written again, its own height */
+    roomForRow(next, table) {
+        const usual = (next.bottom - next.top) / next.rows.length * 1.5;
+        const isRepeated = next.rows.length > 1 && /[\p{L}\p{N}]/u.test(this.rowText(next.rows[0])) && table.type === 'table' && this.rowText(table.rows[0]) === this.rowText(next.rows[0]);
+        const boxes = next.rows[isRepeated ? 1 : 0].cells.map(({ box }) => box.y1 - box.y0);
+        return Math.max(usual, least(boxes) * 1.05);
     }
 
     /** Whether both tables are copies of one form, filled in anew on each page: the same labels all the way down */

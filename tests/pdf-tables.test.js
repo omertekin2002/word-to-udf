@@ -2132,3 +2132,41 @@ test('a header under a line, a heading and a title over a table as wide are no r
     assert.equal(viewOf(table).length, rows.length, viewOf(table).join(' / '));
     assert.ok(!viewOf(table).some(text => /Mahallesi|EK-1|Kusur/.test(text)), viewOf(table).join(' / '));
 });
+
+test('two tables of dots with an edge at one place are no table together, whatever stands between them', async () => {
+    const page = new PdfPage();
+    const dots = (x0, y0, x1, y1) => {
+        const isAcross = y0 === y1;
+        for (let at = isAcross ? x0 : y0; at < (isAcross ? x1 : y1) + 0.01; at += 1.5) page.fill(isAcross ? at : x0, isAcross ? y0 : at, (isAcross ? at : x0) + 0.75, (isAcross ? y0 : at) + 0.75, '0.25 0.25 0.25');
+    };
+    const table = (xs, ys, rows) => {
+        // (The lines down end a hair under the last one across)
+        for (const y of ys) dots(xs[0], y, xs[xs.length - 1], y);
+        for (const x of xs) dots(x, ys[0] + 0.02, x, ys[ys.length - 1] + 0.02);
+        rows.forEach((row, i) => row.forEach((text, k) => page.text(xs[k] + 5, ys[i] + 14, text, { size: 10 })));
+    };
+    table([72, 165, 478.5], [100, 119.5, 139], [['Aylık Kira', '476,15 TL'], ['Süre', '12 ay']]);
+    const text = 'Arsa sahipleri 19/11/2022 tarihinde fatura asıllarını eksiksiz biçimde talep etmiştir.';
+    for (let i = 0; i < 6; i++) page.text(72, 170 + i * 18, text);
+    const ys = Array.from({ length: 10 }, (_, i) => 300 + i * 16.5);
+    table([72, 123, 243, 370.5, 478.5], ys, ys.slice(1).map((_, i) => [`${i + 1}`, `0${i + 1}.01.2021`, `${400 + i},50 TL`, `${300 + i},25 TL`]));
+    const { parsed } = await convertPdf(buildPdf([page]));
+    assert.deepEqual(tablesOf(parsed).map(({ rows }) => rows.length), [2, 9]);
+    assert.ok(outline(parsed).some(own => !own.startsWith('<') && own.includes(text)));
+});
+
+test('names in the middle over rows at the left are those of one table, in stretched text as well', async () => {
+    const page = new PdfPage();
+    const xs = [72, 190, 308, 426, 544];
+    const size = 10;
+    for (let i = 0; i < 13; i++) page.line(72, 90 + i * 16, 544, 90 + i * 16, 0.75);
+    page.text(260, 101, 'Kira Bedeli (TL)', { font: 'B', size });
+    ['Ay', 'Ödenen', 'Ödenecek', 'Fark'].forEach((text, k) => page.text((xs[k] + xs[k + 1] - widthOf(text, size)) / 2 + 14, 117, text, { font: 'B', size }));
+    [['Mayıs', '85,99', '55,51', '4,12'], ['Ocak', '41,23', '34,03', '68,82'], ['Nisan 2017', '567,75', '788,21', '1.366.562,58'], ['Ekim 2018', '2.413.749,90', '2.055,58', '1.021.112,77'],
+        ['Temmuz 2019', '47.000,57', '465.126,51', '32.050,67'], ['Ekim 2020', '94,11', '709,97', '690.668,15'], ['Ocak 2021', '9.221,27', '31.423,43', '1.494.360,86'],
+        ['Kasım 2022', '5.618,22', '1.826.849,31', '230,06'], ['Mayıs 2023', '16.347,05', '42.548,62', '13.165,43'], ['Ağustos 2024', '702,45', '853,85', '852.318,41']]
+        .forEach((row, i) => row.forEach((text, k) => page.text(xs[k] + 5, 133 + i * 16, text, { size })));
+    const tables = tablesOf((await convertPdf(buildPdf([page]))).parsed);
+    assert.equal(tables.length, 1);
+    assert.ok(tables[0].rows.length > 10, viewOf(tables[0]).join('\n'));
+});

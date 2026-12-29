@@ -1626,3 +1626,26 @@ test('a last page of quotations over a date and a signature at the right keeps t
     const named = start => Array.from(parsed.elements).find(({ runs }) => runs && Array.from(runs).some(({ text }) => text && text.startsWith(start)));
     for (const start of ['Alıntı', 'Aktarma']) assert.ok(named(start).leftIndent > 30, `${start} ${named(start).leftIndent}`);
 });
+
+test('a table goes on over a page whose foot had no room for its next row, though its other rows are low', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const size = 11;
+    const xs = [72, 190, 523];
+    first.paragraph(90, prose('Metin', 300));
+    const write = (page, ys, rows) => {
+        for (const y of ys) page.line(xs[0], y, xs[2], y);
+        for (const x of xs) page.line(x, ys[0], x, ys[ys.length - 1]);
+        rows.forEach(([label, text], i) => {
+            page.text(77, ys[i] + 13, label, { size, font: 'B' });
+            if (i === 0) page.text(195, ys[i] + 13, text, { size, font: 'B' });
+            else page.paragraph(ys[i] + 13, text, { left: 195, right: 518, size, leading: 15 });
+        });
+    };
+    write(first, [574, 592, 610], [['Başlık', 'Değerlendirme'], ['Süre', 'On iki ay.']]);
+    write(second, [72, 90, 250, 268, 286, 304, 322, 340], [['Başlık', 'Değerlendirme'], ['Ceza Koşulu', prose('Taraflar', 90)],
+        ...['Mücbir Sebepler', 'Gizlilik', 'Bildirimler', 'Fesih', 'Yetki'].map(label => [label, 'Uygulanır.'])]);
+    second.paragraph(380, prose('Kiracı', 60));
+    const tables = tablesIn((await convertPdf(buildPdf([first, second]))).parsed);
+    assert.equal(tables.length, 1);
+    assert.equal(tables[0].rows.length, 8);
+});

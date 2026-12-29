@@ -607,3 +607,30 @@ test('a note and a heading between two tables ruled under their rows stay betwee
     const [first] = parsed.elements.filter(({ type }) => type === 'table');
     assert.equal(first.rows.length, 10);
 });
+
+test('the number of an item under a heading in bold stays with its text, though that starts in bold', async () => {
+    const page = new PdfPage();
+    page.text(72, 90, '6098 sayılı TBK, 6100 sayılı HMK ve ilgili mevzuat.');
+    page.text(93, 122, '3. BÖLÜM: Hukuki Deliller', { font: 'B' });
+    page.text(72, 136, '1)').text(93, 136, 'Epikriz', { font: 'B' }).text(93 + widthOf('Epikriz ', 12), 136, 'raporu ve ekleri;');
+    page.text(72, 157, '2)').text(93, 157, '10-09-2017 tarihli kira sözleşmesi;');
+    page.text(72, 178, '3)').text(93, 178, 'Mesaj dökümü;');
+    const all = texts((await convert(page)).elements);
+    assert.ok(all.some(text => /^1\).*Epikriz/.test(text)), all.join('\n'));
+    assert.ok(all.includes('3. BÖLÜM: Hukuki Deliller'), all.join('\n'));
+});
+
+test('a date with its text beside it starts an entry right under the last line of a paragraph', async () => {
+    const page = new PdfPage();
+    let y = page.paragraph(90, prose('Metin', 70), { size: 11, leading: 13 });
+    // The date had no room after it
+    const last = 'Muhasebe yetkilisi geçici kabul eksiklerini gerekli özeni göstererek onarmıştır.1';
+    page.text(72, y, last, { size: 11, wordSpacing: (470 - 72 - widthOf(last, 11)) / 8 });
+    for (const date of ['22.06.2008', '04.01.2009', '15.08.2010']) {
+        y += 13;
+        page.text(72, y, date, { size: 11 });
+        y = page.paragraph(y, prose(`Olay${date.slice(-2)}`, 40), { left: 150, size: 11, leading: 13 }) - 13;
+    }
+    const all = texts((await convert(page)).elements);
+    assert.ok(all.some(text => /^22\.06\.2008\s*→?\s*Olay08/.test(text)), all.map(text => text.slice(-60)).join('\n'));
+});

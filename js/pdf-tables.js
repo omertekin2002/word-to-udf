@@ -77,12 +77,13 @@ function joinDashes({ rules, dots, drawings }) {
                 };
                 const sorted = line.sort((a, b) => a.from - b.from);
                 // Small dots far apart are a line only where many stand as far from each other
-                const pitches = sorted.slice(1).map((piece, i) => (piece.from - sorted[i].to <= 6 && Math.abs(piece.to - piece.from - sorted[i].to + sorted[i].from) < 0.2 ? piece.from - sorted[i].from : 0));
+                // (one drawn twice, or one that stands further off, has no place among them)
+                const pitches = sorted.slice(1).map((piece, i) => (piece.from - sorted[i].to <= 6 && Math.abs(piece.to - piece.from - sorted[i].to + sorted[i].from) < 0.2 ? piece.from - sorted[i].from : -1));
                 const isEven = new Set();
                 for (let i = 0; i < pitches.length;) {
                     let end = i + 1;
                     while (end < pitches.length && Math.abs(pitches[end] - pitches[i]) < 0.15) end++;
-                    if (pitches[i] > 0 && end - i >= 9) for (let k = i; k < end; k++) isEven.add(sorted[k + 1]);
+                    if (pitches[i] > 0.15 && end - i >= 9) for (let k = i; k < end; k++) isEven.add(sorted[k + 1]);
                     i = end;
                 }
                 for (const piece of sorted) {
@@ -1697,13 +1698,16 @@ function openTables(rules, fills, page, letters) {
                 // One table right under another shares its line: the rows over it and those under it have other columns
                 const linesFrom = (start, end) => Array.from({ length: end - start }, (_, k) => linesOf(start + k)).flat();
                 // (A name over several columns, or a text alone, shows fewer than its table has)
+                const countsOf = (own, gap = 0.6) => own.map(({ spans, size }) => joinSpans(spans, size * gap).length);
                 const stripsOf = own => {
-                    const counts = own.map(({ spans, size }) => joinSpans(spans, size * 0.6).length);
+                    const counts = countsOf(own);
                     return emptyStrips(own.filter((line, i) => counts[i] >= most(counts) * 0.6)).length;
                 };
                 const isOther = at => {
                     const [above, below] = [linesFrom(from, at), linesFrom(at, to)];
-                    return above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1;
+                    // (Names in the middle over short texts at the left leave strips inside a column, and so do
+                    // the wide spaces of stretched text)
+                    return above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1 && most(countsOf(above, 1.5)) !== most(countsOf(below, 1.5));
                 };
                 for (let at = from + 1; at < to; at++) {
                     if (!isOther(at)) continue;
