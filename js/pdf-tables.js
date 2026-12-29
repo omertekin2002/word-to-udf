@@ -1097,8 +1097,9 @@ function sharedAlignments(texts) {
  * @param {Array<number>} xs - Places between the columns
  * @param {Object} table
  * @param {Array<Object>} drawn - The lines across it as they were drawn: often one for each cell
+ * @param {Array<number>} known - Those of the places that the page shows, by its lines or colors
  */
-function writtenEdges(rows, xs, { x0, x1 }, drawn) {
+function writtenEdges(rows, xs, { x0, x1 }, drawn, known) {
     const spans = rows.flat().flatMap(line => line.spans);
     const heading = new Set((rows[0] || []).flatMap(line => line.spans));
     const columns = [x0, ...xs].map((start, i) => {
@@ -1136,7 +1137,8 @@ function writtenEdges(rows, xs, { x0, x1 }, drawn) {
         // (Dashes end anywhere)
         const near = ends.filter(([at]) => at > columns[i].to + 0.5 && at < columns[i + 1].from - 0.5);
         const own = heaviestGroup(near, 1);
-        if (own.weight > 0 && own.weight === near.length) edges[i + 1] = own.value;
+        if (known.includes(x)) edges[i + 1] = x;
+        else if (own.weight > 0 && own.weight === near.length) edges[i + 1] = own.value;
     });
     // What more texts show goes first
     columns.flatMap(({ left, right, count }, i) => [
@@ -1351,6 +1353,11 @@ function clearStrips(lines) {
     const left = least(lines.map(({ spans }) => spans[0].from));
     const isTitle = ({ spans: [span, ...more] }) => more.length === 0 && (isBoldText(span) || (span.from - left < 1 && /^\p{Lu}/u.test(span.words[0].text)));
     const canCross = lines.map((line, i) => isAt(i) || isTitle(line));
+    // Under two names in bold, texts at both sides are in two columns also where no line has them both, as with labels in the middle
+    const [names, ...body] = lines;
+    const isBold = ({ spans }) => spans.every(isBoldText);
+    const isUnderNames = body.length > 2 && areNames([names]) && body.filter(isBold).length < body.length / 2;
+    const isParted = (own, start, end) => own.some(({ to }) => to <= start + 0.01) && own.some(({ from }) => from >= end - 0.01);
     const strips = [];
     let last = null;
     places.slice(1).forEach((end, i) => {
@@ -1358,7 +1365,7 @@ function clearStrips(lines) {
         const crossing = lines.filter(({ spans }) => spans.some(({ from, to }) => from < end - 0.01 && to > start + 0.01));
         const across = crossing.length;
         const beside = near.filter(spans => spans.some(({ to }) => to <= start + 0.01) && spans.some(({ from }) => from >= end - 0.01)).length;
-        const isClear = beside >= Math.max(2, across * 2) && crossing.every(line => canCross[lines.indexOf(line)]) && across <= Math.max(1, lines.length * 0.3);
+        const isClear = (beside >= Math.max(2, across * 2) || (isUnderNames && across === 0 && isParted(names.spans, start, end) && isParted(body.flatMap(({ spans }) => spans), start, end))) && crossing.every(line => canCross[lines.indexOf(line)]) && across <= Math.max(1, lines.length * 0.3);
         if (!isClear) {
             last = null;
             return;
@@ -1465,7 +1472,7 @@ function gridByText(parts, known = [], end = null) {
         const single = xs.map((x, k) => k).filter(k => !known.includes(xs[k]) && !cells.some(row => row.some(([, end]) => end === k) && row.some(([start]) => start === k + 1)));
         const at = single.find(k => cells.some(row => row.some(([start, end]) => start <= k && end > k))) ?? single[0] ?? -1;
         const empty = xs.concat(0).findIndex((_, k) => !known.includes(xs[Math.max(0, k - 1)]) && !filled.some(row => row[k]));
-        if (xs.length === 0 || (at < 0 && empty < 0)) return { xs, parts: own, rows };
+        if (xs.length === 0 || (at < 0 && empty < 0)) return { xs, known, parts: own, rows };
         const gone = at >= 0 ? at : Math.max(0, empty - 1);
         xs = xs.filter((_, k) => k !== gone);
     }
@@ -1540,7 +1547,7 @@ function groupedHeading(lines, xs) {
  * @param {Object} grid - See gridByText
  * @param {Array<{at: number, rules: Array<Object>}>} down - Its two sides
  */
-function tableOfText(across, { xs, parts, rows: found }, down, page) {
+function tableOfText(across, { xs, known, parts, rows: found }, down, page) {
     const [x0, x1] = [down[0].at, down[down.length - 1].at];
     const isAcross = (row, x) => row.some(({ spans }) => spans.some(({ from, to }) => from < x - 1 && to > x + 1));
     const lines = [];
@@ -1584,7 +1591,7 @@ function tableOfText(across, { xs, parts, rows: found }, down, page) {
     // (In a heading of two levels, the names and what stands beside them)
     const single = rows.map((row, i) => (grouped && i === grouped.row ? row.map(line => ({ ...line, spans: line.spans.filter(span => !isGroup(span)) })) : row));
     const named = grouped ? [...single.slice(0, grouped.row), single.slice(grouped.row, grouped.row + 2).flat(), ...single.slice(grouped.row + 2)] : single;
-    const edges = writtenEdges(named, xs, { x0, x1 }, [...across, ...drawn.map(rule => ({ rules: [rule] }))].flatMap(({ rules }) => rules.filter(rule => !rule.virtual).flatMap(rule => rule.parts || [rule])));
+    const edges = writtenEdges(named, xs, { x0, x1 }, [...across, ...drawn.map(rule => ({ rules: [rule] }))].flatMap(({ rules }) => rules.filter(rule => !rule.virtual).flatMap(rule => rule.parts || [rule])), known);
     const added = xs.map((x, k) => ({ at: edges[k], rules: rows.flatMap((row, i) => (isAcross(row, x) || (grouped && i === grouped.row && grouped.under.some(([start, end]) => k >= start && k < end)) ? [] : [virtualRule(false, edges[k], lines[i].at, lines[i + 1].at)])) }));
     return makeTable(lines, [down[0], ...added, down[down.length - 1]]);
 }
@@ -1780,7 +1787,7 @@ function rowTable(own, bounds, page, edges) {
     // Where several texts of its last line go on right under it, though not in the columns, it is the lines of texts beside each other
     const last = rest[rest.length - 1];
     const next = last && under[under.indexOf(last) + 1];
-    const goesOn = next && !next.isOut && next.y - last.y <= last.size * 1.5 && next.spans.filter(({ from }) => last.spans.some(span => Math.abs(span.from - from) <= 1)).length > 1;
+    const goesOn = next && !next.isOut && next.y - last.y <= last.size * 1.5 && next.spans.filter(({ from }) => last.spans.some(span => Math.abs(span.from - from) <= 1)).length > (isAlone && rest.length === 1 ? 0 : 1);
     if (goesOn && isAlone) return null;
     if (goesOn) rest = [];
 
@@ -2077,7 +2084,11 @@ function openTables(rules, fills, page, letters) {
             let end = -Infinity;
             runs.forEach(([from, to], i) => {
                 const lines = stack.slice(from, to + 1).map(rule => ({ at: rule.at, rules: [rule] }));
-                const edges = cellEdges(stack.slice(from, to + 1), stack[0].from, stack[0].to);
+                const [{ from: left, to: right }] = stack;
+                const colored = fills.filter(({ x0, x1, y0, y1: end }) => from < to && x0 > left - 1.5 && x1 < right + 1.5 && y0 > stack[from].at - 1.5 && end < stack[to].at + 1.5);
+                const drawn = cellEdges(stack.slice(from, to + 1), left, right);
+                // (Colors that meet side by side show where the columns part too)
+                const edges = drawn.length > 0 ? drawn : levelsOf(meetingFills(colored).filter(x => x > left + 8 && x < right - 8), RULE_JOIN).map(({ value }) => value);
                 // (A line under some names of a heading, over the table's own line, begins no table)
                 const wider = from === to ? page.rules.filter(rule => rule.at > stack[to].at && isWider(rule, stack)).map(({ at }) => at) : [];
                 const y1 = least([i + 1 < runs.length ? stack[to + 1].at : Infinity, ...wider]);
@@ -2487,6 +2498,11 @@ function isHeadingOver(box, row, page, wide) {
     return (isBold(heading) && !isBold(below)) || [box.y0, box.y1].every(at => wide.some(y => Math.abs(y - at) <= RULE_JOIN));
 }
 
+/** Where two areas of color as high as each other meet side by side */
+function meetingFills(fills) {
+    return fills.filter(b => fills.some(a => Math.abs(a.x1 - b.x0) <= RULE_JOIN && Math.abs(a.y0 - b.y0) <= 2 && Math.abs(a.y1 - b.y1) <= 2)).map(({ x0 }) => x0);
+}
+
 /**
  * Part a ruled table's cells where the colors in them change: rows shaded in turn, or cells of
  * their own color, with no line between them
@@ -2502,7 +2518,7 @@ function splitByFills(table, fills) {
             if (!isNew(lines, at)) return false;
             // A row's color goes all across. Down, two colors have to meet.
             if (horizontal) return coveredLength(rules, table.x0, table.x1) > width * 0.8;
-            return own.some(a => Math.abs(a.x1 - at) <= RULE_JOIN && own.some(b => Math.abs(b.x0 - at) <= RULE_JOIN && Math.abs(a.y0 - b.y0) <= 2 && Math.abs(a.y1 - b.y1) <= 2));
+            return meetingFills(own).some(x => Math.abs(x - at) <= RULE_JOIN);
         });
         return added.length === 0 ? lines : [...lines, ...added].sort((a, b) => a.at - b.at);
     };

@@ -1946,3 +1946,48 @@ test('a numbered caption as large as the heading under it is no part of it, and 
     const [first] = grouped.rows;
     assert.deepEqual(Array.from(first.cells, cell => cell.colspan || 1), [1, 2, 1]);
 });
+
+test('colors that meet side by side tell the columns between a table\'s two lines', async () => {
+    const xs = [72, 118, 225, 341, 456];
+    const target = new PdfPage();
+    const rows = Array.from({ length: 10 }, (_, i) => [String(12 + i), `${10 + i}.12.2021`, ['166,69', '2.339,72', '81,13'][i % 3], ['724,17', '28.036,92'][i % 2]]);
+    rows.forEach((row, i) => xs.slice(1).forEach((x, k) => i % 2 === 0 && target.fill(xs[k], 72 + i * 16.4, x, 72 + (i + 1) * 16.4, '0.9 0.9 0.9')));
+    for (const y of [72, 236]) target.line(72, y, 456, y);
+    rows.forEach((row, i) => row.forEach((text, k) => {
+        const y = 83.5 + i * 16.4;
+        if (k < 2) target.text((xs[k] + xs[k + 1] - widthOf(text, 9)) / 2, y, text, { size: 9 });
+        else target.right(xs[k + 1] - 3, y, text, { size: 9 });
+    }));
+    target.text(72, 300, BODY);
+    const [table] = tablesOf(await convert(target));
+    assert.equal(table.rows.length, 10);
+    const total = table.columnWidths.reduce((sum, width) => sum + width, 0);
+    xs.slice(1).forEach((x, k) => assert.ok(Math.abs(table.columnWidths[k] / total - (x - xs[k]) / 384) < 0.01, String(table.columnWidths)));
+});
+
+test('the first line of stretched text under a line is no row of a table', async () => {
+    const target = new PdfPage().line(50, 124, 556, 124);
+    target.text(53, 118, 'Madde', { size: 9, font: 'B' }).text(113, 118, 'Mevcut Metin', { size: 9, font: 'B' }).text(336, 118, 'Önerilen Metin', { size: 9, font: 'B' });
+    [[113, 'Müvekkil'], [160, 'şirket'], [191, 'personel'], [234, 'özlük'], [265, 'dosyasını'], [311, 'elden']].forEach(([x, word]) => target.text(x, 135.4, word, { size: 9 }));
+    [[145.7, 'incelemiştir; müvekkil şirket bu dosyayı hemen', ''], [156.1, 'almıştır. Yeşilova 18. Tüketici Mahkemesinin', 'Hesap bilirkişisi yazışma kayıtlarını hemen'], [166.4, 'sayılı dosyasında temerrüt oluştu.', 'reddetmiştir.'],
+        [179.8, 'Tedarikçi tarafından ödenen tutarın tamamı', ''], [190.1, 'yönünden süre henüz dolmamıştır.', '']].forEach(([y, left, right]) => {
+        target.text(113, y, left, { size: 9 });
+        if (right) target.text(336, y, right, { size: 9 });
+    });
+    target.text(76, 166.4, '39', { size: 9 });
+    const tables = tablesOf(await convert(target));
+    assert.ok(!tables.some(table => flat(table).some(row => /personel/.test(row) && !/incelemiştir/.test(row))), String(tables.map(flat)));
+});
+
+test('labels in the middle of their rows have a column of their own under the names', async () => {
+    const target = new PdfPage();
+    for (const y of [72, 95, 140, 188]) target.line(71, y, 525, y);
+    for (const y of [118, 163]) target.line(171, y, 525, y);
+    [[110, 'Taraf'], [275, 'Delil'], [444, 'Durumu']].forEach(([x, name]) => target.text(x, 84, name, { size: 10, font: 'B' }));
+    [[106.5, 'Banka dekontu', 'Bekleniyor'], [129, 'Mesaj dökümü', 'Celp edilecek'], [151.6, 'Tarihli bilirkişi raporu', 'Celp edilecek'], [175.6, 'Keşif tutanağı', 'Bekleniyor']]
+        .forEach(([y, proof, state]) => target.text(173, y, proof, { size: 10 }).text(400, y, state, { size: 10 }));
+    target.text(73, 163.6, 'Feri Müdahil', { size: 10 }).text(72, 300, BODY);
+    const [table] = tablesOf(await convert(target));
+    assert.equal(table.columnWidths.length, 3);
+    assert.equal(table.rows.length, 5);
+});
