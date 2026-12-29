@@ -1543,6 +1543,7 @@ class PdfParser {
             this.writeFractions(page);
             for (const part of columnParts(page)) this.levelRows(part);
             this.markTableStart(page, written[i + 1]);
+            this.markTableEnd(page, written[i - 1]);
             for (const part of columnParts(page)) this.writeBlanks(part, page);
             this.layLines(page);
             this.reportFaintText(page);
@@ -5604,6 +5605,19 @@ class PdfParser {
         page.start = tableStart(own, follower);
     }
 
+    /** Find the last row of a table, or the rest of one, that only the page before shows to be a table's: see tableEnd */
+    markTableEnd(page, before) {
+        if (!before || page.column || page.chars.length === 0 || before.chars.length === 0) return;
+        // Making lines takes time: only where the page starts between two lines as wide as one near the other's end
+        const isLevel = (one, other) => Math.abs(one.from - other.from) <= RULE_JOIN && Math.abs(one.to - other.to) <= RULE_JOIN;
+        const wide = ({ rules }) => joinRules(rules.filter(rule => rule.horizontal)).filter(({ from, to }) => to - from > page.width * 0.3);
+        const first = wide(page).filter(({ at }) => at < page.height * 0.4);
+        const last = wide(before).filter(({ at }) => at > before.height * 0.6);
+        if (!first.some((rule, i) => first.slice(i + 1).some(other => isLevel(rule, other)) && last.some(other => isLevel(rule, other)))) return;
+        const [own, previous] = [page, before].map(({ chars, ...rest }) => ({ ...rest, tables: null, lines: this.buildLines(chars.map(char => ({ ...char }))).filter(line => !line.overlay) }));
+        page.end = tableEnd(own, { ...previous, chars: before.chars });
+    }
+
     /**
      * Write the blanks and separators drawn as lines, which nothing else on the page would show: with
      * underscores as wide, on the line of text they belong to or, with room for it, on one of their
@@ -8490,11 +8504,16 @@ class PdfParser {
         const rangeOf = numbers => most(numbers) - least(numbers);
         for (const column of grouped(({ cell }) => `${cell.column} ${cell.right}`)) {
             // Values of nearly one width are nearly level on both sides: exactly so they are where they are aligned
-            const values = column.filter(({ cell, paragraph }) => cell.row > 0 && paragraph.lines.length === 1);
+            // (and the first row's text with them, where no line shows the cells' sides: it may be no heading)
             const ranges = { left: ({ x0 }) => x0, right: ({ x1 }) => x1, center: ({ x0, x1 }) => (x0 + x1) / 2 };
-            const [exact, ...others] = Object.keys(ranges).map(alignment => ({ alignment, range: rangeOf(values.map(ranges[alignment])) })).sort((a, b) => a.range - b.range);
-            const isExact = values.length > 1 && rangeOf(values.map(({ x0, x1 }) => x1 - x0)) > 0.3 &&
-                ((exact.range <= 0.02 && others[0].range > 0.1) || (values.length > 2 && exact.range <= 0.05 && others[0].range > 0.3));
+            const exactOf = values => {
+                const [exact, ...others] = Object.keys(ranges).map(alignment => ({ alignment, range: rangeOf(values.map(ranges[alignment])) })).sort((a, b) => a.range - b.range);
+                const isExact = values.length > 1 && rangeOf(values.map(({ x0, x1 }) => x1 - x0)) > 0.3 &&
+                    ((exact.range <= 0.02 && others[0].range > 0.1) || (values.length > 2 && exact.range <= 0.05 && others[0].range > 0.3));
+                return isExact ? { values, alignment: exact.alignment } : null;
+            };
+            const single = column.filter(({ paragraph }) => paragraph.lines.length === 1);
+            const exact = (column.every(({ cell }) => cell.isOpen) && exactOf(single)) || exactOf(single.filter(({ cell }) => cell.row > 0));
             const shown = sharedAlignments(column.flatMap(({ paragraph }) => paragraph.lines));
             for (const text of column) {
                 const { cell, paragraph: { lines } } = text;
@@ -8533,7 +8552,7 @@ class PdfParser {
             const usual = this.sharedOf(column.filter(({ cell }) => cell.row > 0).map(({ alignment, fits, paragraph }) => (
                 { alignment: alignment || (fits.length === 0 && paragraph.alignment !== 'left' ? paragraph.alignment : null) })));
             for (const text of column) if (!text.alignment) text.alignment = text.fits.includes(usual) ? usual : text.shared;
-            if (isExact) for (const text of values) text.alignment = exact.alignment;
+            if (exact) for (const text of exact.values) text.alignment = exact.alignment;
         }
         for (const row of grouped(({ cell }) => cell.row)) {
             // (One text beside another says little)

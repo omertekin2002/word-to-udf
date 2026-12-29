@@ -2021,3 +2021,62 @@ test('a note and a list between a ruled table and the names over the next one be
     const tables = tablesOf(await convert([page]));
     assert.ok(!tables.flatMap(viewOf).some(text => /Örnek kişiler|Tutarlara|Kuruluş/.test(text)), tables.flatMap(viewOf).join(' / '));
 });
+
+test('answers in the middle of a column whose sides aren\'t drawn are centered, the first row\'s as well', async () => {
+    const page = new PdfPage();
+    const size = 11;
+    page.paragraph(80, BODY);
+    ['Hayır', 'Evet', ''].forEach((answer, i) => {
+        const y = 200 + i * 50;
+        page.fill(57, y, 95, y + 50, '0.85 0.9 0.95').text(73.5, y + 15, String(i + 1), { size });
+        ['Örnek heyet depodaki sayım farkını ortak bir kararla gündeme almış', 've buna ilişkin yeni bir tarih de belirlenmemiştir.']
+            .forEach((text, k) => page.text(101, y + 15 + k * 14, text, { size }));
+        if (answer) page.text(500 - widthOf(answer, size) / 2, y + 15, answer, { size });
+    });
+    page.line(57, 350, 95, 350).line(95, 350, 462, 350).line(462, 350, 539, 350);
+    const [table] = tablesOf(await convert([page]));
+    assert.deepEqual(Array.from(table.rows, ({ cells }) => cells.at(-1).paragraphs[0].alignment).slice(0, 2), ['center', 'center']);
+});
+
+test('a table\'s last row alone on the next page, between two lines as wide, is its own', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const [left, right, size] = [72, 505, 10];
+    const starts = [77, 230, 285, 340, 430];
+    const row = (target, y, cells) => {
+        cells.forEach((text, i) => target.text(starts[i], y + 12, text, { size }));
+        target.line(left, y + 17, right, y + 17);
+        return y + 17;
+    };
+    let y = first.paragraph(80, Array(18).fill(BODY).join(' ')) + 10;
+    assert.ok(y > 500 && y < 660, String(y));
+    first.line(left, y, right, y);
+    y = row(first, y, ['Hizmet Kalemi', 'Birim', 'Miktar', 'Fiyat', 'Tutar']);
+    for (let i = 0; y < 740; i++) y = row(first, y, ['Örnek hizmet', 'saat', `${i + 11}`, `${i + 3}21,24`, `${i + 1}95,71`]);
+    second.line(left, 72, right, 72);
+    row(second, 72, ['Cam değişimi', 'ay', '47', '931,54', '455,47']);
+    second.paragraph(130, BODY);
+    const parsed = await convert([first, second]);
+    const tables = tablesOf(parsed);
+    assert.equal(tables.length, 1);
+    assert.deepEqual(viewOf(tables[0]).at(-1), 'Cam değişimi · ay · 47 · 931,54 · 455,47');
+});
+
+test('what follows a last row without a line under it isn\'t in the table, though another line as wide comes further down', async () => {
+    const page = new PdfPage();
+    const [left, right, size] = [72, 520, 12];
+    page.line(left, 100, right, 100);
+    const rows = ['Haziran 2015', 'Kasım 2016', 'Haziran 2017', 'Kasım 2018', 'Temmuz 2019'];
+    rows.forEach((month, i) => {
+        const y = 115 + i * 21;
+        page.text(77, y, month, { size });
+        [270, 390, 512].forEach((x, k) => page.right(x, y, `${i + 1}${k + 2}3.44${k},${i + 10}`, { size }));
+        if (i < rows.length - 1) page.line(left, y + 6, right, y + 6);
+    });
+    page.text(108, 228, 'Örnek kanun gereğince davanın reddi gerekir.', { size }).text(72, 270, '2- Örnek Yasağı', { size: 14, font: 'B' });
+    page.line(left, 290, right, 290);
+    page.paragraph(330, BODY);
+    const parsed = await convert([page]);
+    const [table] = tablesOf(parsed);
+    assert.equal(viewOf(table).at(-1), 'Temmuz 2019 · 523.440,14 · 533.441,14 · 543.442,14');
+    assert.ok(!viewOf(table).some(text => /Örnek/.test(text)), viewOf(table).join(' / '));
+});

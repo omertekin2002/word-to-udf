@@ -1654,7 +1654,9 @@ function openTables(rules, fills, page, letters) {
                 // (nor are lines of text all across, such as a note and a list, over those names)
                 const isAcross = line => joinSpans(line.spans, line.size * 1.5).length === 1 && line.spans[0].from < box.x0 + (box.x1 - box.x0) * 0.2;
                 const areOver = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[own.length - 1].spans.length > 2 && own.slice(0, -1).every(isAcross);
-                if (isTitle || areApart || isBetweenTables || areOver) return null;
+                // (nor is what follows a last row without a line under it, up to the next line as wide: a paragraph, a heading)
+                const isRunOut = own.length > 1 && rule.at - stack[i].at > median(steps) * 2.5 && own[0].spans.length > 1 && own[1].y - own[0].y > own[1].size * 1.8 && own.slice(1).every(isAcross);
+                if (isTitle || areApart || isBetweenTables || areOver || isRunOut) return null;
                 const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);
             });
@@ -1932,6 +1934,32 @@ function tableStart(page, next) {
         edge(last.y + last.size * 0.4, last.y, last.y + last.size * 1.5)
     ];
     return makeTable(across, xs.map(at => ({ at, rules: [virtualRule(false, at, across[0].at, across[across.length - 1].at)] })));
+}
+
+/**
+ * The end of a table at the top of a page, too short to be told by itself: one row, or the rest of one, between
+ * two lines as wide as the table that ends the page before, with its texts in that one's columns
+ * @param {Object} page
+ * @param {Object} before - The page before it, both with their lines
+ * @returns {?Object} The table
+ */
+function tableEnd(page, before) {
+    const over = findPageTables(before).tables.pop();
+    if (!over || over.xs.length < 3 || over.ys.length < 3 || over.y1 < before.height * 0.6) return null;
+    const { x0, x1, xs } = over;
+    const isBeside = ({ from, to }) => Math.abs(from - x0) <= RULE_JOIN && Math.abs(to - x1) <= RULE_JOIN;
+    // (Only a footer can stand under it on that page, and only a header over it on this one)
+    if (before.lines.some(line => line.y > over.y1 + line.size && line.y < before.height * 0.92)) return null;
+    const drawn = joinRules(page.rules.filter(rule => rule.horizontal)).filter(isBeside).sort((a, b) => a.at - b.at);
+    const [top, bottom] = drawn;
+    if (drawn.length !== 2 || page.lines.some(line => line.y < top.at && line.y > page.height * 0.12)) return null;
+    const lines = cutSpans(textSpans(page.lines, { x0: -Infinity, x1: Infinity, y0: top.at, y1: bottom.at }), xs.slice(1, -1));
+    const spans = lines.flatMap(line => line.spans);
+    const isInColumn = ({ from, to }) => xs.some((x, i) => i > 0 && from >= xs[i - 1] - 1 && to <= x + 1);
+    if (spans.length === 0 || !spans.every(isInColumn) || !lines.every(line => isSetAsIn(over, before, line))) return null;
+    // (One text all along the first column can be anything between two lines)
+    if (spans.every(({ from }) => from < xs[1])) return null;
+    return makeTable([top, bottom].map(rule => ({ at: rule.at, rules: [rule] })), xs.map(at => ({ at, rules: [virtualRule(false, at, top.at, bottom.at)] })));
 }
 
 /** Whether a text begins, ends or has its middle where one of some others does */
@@ -2703,6 +2731,7 @@ function findPageTables(page) {
         tables.push(...barredTexts(alone, page).filter(isFree));
     }
     if (page.start && !tables.some(table => boxesTouch(table, page.start, -1))) tables.push(page.start);
+    if (page.end && !tables.some(table => boxesTouch(table, page.end, -1))) tables.push(page.end);
     const nested = nestTables(tables);
     tables = nested.tables;
     if (page.lines) {
