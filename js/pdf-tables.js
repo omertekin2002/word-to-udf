@@ -1196,6 +1196,8 @@ function wrapCost(above, below, widest, size) {
     if (shapeOf(above) === shapeOf(below) && !/\p{L}{2}/u.test(upper + lower)) return 2.5;
     if (/\d/.test(upper) && upper.replace(/\d+/g, '0') === lower.replace(/\d+/g, '0')) return 2.5;
     if (WHOLE_VALUE.test(upper) && WHOLE_VALUE.test(lower)) return 2.5;
+    // An amount or a date under a finished sentence is the next row's
+    if (/\p{L}{2}\.$/u.test(upper) && WHOLE_VALUE.test(lower)) return 3.5;
     if (isBoldText(above) !== isBoldText(below)) return 2;
     // A remark explains the text over it
     if (REMARK.test(word.text)) return 0.4;
@@ -1902,7 +1904,13 @@ function rowTable(own, bounds, page, edges) {
     const { xs } = grid;
     if (xs.length === 0 || xs.length >= MAX_TABLE_COLUMNS || (edges.length === 0 && cutsSentences(grid))) return null;
     if (own.length === 2 && !isAlone && heading.length === 0 && !(isPlainGrid(grid, inside) && (edges.length > 0 || isNumberGrid(grid)))) return null;
-    if (own.length > 2 && edges.length === 0 && !isRuledGrid(grid)) return null;
+    // (Lines between rows that leave out a label going for several of them show a table too, with text on them where a blank has none)
+    const isParted = () => {
+        const shorter = page.rules.filter(({ horizontal, at, from, to }) => horizontal && at > own[0].at + 3 && at < own[own.length - 1].at - 3 && from > x0 + 6 && Math.abs(to - x1) <= RULE_JOIN &&
+            inside.some(({ y, size, spans }) => at - y > 0 && at - y < size * 1.5 && spans.some(span => span.from >= from - 1)));
+        return shorter.some((rule, i) => shorter.some((other, k) => k > i && other.at - rule.at > 3 && Math.abs(other.from - rule.from) <= RULE_JOIN));
+    };
+    if (own.length > 2 && edges.length === 0 && !isRuledGrid(grid) && !isParted()) return null;
     // Between a page's header over a line and one under the first part of its text, labels with their values are no table
     if (!isAlone && heading.length > 0 && !isBold(heading) && xs.length < 3 && between.some(part => part.length > 2) && (isLabelList(inside, xs) || !standsOver(heading, inside, xs))) return null;
     const across = [
@@ -2104,6 +2112,9 @@ function tableRuns(stack, from, to, page) {
         const isCaption = lines.length === 2 && first.spans.length === 1 && second.spans.length > 1 && second.y - first.y > first.size * 1.2 && (i === 0 || areNames([second])) &&
             (Math.abs(first.size - second.size) > 0.3 || isBold([first]) !== isBold([second]));
         if (isCaption) return true;
+        // Text far under a page header's line and close over the first one of a table is none of the table's
+        const last = lines[lines.length - 1];
+        if (i === 0 && last && first.y - stack[from].at > first.size * 4 && stack[from + 1].at - last.y < first.size * 2) return true;
         if (lines.length < 3) return false;
         // (Between rows of one table only the columns of both sides count: a few rows leave more strips free)
         const [above, below] = [nearby(i - 6, i), nearby(i + 1, i + 7)];

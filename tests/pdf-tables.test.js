@@ -1508,6 +1508,16 @@ test('a name in the middle over texts at the left of a colored column makes no c
     assert.ok(rows.every(row => viewOf(table).includes(row.join(' · '))), viewOf(table).join('\n'));
 });
 
+test('a paragraph between a page header\'s line and a table of that width stays out of the table', async () => {
+    const target = new PdfPage().text(260, 50, 'ÖRNEK BAROSU', { size: 7 }).line(72, 54, 522, 54).text(72, 170, '6.2.', { size: 10 }).text(110, 170, 'Ölçüm sonuçları süresinde teslim edilmiştir.', { size: 10 });
+    [180, 198, 216, 234, 252].forEach(y => target.line(72, y, 522, y));
+    for (const y of [180, 198, 216, 234]) target.fill(72, y, 196, y + 18, '0.9 0.9 0.9');
+    writeCells(target, [76, 200], [['Ödeme Şekli', 'Banka havalesi'], ['Kiracının Adresi', 'Deneme Mahallesi'], ['Kira Başlangıcı', '01.02.2014'], ['Aylık Kira', '45.846,32 TL']], 192);
+    const [table] = Array.from((await convert(target)).elements).filter(({ type }) => type === 'table');
+    assert.equal(viewOf(table)[0], 'Ödeme Şekli · Banka havalesi');
+    assert.equal(table.rows.length, 4);
+});
+
 test('blanks to sign on over names are no heading of a table', async () => {
     const target = page().line(72, 160, 522, 160).line(95, 160.2, 195, 160.2).line(330, 160.2, 430, 160.2);
     writeCells(target, [95, 330], [['Davacı Vekili', 'Davalı'], ['Ali Deneme', 'Veli Örnek'], ['01.02.2024', '01.02.2024']], 174, { step: 14, size: 11 });
