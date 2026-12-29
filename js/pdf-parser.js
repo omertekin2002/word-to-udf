@@ -3702,7 +3702,9 @@ class PdfParser {
         if (lacking.some(isTaken)) return false;
         // (A page number written with its word, in the same line or the one beside it, tells however close the text is)
         const isNumbered = ({ page, size }) => byPage.get(page).some(({ number, group, y: at }) => number && number.hasWord && number.value === page.place && group && group.units.length === units.length && Math.abs(at - y) <= size * 1.6);
-        if (isAfterFirst) return units.every(({ blockGap, size }) => blockGap > size * 0.8) || (units.length > 1 && units.every(isNumbered));
+        // (Nor does any text begin in the outer half of the margin at the top)
+        const isOuter = ({ y: at, size, page: { area } }) => at - size * 0.75 < area.left * 0.55;
+        if (isAfterFirst) return units.every(({ blockGap, size }) => blockGap > size * 0.8) || (units.length > 1 && (units.every(isNumbered) || units.every(isOuter)));
         // (Of so many pages, a few can have their text right up to it)
         if (pages.length > 4 && units.length >= pages.length * 0.6 && clear.length >= units.length * 0.8) return true;
         if (!isApart) return false;
