@@ -2284,7 +2284,10 @@ function tableRuns(stack, from, to, page) {
     // (nor have lines drawn cell by cell, all with the same cells, two tables between them)
     const cellsOf = ({ parts: own = [] }) => own.map(rule => Math.round(rule.from)).join();
     const isOneGrid = (stack[from].parts || []).length > 1 && stack.slice(from, to + 1).every(rule => cellsOf(rule) === cellsOf(stack[from]));
-    const isOther = (above, below) => !isOneGrid && above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1 && most(countsOf(above, 1.5)) !== most(countsOf(below, 1.5));
+    // (nor rows with the same room from top to bottom between their columns)
+    const isSame = (above, below) => above.length > 0 && above.length === below.length && above.every((x, i) => Math.abs(x - below[i]) <= 6);
+    const isOther = (above, below) => !isOneGrid && above.length > 3 && below.length > 3 && Math.abs(stripsOf(above) - stripsOf(below)) > 1 && most(countsOf(above, 1.5)) !== most(countsOf(below, 1.5)) &&
+        !isSame(clearStrips(above), clearStrips(below));
     return starts.flatMap((start, k) => {
         const end = k < seams.length ? seams[k] : to - from;
         const own = [];
@@ -2366,10 +2369,12 @@ function openTables(rules, fills, page, letters) {
                 const isHeadingOver = (line, k) => k > 0 && k < own.length - 1 && isAtMargin(line) && line.y - own[k - 1].y > line.size * 1.8 && own[k + 1].y - line.y > own[k + 1].size * 1.5;
                 const isBetweenTables = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[0].spans.length > 1 && own[own.length - 1].spans.length > 1 && own.some(isHeadingOver);
                 // (nor are lines of text all across, such as a note and a list, over those names)
+                // (but the lines of a cell's text end before the next column)
+                const areWide = (lines, row) => lines.every(isAcross) && lines.some(({ spans }) => spans[spans.length - 1].to > row.spans[1].from + 1);
                 const isAcross = line => joinSpans(line.spans, line.size * 1.5).length === 1 && line.spans[0].from < box.x0 + (box.x1 - box.x0) * 0.2;
-                const areOver = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[own.length - 1].spans.length > 2 && own.slice(0, -1).every(isAcross);
+                const areOver = own.length > 2 && rule.at - stack[i].at > median(steps) * 2.5 && own[own.length - 1].spans.length > 2 && areWide(own.slice(0, -1), own[own.length - 1]);
                 // (nor is what follows a last row without a line under it, up to the next line as wide: a paragraph, a heading)
-                const isRunOut = own.length > 1 && rule.at - stack[i].at > median(steps) * 2.5 && own[0].spans.length > 1 && own[1].y - own[0].y > own[1].size * 1.8 && own.slice(1).every(isAcross);
+                const isRunOut = own.length > 1 && rule.at - stack[i].at > median(steps) * 2.5 && own[0].spans.length > 1 && own[1].y - own[0].y > own[1].size * 1.8 && areWide(own.slice(1), own[0]);
                 if (isTitle || areApart || isBetweenTables || areOver || isRunOut) return null;
                 const countAt = gap => joinSpans(own.flatMap(line => line.spans), own[0].size * gap).length;
                 return own.length > 0 && rule.at - stack[i].at < page.height * 0.5 && (countAt(0.9) > 1 || countAt(0.55) > 2);

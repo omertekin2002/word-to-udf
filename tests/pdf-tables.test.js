@@ -1622,6 +1622,71 @@ test('two tables that share a line keep the columns and rows each of them has', 
     assert.ok(rows.every(({ cells }) => cells.length === 6), rows.map(({ cells }) => cells.length).join());
 });
 
+test('a table ruled under its rows stays one where a cell has text stretched to both edges', async () => {
+    const page = new PdfPage();
+    for (const y of [90, 112, 200, 288, 362]) page.line(72, y, 523, y, 1);
+    [['Madde', 76], ['Mevcut Metin', 130], ['Önerilen Metin', 335]].forEach(([text, x]) => page.text(x, 104, text, { font: 'B', size: 10 }));
+    // One line's words spread over the whole cell, as justified text in narrow cells has them
+    const spread = (x, y, words) => {
+        const gap = (183 - words.reduce((sum, word) => sum + widthOf(word, 10), 0)) / (words.length - 1);
+        words.reduce((at, word) => (page.text(at, y, word, { size: 10 }), at + widthOf(word, 10) + gap), x);
+    };
+    page.text(80, 158, '39', { size: 10 });
+    ['Örnek kuruluşu belgeyi önceden haber', 'vererek geri almıştır ve sonra bedeli', 'eksiksiz biçimde taraflara ödemiştir.', 'Karar buna göre verilmiştir.'].forEach((text, i) => {
+        if (i !== 1) page.text(130, 130 + i * 13, text, { size: 10 }).text(335, 130 + i * 13, text, { size: 10 });
+    });
+    spread(130, 143, ['ve', 'tutarı', 'sonradan', 'geri']);
+    spread(335, 143, ['bu', 'bedel', 'yönünden', 'süre']);
+    [['7', 212], ['13', 300]].forEach(([label, top]) => {
+        page.text(80, top + 24, label, { size: 10 });
+        ['Deneme kuruluşu belgeyi önceden haber', 'vererek geri almıştır ve sonra bedeli', 'eksiksiz biçimde taraflara ödemiştir.', 'Karar buna göre verilmiştir.'].forEach((text, i) => page.text(130, top + 6 + i * 13, text, { size: 10 }).text(335, top + 6 + i * 13, text, { size: 10 }));
+    });
+    const tables = tablesOf((await convertPdf(buildPdf([page]))).parsed);
+    assert.equal(tables.length, 1);
+    assert.equal(tables[0].rows.length, 4);
+});
+
+test('in a table ruled under its rows, a cell of many lines set wide apart is one row with the text beside it', async () => {
+    // Beside the first of the lines, or the last
+    for (const at of [0, 8]) {
+        const page = new PdfPage();
+        const ys = [90, 114, 138, 162, 340, 364, 388];
+        for (const y of ys) page.line(72, y, 523, y, 1);
+        const row = (i, label, date, amount) => page.text(76, ys[i] + 16, label, { size: 10 }).text(300, ys[i] + 16, date, { size: 10 }).text(440, ys[i] + 16, amount, { size: 10 });
+        ['Açıklama', 'Tarih', 'Tutar'].forEach((text, k) => page.text([76, 300, 440][k], 106, text, { font: 'B', size: 10 }));
+        row(1, 'Kira bedeli', '01.02.2024', '1.250,00');
+        row(2, 'Aidat', '03.02.2024', '350,00');
+        ['Örnek kuruluşu belgeyi önceden', 'haber vererek geri almıştır ve', 'sonra bedeli eksiksiz biçimde', 'taraflara ödemiştir; bu nedenle', 'deneme belgesi yeniden', 'düzenlenmiş ve taraflara', 'gönderilmiştir. Karar buna göre', 'verilmiştir ve bedel bu tarihte', 'iade edilmiştir.']
+            .forEach((text, i) => page.text(76, 178 + i * 18.5, text, { size: 10 }));
+        page.text(300, 178 + at * 18.5, '05.02.2024', { size: 10 }).text(440, 178 + at * 18.5, '980,00', { size: 10 });
+        row(4, 'Elektrik', '07.02.2024', '410,00');
+        row(5, 'Su', '09.02.2024', '120,00');
+        const tables = tablesOf((await convertPdf(buildPdf([page]))).parsed);
+        assert.equal(tables.length, 1);
+        assert.equal(tables[0].rows.length, 6);
+        assert.match(JSON.stringify(tables[0].rows[3]), /Örnek kuruluşu.*05\.02\.2024/);
+    }
+});
+
+test('the first line of tables at the top of several pages is theirs, not that of the header far over it', async () => {
+    // Pages that begin with a table's rows, with a line only over the first and under the last
+    const pages = [4, 5].map((count, n) => {
+        const page = new PdfPage().text(72, 28, 'Örnek Hukuk Bürosu', { size: 9 });
+        page.line(72, 71, 523, 71, 1).line(72, 78 + count * 36, 523, 78 + count * 36, 1);
+        for (let i = 0; i < count; i++) {
+            page.text(76, 84 + i * 36, 'Örnek kuruluşu belgeyi', { size: 10 }).text(76, 98 + i * 36, 'taraflara sunmuştur.', { size: 10 });
+            page.text(260, 84 + i * 36, `0${i + 1}.0${n + 1}.2024`, { size: 10 }).text(430, 84 + i * 36, `${n + 1}${i}0,00`, { size: 10 });
+        }
+        page.paragraph(130 + count * 36, 'Yukarıdaki bedeller ödenmemiştir; bu nedenle örnek dosyada ayrıca bir ihtar gönderilmiş ve sonucu beklenmiştir.');
+        return page;
+    });
+    const { parsed } = await convertPdf(buildPdf(pages));
+    assert.ok(!JSON.stringify(parsed).includes('____'));
+    const rows = tablesOf(parsed).flatMap(table => Array.from(table.rows));
+    assert.ok(rows.length >= 2 && rows.every(({ cells }) => cells.length === 3), rows.map(({ cells }) => cells.length).join());
+    assert.ok(tablesOf(parsed).every(({ border }) => border !== 'borderNone'));
+});
+
 test('the band of color behind a heading is no row of the colored table under it', async () => {
     for (const caption of ['', 'Çizelge 4: Denetim']) {
         const page = new PdfPage();

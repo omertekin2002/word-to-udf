@@ -35,6 +35,13 @@ function justified(page, x, y, text, right = 523) {
     return page.text(x, y, text, { wordSpacing: (right - x - widthOf(text, 12)) / (text.split(' ').length - 1) });
 }
 
+/** Lines from one place to another, as the program that drew them set their words: [x0, x1, y, text] */
+function placed(page, rows, options = {}) {
+    const size = options.size || 12;
+    for (const [x0, x1, y, text] of rows) page.text(x0, y, text, { ...options, wordSpacing: (x1 - x0 - widthOf(text, size)) / Math.max(1, text.split(' ').length - 1) });
+    return page;
+}
+
 test('a justified paragraph ends at a line that stops short of the margin, however little room is left', async () => {
     const page = new PdfPage();
     let y = page.paragraph(80, prose('Birinci', 40), { justify: true, right: 523 });
@@ -1639,4 +1646,105 @@ test('a paragraph of one line that ends with the number of a note is no start of
     page.paragraph(y, prose('Üçüncü', 60), { left, right, size, leading: 13.3 });
     const found = texts(await convert(page));
     assert.ok(found.some(text => text.startsWith('Uzlaştırmacıların')), found.join(' / '));
+});
+
+test('a closing sentence at the top of a page is no part of the finished paragraph before it', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    let y = 480;
+    for (const start of ['Birinci', 'İkinci', 'Üçüncü']) y = first.paragraph(y, prose(start, 30), { left: 57, right: 556, indent: 35, leading: 13.5, justify: true }) + 10;
+    placed(first, [
+        [92, 556, 600, 'Örnek kanunun ilgili maddesi uyarınca sorumluluk bu nedenle paylaşılmamıştır. Taşıma'],
+        [57, 556, 613.5, 'görevlisi ile emlak danışmanı arasında bedel üzerinden anlaşma sağlanmış, ancak bir başka'],
+        [57, 556, 627, 'belge sunulmadığından bu talep süresinde incelenememiş ve dosyaya ayrıca bir yeni'],
+        [57, 172, 640.5, 'açıklama getirilmemiştir.'],
+        [92, 526, 664, 'Sonuç olarak apartman yönetimi eksiklerini gerekli özeni göstererek düzeltmiştir.']
+    ]);
+    second.text(92, 67, 'Gereğini saygılarımla arz ederim.').text(163, 97, 'Örnek Kişi').text(402, 97, 'Deneme Kişi');
+    const all = texts(await convert(first, second));
+    assert.ok(all.includes('Gereğini saygılarımla arz ederim.'), all.join('\n'));
+});
+
+test('an item over a page whose first two lines there end level by chance stays one', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    placed(first, [
+        [85, 521.4, 632, '5. Örnek kuruluşu belgeyi önceden haber vermeden geri almış ve sonra yeniden'], [107, 257, 648, 'taraflara sunmuştur.'],
+        [85, 509, 671,  '6. Zorunluluğu incelemesi, doğmuş yazılı eksik belgeler başvuru yapıldıktan sonra'], [107, 234, 687.6, 'birlikte sunulmuştur.'],
+        [85, 304, 703, '7. Sonuçsuz olup yazılı bildirim istenmiştir.'],
+        [85, 491, 718, '8. Müvekkil vermiş olduğu depozito bedelini iade istemiştir. Sunulan başvuru'],
+        [107, 499, 735, 'depozito bedeli için bilirkişi raporu düzenlenmiş ve başvuru zorunluluğu bu'],
+        [107, 518, 752, 'nedenle reddedilmiştir dava belgeleri. Tahsili istenen bedel yazılı verilen konutun']
+    ]);
+    placed(second, [
+        [107, 497.4, 69, 'itirazlarımız fakat depozito bu tutanak için istenmiş nedenle olup tutanak ve'],
+        [107, 497, 86, 'belge bulunmaktadır da kalmıştır olup anahtarını, da faiziyle düzenlenmiş'],
+        [107, 516.5, 103, 'anahtarını için açma gerekçesiz, için sunulan açma vermiş faiziyle dava. Bedelin'], [107, 217, 120, 'ayrıca bildirilmiştir.'],
+        [85, 303, 142, '9. Değerlendirilmemiş bir belge sunulmuştur.']
+    ]);
+    const all = texts(await convert(first, second));
+    assert.ok(all.some(text => /itirazlarımız fakat.*tutanak ve belge bulunmaktadır.*anahtarını için/.test(text)), all.join('\n'));
+});
+
+test('a centered text goes on between two lines as long as each other and as the first', async () => {
+    const page = new PdfPage();
+    page.paragraph(80, prose('Birinci', 60), { justify: true, right: 523 });
+    const rows = ['davalı sunduğu istemiyle incelenmiş sunduğu ilişkin açılması bu anlaşılmış', 'incelenmiş açılması davalı bu sözleşmenin bu davalı incelenmiş süresinde',
+        'sunduğu ilişkin sunduğu istemiyle süresinde sözleşmenin bu anlaşılmış bu', 'ilişkin alacağın anlaşılmış bu alacağın süresinde anlaşılmış incelenmiş bu',
+        'incelenmiş sözleşmenin davalı davalı istemiyle istemiyle alacağın ilişkin', 'istemiyle sözleşmenin ilişkin açılması davalı ilişkin istemiyle'];
+    rows.forEach((text, i) => page.centered(320 + i * 14, text));
+    page.paragraph(440, prose('İkinci', 60), { justify: true, right: 523 });
+    const all = texts(await convert(page));
+    assert.ok(all.includes(rows.join(' ')), all.join('\n'));
+});
+
+test('a signature whose lines end level away from the text\'s edge keeps the name and what is under it apart', async () => {
+    const page = new PdfPage();
+    page.text(85, 270, 'TOPLAM', { size: 11 }).text(460, 322, 'Av. Örnek Kişisi', { size: 11, wordSpacing: 3 });
+    page.text(460 + widthOf('Av. Örnek Kişisi', 11) + 6 - widthOf('(e-imzalı)', 11), 338, '(e-imzalı)', { size: 11 });
+    const all = texts(await convert(page));
+    assert.ok(all.includes('Av. Örnek Kişisi') && all.includes('(e-imzalı)'), all.join('\n'));
+});
+
+test('a sentence goes on in the next line where only a table standing out past the text shows the edge', async () => {
+    const page = new PdfPage();
+    page.centered(60, 'ÖRNEK MAHKEMESİNE', { font: 'B' });
+    placed(page, [[57, 480, 90, 'Da bu kiracı düzenlenmiş müvekkil fakat sunulan düzenlenmiş sırasında açma sonuçsuz kalmış'], [57, 437, 104.5, 'alacağın. Bilirkişi da müvekkil düzenlenmiş ayrıca teslim reddedilmiştir.']], { size: 11 });
+    page.text(57, 125, 'Tutanak konutun teslimine ilişkindir.', { size: 11 });
+    page.table([51.6, 285, 538], [150, 172, 194, 216], [['Ad', 'Tutar'], ['Kira', '1.250,00'], ['Aidat', '350,00']]);
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => text.startsWith('Da bu kiracı') && text.endsWith('reddedilmiştir.')), all.join('\n'));
+});
+
+test('labels each beside a value of their own are rows, however close they stand under a line of text', async () => {
+    const page = new PdfPage();
+    page.centered(58, 'ÖRNEK MAHKEMESİNE', { font: 'B', size: 16 }).text(71, 80, 'Dosya: 2015/3');
+    [['OLAY TARİHİ', '23.9.2021'], ['BORÇLUNUN', ''], ['ADRESİ', 'Örnek Mah. Deneme Cad. No: 148'], ['BORÇLULAR', 'Örnek Ticaret A.Ş.']].forEach(([label, value], i) => {
+        page.text(71, 107 + i * 17, label, { font: 'B' });
+        if (value) page.text(160, 107 + i * 17, value);
+    });
+    page.text(71, 193, '1. Açıklamalar', { font: 'B' }).paragraph(212, prose('Birinci', 40), { justify: true, right: 523 });
+    const all = texts(await convert(page));
+    assert.ok(all.includes('OLAY TARİHİ→23.9.2021') && all.includes('BORÇLULAR→Örnek Ticaret A.Ş.'), all.join('\n'));
+});
+
+test('a label of two lines stays one between entries further apart, whatever stands over and under the form', async () => {
+    const page = new PdfPage();
+    page.centered(58, 'ÖRNEK MAHKEMESİNE', { font: 'B', size: 16 }).text(57, 100, 'Dosya: 2021/7');
+    [['TALEP TUTARI', 122, ': 31.034,74 TL'], ['İLGİLİ DOSYA', 140, ': 2019/334'], ['BORÇLUNUN', 158, ''], ['ADRESİ', 171, ': Örnek Mah. Deneme Cad. No: 99']].forEach(([label, y, value]) => {
+        page.text(57, y, label, { font: 'B' });
+        if (value) page.text(149, y, value);
+    });
+    page.centered(196, '1. Açıklamalar', { font: 'B' }).paragraph(220, prose('Birinci', 40), { justify: true, right: 523 });
+    const all = texts(await convert(page));
+    assert.ok(all.some(text => /^BORÇLUNUN ADRESİ→: Örnek/.test(text)), all.join('\n'));
+});
+
+test('a quotation goes on over a page where only one of its lines is at the foot', async () => {
+    const [first, second] = [new PdfPage(), new PdfPage()];
+    const y = first.paragraph(640, prose('Birinci', 40), { justify: true, right: 523, leading: 15 });
+    justified(first, 143, y + 12, 'Örnek kuruluşu servis raporunu imzalamıştır.', 452);
+    justified(second, 143, 86, '"Yönetim üyesi teminat bedelini elden ödememiştir"', 452);
+    second.text(143, 100, 'ifadesi dikkate alındığında temerrüt oluşmuştur.').text(72, 135, 'KAYNAKÇA', { font: 'B' });
+    second.paragraph(158, prose('Örnekoğlu', 40), { justify: true, right: 523, leading: 15 });
+    const all = texts(await convert(first, second));
+    assert.ok(all.some(text => text.startsWith('Örnek kuruluşu') && text.endsWith('oluşmuştur.')), all.join('\n'));
 });
