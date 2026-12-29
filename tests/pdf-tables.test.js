@@ -1403,6 +1403,71 @@ const letterOf = ({ alignment }) => (alignment === 'justify' ? 'l' : alignment[0
 const alignedOf = table => Array.from(table.rows, row => Array.from(row.cells, cell => letterOf(blocksOf(cell)[0])).join(''));
 const levels = (count, top = 120) => Array.from({ length: count + 1 }, (_, i) => top + i * 18);
 
+test('a line of a cell stays in its row where the next row is further away', async () => {
+    // In a frame, and under a heading alone
+    const framed = down(across(page(), [106, 196]), [72, 522], [106, 196]);
+    writeCells(framed, [77, 230], [['Adı Soyadı', 'Ali Deneme'], ['Kimlik No', '11111111111'], ['Adresi', 'Örnek Mah. Deneme Sok.|No: 5 Ankara'], ['Telefon', 'yok']], 122, { step: 16, leading: 13, size: 11 });
+    assert.deepEqual(flat(tablesOf(await convert(framed))[0]), ['Adı Soyadı · Ali Deneme', 'Kimlik No · 11111111111', 'Adresi · Örnek Mah. Deneme Sok. No: 5 Ankara', 'Telefon · yok']);
+    const target = page().line(72, 124, 522, 124);
+    writeCells(target, [72, 300], [['Kişi', 'Adres']], 120, { size: 11, font: 'B' });
+    writeCells(target, [72, 300], [['Ali Deneme', 'Örnek Mah. Deneme Sok.|No: 5|Ankara'], ['Veli Örnek', 'Örnek Cad.|No: 7|İzmir']], 142, { step: 22, leading: 13, size: 11 });
+    assert.deepEqual(flat(tablesOf(await convert(target))[0]), ['Kişi · Adres', 'Ali Deneme · Örnek Mah. Deneme Sok. No: 5 Ankara', 'Veli Örnek · Örnek Cad. No: 7 İzmir']);
+});
+
+test('a page\'s header in bold over its line stays the header over tabbed text', async () => {
+    const pages = [1, 2, 3].map(no => {
+        const target = new PdfPage().text(72, 40, 'Örnek Hukuk Bürosu', { size: 10, font: 'B' }).right(480, 40, 'Dosya Sureti', { size: 10, font: 'B' }).line(72, 46, 523, 46);
+        writeCells(target, [72, 330], [[`Tarih 0${no}.02.2024`, `Ankara ${no}`], [`Sayı ${no}`, `Ek ${no}`]], 62, { step: 16, size: 11 });
+        target.paragraph(120, `${BODY} ${no}`);
+        return target;
+    });
+    const parsed = await convert(pages);
+    assert.equal(tablesOf(parsed).length, 0);
+    assert.ok(!outline(parsed).some(text => /Hukuk Bürosu/.test(text)), outline(parsed).join('\n'));
+});
+
+test('two tables with only a line under their headings, in the same columns, stay two', async () => {
+    const places = [72, 250, 420];
+    const [first, second] = [[['Mahkeme', 'Esas', 'Karar'], ['Ankara 1. İş', '2020/1', '2021/5'], ['Ankara 2. İş', '2020/2', '2021/6']], [['Banka', 'Şube', 'Hesap'], ['Örnek Bank', 'Merkez', '111'], ['Deneme Bank', 'Kızılay', '222']]];
+    for (const note of [null, 'Aşağıdaki tabloda banka hesapları vardır.']) {
+        const target = page();
+        [[first, 120], [second, 192]].forEach(([[names, ...rows], y]) => {
+            writeCells(target, places, [names], y, { size: 11, font: 'B' });
+            target.line(72, y + 4, 522, y + 4);
+            writeCells(target, places, rows, y + 18, { step: 16, size: 11 });
+        });
+        if (note) target.text(72, 174, note, { size: 11 });
+        const found = outline(await convert(target)).slice(1, -1);
+        assert.deepEqual(found, [`<${rowsOf(first).join(' / ')}>`, ...(note ? [note] : []), `<${rowsOf(second).join(' / ')}>`]);
+    }
+});
+
+test('lines that part the sections of a page make no table of what stands between them', async () => {
+    const labels = [['DAVACI', 'Ayşe Örnek'], ['VEKİLİ', 'Av. Ali Deneme'], ['DAVALI', 'Veli Örnek']];
+    const signers = [['Davacı Vekili', 'Davalı Vekili', 'Tanık'], ['Ali Deneme', 'Ece Deneme', 'Can Örnek'], ['01.02.2024', 'İmza', 'İmza']];
+    for (const [rows, places] of [[labels, [72, 200]], [signers, [72, 230, 400]]]) {
+        const target = across(page(), [150, 206]);
+        writeCells(target, places, rows, 166, { step: 16, size: 11 });
+        const parsed = await convert(target);
+        assert.equal(tablesOf(parsed).length, 0);
+        for (const row of rows) assert.ok(outline(parsed).includes(row.join('→')), outline(parsed).join('\n'));
+    }
+    // Under them or over them, columns of prose are read one after the other
+    const target = across(page(), [150, 300]);
+    writeCells(target, [72, 200], labels.slice(0, 2), 164, { step: 14, size: 10 });
+    const texts = ['Kira bedelleri aylardır ödenmemiş, davalıya gönderilen ihtar sonuçsuz kalmış ve kiralanan bugüne kadar boşaltılmamıştır. Alacak belgelerle sabittir.',
+        'Ödemeler elden yapılmış, davacı bunları kabul ederek makbuz vermemiştir. Tahliye istemi haksız olup davanın reddi gerekir. Tanıklarımız dinlenmelidir.'];
+    texts.forEach((text, i) => target.paragraph(202, text, { left: 72 + i * 230, right: 292 + i * 230, size: 10, leading: 13, justify: true }));
+    const found = outline(await convert(target)).join('\n').replace(/\s+/g, ' ');
+    for (const text of texts) assert.ok(found.includes(text), found);
+});
+
+test('blanks to sign on over names are no heading of a table', async () => {
+    const target = page().line(72, 160, 522, 160).line(95, 160.2, 195, 160.2).line(330, 160.2, 430, 160.2);
+    writeCells(target, [95, 330], [['Davacı Vekili', 'Davalı'], ['Ali Deneme', 'Veli Örnek'], ['01.02.2024', '01.02.2024']], 174, { step: 14, size: 11 });
+    assert.equal(tablesOf(await convert(target)).length, 0);
+});
+
 test('texts in cells are aligned as they stand there, whatever stands over them and whether lines are drawn between the columns', async () => {
     const xs = [72, 122, 232, 372, 522];
     const values = [['1', '18.01.2024', '47.536,32', '43.628,19'], ['2', '18.02.2024', '920,94', '388,68'], ['3', '03.03.2024', '1.232.070,75', '1.616.125,71']];
