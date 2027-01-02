@@ -96,11 +96,15 @@ test('a VML shape\'s width and height convert from each CSS unit, a bare number 
     }
 });
 
-test('a VML picture whose size is missing, unreadable, zero, negative or infinite keeps the 100×100 default', async () => {
-    for (const style of ['', 'width:auto;height:12em', 'width:0;height:-5pt', 'width:1e400pt;height:0.2pt', 'width;height:']) {
-        const { doc } = await convertBody(p(vmlPicture('rId_image1', style)), { media: { 'image1.png': PNG } });
+test('a VML picture whose size is missing, unreadable, zero, negative or infinite keeps the 100×100 default and is reported; a thin one is 1 point', async () => {
+    for (const style of ['', 'width:auto;height:12em', 'width:0;height:-5pt', 'width:1e400pt', 'width;height:']) {
+        const { doc, parsed } = await convertBody(p(vmlPicture('rId_image1', style)), { media: { 'image1.png': PNG } });
         assert.deepEqual(images(doc).map(image => [image.width, image.height]), [['100', '100']], style);
+        assert.deepEqual(plain(parsed.findings).map(finding => finding.code), ['damagedImage'], style);
     }
+    const thin = await convertBody(p(vmlPicture('rId_image1', 'width:450pt;height:0.2pt')), { media: { 'image1.png': PNG } });
+    assert.deepEqual(images(thin.doc).map(image => [image.width, image.height]), [['450', '1']]);
+    assert.deepEqual(plain(thin.parsed.findings), []);
     const { doc } = await convertBody(p(vmlPicture('rId_image1', 'width:50pt;height:huge')), { media: { 'image1.png': PNG } });
     assert.deepEqual(images(doc).map(image => [image.width, image.height]), [['50', '100']]);
 });

@@ -13,9 +13,9 @@ const paragraphStyle = (id, pPr) => `<w:style w:type="paragraph" w:styleId="${id
 const tbl = inner => '<w:tbl><w:tblGrid><w:gridCol w:w="6000"/></w:tblGrid>' +
     `<w:tr><w:tc>${inner}</w:tc></w:tr></w:tbl>`;
 const numPr = numId => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>`;
-const numbering = '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
-    '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum>' +
-    '<w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:numFmt w:val="none"/><w:lvlText w:val=""/></w:lvl></w:abstractNum>' +
+const numbering = '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+    '<w:abstractNum w:abstractNumId="2"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="•"/></w:lvl></w:abstractNum>' +
+    '<w:abstractNum w:abstractNumId="3"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="none"/><w:lvlText w:val=""/></w:lvl></w:abstractNum>' +
     '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>' +
     '<w:num w:numId="2"><w:abstractNumId w:val="2"/></w:num>' +
     '<w:num w:numId="3"><w:abstractNumId w:val="3"/></w:num>';
@@ -43,14 +43,14 @@ function indentsOf(doc, content, text) {
 test('a hanging indent is written as a negative FirstLineIndent with the implicit stop at the left indent', async () => {
     const { doc, content, parsed } = await convertBody(p(partyRuns('DAVACI'), ind({ left: 1440, hanging: 1440 })));
 
-    assert.deepEqual(indentsOf(doc, content, 'DAVACI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'DAVACI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0' });
     assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
 test('a smaller hanging indent keeps the first line inside the left indent', async () => {
     const { doc, content } = await convertBody(p(partyRuns('VEKİLİ'), ind({ left: 2160, hanging: 720 })));
 
-    assert.deepEqual(indentsOf(doc, content, 'VEKİLİ'), { left: '108.0', firstLine: '-36.0', tabSet: '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'VEKİLİ'), { left: '108.0', firstLine: '-36.0', tabSet: '108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0' });
 });
 
 test('a hanging indent larger than the left indent is clamped so the first line starts at the margin', async () => {
@@ -97,28 +97,37 @@ test('a hanging indent from w:docDefaults applies too', async () => {
     assert.deepEqual(indentsOf(doc, content, 'Default'), { left: '72.0', firstLine: '-36.0', tabSet: '72.0:0:0' });
 });
 
-test('an explicit stop between the first line and the left indent replaces the implicit stop', async () => {
+test('explicit stops stand beside the implicit stop at the left indent', async () => {
     const { doc, content } = await convertBody(
         p(run('Own stop'), tabs(tab('left', 1134)) + ind({ left: 1440, hanging: 1440 })) +
         p(run('Stop past'), tabs(tab('left', 2880)) + ind({ left: 1440, hanging: 1440 })) +
         p(run('Stop at first line'), tabs(tab('left', 720)) + ind({ left: 1440, hanging: 720 })));
 
-    // 1134 twips (56.7 pt) lies between 0 and 72: only the explicit stop
-    assert.equal(indentsOf(doc, content, 'Own stop').tabSet, '56.7:0:0');
-    // A stop past the left indent doesn't stand in for the implicit one
+    // 1134 twips (56.7 pt) lies between 0 and 72: a second tab still reaches the left indent
+    assert.equal(indentsOf(doc, content, 'Own stop').tabSet, '56.7:0:0,72.0:0:0');
     assert.equal(indentsOf(doc, content, 'Stop past').tabSet, '72.0:0:0,144.0:0:0');
-    // A stop where the first line starts isn't past it
     assert.equal(indentsOf(doc, content, 'Stop at first line').tabSet, '36.0:0:0,72.0:0:0');
 });
 
 test('an explicit stop at the left indent is not written twice', async () => {
     const { doc, content } = await convertBody(
         p(run('Same'), tabs(tab('right', 1440)) + ind({ left: 1440, hanging: 1440 })) +
-        // The left indent rounds to 113 pt, the stop is at 113.4 pt: the same place
-        p(run('Rounded'), tabs(tab('left', 2268)) + ind({ left: 2268, hanging: 2268 })));
+        p(run('To a tenth'), tabs(tab('left', 2268)) + ind({ left: 2268, hanging: 2268 })));
 
     assert.equal(indentsOf(doc, content, 'Same').tabSet, '72.0:2:0');
-    assert.deepEqual(indentsOf(doc, content, 'Rounded'), { left: '113.0', firstLine: '-113.0', tabSet: '113.4:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'To a tenth'), { left: '113.4', firstLine: '-113.4', tabSet: '113.4:0:0' });
+});
+
+test('the last column of a numbered party block is at the left indent, over the wrapped lines', async () => {
+    const block = tabs(tab('left', 567)) + ind({ left: 2800, hanging: 2800 });
+    const { doc, content } = await convertBody(
+        p(run('1.') + TAB + run('DAVACI') + TAB + run('Ad Soyad'), block) + p(run('2.') + TAB + run('KONU') + TAB + run('Tazminat'), block));
+
+    for (const text of ['Ad Soyad', 'Tazminat']) {
+        const { tabSet, left } = indentsOf(doc, content, text);
+        assert.deepEqual([left, ...tabSet.split(',').slice(0, 2)], ['140.0', '28.4:0:0', '140.0:0:0'], text);
+        assert.ok(parseFloat(tabSet.split(',')[2]) > 140, tabSet);
+    }
 });
 
 test('numbered and bulleted paragraphs with a hanging indent are written as before', async () => {
@@ -155,7 +164,7 @@ test('paragraphs in table cells get the same hanging indent and implicit stop', 
 
     const para = paragraphOf(doc, content, 'DAVALI');
     assert.ok(para.closest('cell'), 'the paragraph is in a cell');
-    assert.deepEqual(indentsOf(doc, content, 'DAVALI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0' });
+    assert.deepEqual(indentsOf(doc, content, 'DAVALI'), { left: '72.0', firstLine: '-72.0', tabSet: '72.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0' });
 });
 
 test('a paragraph split by a page break hangs only its first fragment', async () => {
@@ -177,4 +186,34 @@ test('paragraphs without a hanging indent are written as before', async () => {
     assert.deepEqual(indentsOf(doc, content, 'First line'), { left: '36.0', firstLine: '36.0', tabSet: null });
     assert.deepEqual(indentsOf(doc, content, 'Left only'), { left: '36.0', firstLine: null, tabSet: null });
     assert.deepEqual(indentsOf(doc, content, 'Zero hanging'), { left: '36.0', firstLine: null, tabSet: null });
+});
+
+test('where the hang is cut at the margin, the tab after a label that no longer fits before the text gets a stop at the width of the hang', async () => {
+    const BREAK = '<w:r><w:br/></w:r>';
+    const RIGHT = tabs(tab('right', 8505));
+    const ROW = run('1-)') + TAB + run('Alacak') + TAB + run('14.250,00 TL');
+    const layout = async (pPr, runs = ROW, wrap = body => body) => {
+        const { doc, content } = await convertBody(wrap(p(runs, pPr)) + p(run('Son')));
+        const { left, firstLine, tabSet } = indentsOf(doc, content, 'Alacak');
+        return [left, firstLine, ...(tabSet || '').split(',').slice(0, 3)];
+    };
+
+    // At the margin, in it, and a hang wider than the left indent
+    assert.deepEqual(await layout(RIGHT + ind({ left: 0, hanging: 426 })), ['0.0', null, '21.3:0:0', '425.3:2:0', '432.0:0:0']);
+    assert.deepEqual(await layout(RIGHT + ind({ left: -142, hanging: 426 })), ['0.0', null, '21.3:0:0', '425.3:2:0', '432.0:0:0']);
+    assert.deepEqual(await layout(RIGHT + ind({ left: 142, hanging: 426 })), ['7.1', '-7.1', '7.1:0:0', '21.3:0:0', '425.3:2:0']);
+    assert.deepEqual((await layout(tabs(tab('left', 2835)) + ind({ hanging: 426 }))).slice(2, 4), ['21.3:0:0', '141.8:0:0']);
+    // In a table cell too
+    assert.deepEqual((await layout(tabs(tab('right', 5000)) + ind({ hanging: 426 }), ROW, tbl)).slice(2, 4), ['21.3:0:0', '250.0:2:0']);
+
+    // A hang that isn't cut, and a label that ends before the left indent all the same
+    assert.deepEqual((await layout(RIGHT + ind({ left: 426, hanging: 426 }))).slice(2, 4), ['21.3:0:0', '425.3:2:0']);
+    assert.deepEqual((await layout(RIGHT + ind({ left: 426, hanging: 567 }))).slice(2, 4), ['21.3:0:0', '425.3:2:0']);
+    // Its own stop at that place stays the only one
+    assert.deepEqual((await layout(tabs(tab('left', 426), tab('right', 8505)) + ind({ hanging: 426 }))).slice(2, 4), ['21.3:0:0', '425.3:2:0']);
+    // No label before the tab, or a tab of another line that would stop there
+    for (const runs of [
+        TAB + run('Alacak'), run('1-)') + BREAK + run('Alacak') + TAB + run('14.250,00 TL'),
+        run('1-)') + TAB + run('Alacak') + BREAK + TAB + run('14.250,00 TL')
+    ]) assert.equal((await layout(RIGHT + ind({ hanging: 426 }), runs))[2], '425.3:2:0', runs);
 });

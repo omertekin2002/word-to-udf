@@ -82,7 +82,7 @@
         <div class="rail-box">
           <h2 class="rail-title tint-salmon" data-i18n="notYet.title">HENÜZ YOK</h2>
           <ul class="spec-list">
-            <li data-i18n="notYet.fields">Sayfa numaraları ve otomatik güncellenen alanlar</li>
+            <li data-i18n="notYet.fields">Otomatik güncellenen alanlar ve toplam sayfa sayısı</li>
             <li data-i18n="notYet.comments">Açıklamalar</li>
             <li data-i18n="notYet.trackChanges">Değişiklik izleme: değişiklikler kabul edilmiş sayılır ve bildirilir</li>
             <li data-i18n="notYet.ocr">Taranmış PDF’lerde metin tanıma (OCR): bu sayfalar görsel olarak yazılır</li>
@@ -118,6 +118,8 @@
                 </div>
                 <button type="button" class="remove-file" id="removeFile" aria-label="Dosyayı kaldır" data-i18n="file.remove" data-i18n-attr="aria-label:file.removeLabel">Kaldır</button>
               </div>
+              <!-- Says that the other files of a drop weren't taken: filled by app.js -->
+              <p class="file-note" id="fileNote" role="status"></p>
 
               <div class="progress-container hidden" id="progressContainer">
                 <div class="progress-bar" id="progressBar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
@@ -277,7 +279,11 @@
   <script src="js/vendor/jszip.min.js"></script>
   <script src="js/utils.js"></script>
   <script src="js/docx-parser.js"></script>
+  <script src="js/pdf-file.js"></script>
   <script src="js/pdf-reader.js"></script>
+  <script src="js/pdf-graphics.js"></script>
+  <script src="js/pdf-tables.js"></script>
+  <script src="js/pdf-columns.js"></script>
   <script src="js/pdf-parser.js"></script>
   <script src="js/udf-generator.js"></script>
   <script src="js/udf-merger.js"></script>

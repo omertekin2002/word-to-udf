@@ -102,7 +102,7 @@ test('note marks keep exactly one superscript="true" when their reference style 
     assert.doesNotMatch(xml, /superscript="true"[^>]*superscript=/);
     const marks = [...doc.querySelectorAll('content[superscript]')].map(el => textOf(el, content));
     // The three reference marks and the three note numbers
-    assert.deepEqual(marks.sort(), ['1', '1. ', '2', '2. ', 'i', 'i. '].sort());
+    assert.deepEqual(marks.sort(), ['1', '1 ', '2', '2 ', 'i', 'i '].sort());
 });
 
 test('a subscript run stays on the baseline and is reported once per paragraph, quoting the paragraph', async () => {
@@ -125,6 +125,20 @@ test('a subscript that is hidden or only whitespace is not reported', async () =
     assert.equal(finding(parsed, 'subscript'), undefined);
 });
 
+test('a tab in a subscript run is written as a tab, and only its text is reported', async () => {
+    const runOf = inner => `<w:r><w:rPr>${vertAlign('subscript')}</w:rPr>${inner}</w:r>`;
+    const t = text => `<w:t xml:space="preserve">${text}</w:t>`;
+    const ptab = '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>';
+    for (const [inner, text, reported] of [
+        ['<w:tab/>', 'H\t', false], [ptab, 'H\t', false], [`${t(' ')}<w:tab/>`, 'H \t', false],
+        [`<w:tab/>${t('2')}`, 'H\t2', true], [`${t('2')}<w:tab/>`, 'H2\t', true]
+    ]) {
+        const { content, parsed } = await convertBody(p(r('H') + runOf(inner)));
+        assert.equal(content.trimEnd() === text.trimEnd() && content.includes('\t'), true, JSON.stringify(content));
+        assert.equal(Boolean(finding(parsed, 'subscript')), reported, inner);
+    }
+});
+
 test('subscript is located in a table cell, with the nearest heading, and in a note\'s text', async () => {
     const { parsed } = await convertBody(
         p(r('DELİLLER'), '<w:pStyle w:val="Heading1"/>') + tbl([[p(r('A')), p(r('H') + sub('2') + r('O'))]]) +
@@ -136,15 +150,15 @@ test('subscript is located in a table cell, with the nearest heading, and in a n
     ]);
 });
 
-test('a paragraph with a visible border edge, set directly, is reported once, located and quoted, and no border is written', async () => {
+test('a paragraph with a visible border edge, set directly, is reported once, located and quoted, and no paragraph gets a border', async () => {
     const { xml, parsed } = await convertBody(
         p(r('Giriş')) + p(r('SONUÇ VE İSTEM'), boxed) + p(r('Alt çizgili'), pBdr(edge('bottom', 'double'))));
-    assert.deepEqual(occurrences(parsed, 'paragraphBorders'), [
+    assert.deepEqual(occurrences(parsed, 'paragraphBoxes'), [
         { example: 'SONUÇ VE İSTEM', location: { kind: 'paragraph', paragraph: 2 } },
         // An all-capitals paragraph counts as a petition heading for what follows it
         { example: 'Alt çizgili', location: { kind: 'paragraph', paragraph: 3, heading: 'SONUÇ VE İSTEM' } }
     ]);
-    assert.equal(finding(parsed, 'paragraphBorders').count, 2);
+    assert.equal(finding(parsed, 'paragraphBoxes').count, 2);
     assert.doesNotMatch(xml, /<paragraph[^>]*[Bb]order/);
 });
 
@@ -163,7 +177,7 @@ test('borders from a paragraph style are reported; edges inherit one by one, and
         p(r('Çizgisiz stil'), '<w:pStyle w:val="Cizgisiz"/>') +
         p(r('Boş kenarlık'), pBdr(edge('left', 'none'), edge('right', 'nil'))),
         { styles });
-    assert.deepEqual(occurrences(parsed, 'paragraphBorders').map(o => o.example), ['Stil kutusu', 'Alt kenar kaldı']);
+    assert.deepEqual(occurrences(parsed, 'paragraphBoxes').map(o => o.example), ['Stil kutusu', 'Alt kenar kaldı']);
 });
 
 test('paragraph borders are located in a table cell and in a note\'s text', async () => {
@@ -181,7 +195,7 @@ test('the issue\'s reproduction: m² is superscript, and H₂O and the boxed hea
         p(r('Alan 120 m') + sup('2')) + p(r('H') + sub('2') + r('O')) + p(r('SONUÇ VE İSTEM'), boxed));
     assert.equal(pieces(doc, content).find(piece => piece.text === '2' && piece.attrs.superscript).attrs.superscript, 'true');
     assert.equal(finding(parsed, 'subscript').count, 1);
-    assert.equal(finding(parsed, 'paragraphBorders').count, 1);
+    assert.equal(finding(parsed, 'paragraphBoxes').count, 1);
 });
 
 test('the petition fixtures give neither new finding', async () => {
@@ -189,6 +203,6 @@ test('the petition fixtures give neither new finding', async () => {
         const { DocxParser } = require('./helpers').loadConverter();
         const parsed = await new DocxParser().parse(await petition.build());
         const codes = plain(parsed.findings).map(f => f.code);
-        assert.ok(!codes.includes('subscript') && !codes.includes('paragraphBorders'), petition.name);
+        assert.ok(!codes.includes('subscript') && !codes.includes('paragraphBorders') && !codes.includes('paragraphBoxes'), petition.name);
     }
 });

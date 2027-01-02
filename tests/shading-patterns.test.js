@@ -52,7 +52,7 @@ test('the issue\'s reproduction: percentage and stripe patterns are written as t
 
     assert.deepEqual(fills(result, ['Gri hücre', 'Desen hücre', 'Çizgili']), [argb('E6E6E6'), argb('BFBFBF'), argb('AAAAAA')]);
     assert.deepEqual(backgrounds(result, ['Gri yazı', 'Turuncu']), [argb('D9D9D9'), argb('FF8000')]);
-    assert.deepEqual(examples(result.parsed, 'paragraphShading'), ['Gri paragraf']);
+    assert.deepEqual(examples(result.parsed, 'paragraphBoxes'), ['Gri paragraf']);
     assert.equal(argb('E6E6E6'), '-1644826');
 });
 
@@ -96,7 +96,7 @@ test('auto handling: an auto or missing pattern color is black, an auto or missi
     assert.deepEqual(fills(result, ['hücre renksiz', 'hücre dolgusuz']), [argb('000080'), argb('8080FF')]);
 });
 
-test('clear, solid, nil, auto-fill clear and malformed colors are written as before', async () => {
+test('clear, solid, nil, auto-fill clear and malformed colors: a solid pattern in the automatic color is black', async () => {
     const result = await convertBody(
         p(r('düz', shd('clear', 'auto', 'D9D9D9')) + r('dolu', shd('solid', 'FF0000', 'auto')) +
           r('dolu otomatik', shd('solid', 'auto', '00FF00')) + r('nil', shd('nil', undefined, 'D9D9D9')) +
@@ -107,9 +107,9 @@ test('clear, solid, nil, auto-fill clear and malformed colors are written as bef
             ['hücre nil', shd('nil')]]));
 
     assert.deepEqual(backgrounds(result, ['düz', 'dolu', 'dolu otomatik', 'nil', 'otomatik', 'bozuk', 'bozuk desen', 'bozuk renk']),
-        [argb('D9D9D9'), argb('FF0000'), argb('00FF00'), null, null, null, null, argb('FFFFFF')]);
+        [argb('D9D9D9'), argb('FF0000'), argb('000000'), null, null, null, null, argb('FFFFFF')]);
     assert.deepEqual(fills(result, ['hücre düz', 'hücre dolu', 'hücre otomatik', 'hücre dolu otomatik', 'hücre nil']),
-        [argb('D9D9D9'), argb('0000FF'), null, null, null]);
+        [argb('D9D9D9'), argb('0000FF'), null, argb('000000'), null]);
 });
 
 test('a pattern-shaded paragraph is reported, through its style too; an auto clear one is not', async () => {
@@ -123,7 +123,9 @@ test('a pattern-shaded paragraph is reported, through its style too; an auto cle
         table([['Hücrede']]).replace('<w:p>', `<w:p><w:pPr>${shd('diagCross', 'auto', 'auto')}</w:pPr>`),
         { styles });
 
-    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Yüzde on', 'Stilden', 'Hücrede']);
+    // In the body it is written as a table; in a cell it can't be
+    assert.deepEqual(examples(parsed, 'paragraphBoxes'), ['Yüzde on', 'Stilden']);
+    assert.deepEqual(examples(parsed, 'paragraphShading'), ['Hücrede']);
 });
 
 test('a table style\'s whole-table shading and a conditional format\'s shading with a pattern are mixed', async () => {

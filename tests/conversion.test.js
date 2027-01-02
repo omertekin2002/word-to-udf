@@ -284,7 +284,7 @@ test('regression: a footnote reference becomes a superscript number with the tex
     assert.equal(els[1].getAttribute('superscript'), 'true');
 
     const tail = els.slice(-2).map(el => textOf(el, content));
-    assert.deepEqual(tail, ['1. ', 'Source text']);
+    assert.deepEqual(tail, ['1 ', 'Source text']);
     assert.ok(content.endsWith('Source text'));
 });
 
@@ -333,7 +333,7 @@ test('an endnote reference becomes a superscript "i" with the text appended afte
         p(run('Claim') + endnoteRef(1)),
         { endnotes: { 1: endnoteBody('Source text') } });
 
-    assert.equal(content, `Claimi\n${SEPARATOR}i. Source text`);
+    assert.equal(content, `Claimi\n${SEPARATOR}i Source text`);
 
     const els = contentElements(doc);
     assert.equal(textOf(els[0], content), 'Claim');
@@ -344,7 +344,7 @@ test('an endnote reference becomes a superscript "i" with the text appended afte
     assert.equal(paragraphs.length, 4, 'the text, an empty line, the separator, the endnote');
     assert.deepEqual(contentElements(doc, paragraphs[2]).map(el => textOf(el, content)), [SEPARATOR]);
     const note = contentElements(doc, paragraphs[3]);
-    assert.deepEqual(note.map(el => textOf(el, content)), ['i. ', 'Source text']);
+    assert.deepEqual(note.map(el => textOf(el, content)), ['i ', 'Source text']);
     assert.deepEqual(note.map(el => el.getAttribute('superscript')), ['true', null]);
     assert.deepEqual(note.map(el => el.getAttribute('size')), ['10', '10']);
 });
@@ -358,7 +358,7 @@ test('footnotes and endnotes are numbered separately, with the footnotes section
         });
 
     assert.deepEqual(bodyMarks(doc, content), ['1', 'i']);
-    assert.equal(content, `A1Bi\n${SEPARATOR}1. Foot text\n${SEPARATOR}i. End text`);
+    assert.equal(content, `A1Bi\n${SEPARATOR}1 Foot text\n${SEPARATOR}i End text`);
     assert.equal(content.split('Foot text').length - 1, 1);
     assert.equal(content.split('End text').length - 1, 1);
 });
@@ -371,7 +371,7 @@ test('footnotes are still flushed at a page break, and endnotes still go last', 
             endnotes: { 1: endnoteBody('E1'), 2: endnoteBody('E2') }
         });
 
-    assert.equal(content, `A1i\n${SEPARATOR}1. F1B2ii\n${SEPARATOR}2. F2\n${SEPARATOR}i. E1ii. E2`);
+    assert.equal(content, `A1i\n${SEPARATOR}1 F1B2ii\n${SEPARATOR}2 F2\n${SEPARATOR}i E1ii E2`);
     const children = [...doc.querySelector('elements').children].map(el => el.localName);
     assert.equal(children.indexOf('page-break'), 4, 'the first footnotes section comes before the page break');
 });
@@ -396,7 +396,7 @@ test('endnote numbers follow w:endnotePr/w:numFmt in the final sectPr, then in s
         const { doc, content } = await convertBody(twoNotes, { endnotes, ...options });
         const label = JSON.stringify(options);
         assert.deepEqual(bodyMarks(doc, content), marks, label);
-        assert.ok(content.endsWith(`${marks[0]}. One${marks[1]}. Two`), label);
+        assert.ok(content.endsWith(`${marks[0]} One${marks[1]} Two`), label);
     }
 });
 
@@ -421,7 +421,7 @@ test('an endnote reference in a table cell is numbered and its text appended aft
     const cellEls = contentElements(doc, cell);
     assert.deepEqual(cellEls.map(el => textOf(el, content)), ['Cell', 'i']);
     assert.equal(cellEls[1].getAttribute('superscript'), 'true');
-    assert.equal(content, `CelliOtherAfterii\n${SEPARATOR}i. In a cellii. In the body`);
+    assert.equal(content, `CelliOtherAfterii\n${SEPARATOR}i In a cellii In the body`);
 });
 
 test('a tab or line break inside a note is written as one, and its plain text keeps a space instead', async () => {
@@ -437,7 +437,7 @@ test('a tab or line break inside a note is written as one, and its plain text ke
         assert.equal(parsed.footnotes[1], 'Source A Source B', inner);
         assert.equal(parsed.endnotes[1], 'Source A Source B', inner);
         // The tab after the note mark stays in place of the generated trailing space
-        assert.equal(content, `A1Bi\n${SEPARATOR}1.\tSource A${written}Source B\n${SEPARATOR}i.\tSource A${written}Source B`, inner);
+        assert.equal(content, `A1Bi\n${SEPARATOR}1\tSource A${written}Source B\n${SEPARATOR}i\tSource A${written}Source B`, inner);
     }
 });
 
@@ -461,7 +461,7 @@ test('separator notes never show up, and a reference to a missing endnote adds n
     const result = await convert(await zip.generateAsync({ type: 'nodebuffer' }));
     assertOffsetsInBounds(result);
     assert.deepEqual(Object.keys(result.parsed.endnotes), ['1']);
-    assert.equal(result.content, `ABi\n${SEPARATOR}i. Real note`);
+    assert.equal(result.content, `ABi\n${SEPARATOR}i Real note`);
 });
 
 test('a document without an endnotes part converts as before', async () => {
@@ -470,7 +470,7 @@ test('a document without an endnotes part converts as before', async () => {
     const { parsed, content, xml } = await convertBody(body, { footnotes });
 
     assert.deepEqual({ ...parsed.endnotes }, {});
-    assert.equal(content, `ClaimNext1\n${SEPARATOR}1. Foot text`);
+    assert.equal(content, `ClaimNext1\n${SEPARATOR}1 Foot text`);
     // The same as the document without the dangling reference
     const plain = await convertBody(p(run('Claim')) + p(run('Next') + footnoteRef(1)), { footnotes });
     assert.equal(xml, plain.xml);
@@ -496,7 +496,7 @@ test('"]]>" in an endnote keeps content.xml well-formed', async () => {
         { endnotes: { 1: endnoteBody('note ]]&gt; text') } });
 
     assert.equal(textOf(contentElements(doc).at(-1), content), 'note ]]> text');
-    assert.ok(content.endsWith('i. note ]]> text'));
+    assert.ok(content.endsWith('i note ]]> text'));
 });
 
 // Lists: bullet vs. number and the number style come from word/numbering.xml
@@ -515,7 +515,7 @@ function listParagraphs(doc, content) {
 
 test('an even numId can be numbered and an odd one bulleted', async () => {
     const { doc, content } = await convertBody(listItem('Number', 2) + listItem('Bullet', 1), {
-        numbering: abstractNum(0, lvl(0, 'bullet', '')) + abstractNum(1, lvl(0, 'decimal', '%1.')) +
+        numbering: abstractNum(0, lvl(0, 'bullet', '•')) + abstractNum(1, lvl(0, 'decimal', '%1.')) +
             num(1, 0) + num(2, 1)
     });
 
@@ -529,7 +529,7 @@ test('an even numId can be numbered and an odd one bulleted', async () => {
     assert.equal(paras.Bullet.getAttribute('ListId'), '1');
 });
 
-test('NumberType follows numFmt and the suffix in lvlText', async () => {
+test('NumberType follows numFmt and the suffix in lvlText, and a marker none draws is written as text', async () => {
     const levels = [
         ['decimal', '%1.'], ['decimal', '%1)'], ['lowerLetter', '%2)'], ['lowerRoman', '%3.'],
         ['upperLetter', '%1.'], ['upperLetter', '%1)'], ['upperRoman', '%1.'], ['upperRoman', '%1)'],
@@ -540,8 +540,8 @@ test('NumberType follows numFmt and the suffix in lvlText', async () => {
         'NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_NUMBER_PARENTHESIS', 'NUMBER_TYPE_CHAR_SMALL_PARENTHESIS',
         'NUMBER_TYPE_ROMAN_SMALL_DOT', 'NUMBER_TYPE_CHAR_BIG_DOT', 'NUMBER_TYPE_CHAR_BIG_PARENTHESIS',
         'NUMBER_TYPE_ROMAN_BIG_DOT', 'NUMBER_TYPE_ROMAN_BIG_PARENTHESIS', 'NUMBER_TYPE_CHAR_SMALL_DOT',
-        'NUMBER_TYPE_ROMAN_SMALL_PARENTHESIS', 'NUMBER_TYPE_NUMBER_TRE', 'NUMBER_TYPE_NUMBER_PARENTHESIS',
-        'NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_CHAR_SMALL_DOT', 'NUMBER_TYPE_NUMBER_DOT', 'NUMBER_TYPE_NUMBER_DOT'
+        'NUMBER_TYPE_ROMAN_SMALL_PARENTHESIS', 'NUMBER_TYPE_NUMBER_TRE', '(1)\t',
+        '1\t', 'a:\t', 'NUMBER_TYPE_NUMBER_DOT', '01)\t'
     ];
     // One list per case; the level is the one whose placeholder the lvlText uses
     const ilvlOf = lvlText => Number(lvlText.match(/%(\d)/)[1]) - 1;
@@ -554,6 +554,11 @@ test('NumberType follows numFmt and the suffix in lvlText', async () => {
 
     const paras = listParagraphs(doc, content);
     levels.forEach(([numFmt, lvlText], i) => {
+        if (!expected[i].startsWith('NUMBER_TYPE_')) {
+            assert.ok(content.includes(`${expected[i]}Item${i}`), `${numFmt} ${lvlText}`);
+            assert.equal(contentElements(doc).find(el => textOf(el, content) === `Item${i}`).closest('paragraph').getAttribute('NumberType'), null);
+            return;
+        }
         const para = paras[`Item${i}`];
         assert.equal(para.getAttribute('Numbered'), 'true', `${numFmt} ${lvlText}`);
         assert.equal(para.getAttribute('NumberType'), expected[i], `${numFmt} ${lvlText}`);
@@ -589,7 +594,7 @@ test('a w:lvlOverride on the num replaces the level format', async () => {
 
 test('a w:lvlOverride level without w:numFmt is decimal, not the abstract level format', async () => {
     const { doc, content } = await convertBody(listItem('Overridden', 1), {
-        numbering: abstractNum(0, lvl(0, 'bullet', '')) +
+        numbering: abstractNum(0, lvl(0, 'bullet', '•')) +
             num(1, 0, '<w:lvlOverride w:ilvl="0"><w:lvl w:ilvl="0"><w:lvlText w:val="%1)"/></w:lvl></w:lvlOverride>')
     });
 
@@ -610,7 +615,7 @@ test('a w:lvlOverride with only a startOverride keeps the abstract level', async
 test('list paragraphs whose list numbering.xml doesn\'t have, or with no numbering.xml, convert unnumbered', async () => {
     const body = listItem('Odd', 1) + listItem('Even', 2);
 
-    for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(7, 0) }]) {
+    for (const options of [{}, { numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(7, 0) }]) {
         const { doc, content, parsed } = await convertBody(body, options);
         assert.equal(content, 'OddEven');
         const paras = listParagraphs(doc, content);
@@ -624,12 +629,12 @@ test('list paragraphs whose list numbering.xml doesn\'t have, or with no numberi
     }
 });
 
-test('a malformed numbering.xml does not stop the conversion, and its list paragraphs keep the numId guess and are reported', async () => {
-    for (const numbering of ['<w:num w:numId="1">', abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) + '<w:num>']) {
+test('a malformed numbering.xml does not stop the conversion, and its list paragraphs are numbered and reported', async () => {
+    for (const numbering of ['<w:num w:numId="1">', abstractNum(0, lvl(0, 'bullet', '•')) + num(1, 0) + '<w:num>']) {
         const { doc, content, parsed } = await convertBody(listItem('Item', 1), { numbering });
         assert.equal(content, 'Item');
         assert.equal(listParagraphs(doc, content).Item.getAttribute('Numbered'), 'true');
-        assert.equal(listParagraphs(doc, content).Item.getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_TRE');
+        assert.equal(listParagraphs(doc, content).Item.getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
         const listMarkers = parsed.findings.find(f => f.code === 'listMarkers');
         assert.deepEqual(listMarkers && [...listMarkers.occurrences.map(o => o.example)], ['Item']);
     }
@@ -637,7 +642,7 @@ test('a malformed numbering.xml does not stop the conversion, and its list parag
 
 test('list attributes from numbering.xml apply inside table cells', async () => {
     const { doc } = await convertBody(table([[listItem('Cell bullet', 3), p('<w:r><w:t>Other</w:t></w:r>')]]), {
-        numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(3, 0)
+        numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(3, 0)
     });
 
     const para = doc.querySelector('elements cell paragraph');
@@ -650,7 +655,7 @@ test('a reused parser does not carry list definitions into the next document', a
     const parser = new DocxParser();
     const body = listItem('Item', 1);
 
-    const first = await parser.parse(await buildDocx(body, { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) }));
+    const first = await parser.parse(await buildDocx(body, { numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(1, 0) }));
     assert.equal(first.elements[0].numbering.format, 'bullet');
 
     const second = await parser.parse(await buildDocx(body));
@@ -658,7 +663,7 @@ test('a reused parser does not carry list definitions into the next document', a
 
     // Nor an unreadable numbering part into a document whose numbering.xml is read
     await parser.parse(await buildDocx(body, { numbering: '<w:num w:numId="1">' }));
-    const fourth = await parser.parse(await buildDocx(listItem('Item', 2), { numbering: abstractNum(0, lvl(0, 'bullet', '')) + num(1, 0) }));
+    const fourth = await parser.parse(await buildDocx(listItem('Item', 2), { numbering: abstractNum(0, lvl(0, 'bullet', '•')) + num(1, 0) }));
     assert.equal(fourth.elements[0].numbering, null);
 });
 
@@ -684,7 +689,8 @@ function charAttrs(doc, content, text) {
         .map(name => [name, el.getAttribute(name)]));
 }
 
-const PLAIN = { family: 'Times New Roman', size: '12', bold: null, italic: null, underline: null, strikethrough: null, foreground: null };
+// Text nothing formats in a document with styles: Word's own default is 10 pt
+const PLAIN = { family: 'Times New Roman', size: '10', bold: null, italic: null, underline: null, strikethrough: null, foreground: null };
 
 test('w:docDefaults font and size apply to unformatted runs', async () => {
     const { doc, content } = await convertBody(p(run('Plain')) + p(run('Direct', '<w:rFonts w:ascii="Courier New"/>')), {
@@ -832,7 +838,7 @@ function listAttrs(doc, content, text) {
 }
 
 const STYLE_LISTS = abstractNum(0, lvl(0, 'decimal', '%1.') + lvl(1, 'lowerLetter', '%2)')) +
-    abstractNum(1, lvl(0, 'bullet', '')) + num(5, 0) + num(6, 1);
+    abstractNum(1, lvl(0, 'bullet', '•')) + num(5, 0) + num(6, 1);
 
 test('a paragraph style\'s w:numPr numbers the paragraph, directly or through w:basedOn', async () => {
     const { doc, content, parsed } = await convertBody(
@@ -963,10 +969,11 @@ const NO_SPACING = { SpaceAbove: null, SpaceBelow: null, LineSpacing: null };
 test('w:before and w:after become SpaceAbove and SpaceBelow in points', async () => {
     const { doc, content } = await convertBody(
         p(run('Spaced'), '<w:pPr><w:spacing w:before="240" w:after="120"/></w:pPr>') +
-        p(run('Half points'), '<w:pPr><w:spacing w:before="30" w:after="0"/></w:pPr>') +
+        p(run('Half points'), '<w:pPr><w:spacing w:before="150" w:after="0"/></w:pPr>') +
         p(run('Measure'), '<w:pPr><w:spacing w:after="6pt"/></w:pPr>'));
 
     assert.deepEqual(spacingOf(doc, content, 'Spaced'), { ...NO_SPACING, SpaceAbove: '12.0', SpaceBelow: '6.0' });
+    // 7.5 pt from the paragraph above, which has 6 of them (see tests/collapsed-spacing.test.js)
     assert.deepEqual(spacingOf(doc, content, 'Half points'), { ...NO_SPACING, SpaceAbove: '1.5' });
     assert.deepEqual(spacingOf(doc, content, 'Measure'), { ...NO_SPACING, SpaceBelow: '6.0' });
 });
@@ -988,7 +995,7 @@ test('auto line spacing becomes the fraction over single spacing', async () => {
     assert.deepEqual(spacingOf(doc, content, 'Tighter'), NO_SPACING);
 });
 
-test('exact and at-least line spacing write no LineSpacing, even over a style\'s auto spacing', async () => {
+test('exact and at-least line spacing give the height of the text as LineSpacing, even over a style\'s auto spacing', async () => {
     const { doc, content } = await convertBody(
         styled('OneHalf', run('Exact'), '<w:spacing w:line="360" w:lineRule="exact"/>') +
         styled('OneHalf', run('At least'), '<w:spacing w:line="480" w:lineRule="atLeast"/>') +
@@ -996,12 +1003,13 @@ test('exact and at-least line spacing write no LineSpacing, even over a style\'s
             styles: paragraphStyle('OneHalf', { pPr: '<w:spacing w:line="360" w:lineRule="auto"/>' })
         });
 
-    assert.deepEqual(spacingOf(doc, content, 'Exact'), NO_SPACING);
-    assert.deepEqual(spacingOf(doc, content, 'At least'), NO_SPACING);
+    // 18 and 24 pt over the 11.5 pt of a line of 10 pt text (see tests/line-heights.test.js)
+    assert.deepEqual(spacingOf(doc, content, 'Exact'), { ...NO_SPACING, LineSpacing: '0.57' });
+    assert.deepEqual(spacingOf(doc, content, 'At least'), { ...NO_SPACING, LineSpacing: '1.09' });
     assert.equal(spacingOf(doc, content, 'From style').LineSpacing, '0.5');
 });
 
-test('the line height and its rule are inherited separately', async () => {
+test('a line height without a rule counts lines, whatever rule its style has', async () => {
     const { doc, content } = await convertBody(
         styled('OneHalf', run('Direct exact rule'), '<w:spacing w:lineRule="exact"/>') +
         styled('Exact', run('Direct line under an exact rule'), '<w:spacing w:line="480"/>') +
@@ -1010,8 +1018,8 @@ test('the line height and its rule are inherited separately', async () => {
                 paragraphStyle('Exact', { pPr: '<w:spacing w:line="360" w:lineRule="exact"/>' })
         });
 
-    assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), NO_SPACING);
-    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), NO_SPACING);
+    assert.deepEqual(spacingOf(doc, content, 'Direct exact rule'), { ...NO_SPACING, LineSpacing: '0.57' });
+    assert.deepEqual(spacingOf(doc, content, 'Direct line under an exact rule'), { ...NO_SPACING, LineSpacing: '1.0' });
     assert.equal(spacingOf(doc, content, 'Direct auto rule').LineSpacing, '0.5');
 });
 
@@ -1030,7 +1038,7 @@ test('spacing merges per attribute through docDefaults, the w:basedOn chain and 
     assert.deepEqual(spacingOf(doc, content, 'Style before, direct after'),
         { SpaceAbove: '12.0', SpaceBelow: '6.0', LineSpacing: '0.08' });
     assert.deepEqual(spacingOf(doc, content, 'Direct after zero'),
-        { SpaceAbove: '12.0', SpaceBelow: null, LineSpacing: '0.08' });
+        { SpaceAbove: '6.0', SpaceBelow: null, LineSpacing: '0.08' });
     assert.deepEqual(spacingOf(doc, content, 'Style only'),
         { SpaceAbove: '12.0', SpaceBelow: '12.0', LineSpacing: '0.08' });
     assert.deepEqual(spacingOf(doc, content, 'Defaults only'),
@@ -1081,8 +1089,10 @@ test('without styles.xml, or with a malformed one, runs keep the built-in defaul
 
     for (const options of [{}, { styles: '' }, { styles: '<w:style w:type="paragraph" w:styleId="Heading"><w:rPr><w:b/>' }]) {
         const { doc, content } = await convertBody(body, options);
-        assert.deepEqual(charAttrs(doc, content, 'Text'), PLAIN);
-        assert.deepEqual(charAttrs(doc, content, 'Bold'), { ...PLAIN, bold: 'true' });
+        // An empty styles part is still one: its text is Word's 10 pt
+        const size = options.styles === '' ? '10' : '12';
+        assert.deepEqual(charAttrs(doc, content, 'Text'), { ...PLAIN, size });
+        assert.deepEqual(charAttrs(doc, content, 'Bold'), { ...PLAIN, size, bold: 'true' });
         assert.equal(contentWithText(doc, content, 'Text').closest('paragraph').getAttribute('Alignment'), '0');
         assert.equal(contentWithText(doc, content, 'Bold').closest('paragraph').getAttribute('Alignment'), '1');
     }
@@ -1102,10 +1112,11 @@ test('a reused parser does not carry styles into the next document', async () =>
     assert.equal(second.elements[0].runs[0].bold, false);
 });
 
-// Page setup: the body's final w:sectPr -> <pageFormat>
+// Page setup: the main section's w:sectPr -> <pageFormat>
 
-const TODAY_PAGE_FORMAT = '<pageFormat mediaSizeName="1" leftMargin="42.51968479156494" rightMargin="28.34645652770996" ' +
-    'topMargin="14.17322826385498" bottomMargin="14.17322826385498" paperOrientation="1" headerFOffset="20.0" footerFOffset="20.0" />';
+// What a document that sets nothing gets: an inch on each side, the header and footer half an inch from the edge
+const MISSING_PAGE_FORMAT = '<pageFormat mediaSizeName="1" leftMargin="72.0" rightMargin="72.0" ' +
+    'topMargin="72.0" bottomMargin="72.0" paperOrientation="1" headerFOffset="36.0" footerFOffset="36.0" />';
 const PAGE_ATTRIBUTES = ['leftMargin', 'rightMargin', 'topMargin', 'bottomMargin', 'paperOrientation', 'headerFOffset', 'footerFOffset'];
 const ONE_INCH = '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>';
 
@@ -1118,10 +1129,10 @@ async function pageFormat(sectPr, options = {}) {
 const assertClose = (actual, expected, message) =>
     assert.ok(Math.abs(actual - expected) < 1e-9, `${message}: ${actual}, expected ${expected}`);
 
-test('a document without w:sectPr keeps the previous page format exactly', async () => {
+test('a document without w:sectPr gets the margins Word documents without them are shown with', async () => {
     for (const sectPr of [undefined, '']) {
         const { xml } = await pageFormat(sectPr);
-        assert.ok(xml.includes(`<properties>${TODAY_PAGE_FORMAT}</properties>`), xml.split('\n')[3]);
+        assert.ok(xml.includes(`<properties>${MISSING_PAGE_FORMAT}</properties>`), xml.split('\n')[3]);
     }
 });
 
@@ -1182,11 +1193,11 @@ test('landscape comes from w:orient or from a page wider than it is tall', async
     assert.equal(tall.page.getAttribute('paperOrientation'), '1');
 });
 
-test('only the body\'s final w:sectPr is read, not a paragraph\'s section break', async () => {
+test('the w:sectPr of the section with the most text is read, not that of a short one before it', async () => {
     const sectionBreak = p('<w:r><w:t>First section</w:t></w:r>',
         '<w:pPr><w:sectPr><w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
         '<w:pgMar w:top="2880" w:right="2880" w:bottom="2880" w:left="2880" w:header="0" w:footer="0"/></w:sectPr></w:pPr>');
-    const { doc } = await convertBody(sectionBreak + p('<w:r><w:t>Last section</w:t></w:r>'),
+    const { doc } = await convertBody(sectionBreak + p('<w:r><w:t>Last section, the longest</w:t></w:r>'),
         { sectPr: `<w:pgSz w:w="11906" w:h="16838"/>${ONE_INCH}` });
     const page = doc.querySelector('properties > pageFormat');
     assert.equal(page.getAttribute('paperOrientation'), '1');
@@ -1204,18 +1215,18 @@ test('universal measures such as "2.5cm" are converted to points', async () => {
 });
 
 test('a missing or malformed page setup value falls back to the default for that attribute only', async () => {
-    const fallback = name => new RegExp(`${name}="([^"]*)"`).exec(TODAY_PAGE_FORMAT)[1];
+    const fallback = name => new RegExp(`${name}="([^"]*)"`).exec(MISSING_PAGE_FORMAT)[1];
 
     const { page, xml } = await pageFormat(
         '<w:pgSz w:w="wide" w:h=""/>' +
-        '<w:pgMar w:top="abc" w:right="1440" w:bottom="" w:left="-1440" w:header="12px" w:gutter="NaN"/>');
+        '<w:pgMar w:top="abc" w:right="1000" w:bottom="" w:left="-1440" w:header="12px" w:gutter="NaN"/>');
     assert.equal(page.getAttribute('topMargin'), fallback('topMargin'));
     assert.equal(page.getAttribute('bottomMargin'), fallback('bottomMargin'));
     assert.equal(page.getAttribute('leftMargin'), fallback('leftMargin'));
     assert.equal(page.getAttribute('headerFOffset'), fallback('headerFOffset'));
     assert.equal(page.getAttribute('footerFOffset'), fallback('footerFOffset'));
     assert.equal(page.getAttribute('paperOrientation'), '1');
-    assert.equal(Number(page.getAttribute('rightMargin')), 72);
+    assert.equal(Number(page.getAttribute('rightMargin')), 50);
 
     for (const name of PAGE_ATTRIBUTES) {
         const value = page.getAttribute(name);
@@ -1225,9 +1236,9 @@ test('a missing or malformed page setup value falls back to the default for that
     assert.ok(!/="\s*"/.test(xml.split('\n')[3]), 'no empty attribute in <pageFormat>');
 });
 
-test('a gutter is not added to a margin that fell back to its default', async () => {
+test('a gutter is added to a margin that fell back to its default too', async () => {
     const { page } = await pageFormat('<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:gutter="567"/>');
-    assert.equal(page.getAttribute('leftMargin'), '42.51968479156494');
+    assert.equal(page.getAttribute('leftMargin'), '100.35');
 });
 
 test('a reused parser does not carry page setup into the next document', async () => {
@@ -1240,5 +1251,6 @@ test('a reused parser does not carry page setup into the next document', async (
     assert.equal(first.pageSetup.topMargin, 72);
 
     const second = await parser.parse(await buildDocx(body));
-    assert.deepEqual({ ...second.pageSetup }, {});
+    assert.equal(second.pageSetup.landscape, undefined);
+    assert.equal(second.pageSetup.headerOffset, 36);
 });

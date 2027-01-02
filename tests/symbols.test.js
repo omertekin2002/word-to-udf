@@ -118,15 +118,15 @@ test('every Wingdings table entry cites its glyph in L2/11-052R, and every liste
 
 test('an unmapped symbol writes nothing but is listed, and every symbol is counted', async () => {
     const { doc, content, parsed } = await convertBody(p(
-        r('A') + sym('Webdings', 'F021') + r('B') + sym('Wingdings', 'F041') + sym('Symbol', 'F0E6') +
-        sym('Wingdings', '01FE') + sym('Wingdings', 'XYZ') + sym('Wingdings', 'F0FE') + r('C')));
+        r('A') + sym('Webdings', 'F021') + r('B') + sym('Wingdings', 'F0FF') + sym('Symbol', 'F0E6') +
+        sym('Wingdings', 'E0FE') + sym('Wingdings', 'XYZ') + sym('Wingdings', 'F0FE') + r('C')));
 
     assert.deepEqual(bodyParagraphs(doc, content), ['AB☑C']);
     const [finding] = findingsOf(parsed);
     assert.equal(finding.code, 'symbols');
     assert.equal(finding.count, 6);
     // Up to three examples: an unmapped symbol has no arrow
-    assert.deepEqual(finding.examples, ['Webdings F021', 'Wingdings F041', 'Symbol F0E6']);
+    assert.deepEqual(finding.examples, ['Webdings F021', 'Wingdings F0FF', 'Symbol F0E6']);
 });
 
 test('a w:sym without w:font uses the run\'s font', async () => {
@@ -210,13 +210,13 @@ test('a hidden run in a referenced note writes nothing, its symbols included, an
             endnotes: { 1: p(r('Görünen ') + r('stille gizli', '<w:rStyle w:val="Gizli"/>')) }
         });
 
-    assert.ok(content.includes('1. Seçim: □'));
+    assert.ok(content.includes('1 Seçim: □'));
     assert.equal(content.includes('☑'), false);
     assert.equal(content.includes('taslak'), false);
     assert.equal(content.includes('stille gizli'), false);
     assert.ok(content.includes('Görünen'));
     assert.deepEqual(findingsOf(parsed).filter(finding => ['hiddenText', 'symbols'].includes(finding.code)), [
-        { code: 'hiddenText', count: 2, examples: ['taslak', 'stille gizli'] },
+        { code: 'hiddenText', count: 2, examples: [] },
         { code: 'symbols', count: 1, examples: ['Wingdings F0A8 → □'] }
     ]);
 });
@@ -283,13 +283,13 @@ test('a w:sym in a run that names its symbol font, as LibreOffice writes it, is 
 });
 
 test('in a symbol-font run, a code its table doesn\'t list is left out and reported without an arrow; other characters are kept', async () => {
-    // Wingdings lists neither A (41) nor ç (E7); ☑ and ğ are already Unicode, so Word draws them from a fallback font
-    const { doc, content, parsed } = await convertBody(p(r('[') + r('A☑ğç o', wingdings) + r(']')));
+    // Wingdings lists neither ÿ (FF), its Windows logo, nor Ì (CC), an ornament; ☑ and ğ are already Unicode, so Word draws them from a fallback font
+    const { doc, content, parsed } = await convertBody(p(r('[') + r('ÿ☑ğÌ o', wingdings) + r(']')));
     assert.deepEqual(bodyParagraphs(doc, content), ['[☑ğ □]']);
     const finding = findingsOf(parsed)[0];
     assert.equal(finding.code, 'symbols');
     assert.equal(finding.count, 4);
-    assert.deepEqual(finding.examples, ['Wingdings 41', 'Wingdings F041', 'Wingdings E7']);
+    assert.deepEqual(finding.examples, ['Wingdings FF', 'Wingdings F0FF', 'Wingdings CC']);
 });
 
 test('text in a font with no symbol table is written as it is, in that font', async () => {
@@ -344,7 +344,7 @@ test('text typed in a symbol font in table cells, headers, footers and notes con
     const texts = selector => [...doc.querySelectorAll(`${selector} content[startOffset]`)].map(el => textOf(el, content)).join('');
     assert.equal(texts('header'), 'Büro ➢');
     assert.equal(texts('footer'), 'π');
-    assert.ok(content.includes('1. ✓ onaylandı'), content);
+    assert.ok(content.includes('1 ✓ onaylandı'), content);
     assert.ok(content.includes('Seçim ☒'), content);
     assert.deepEqual(families(doc).filter(family => SYMBOL_FAMILY.test(family)), []);
     const symbols = findingsOf(parsed).find(finding => finding.code === 'symbols');
@@ -369,6 +369,28 @@ test('in a symbol-font run whose high-ANSI font is a text font, only its ASCII c
         });
 
     assert.ok(content.includes('□ç Notlu'), content);
-    assert.ok(content.includes('1. □ç'), content);
+    assert.ok(content.includes('1 □ç'), content);
     assert.deepEqual(findingsOf(parsed).find(finding => finding.code === 'symbols'), { code: 'symbols', count: 2, examples: ['Wingdings 6F → □'] });
+});
+
+test('the arrows, faces and letterhead signs of Wingdings, and Symbol\'s marks, become their characters', async () => {
+    const { doc, content, parsed } = await convertBody(
+        p(r('Bedel 10.000 ') + sym('Wingdings', 'F0E0') + r(' 12.000 ') + sym('Wingdings', 'F0DF') + sym('Wingdings', 'F04A') + sym('Wingdings', 'F04C')) +
+        p(sym('Wingdings', 'F028') + sym('Wingdings', 'F02A') + sym('Wingdings', 'F046') + sym('Wingdings', 'F022') + sym('Wingdings', 'F03F')) +
+        p(sym('Wingdings', 'F081') + sym('Wingdings', 'F08A') + sym('Wingdings', 'F08C') + sym('Wingdings 2', 'F06A') + sym('Wingdings 2', 'F0A3')) +
+        p(['F0D2', 'F0D3', 'F0D4', 'F0E2', 'F0E3', 'F0E4'].map(code => sym('Symbol', code)).join('')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Bedel 10.000 → 12.000 ←☺☹', '☎✉☞✂✍', '①⑩❶①□', '®©™®©™']);
+    assert.equal(findingsOf(parsed)[0].count, 20);
+});
+
+test('a w:sym whose code is already Unicode is written as that character, in its own text font', async () => {
+    const { doc, content, parsed } = await convertBody(p(
+        r('Madde ') + sym('Times New Roman', '00A7') + r('5 ') + sym('Segoe UI Symbol', '2610') + sym('Arial', '20BA') + r('100 m') +
+        sym('Symbol', '2265') + sym('Wingdings', '2192')));
+    assert.deepEqual(bodyParagraphs(doc, content), ['Madde §5 ☐₺100 m≥→']);
+    assert.equal(elementWithText(doc, content, '₺').getAttribute('family'), 'Arial');
+    assert.equal(findingsOf(parsed)[0].examples[0], 'Times New Roman 00A7 → §');
+    // A low code in a font of pictures isn't the letter of that code, and a private code has no character
+    const unknown = await convertBody(p(r('A') + sym('Webdings', '0061') + sym('Wingdings 3', '0062') + sym('Arial', 'F041') + sym('Arial', 'D83D') + r('B')));
+    assert.deepEqual(bodyParagraphs(unknown.doc, unknown.content), ['AB']);
 });

@@ -36,11 +36,13 @@ const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}
 const TAB = '<w:r><w:tab/></w:r>';
 const PAGE_BREAK = '<w:r><w:br w:type="page"/></w:r>';
 const BOLD = '<w:b/>';
-// A PAGE field showing Word's last result (1); the converter leaves it out with its result
-const PAGE_FIELD = '<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>';
+// A PAGE field showing Word's last result (1), in the font and size of DOCUMENTED_PAGE_NUMBER
+const PAGE_FIELD = '<w:fldSimple w:instr=" PAGE "><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="22"/></w:rPr>' +
+    '<w:t>1</w:t></w:r></w:fldSimple>';
 /**
  * The only page-number attributes the UDF documentation shows: its footer example's, in its order
- * (Docs.md, "Altbilgi, sayfa numarası özellikleri taşıyabilir"). No other pageNumber-spec is documented.
+ * (Docs.md, "Altbilgi, sayfa numarası özellikleri taşıyabilir"), which the generator writes for a page
+ * number. No other pageNumber-spec is documented.
  */
 const DOCUMENTED_PAGE_NUMBER = [
     ['pageNumber-spec', 'BSP32_40'],
@@ -61,13 +63,14 @@ const tableBorders = val => `<w:tblBorders>${EDGES.map(edge => `<w:${edge} w:val
 const cellBorders = edges => `<w:tcBorders>${Object.entries(edges)
     .map(([edge, val]) => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:tcBorders>`;
 /**
- * A table: its properties, grid column widths in twips, and rows, each { trPr, cells: [[text, tcPr]] }
+ * A table: its properties, grid column widths in twips, and rows, each { trPr, cells: [[text, tcPr]] },
+ * the text of a cell of several paragraphs as an array
  */
 const table = ({ tblPr = '', grid, rows }) => '<w:tbl>' +
     (tblPr ? `<w:tblPr>${tblPr}</w:tblPr>` : '') +
     `<w:tblGrid>${grid.map(width => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>` +
     rows.map(({ trPr = '', cells }) => `<w:tr>${trPr ? `<w:trPr>${trPr}</w:trPr>` : ''}` +
-        cells.map(([text, tcPr = '']) => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(text ? r(text) : '')}</w:tc>`).join('') +
+        cells.map(([text, tcPr = '']) => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${[text].flat().map(line => p(line ? r(line) : '')).join('')}</w:tc>`).join('') +
         '</w:tr>').join('') +
     '</w:tbl>';
 /** An inline picture of the given size in points */
@@ -76,6 +79,15 @@ const pictureRun = (relId, width, height) => '<w:r><w:drawing><wp:inline>' +
     '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
     `<pic:pic><pic:blipFill><a:blip r:embed="${relId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
     '</wp:inline></w:drawing></w:r>';
+
+/** A run holding a picture behind the text, at a place on the page (points from its top left corner) */
+const pictureBehindText = (relId, { left, top, width, height }) => '<w:r><w:drawing><wp:anchor behindDoc="1">' +
+    `<wp:positionH relativeFrom="page"><wp:posOffset>${left * 12700}</wp:posOffset></wp:positionH>` +
+    `<wp:positionV relativeFrom="page"><wp:posOffset>${top * 12700}</wp:posOffset></wp:positionV>` +
+    `<wp:extent cx="${width * 12700}" cy="${height * 12700}"/><wp:wrapNone/>` +
+    '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+    `<pic:pic><pic:blipFill><a:blip r:embed="${relId}"/></pic:blipFill></pic:pic></a:graphicData></a:graphic>` +
+    '</wp:anchor></w:drawing></w:r>';
 
 /** CRC-32 of a buffer, as PNG chunks use it */
 function crc32(bytes) {
@@ -139,7 +151,7 @@ const listLevel = (ilvl, format, lvlText) => `<w:lvl w:ilvl="${ilvl}"><w:start w
 // "1." at level 0, "a)" at level 1
 const OUTLINE_LEVELS = listLevel(0, 'decimal', '%1.') + listLevel(1, 'lowerLetter', '%2)');
 // list-numbering: lists 1 and 2 share abstract numbering 0, so Word counts them as one list (one
-// ListId, see DocxParser.listGroup); list 3 has its own abstract numbering, so its own count
+// ListId, see DocxParser.groupListItems); list 3 has its own abstract numbering, so its own count
 const SHARED_NUMBERING = `<w:abstractNum w:abstractNumId="0">${OUTLINE_LEVELS}</w:abstractNum>` +
     `<w:abstractNum w:abstractNumId="1">${listLevel(0, 'decimal', '%1.')}</w:abstractNum>` +
     '<w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>' +
@@ -223,11 +235,52 @@ const SAMPLES = [
         },
         body: () => table({
             tblPr: tableBorders('single'),
-            grid: [twips(120), twips(360)],
+            grid: [twips(110), twips(330)],
             rows: [
                 { cells: [['Sol sütun: payı 1/4 (%25)'], ['Sağ sütun: payı 3/4 (%75)']] },
                 { cells: [['Left column: 1/4 share'], ['Right column: 3/4 share']] }
             ]
+        })
+    },
+    {
+        id: 'table-width',
+        title: {
+            tr: 'Dar tablo kendi genişliğinde mi (columnSpans nokta olarak), yoksa sayfaya yayılarak mı gösteriliyor?',
+            en: 'Is a narrow table shown at its own width (columnSpans as points) or stretched across the page?'
+        },
+        lookFor: {
+            tr: 'Tablonun sağ kenarı, üstündeki ve altındaki "|" işaretleriyle (240 pt) aynı hizada olmalı. Öyleyse columnSpans ' +
+                'nokta olarak okunuyor. Tablo sağ kenar boşluğuna kadar uzanıyorsa columnSpans yalnızca pay olarak okunuyor. ' +
+                'Başka bir genişlik görünüyorsa sonuç belirsizdir.',
+            en: 'The table\'s right edge should be level with the "|" marks above and below it (240 pt). Then columnSpans is ' +
+                'read as points. A table that reaches the right margin: columnSpans is read only as shares. Any other width: ' +
+                'inconclusive.'
+        },
+        body: () => {
+            const mark = p(r('| ← 240 pt (başvuru / reference)'), indent(240));
+            return mark + table({
+                tblPr: tableBorders('single'),
+                grid: [twips(120), twips(120)],
+                rows: [{ cells: [['Sol / left: 120 pt'], ['Sağ / right: 120 pt']] }]
+            }) + mark;
+        }
+    },
+    {
+        id: 'tall-row',
+        title: {
+            tr: 'Bir sayfadan uzun bir tablo satırı sonraki sayfada sürüyor mu?',
+            en: 'Does a table row longer than a page go on over the next page?'
+        },
+        lookFor: {
+            tr: 'Aşağıdaki tablonun tek hücresinde 1\'den 60\'a kadar numaralı satırlar var. 60. satır ikinci sayfada görünmeli. ' +
+                'Öyleyse uzun satır sayfaya bölünüyor. Satırlar sayfanın sonunda kesiliyorsa bölünmüyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The only cell of the table below holds lines numbered from 1 to 60. Line 60 should show on the second page. ' +
+                'Then a long row is broken over pages. Lines cut off at the end of the page: it is not. Anything else: inconclusive.'
+        },
+        body: () => table({
+            tblPr: tableBorders('single'),
+            grid: [twips(440)],
+            rows: [{ cells: [[Array.from({ length: 60 }, (_, i) => `${i + 1}. satır / line ${i + 1}`)]] }]
         })
     },
     {
@@ -386,6 +439,33 @@ const SAMPLES = [
         }
     },
     {
+        id: 'page-background',
+        title: {
+            tr: 'Üst bilgideki, metnin arkasında duran büyük resim her sayfanın arka planı olarak gösteriliyor mu?',
+            en: 'Is a large picture behind the text, in the header, shown as the background of every page?'
+        },
+        lookFor: {
+            tr: 'Belge iki sayfadır. Mavi çerçeveli bir kare hem 1. hem 2. sayfada, metnin arkasında görünmeli: sol ve sağ kenardan ' +
+                'yaklaşık 3,5 cm, üstten yaklaşık 10,6 cm içeride, yaklaşık 14 cm eninde ve boyunda. Öyleyse doğru okunuyor. Kare başka ' +
+                'yerde ya da başka boyuttaysa, bozuksa (kare değilse), yineleniyorsa, yalnızca 1. sayfadaysa, metni örtüyorsa ya da hiç ' +
+                'görünmüyorsa ne gördüğünüzü yazın; başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The document has two pages. A square with a blue frame should show behind the text on both page 1 and page 2: about ' +
+                '3.5 cm in from the left and right edges, about 10.6 cm down from the top, and about 14 cm wide and high. Then it is read ' +
+                'right. Elsewhere or at another size, distorted (not a square), repeated, only on page 1, over the text or not shown at ' +
+                'all: note what you see. Anything else: inconclusive.'
+        },
+        body: () => p(r('1. sayfa / page 1. Sonraki sayfaya geçmek için sayfa sonu / page break follows.')) +
+            p(PAGE_BREAK) +
+            p(r('2. sayfa / page 2. Kare burada da görünmeli / the square should show here too.')),
+        options: () => ({
+            sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+            parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1',
+                inner: p(pictureBehindText('rIdPicture', { left: 100, top: 300, width: 395, height: 395 })),
+                rels: { rIdPicture: 'media/square.png' } }],
+            files: { 'word/media/square.png': framedSquarePng(64) }
+        })
+    },
+    {
         id: 'list-numbering',
         title: {
             tr: 'Editör bir listenin (ListId) numaralarını nasıl sayıyor: numarasız bir paragraftan sonra, yeni bir üst maddenin altında ve ayrı bir ListId\'de?',
@@ -421,23 +501,22 @@ const SAMPLES = [
             en: 'Does the editor indent list paragraphs by their ListLevel on its own?'
         },
         lookFor: {
-            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 36 pt\'de ' +
-                'başlar; ilk ikisinin kendi girintisi yoktur (dönüştürücü LeftIndent 0 yazar), üçüncünün paragraf girintisi 36 ' +
-                'pt\'dir. İlk iki madde 36 ve 72 pt işaretlerinin altında, üçüncü 36 pt\'de başlıyorsa editör düzeye göre ' +
-                'girintiliyor. İlk ikisi sol kenardaysa düzey girintisi yok. Üçüncü 72 pt\'de başlıyorsa editör kendi düzey ' +
-                'girintisini LeftIndent\'e ekliyor. Başka bir şey görünüyorsa sonuç belirsizdir.',
-            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 36 pt; the first ' +
-                'two have no indent of their own (the converter writes LeftIndent 0), the third has a 36 pt paragraph indent. The ' +
-                'first two under the 36 and 72 pt marks and the third at 36 pt: the editor indents by level. The first two at ' +
-                'the margin: no level indent. The third at 72 pt: the editor adds its own level indent to LeftIndent. Anything ' +
-                'else: inconclusive.'
+            tr: 'Başvuru satırları 36 pt ve 72 pt konumunu gösterir. Word\'de üç maddenin metni sırayla 36, 72 ve 0 pt\'de ' +
+                'başlar; dönüştürücü düzeyin girintisini LeftIndent olarak yazar (36 ve 72), üçüncünün kendi girintisi 0\'dır. ' +
+                'İlk iki madde 36 ve 72 pt işaretlerinin altında başlıyorsa editör LeftIndent\'i kullanıyor, eşleme doğrudur. ' +
+                'Daha sağda başlıyorlarsa editör kendi düzey girintisini LeftIndent\'e ekliyor; üçüncünün başladığı yer bu ek ' +
+                'girintiyi gösterir. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The reference lines mark 36 pt and 72 pt. In Word, the three items\' text starts at 36, 72 and 0 pt; the ' +
+                'converter writes the level\'s indent as LeftIndent (36 and 72), and the third has an indent of 0 of its own. The ' +
+                'first two under the 36 and 72 pt marks: the editor uses LeftIndent, the mapping is right. Further right: the ' +
+                'editor adds its own level indent to LeftIndent, and where the third starts shows how much. Anything else: ' +
+                'inconclusive.'
         },
         body: () => p(r('| ← 36 pt (başvuru / reference)'), indent(36)) +
             p(r('| ← 72 pt (başvuru / reference)'), indent(72)) +
             p(r('düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt'), numPr(1)) +
             p(r('düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt'), numPr(1, 1)) +
-            p(r('düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt'),
-                numPr(1) + indent(36, ` w:hanging="${twips(18)}"`)),
+            p(r('düzey 0, paragraf girintisi 0 / level 0, paragraph indent 0 — Word: 0 pt'), numPr(1) + indent(0, ' w:hanging="0"')),
         options: () => ({ numbering: LEVEL_INDENT_NUMBERING })
     },
     {
@@ -470,22 +549,20 @@ const SAMPLES = [
     {
         id: 'page-number',
         title: {
-            tr: 'Editör, Docs.md\'deki örnek pageNumber-* alt bilgi özniteliklerinden bir sayfa numarası çiziyor mu? (kit tarafından değiştirilmiş)',
-            en: 'Does the editor draw a page number from Docs.md\'s example pageNumber-* footer attributes? (edited by the kit)'
+            tr: 'Editör, Docs.md\'deki örnek pageNumber-* alt bilgi özniteliklerinden bir sayfa numarası çiziyor mu?',
+            en: 'Does the editor draw a page number from Docs.md\'s example pageNumber-* footer attributes?'
         },
         lookFor: {
-            tr: 'Belge iki sayfadır. Bu dosya, dönüştürücünün çıktısına, alt bilgi öğesine (<footer>) Docs.md\'deki örnek ' +
-                'pageNumber-* öznitelikleri eklenerek elde edildi; dönüştürücü alt bilgideki PAGE alanını yazmaz. Alt bilgide ' +
-                '("ALT BİLGİ") 1. sayfada 1, 2. sayfada 2 numarası görünmeli. Görünüyorsa nerede olduğunu (sol, orta, sağ; alt ' +
-                'bilgi yazısından önce mi sonra mı) ve biçimini (1, - 1 -, Sayfa 1, 1/2 gibi) yazın. Numara yoksa öznitelikler bu ' +
-                'değerlerle numara çizmiyor. Editör dosyayı açmıyor ya da hata veriyorsa bunu yazın. Başka bir şey görünüyorsa ' +
-                'sonuç belirsizdir.',
-            en: 'The document has two pages. This file is the converter\'s output with Docs.md\'s example pageNumber-* ' +
-                'attributes added to the footer element (<footer>); the converter doesn\'t write the footer\'s PAGE field. The ' +
-                'footer ("ALT BİLGİ") should show the number 1 on page 1 and 2 on page 2. If a number shows, note where (left, ' +
-                'centre, right; before or after the footer text) and its form (1, - 1 -, Sayfa 1, 1/2...). No number: the ' +
-                'attributes draw none with these values. The editor won\'t open the file or reports an error: note that. ' +
-                'Anything else: inconclusive.'
+            tr: 'Belge iki sayfadır. Alt bilgi öğesi (<footer>), alt bilgideki PAGE alanı için Docs.md\'deki örnek ' +
+                'pageNumber-* özniteliklerini taşır. Her sayfanın altında, ortada, "ALT BİLGİ" yazısının altındaki boş satırda ' +
+                '1. sayfada 1, 2. sayfada 2 numarası görünmeli. Görünüyorsa nerede olduğunu (sol, orta, sağ; yazıyla üst üste ' +
+                'geliyor mu) ve biçimini (1, - 1 -, Sayfa 1, 1/2 gibi) yazın. Numara yoksa öznitelikler bu değerlerle numara ' +
+                'çizmiyor. Editör dosyayı açmıyor ya da hata veriyorsa bunu yazın. Başka bir şey görünüyorsa sonuç belirsizdir.',
+            en: 'The document has two pages. The footer element (<footer>) carries Docs.md\'s example pageNumber-* attributes ' +
+                'for the PAGE field in the footer. At the bottom of each page, in the middle, on the empty line under the ' +
+                '"ALT BİLGİ" text, 1 should show on page 1 and 2 on page 2. If it does, write where it is (left, centre, right; ' +
+                'whether it runs into the text) and its form (1, - 1 -, Sayfa 1, 1/2). No number means the attributes draw none ' +
+                'with these values. If the editor won\'t open the file or reports an error, write that. Anything else is inconclusive.'
         },
         body: () => p(r('1. sayfa / page 1. Sonraki sayfaya geçmek için sayfa sonu / page break follows.')) +
             p(PAGE_BREAK) +
@@ -496,8 +573,7 @@ const SAMPLES = [
                 { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1',
                     inner: p(r('ALT BİLGİ — sayfa numarası / page number: ') + PAGE_FIELD) }
             ]
-        }),
-        derive: withDocumentedPageNumber
+        })
     }
 ];
 
@@ -537,24 +613,6 @@ function withBodyNewlines(xml) {
     const poolEnd = xml.search(pool) + xml.match(pool)[0].length;
     return xml.slice(0, poolEnd).replace(pool, () => `<content><![CDATA[${edited}]]></content>`) +
         xml.slice(poolEnd).replace(/startOffset="(\d+)"/g, (_, offset) => `startOffset="${Number(offset) + shift(Number(offset))}"`);
-}
-
-/**
- * The content.xml with Docs.md's example page-number attributes (DOCUMENTED_PAGE_NUMBER) on its
- * <footer>, which the generator writes with no attributes. Nothing else changes. This is the kit's
- * own edit, to ask whether the editor draws a page number from them; the generator never does it.
- * @param {string} xml - A content.xml the generator wrote, with one <footer>
- * @returns {string}
- */
-function withDocumentedPageNumber(xml) {
-    // Only the markup after the text pool, whose text may itself say "<footer>"
-    const pool = xml.match(/<content><!\[CDATA\[[\s\S]*?\]\]><\/content>/);
-    const poolEnd = pool ? pool.index + pool[0].length : 0;
-    const markup = xml.slice(poolEnd);
-    const footers = markup.split('<footer>').length - 1;
-    if (footers !== 1) throw new Error(`withDocumentedPageNumber: expected one <footer>, found ${footers}`);
-    const attributes = DOCUMENTED_PAGE_NUMBER.map(([name, value]) => ` ${name}="${value}"`).join('');
-    return xml.slice(0, poolEnd) + markup.replace('<footer>', () => `<footer${attributes}>`);
 }
 
 /**
@@ -616,13 +674,12 @@ function kitIndex(kit, revision) {
         '',
         'Her örnek için iki dosya vardır: <id>.docx (kaynak) ve <id>.udf (dönüştürücünün çıktısı). .udf dosyasını resmi',
         'UYAP Doküman Editörü\'nde açın; belgenin ilk satırları neye bakılacağını söyler. body-newline-b.udf (body-newline-a',
-        'ile karşılaştırmak için) ve page-number.udf (alt bilgisine belgelenmiş sayfa numarası öznitelikleri eklenmiş), dönüştürücü',
-        'çıktısı kit tarafından değiştirilerek yapılmıştır. Her dosya uydurma örnek içerik taşır.',
+        'ile karşılaştırmak için), dönüştürücü çıktısı kit tarafından değiştirilerek yapılmıştır. Her dosya uydurma örnek içerik',
+        'taşır.',
         '',
         'Each sample has two files: <id>.docx (the source) and <id>.udf (the converter\'s output). Open the .udf in the',
         'official UYAP Document Editor; the document\'s first lines say what to look for. body-newline-b.udf (to compare',
-        'with body-newline-a) and page-number.udf (with the documented page-number attributes added to its footer) are the',
-        'converter\'s output edited by the kit. Every file holds invented placeholder content.',
+        'with body-newline-a) is the converter\'s output edited by the kit. Every file holds invented placeholder content.',
         '',
         `Her sonucun dönüştürücüde neyi değiştirdiği ve gözlemin nasıl kaydedileceği: ${SHEET}`,
         `What each outcome changes in the converter, and how to record an observation: ${SHEET}`,
@@ -666,4 +723,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { buildEditorKit, withBodyNewlines, withDocumentedPageNumber, DOCUMENTED_PAGE_NUMBER, kitIndex, converterRevision, writeEditorKit, framedSquarePng, SHEET };
+module.exports = { buildEditorKit, withBodyNewlines, DOCUMENTED_PAGE_NUMBER, kitIndex, converterRevision, writeEditorKit, framedSquarePng, SHEET };

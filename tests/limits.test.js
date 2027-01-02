@@ -283,8 +283,8 @@ test('only the pictures the document shows are decompressed and returned', async
 });
 
 test('only the pictures the converted header shows are decompressed, through its own rels', async t => {
-    // The default header relates three pictures and shows one; the first-page header shows another.
-    // Each picture not shown claims to be far too large to read.
+    // The default header relates three pictures and shows two, one in a text box; the first-page header
+    // shows another. The picture not shown claims to be far too large to read.
     const header = (name, id, inner, rels) => ({ name, root: 'hdr', type: 'header', id, inner, rels });
     const rels = { rIdLogo: 'media/logo.png', rIdUnused: 'media/unused.png', rIdBox: 'media/box.png' };
     let docx = await buildDocx(p(r('Gövde')), {
@@ -295,12 +295,13 @@ test('only the pictures the converted header shows are decompressed, through its
         ],
         files: { 'word/media/logo.png': PNG, 'word/media/unused.png': PNG, 'word/media/box.png': PNG, 'word/media/first.png': PNG }
     });
-    for (const name of ['unused', 'box', 'first']) docx = declareSize(docx, `word/media/${name}.png`, 0xFFFFFFFE);
+    docx = declareSize(docx, 'word/media/unused.png', 0xFFFFFFFE);
     const reads = watchReads(t);
     const parsed = await new (loadConverter().DocxParser)().parse(docx);
 
-    assert.deepEqual([...reads.keys()].filter(name => name.startsWith('word/media/')), ['word/media/logo.png']);
-    assert.deepEqual(Object.keys(parsed.images), ['word/media/logo.png']);
+    const shown = ['box', 'first', 'logo'].map(name => `word/media/${name}.png`);
+    assert.deepEqual([...reads.keys()].filter(name => name.startsWith('word/media/')).sort(), shown);
+    assert.deepEqual(Object.keys(parsed.images).sort(), shown);
     assert.equal(parsed.header[0].runs.filter(run => run.type === 'image' && run.data).length, 1);
 });
 
@@ -330,4 +331,22 @@ test('a picture shown twice is decompressed once', async t => {
     const parsed = await new (loadConverter().DocxParser)().parse(docx);
     assert.deepEqual([...reads.keys()].filter(name => name.startsWith('word/media/')), ['word/media/image1.png']);
     assert.equal(parsed.elements.flatMap(element => element.runs).filter(run => run.type === 'image' && run.data).length, 2);
+});
+
+test('a document whose content.xml would pass the generator\'s limit is refused as tooLarge', async () => {
+    const { DocxParser, UdfGenerator } = loadConverter();
+    const inline = '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="914400"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        '<pic:pic><pic:blipFill><a:blip r:embed="rId_logo"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+    // One picture part shown over and over, written in full each time
+    const pictures = await new DocxParser().parse(await buildDocx(`<w:p>${inline}</w:p>`.repeat(20), { media: { 'logo.png': Buffer.concat([PNG, Buffer.alloc(300)]) } }));
+    const generator = new UdfGenerator();
+    assert.equal(generator.maxXmlLength, 0x1FFFFFE8);
+    generator.maxXmlLength = 5000;
+    await assert.rejects(generator.generate(pictures), error => error.code === 'tooLarge');
+    generator.maxXmlLength = 100000;
+    assert.ok((await generator.generate(pictures)).size > 0, 'the generator counts afresh');
+
+    const text = await new DocxParser().parse(await buildDocx(`<w:p><w:r><w:t>${'Uzun metin. '.repeat(300)}</w:t></w:r></w:p>`));
+    generator.maxXmlLength = 3000;
+    await assert.rejects(generator.generate(text), error => error.code === 'tooLarge');
 });

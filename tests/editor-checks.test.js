@@ -12,8 +12,8 @@ const { petitions } = require('./fixtures/petitions');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
 
 const { editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS } = loadConverter();
-const ORDER = ['headerFooter', 'hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders',
-    'dashNumbering', 'superscriptStrike', 'astralCharacters'];
+const ORDER = ['headerFooter', 'pageBackground', 'hangingIndent', 'tabStops', 'tableLayout', 'tallRows', 'tableMergesBorders',
+    'automaticLists', 'dashNumbering', 'superscriptStrike', 'astralCharacters'];
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -48,7 +48,7 @@ const ids = checks => checks.map(([id]) => id);
 
 test('the checks are listed in a fixed order, each with its own message key', () => {
     assert.deepEqual(Array.from(EDITOR_CHECKS, check => check.id), ORDER);
-    assert.equal(MAX_EDITOR_CHECKS, 8);
+    assert.equal(MAX_EDITOR_CHECKS, 11);
     assert.ok(EDITOR_CHECKS.length <= MAX_EDITOR_CHECKS);
 });
 
@@ -64,6 +64,11 @@ test('a header or a footer asks for a check of them on every page, without a cou
     both.parts.push(...footer(p(r('Alt'))).parts);
     both.sectPr += footer('').sectPr;
     assert.deepEqual(await checksOf(p(r('Metin')), both), [['headerFooter', null]]);
+});
+
+test('a page background picture asks for a check of it, without a count', () => {
+    const xml = '<template><content><![CDATA[x]]></content><properties><bgImage bgImageData="iVBO" /></properties><elements /></template>';
+    assert.deepEqual(Array.from(editorChecks(xml), ({ id, count }) => [id, count]), [['pageBackground', null]]);
 });
 
 test('a hanging indent (a negative FirstLineIndent) asks for a check, counted by paragraph', async () => {
@@ -94,6 +99,34 @@ test('a table asks for a check of its layout, counted by table; a repeated heade
     assert.deepEqual(checks.map(check => check.id), ['tableLayout']);
 });
 
+test('a row with more text than a page asks for a check that it goes on over the next one', async () => {
+    const long = Array.from({ length: 12 }, () => 'Uzun hücre metni. '.repeat(20));
+    const tall = `<w:tc>${long.map(text => p(r(text))).join('')}</w:tc>`;
+    const short = `<w:tc>${long.slice(0, 2).map(text => p(r(text))).join('')}</w:tc>`;
+    assert.deepEqual(await checksOf(table(row(cell('A') + tall) + row(cell('B') + cell('C')))), [['tableLayout', null], ['tallRows', null]]);
+    assert.deepEqual(await checksOf(table(row(cell('A') + tall) + row(cell('B') + tall))), [['tableLayout', null], ['tallRows', 2]]);
+    // The same text over several rows
+    assert.deepEqual(await checksOf(table(row(cell('A') + short) + row(cell('B') + short))), [['tableLayout', null]]);
+});
+
+test('a row is measured against its own page: a landscape one has less room for it', async () => {
+    const rowOf = count => table(row(cell('A') + `<w:tc>${p(r('Satır')).repeat(count)}</w:tc>`));
+    const page = (width, height, orient = '') => ({ sectPr: `<w:pgSz w:w="${width}" w:h="${height}"${orient}/>` });
+    const landscape = page(16838, 11906, ' w:orient="landscape"');
+    const isListed = async (count, options) => ids(await checksOf(rowOf(count), options)).includes('tallRows');
+    // Forty lines of 12 points fit on an upright page only, twenty on both
+    assert.equal(await isListed(40, landscape), true);
+    assert.equal(await isListed(40, page(11906, 16838)), false);
+    assert.equal(await isListed(20, landscape), false);
+    // An orientation that is missing or unknown counts as upright
+    const { xml } = await convertBody(rowOf(40), landscape);
+    for (const value of ['', ' paperOrientation="2"']) {
+        const other = xml.replace(/ paperOrientation="0"/, value);
+        assert.notEqual(other, xml);
+        assert.equal(Array.from(editorChecks(other)).some(({ id }) => id === 'tallRows'), false);
+    }
+});
+
 test('merged cells and cell borders ask for a check, whichever writes them', async () => {
     const cases = {
         // colspan
@@ -121,9 +154,16 @@ test('the vertical merge check finds the continuation cell, not an empty Word ce
 
 test('“1-” numbering (NUMBER_TYPE_NUMBER_TRE) asks for a check of the list numbers', async () => {
     const options = { numbering: DASH_NUMBERING };
-    assert.deepEqual(await checksOf(numbered('Birinci') + numbered('İkinci'), options), [['dashNumbering', 2]]);
+    assert.deepEqual(await checksOf(numbered('Birinci') + numbered('İkinci'), options), [['automaticLists', 2], ['dashNumbering', 2]]);
     const dotted = DASH_NUMBERING.replace('%1-', '%1.');
-    assert.deepEqual(await checksOf(numbered('Birinci'), { numbering: dotted }), []);
+    assert.deepEqual(await checksOf(numbered('Birinci'), { numbering: dotted }), [['automaticLists', null]]);
+});
+
+test('automatic list items, numbered or bulleted, ask for a check of their markers and indents; markers written as text don\'t', async () => {
+    const bullets = DASH_NUMBERING.replace('decimal', 'bullet').replace('%1-', '•');
+    assert.deepEqual(await checksOf(numbered('Birinci') + p(r('Ara')) + numbered('İkinci'), { numbering: bullets }), [['automaticLists', 2]]);
+    const written = DASH_NUMBERING.replace('%1-', '(%1)');
+    assert.deepEqual(ids(await checksOf(numbered('Birinci'), { numbering: written })), ['hangingIndent', 'tabStops']);
 });
 
 test('superscript and strikethrough ask for one check, counted by run; a note mark is superscript', async () => {
@@ -143,10 +183,17 @@ test('a character outside the BMP (an emoji) asks for a check of the formatting 
     assert.deepEqual(await checksOf(p(r('İĞÜŞÖÇığüşöç € № ✓'))), []);
 });
 
+// A page-sized picture behind the text of the header
+const PAGE_PICTURE = '<w:p><w:r><w:drawing><wp:anchor behindDoc="1"><wp:extent cx="7560310" cy="10692130"/><wp:wrapNone/><a:graphic>' +
+    '<a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic><pic:blipFill><a:blip r:embed="rIdPage"/>' +
+    '</pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r></w:p>';
+
 test('a document with every construct gets every check once, in the fixed order', async () => {
-    const options = { numbering: DASH_NUMBERING, ...header(p(r('ANTET'))) };
+    const options = { numbering: DASH_NUMBERING, ...header(PAGE_PICTURE + p(r('ANTET'))) };
+    options.parts[0].rels = { rIdPage: 'media/page.png' };
+    options.files = { 'word/media/page.png': Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) };
     const body = p(r('Emoji 🙂')) + numbered('Birinci') + p(r('DAVACI'), '<w:ind w:left="1440" w:hanging="720"/>') +
-        p(r('eski', '<w:strike/>')) +
+        p(r('eski', '<w:strike/>')) + table(row(`<w:tc>${p(r('Satır')).repeat(60)}</w:tc>`), { columns: 1 }) +
         table(row(cell('Birleşik', '<w:gridSpan w:val="2"/>')) + row(cell('A') + cell('B'))) +
         p(r('Ad') + TAB + r('Ali'), '<w:tabs><w:tab w:val="left" w:pos="2268"/></w:tabs>');
     const checks = await checksOf(body, options);
@@ -156,12 +203,12 @@ test('a document with every construct gets every check once, in the fixed order'
 
 test('the list is capped, even if more checks are ever added', () => {
     const context = loadConverter();
-    // Checks that are always found, more than the cap, after the eight real ones (which this XML doesn't need)
-    for (let i = 0; i < 10; i++) context.EDITOR_CHECKS.push({ id: `extra${i}`, covers: [], counted: false, count: () => 1 });
+    // Checks that are always found, more than the cap, after the eleven real ones (which this XML doesn't need)
+    for (let i = 0; i < 12; i++) context.EDITOR_CHECKS.push({ id: `extra${i}`, covers: [], counted: false, count: () => 1 });
     const xml = '<template format_id="1.8"><content><![CDATA[x]]></content><elements resolver="hvl-default"/></template>';
     const checks = context.editorChecks(xml);
-    assert.equal(checks.length, 8);
-    assert.deepEqual(Array.from(checks, check => check.id), Array.from({ length: 8 }, (_, i) => `extra${i}`));
+    assert.equal(checks.length, 11);
+    assert.deepEqual(Array.from(checks, check => check.id), Array.from({ length: 11 }, (_, i) => `extra${i}`));
 });
 
 test('XML that is missing or does not parse needs no check', () => {
@@ -229,12 +276,12 @@ test('the synthetic petitions get the checks their constructs call for', async (
         got[petition.name] = checks.map(({ id, count }) => (count === null ? id : `${id} (${count})`));
     }
     assert.deepEqual(got, {
-        // Party blocks: hanging indents and their tab stops. Two footnotes: their marks and their numbers
-        'dava dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'superscriptStrike (4)'],
-        'icra/itiraz dilekçesi': ['hangingIndent (3)', 'tabStops (4)'],
+        // Party blocks: hanging indents and their tab stops. Automatic lists. Two footnotes: their marks and their numbers
+        'dava dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'automaticLists (7)', 'superscriptStrike (4)'],
+        'icra/itiraz dilekçesi': ['hangingIndent (3)', 'tabStops (4)', 'automaticLists (5)'],
         // A table with vertical and horizontal merges, and `1-` lists
-        'ekli tablo dilekçesi': ['hangingIndent (2)', 'tabStops (2)', 'tableLayout', 'tableMergesBorders (3)', 'dashNumbering (3)'],
+        'ekli tablo dilekçesi': ['hangingIndent (2)', 'tabStops (2)', 'tableLayout', 'tableMergesBorders (3)', 'automaticLists (3)', 'dashNumbering (3)'],
         // A borderless signature table
-        'cevap dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'tableLayout', 'tableMergesBorders (4)', 'dashNumbering (3)']
+        'cevap dilekçesi': ['hangingIndent (4)', 'tabStops (4)', 'tableLayout', 'tableMergesBorders (4)', 'automaticLists (9)', 'dashNumbering (3)']
     });
 });

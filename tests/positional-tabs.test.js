@@ -23,7 +23,8 @@ const textBox = inner => '<w:r><w:pict><v:shape style="width:200pt;height:50pt">
     `${inner}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
 const footnoteRef = id => `<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="${id}"/></w:r>`;
 
-// A4 with 1417-twip (2.5 cm) margins: 453.6 pt of text. With 1701-twip margins: 425.2 pt.
+// A4 with 1417-twip (2.5 cm) margins: 453.6 pt of text. With 1701-twip margins: 425.2 pt. A stop at the
+// text's right edge is written about a point before it, at 452.5 or 424.5, so that text ending there fits.
 const pageWith = margin => `<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="${margin}" w:bottom="1417" w:left="${margin}" w:header="708" w:footer="708" w:gutter="0"/>`;
 const A4_1417 = pageWith(1417);
 const HEADER_REFERENCE = '<w:headerReference w:type="default" r:id="rIdHeader1"/>';
@@ -62,7 +63,7 @@ test('the letterhead in a header with no style stops is centred and right-aligne
     });
 
     // 453.6 / 2 = 226.8; no default stops (36, 72, …) that a tab would reach first
-    assert.equal(tabSetOf(result, 'Av. Örnek Hukuk Bürosu'), '226.8:1:0,453.6:2:0');
+    assert.equal(tabSetOf(result, 'Av. Örnek Hukuk Bürosu'), '226.8:1:0,452.5:2:0');
     assert.ok(result.content.includes('Av. Örnek Hukuk Bürosu\tDilekçe\tSayfa'));
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
@@ -75,7 +76,7 @@ test('with Word\'s Header style and 3 cm margins, the right stop is at the margi
     });
 
     // 595.3 - 2 × 85.05 = 425.2 pt of text
-    assert.equal(tabSetOf(result, 'Av. Örnek Hukuk Bürosu'), '212.6:1:0,425.2:2:0');
+    assert.equal(tabSetOf(result, 'Av. Örnek Hukuk Bürosu'), '212.6:1:0,424.5:2:0');
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
 
@@ -88,7 +89,7 @@ test('the same paragraph in the footer, the body and a footnote gets the same st
             footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' ') + line('Dipnot')) }
         });
 
-    for (const text of ['Gövde', 'Alt', 'Dipnot']) assert.equal(tabSetOf(result, text), '226.8:1:0,453.6:2:0', text);
+    for (const text of ['Gövde', 'Alt', 'Dipnot']) assert.equal(tabSetOf(result, text), '226.8:1:0,452.5:2:0', text);
     assert.deepEqual(findingSummaries(result.parsed.findings).filter(f => ['positionalTabs', 'tabStops'].includes(f.code)), []);
 });
 
@@ -99,7 +100,7 @@ test('the paragraph\'s own, inherited and implied stops are replaced, not merged
         p(r('Stilli') + ptab('center') + r('orta'), '<w:pStyle w:val="Header"/>'),
         { sectPr: A4_1417, styles: HEADER_STYLE });
 
-    assert.equal(tabSetOf(result, 'Kendi'), '453.6:2:0');
+    assert.equal(tabSetOf(result, 'Kendi'), '452.5:2:0');
     assert.equal(tabSetOf(result, 'Asılı'), '226.8:1:0');
     assert.equal(tabSetOf(result, 'Stilli'), '226.8:1:0');
 });
@@ -115,13 +116,15 @@ test('relativeTo="indent" measures between the paragraph\'s written indents', as
         { sectPr: A4_1417 });
 
     // From 36 to 453.6 - 72 = 381.6: the centre is 208.8
-    assert.equal(tabSetOf(result, 'Girintili'), '208.8:1:0,381.6:2:0');
-    assert.equal(tabSetOf(result, 'Karışık'), '208.8:1:0,453.6:2:0');
-    assert.equal(tabSetOf(result, 'Kenarda'), '453.6:2:0');
+    assert.equal(tabSetOf(result, 'Girintili'), '208.8:1:0,380.5:2:0');
+    // The right stop is past the right indent, which would wrap its text: this one line is written without it
+    assert.equal(tabSetOf(result, 'Karışık'), '208.8:1:0,452.5:2:0');
+    assert.deepEqual([...result.doc.querySelectorAll('elements paragraph')].map(el => el.getAttribute('RightIndent')), ['72.0', '0.0', '0.0']);
+    assert.equal(tabSetOf(result, 'Kenarda'), '452.5:2:0');
     assert.deepEqual(codes(result.parsed), ['marginIndents']);
 });
 
-test('a dot, hyphen or middle-dot leader is kept as the w:tab leaders are; an underscore leader is dropped with the tabStops note', async () => {
+test('a dot, hyphen or middle-dot leader is kept as the w:tab leaders are; an underscore leader is dashed with the tabStops note', async () => {
     const result = await convertBody(
         p(r('Noktalı') + ptab('right', 'margin', 'dot') + r('1')) +
         p(r('Tireli') + ptab('right', 'margin', 'hyphen') + r('2')) +
@@ -129,10 +132,10 @@ test('a dot, hyphen or middle-dot leader is kept as the w:tab leaders are; an un
         p(r('Alt çizgi') + ptab('right', 'margin', 'underscore') + r('4')),
         { sectPr: A4_1417 });
 
-    assert.equal(tabSetOf(result, 'Noktalı'), '453.6:2:1');
-    assert.equal(tabSetOf(result, 'Tireli'), '453.6:2:2');
-    assert.equal(tabSetOf(result, 'Orta nokta'), '453.6:2:1');
-    assert.equal(tabSetOf(result, 'Alt çizgi'), '453.6:2:0');
+    assert.equal(tabSetOf(result, 'Noktalı'), '452.5:2:1');
+    assert.equal(tabSetOf(result, 'Tireli'), '452.5:2:2');
+    assert.equal(tabSetOf(result, 'Orta nokta'), '452.5:2:1');
+    assert.equal(tabSetOf(result, 'Alt çizgi'), '452.5:2:2');
     assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'tabStops', count: 1, examples: ['Alt çizgi4'] }]);
 });
 
@@ -176,8 +179,8 @@ test('each line of a paragraph reaches the stops in order; a line that would ski
         p(line('Atlayan') + BREAK + r('Sağa') + ptab('right') + r('sağ')),
         { sectPr: A4_1417 });
 
-    assert.equal(tabSetOf(result, 'İki satır'), '226.8:1:0,453.6:2:0');
-    assert.equal(tabSetOf(result, 'Ön ek'), '226.8:1:0,453.6:2:0');
+    assert.equal(tabSetOf(result, 'İki satır'), '226.8:1:0,452.5:2:0');
+    assert.equal(tabSetOf(result, 'Ön ek'), '226.8:1:0,452.5:2:0');
     // A tab on the second line would reach the centre stop first
     assert.equal(tabSetOf(result, 'Atlayan'), defaultStops(36, 1, 12));
     assert.deepEqual(occurrences(result.parsed, 'positionalTabs').map(o => o.example), ['AtlayanortasağSağasağ']);

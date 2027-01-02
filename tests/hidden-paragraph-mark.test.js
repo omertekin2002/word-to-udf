@@ -83,7 +83,7 @@ test('a numbered run-in heading keeps its number and bold run, and the body run 
         { Numbered: 'true', NumberType: 'NUMBER_TYPE_NUMBER_DOT', ListLevel: '0' });
     assert.ok(joined.getAttribute('ListId'), 'the joined paragraph keeps its ListId');
     assert.equal(attrs(result, 'OLAYLAR').bold, 'true');
-    assert.deepEqual(attrs(result, BODY), { family: 'Times New Roman', size: '12', italic: 'true' });
+    assert.deepEqual(attrs(result, BODY), { family: 'Times New Roman', size: '10', italic: 'true' });
     assert.equal(paragraphOf(result, 'Sonra').getAttribute('Numbered'), null);
     assert.deepEqual(codes(result.parsed), ['joinedParagraphs']);
     // The heading names the places after it, with its joined text
@@ -177,7 +177,7 @@ test('a hidden mark set in the paragraph style\'s w:rPr joins like one set on th
 test('a paragraph whose text and mark are all hidden leaves nothing behind, and only hiddenText is reported', async () => {
     const result = await convertBody(p(r('A')) + p(r('gizli', '<w:vanish/>'), HIDDEN) + p(r('B')));
     assert.deepEqual(paragraphs(result), ['A', 'B']);
-    assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'hiddenText', count: 1, examples: ['gizli'] }]);
+    assert.deepEqual(findingSummaries(result.parsed.findings), [{ code: 'hiddenText', count: 1, examples: [] }]);
     // An empty one with a hidden mark adds nothing either; B keeps its own layout
     const empty = await convertBody(p(r('A')) + p('', '<w:jc w:val="center"/>' + HIDDEN) + p(r('B')));
     assert.deepEqual(paragraphs(empty), ['A', 'B']);
@@ -209,9 +209,9 @@ test('a style separator meets a deleted paragraph mark: an emptied paragraph bet
         [{ example: JOINED, location: { kind: 'paragraph', paragraph: 1 } }]);
     assert.deepEqual(codes(removed.parsed), ['trackedChanges', 'joinedParagraphs']);
 
-    // A paragraph with a deleted mark and text left is joined like any other
+    // A paragraph with a deleted mark and text left is joined like any other, and to the one after it
     const kept = await convertBody(p(r(HEADING), SEPARATOR) + p(r(' kalan'), DELETED) + p(r('Son')));
-    assert.deepEqual(paragraphs(kept), [HEADING + ' kalan', 'Son']);
+    assert.deepEqual(paragraphs(kept), [HEADING + ' kalanSon']);
 
     // A deleted, emptied paragraph with a hidden mark is removed as before
     const both = await convertBody(p(r('Önce')) + p(deletedRun('silinen'), '<w:rPr><w:vanish/><w:del w:id="1" w:author="A" w:date="2026-01-01T00:00:00Z"/></w:rPr>') + p(r('Sonra')));
@@ -239,7 +239,7 @@ test('in the header and in a footnote, the paragraphs are joined too', async () 
     assert.deepEqual(paragraphs(result, 'header'), ['Büro: Ad Soyad', 'Adres']);
     assert.equal(result.parsed.footnotes[1], 'Karar: kesinleşmiştir. Ek');
     const all = paragraphs(result);
-    assert.ok(all.includes('1. Karar: kesinleşmiştir.'), JSON.stringify(all));
+    assert.ok(all.includes('1 Karar: kesinleşmiştir.'), JSON.stringify(all));
     assert.ok(all.includes('Ek'), JSON.stringify(all));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs'), [
         { example: 'Büro: Ad Soyad', location: { kind: 'header' } },
@@ -253,7 +253,7 @@ test('a footnote paragraph whose text and mark are hidden leaves nothing behind'
         footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Bir')) + p(r('gizli', '<w:vanish/>'), HIDDEN) + p(r('İki')) }
     });
     const all = paragraphs(result);
-    assert.deepEqual(all.slice(all.indexOf('1. Bir')), ['1. Bir', 'İki']);
+    assert.deepEqual(all.slice(all.indexOf('1 Bir')), ['1 Bir', 'İki']);
     assert.ok(!codes(result.parsed).includes('joinedParagraphs'));
 });
 
@@ -267,7 +267,7 @@ test('a chain of hidden marks in the footer and in a footnote is reported once e
         footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Dört'), SEPARATOR) + p(r(' beş'), HIDDEN) + p(r(' altı')) }
     });
     assert.deepEqual(paragraphs(result, 'footer'), ['Bir iki üç']);
-    assert.ok(paragraphs(result).includes('1. Dört beş altı'));
+    assert.ok(paragraphs(result).includes('1 Dört beş altı'));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs'), [
         { example: 'Bir iki üç', location: { kind: 'footer' } },
         { example: 'Dört beş altı', location: { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } } }
@@ -286,7 +286,7 @@ test('a space shown by a paragraph in a chain is kept, in the body, the header a
     assert.deepEqual(paragraphs(result, 'header'), ['A B']);
     const all = paragraphs(result);
     assert.ok(all.includes('C D'), JSON.stringify(all));
-    assert.ok(all.includes('1. E F'), JSON.stringify(all));
+    assert.ok(all.includes('1 E F'), JSON.stringify(all));
     assert.equal(result.parsed.footnotes[1], 'E F');
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['A B', 'C D', 'E F']);
 });
@@ -316,7 +316,7 @@ test('bookmarks, comment ranges and proofing marks between the two paragraphs do
     assert.deepEqual(paragraphs(result, 'cell'), ['Hücre: metin']);
     const all = paragraphs(result);
     assert.ok(all.includes(HEADING + BODY), JSON.stringify(all));
-    assert.ok(all.includes('1. Karar: kesin.'), JSON.stringify(all));
+    assert.ok(all.includes('1 Karar: kesin.'), JSON.stringify(all));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['Büro: Ad Soyad', JOINED, 'Hücre: metin', 'Karar: kesin.']);
 });
 
@@ -333,7 +333,7 @@ test('a custom XML wrapper\'s properties (w:customXmlPr) around the next paragra
     assert.deepEqual(paragraphs(result, 'header'), ['Büro: Ad Soyad']);
     const all = paragraphs(result);
     assert.ok(all.includes('Başlık: metin'), JSON.stringify(all));
-    assert.ok(all.includes('1. Karar: kesin.'), JSON.stringify(all));
+    assert.ok(all.includes('1 Karar: kesin.'), JSON.stringify(all));
     assert.deepEqual(occurrences(result.parsed, 'joinedParagraphs').map(o => o.example), ['Büro: Ad Soyad', 'Başlık: metin', 'Karar: kesin.']);
 });
 
@@ -348,10 +348,10 @@ test('a paragraph whose mark is a tracked deletion still counts as a body paragr
     assert.deepEqual(occurrences(removed.parsed, 'trackedChanges'), [{ example: '', location: { kind: 'paragraph', paragraph: 2 } }]);
     assert.deepEqual(occurrences(removed.parsed, 'subscript'), [{ example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }]);
 
-    // Taken in: its text is joined, and it is paragraph 2
-    const kept = await convertBody(p(r(HEADING), SEPARATOR) + p(r(' kalan'), DELETED) + p(r('Son', SUB)));
-    assert.deepEqual(paragraphs(kept), [HEADING + ' kalan', 'Son']);
-    assert.deepEqual(occurrences(kept.parsed, 'joinedParagraphs'), [{ example: '1. OLAYLAR: kalan', location: { kind: 'paragraph', paragraph: 1 } }]);
-    assert.deepEqual(occurrences(kept.parsed, 'trackedChanges'), [{ example: 'kalan', location: { kind: 'paragraph', paragraph: 2 } }]);
-    assert.deepEqual(occurrences(kept.parsed, 'subscript'), [{ example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }]);
+    // Taken in: its text and the next paragraph's are joined, from paragraph 2 on
+    const kept = await convertBody(p(r(HEADING), SEPARATOR) + p(r(' kalan'), DELETED) + p(r(' yazı')) + p(r('Son', SUB)));
+    assert.deepEqual(paragraphs(kept), [HEADING + ' kalan yazı', 'Son']);
+    assert.deepEqual(occurrences(kept.parsed, 'joinedParagraphs'), [{ example: '1. OLAYLAR: kalan yazı', location: { kind: 'paragraph', paragraph: 1 } }]);
+    assert.deepEqual(occurrences(kept.parsed, 'trackedChanges'), [{ example: 'kalan yazı', location: { kind: 'paragraph', paragraph: 2 } }]);
+    assert.deepEqual(occurrences(kept.parsed, 'subscript'), [{ example: 'Son', location: { kind: 'paragraph', paragraph: 4 } }]);
 });

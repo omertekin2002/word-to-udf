@@ -94,7 +94,7 @@ test('a PNG DrawingML picture in a footnote is an <image> in its paragraph, at i
         ...NOTE_PICTURE
     });
     assert.deepEqual(notesParagraphs(doc, content), [{
-        text: '1. Önce ￼ sonra',
+        text: '1 Önce ￼ sonra',
         images: [{ data: PNG.toString('base64'), width: '72', height: '36', text: '￼' }]
     }]);
     // The body has no picture of its own, and the note's only finding is the one it always had
@@ -109,7 +109,7 @@ test('a JPEG picture in an endnote, related through endnotes.xml.rels, is embedd
         files: { 'word/media/end.jpg': JPEG }
     });
     assert.deepEqual(notesParagraphs(doc, content), [{
-        text: 'i. Ek ￼',
+        text: 'i Ek ￼',
         images: [{ data: JPEG.toString('base64'), width: '72', height: '36', text: '￼' }]
     }]);
     assert.deepEqual(JSON.parse(JSON.stringify(parsed.findings)), []);
@@ -125,8 +125,8 @@ test('a VML picture (v:imagedata) in a note is embedded at its shape\'s size, an
     });
     const data = PNG.toString('base64');
     assert.deepEqual(notesParagraphs(doc, content), [
-        { text: '1. Eski ￼', images: [{ data, width: '120', height: '40', text: '￼' }] },
-        { text: '2. Çift ￼', images: [{ data, width: '72', height: '36', text: '￼' }] }
+        { text: '1 Eski ￼', images: [{ data, width: '120', height: '40', text: '￼' }] },
+        { text: '2 Çift ￼', images: [{ data, width: '72', height: '36', text: '￼' }] }
     ]);
     assert.deepEqual(findingSummaries(parsed.findings).map(finding => finding.code), ['notesMoved']);
 });
@@ -136,7 +136,7 @@ test('a note whose only content is a picture writes the picture, not the empty-n
         footnotes: { 1: p(footnoteMark + pictureRun()) },
         ...NOTE_PICTURE
     });
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. ￼']);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 ￼']);
     assert.equal(content.includes('[Empty footnote]'), false);
 });
 
@@ -148,7 +148,7 @@ test('a note picture with no relationship is missingImage, and a GIF one unsuppo
         files: { 'word/media/anim.gif': GIF }
     });
     // The missing one writes nothing; the GIF is embedded as it is, as in the body
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Kayıp resim', 'i. Hareketli￼']);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 Kayıp resim', 'i Hareketli￼']);
     assert.deepEqual(findingSummaries(parsed.findings), [
         { code: 'missingImage', count: 1, examples: ['Kayıp resim'] },
         { code: 'unsupportedImage', count: 1, examples: ['GIF'] },
@@ -268,7 +268,7 @@ test('a table in a note is written one paragraph per cell and reported as noteTa
         endnotes: { 1: p(endnoteMark + r('Son')) + table([[p(r('Dış')), nested + p('')]]) }
     });
     assert.deepEqual(notesParagraphs(doc, content).map(note => note.text),
-        ['1. Tablolu not', 'Sol', 'Sağ', '​', 'Alt', 'i. Son', 'Dış', 'İç hücre', 'İç iki', '​']);
+        ['1 Tablolu not', 'Sol', 'Sağ', '​', 'Alt', 'i Son', 'Dış', 'İç hücre', 'İç iki', '​']);
     assert.deepEqual(findingSummaries(parsed.findings), [
         { code: 'notesMoved', count: 1, examples: ['Tablolu not Sol Sağ Alt'] },
         { code: 'noteTables', count: 2, examples: ['Sol', 'Dış'] }
@@ -322,20 +322,22 @@ test('a text box in a note anchored in deleted content is left out, its picture 
         footnotes: { 1: p(footnoteMark + r('Çapa') + deletedBox) },
         ...NOTE_PICTURE
     });
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Çapa']);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 Çapa']);
     assert.equal(doc.querySelectorAll('image').length, 0);
     assert.deepEqual(Object.keys(parsed.images), []);
     assert.equal(parsed.findings.some(finding => ['textBoxes', 'noteTables'].includes(finding.code)), false);
 });
 
-test('a text box anchored in a hidden run of a note is still written and reported, as in the body', async () => {
+test('a text box anchored in a hidden run of a note is left out and reported as hidden text, as in the body', async () => {
     const hiddenAnchor = textBoxRun(p(r('Kutu') + pictureRun())).replace('<w:r>', '<w:r><w:rPr><w:vanish/></w:rPr>');
     const { doc, content, parsed } = await convertBody(p(r('Metin') + footnoteRef(1)), {
         footnotes: { 1: p(footnoteMark + r('Çapa') + hiddenAnchor) },
         ...NOTE_PICTURE
     });
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Çapa', 'Kutu￼']);
-    assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), [{ example: 'Kutu', location: inFootnote }]);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 Çapa']);
+    assert.equal(doc.querySelectorAll('image').length, 0);
+    assert.deepEqual(occurrencesOf(parsed, 'textBoxes'), []);
+    assert.deepEqual(occurrencesOf(parsed, 'hiddenText'), [{ example: '', location: inFootnote }]);
 });
 
 test('a note text box whose only picture is hidden, deleted or missing shows nothing, and isn\'t reported', async () => {
@@ -355,7 +357,7 @@ test('a note\'s text box text is read once: its hidden text reported once, the n
         footnotes: { 1: p(footnoteMark + r('Çapa') + textBoxRun(p(r('Kutu') + r('gizli', '<w:vanish/>')))) }
     });
     assert.deepEqual(findingSummaries(parsed.findings), [
-        { code: 'hiddenText', count: 1, examples: ['gizli'] },
+        { code: 'hiddenText', count: 1, examples: [] },
         { code: 'notesMoved', count: 1, examples: ['Çapa Kutu'] },
         { code: 'textBoxes', count: 1, examples: ['Kutu'] }
     ]);

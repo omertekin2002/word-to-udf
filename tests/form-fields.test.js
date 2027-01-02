@@ -217,10 +217,10 @@ test('a hidden form field writes nothing and is reported as hiddenText only', as
 
     // The footnote is written after the body, under a separator line
     assert.deepEqual(bodyParagraphs(doc, content).filter(text => text.trim() !== '' && !text.startsWith('─')),
-        [' Evet', 'Tür: ', 'Dipnot1', '1. Not ']);
+        [' Evet', 'Tür: ', 'Dipnot1', '1 Not ']);
     assert.ok(!content.includes('☒') && !content.includes('☐') && !content.includes('İkinci'));
     assert.deepEqual(codes(parsed), ['hiddenText', 'notesMoved']);
-    assert.deepEqual(finding(parsed, 'hiddenText').examples, ['☒', 'İkinci', '☐']);
+    assert.deepEqual(finding(parsed, 'hiddenText').examples, []);
 });
 
 test('form fields in deleted or moved-away runs are neither written nor reported', async () => {
@@ -244,14 +244,15 @@ test('without form fields there is no formFields note, and other fields are unch
     assert.equal(finding(parsed, 'formFields'), undefined);
 });
 
-test('headers and footers still leave form fields out with their result and report headersFooters', async () => {
+test('headers and footers keep form fields with their value and report them there', async () => {
     const parts = [
         { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Onay ') + checkBox('<w:checked/>') + r(' Evet')) },
         { name: 'footer1.xml', root: 'ftr', type: 'footer', id: 'rIdFooter1', inner: p(r('Ad: ') + textInput(r('Ali'))) }
     ];
     const sectPr = '<w:headerReference w:type="default" r:id="rIdHeader1"/><w:footerReference w:type="default" r:id="rIdFooter1"/>';
     const { content, parsed } = await convertBody(p(r('Gövde')), { parts, sectPr });
-    assert.ok(content.includes('Onay  Evet'));
-    assert.ok(!content.includes('☒') && !content.includes('Ali'));
-    assert.deepEqual(codes(parsed), ['headersFooters']);
+    assert.ok(content.startsWith('Onay ☒ Evet'));
+    assert.ok(content.endsWith('Ad: Ali'));
+    assert.deepEqual(codes(parsed), ['formFields']);
+    assert.deepEqual(plain(finding(parsed, 'formFields').occurrences).map(o => o.location), [{ kind: 'header' }, { kind: 'footer' }]);
 });

@@ -16,10 +16,10 @@ const PARSE_FAILURE_KEYS = {
     embeddedOnly: 'error.embeddedOnly',
     encrypted: 'error.encrypted',
     legacyDoc: 'error.legacyDoc',
-    strict: 'error.strict',
     tooLarge: 'error.tooLarge',
     pdfCorrupt: 'error.pdfCorrupt',
     pdfEncrypted: 'error.pdfEncrypted',
+    pdfProtected: 'error.pdfProtected',
     pdfLibrary: 'error.pdfLibrary',
     pdfTooLarge: 'error.pdfTooLarge'
 };
@@ -55,31 +55,44 @@ function refusedTypeKey(filename) {
 
 // Messages for the conversion findings DocxParser and PdfParser (pdf...) report, by finding code
 const FINDING_KEYS = {
+    damagedParts: 'notes.damagedParts',
     headersFooters: 'notes.headersFooters',
+    pageNumbers: 'notes.pageNumbers',
     headerFooterOnEveryPage: 'notes.headerFooterOnEveryPage',
     comments: 'notes.comments',
     hiddenText: 'notes.hiddenText',
+    coveredText: 'notes.coveredText',
+    clippedText: 'notes.clippedText',
+    sameColorText: 'notes.sameColorText',
+    doubtfulText: 'notes.doubtfulText',
+    tinyText: 'notes.tinyText',
     nestedTables: 'notes.nestedTables',
     missingImage: 'notes.missingImage',
     unsupportedImage: 'notes.unsupportedImage',
+    damagedImage: 'notes.damagedImage',
     croppedImages: 'notes.croppedImages',
     rotatedImages: 'notes.rotatedImages',
     pictureEffects: 'notes.pictureEffects',
     unconvertedDrawing: 'notes.unconvertedDrawing',
     groupedDrawings: 'notes.groupedDrawings',
+    shrunkImages: 'notes.shrunkImages',
     notesMoved: 'notes.notesMoved',
     endnotesMoved: 'notes.endnotesMoved',
     noteNumbering: 'notes.noteNumbering',
+    noteRestarts: 'notes.noteRestarts',
     noteTables: 'notes.noteTables',
     lineSpacing: 'notes.lineSpacing',
     tabStops: 'notes.tabStops',
     positionalTabs: 'notes.positionalTabs',
     marginIndents: 'notes.marginIndents',
+    rightToLeft: 'notes.rightToLeft',
     symbols: 'notes.symbols',
     tableBorders: 'notes.tableBorders',
     tablePlacement: 'notes.tablePlacement',
+    tableWidth: 'notes.tableWidth',
     tableStyleConditional: 'notes.tableStyleConditional',
     rowHeights: 'notes.rowHeights',
+    rowPageBreaks: 'notes.rowPageBreaks',
     cellLayout: 'notes.cellLayout',
     tableShading: 'notes.tableShading',
     verticalText: 'notes.verticalText',
@@ -94,8 +107,11 @@ const FINDING_KEYS = {
     doubleStrikethrough: 'notes.doubleStrikethrough',
     underlineStyles: 'notes.underlineStyles',
     listMarkers: 'notes.listMarkers',
+    listNumbersAsText: 'notes.listNumbersAsText',
+    listMarkerFormatting: 'notes.listMarkerFormatting',
     paragraphBorders: 'notes.paragraphBorders',
     paragraphShading: 'notes.paragraphShading',
+    paragraphBoxes: 'notes.paragraphBoxes',
     textFrames: 'notes.textFrames',
     textBoxes: 'notes.textBoxes',
     floatingImages: 'notes.floatingImages',
@@ -110,28 +126,57 @@ const FINDING_KEYS = {
     mergeFields: 'notes.mergeFields',
     fieldResults: 'notes.fieldResults',
     fieldNumbering: 'notes.fieldNumbering',
+    emptyFields: 'notes.emptyFields',
+    boundControls: 'notes.boundControls',
+    underlinedTabs: 'notes.underlinedTabs',
     phoneticGuides: 'notes.phoneticGuides',
     unrecognizedContent: 'notes.unrecognizedContent',
+    pdfXfaForm: 'notes.pdfXfaForm',
     pdfLostPages: 'notes.pdfLostPages',
+    pdfUncountedPages: 'notes.pdfUncountedPages',
+    pdfDamagedPages: 'notes.pdfDamagedPages',
+    pdfMissingText: 'notes.pdfMissingText',
+    pdfLostPictures: 'notes.pdfLostPictures',
+    pdfFormFields: 'notes.pdfFormFields',
+    pdfCoveredText: 'notes.pdfCoveredText',
+    pdfWhiteText: 'notes.pdfWhiteText',
+    pdfCutText: 'notes.pdfCutText',
+    pdfFadedText: 'notes.pdfFadedText',
     pdfScannedPages: 'notes.pdfScannedPages',
     pdfUnreadableText: 'notes.pdfUnreadableText',
+    pdfUnreadableLines: 'notes.pdfUnreadableLines',
+    pdfCrossedText: 'notes.pdfCrossedText',
+    pdfFigureText: 'notes.pdfFigureText',
     pdfSymbols: 'notes.pdfSymbols',
+    pdfTinyText: 'notes.pdfTinyText',
+    pdfBarcodes: 'notes.pdfBarcodes',
     pdfTurkishLetters: 'notes.pdfTurkishLetters',
+    pdfLetterOrder: 'notes.pdfLetterOrder',
     pdfSignature: 'notes.pdfSignature',
+    pdfPageNumberWritten: 'notes.pdfPageNumberWritten',
     pdfPageNumbers: 'notes.pdfPageNumbers',
     pdfRotatedText: 'notes.pdfRotatedText',
+    pdfOverlaps: 'notes.pdfOverlaps',
     pdfDrawings: 'notes.pdfDrawings',
     pdfComments: 'notes.pdfComments',
     pdfAttachments: 'notes.pdfAttachments',
     pdfLinks: 'notes.pdfLinks',
     pdfHyphenation: 'notes.pdfHyphenation',
+    pdfFractions: 'notes.pdfFractions',
+    pdfLineNumbers: 'notes.pdfLineNumbers',
     pdfLayout: 'notes.pdfLayout',
     pdfHeadersFooters: 'notes.pdfHeadersFooters',
+    pdfVaryingHeaders: 'notes.pdfVaryingHeaders',
+    pdfBlankPages: 'notes.pdfBlankPages',
     pdfFootnotes: 'notes.pdfFootnotes',
     pdfColumns: 'notes.pdfColumns',
     pdfPageSetup: 'notes.pdfPageSetup',
+    pdfTables: 'notes.pdfTables',
     pdfPicturePlacement: 'notes.pdfPicturePlacement',
-    pdfFonts: 'notes.pdfFonts'
+    pdfVerticalText: 'notes.pdfVerticalText',
+    pdfDropCaps: 'notes.pdfDropCaps',
+    pdfFonts: 'notes.pdfFonts',
+    pdfSubscript: 'notes.pdfSubscript'
 };
 
 // How much each finding matters to the reader, ranked as the conversion receipt is: `content` when
@@ -140,11 +185,22 @@ const FINDING_KEYS = {
 // NOTE_TIERS order. A code missing here is shown with `content`, so a new finding is never
 // listed lower than it may belong.
 const FINDING_TIERS = {
+    damagedParts: 'content',
     headersFooters: 'content',
+    // Its words and the total go, and it may stand elsewhere
+    pageNumbers: 'content',
     comments: 'content',
     hiddenText: 'content',
+    // Text or a part of a picture a shape hid in Word, which the UDF shows
+    coveredText: 'content',
+    clippedText: 'content',
+    sameColorText: 'content',
+    // Text that may not have been seen in Word, which the UDF shows
+    doubtfulText: 'content',
+    tinyText: 'content',
     missingImage: 'content',
     unsupportedImage: 'content',
+    damagedImage: 'content',
     croppedImages: 'content',
     unconvertedDrawing: 'content',
     // A group's lines and shapes are left out, and its pictures no longer sit together
@@ -158,11 +214,15 @@ const FINDING_TIERS = {
     mergeFields: 'content',
     fieldResults: 'content',
     fieldNumbering: 'content',
+    emptyFields: 'content',
+    // The text of the document's data store, in place of the text the control showed
+    boundControls: 'content',
     phoneticGuides: 'content',
     unrecognizedContent: 'content',
     hyperlinks: 'content',
     symbols: 'content',
     noteNumbering: 'content',
+    noteRestarts: 'content',
     // The list's number text, such as "MADDE 1:" or "(1)", can change, like noteNumbering's
     listMarkers: 'content',
     headerFooterOnEveryPage: 'layout',
@@ -174,11 +234,17 @@ const FINDING_TIERS = {
     tabStops: 'layout',
     // The text after a positional tab may not line up where Word aligns it
     positionalTabs: 'layout',
+    // The markers read as in Word; only the automatic list is gone
+    listNumbersAsText: 'layout',
     // The paragraph's lines may wrap differently once it no longer reaches into the margin
     marginIndents: 'layout',
+    // Tabs, first lines and mixed words run from the left in the UDF
+    rightToLeft: 'layout',
     tablePlacement: 'layout',
+    tableWidth: 'layout',
     tableStyleConditional: 'layout',
     rowHeights: 'layout',
+    rowPageBreaks: 'layout',
     cellLayout: 'layout',
     // Shading Word draws behind a table's or a row's cells, left out
     tableShading: 'layout',
@@ -192,37 +258,71 @@ const FINDING_TIERS = {
     dropCaps: 'layout',
     joinedParagraphs: 'layout',
     rotatedImages: 'layout',
+    // Whole and in proportion, but its small print may be hard to read
+    shrunkImages: 'layout',
     tableBorders: 'formatting',
     subscript: 'formatting',
     doubleStrikethrough: 'formatting',
     underlineStyles: 'formatting',
+    // The line of an underlined tab is drawn with spaces, and may be a little shorter
+    underlinedTabs: 'formatting',
+    listMarkerFormatting: 'formatting',
     paragraphBorders: 'formatting',
     paragraphShading: 'formatting',
+    // The text is now in a table's cells
+    paragraphBoxes: 'layout',
     characterSpacing: 'formatting',
     characterBorders: 'formatting',
     textEffects: 'formatting',
     pageDecorations: 'formatting',
     pictureEffects: 'formatting',
+    pdfXfaForm: 'content',
     pdfLostPages: 'content',
+    pdfUncountedPages: 'content',
+    pdfDamagedPages: 'content',
+    pdfMissingText: 'content',
+    pdfLostPictures: 'content',
+    pdfFormFields: 'content',
+    pdfCoveredText: 'content',
+    pdfWhiteText: 'content',
+    pdfCutText: 'content',
+    pdfFadedText: 'content',
     pdfScannedPages: 'content',
     pdfUnreadableText: 'content',
+    pdfUnreadableLines: 'content',
+    pdfCrossedText: 'content',
+    pdfFigureText: 'content',
     pdfSymbols: 'content',
+    pdfTinyText: 'content',
+    // A picture of the bars; its number is no longer text
+    pdfBarcodes: 'content',
     pdfTurkishLetters: 'content',
+    pdfLetterOrder: 'content',
     pdfSignature: 'content',
+    pdfPageNumberWritten: 'content',
     pdfPageNumbers: 'content',
     pdfRotatedText: 'content',
+    pdfOverlaps: 'content',
     pdfDrawings: 'content',
     pdfComments: 'content',
     pdfAttachments: 'content',
     pdfLinks: 'content',
     pdfHyphenation: 'content',
+    pdfFractions: 'content',
+    pdfLineNumbers: 'content',
     pdfLayout: 'layout',
     pdfHeadersFooters: 'layout',
+    pdfVaryingHeaders: 'layout',
+    pdfBlankPages: 'layout',
     pdfFootnotes: 'layout',
     pdfColumns: 'layout',
     pdfPageSetup: 'layout',
+    pdfTables: 'layout',
     pdfPicturePlacement: 'layout',
-    pdfFonts: 'formatting'
+    pdfVerticalText: 'layout',
+    pdfDropCaps: 'formatting',
+    pdfFonts: 'formatting',
+    pdfSubscript: 'formatting'
 };
 
 // The tiers, in the order the notes list them, with the heading each group of notes gets
@@ -246,11 +346,11 @@ function findingTier(code) {
 const PROGRESS_STAGES = ['progress.parsing', 'progress.converting', 'progress.complete'];
 
 // Findings whose examples are document text, shown in quotes; the others are format names
-const QUOTED_EXAMPLE_CODES = ['hiddenText', 'nestedTables', 'missingImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents',
-    'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
-    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
-    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering',
-    'pdfPageNumbers', 'pdfRotatedText', 'pdfComments', 'pdfHyphenation', 'pdfHeadersFooters', 'pdfFootnotes', 'pdfColumns'];
+const QUOTED_EXAMPLE_CODES = ['headersFooters', 'hiddenText', 'nestedTables', 'missingImage', 'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'shrunkImages', 'notesMoved', 'endnotesMoved', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft',
+    'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges', 'sectionLayout',
+    'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes', 'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing',
+    'characterBorders', 'textEffects', 'hyperlinks', 'placeholderText', 'fieldNumbering', 'boundControls', 'underlinedTabs',
+    'pdfFormFields', 'pdfCrossedText', 'pdfFigureText', 'pdfSymbols', 'pdfTinyText', 'pdfBarcodes', 'pdfLetterOrder', 'pdfSubscript', 'pdfPageNumberWritten', 'pdfPageNumbers', 'pdfRotatedText', 'pdfOverlaps', 'pdfComments', 'pdfHyphenation', 'pdfFractions', 'pdfHeadersFooters', 'pdfVaryingHeaders', 'pdfFootnotes', 'pdfColumns', 'pdfTables'];
 
 // What separates the parts of a location line
 const LOCATION_SEPARATOR = ' · ';
@@ -339,6 +439,7 @@ class WordToUdfApp {
         this.fileIcon = document.getElementById('fileIcon');
         this.fileName = document.getElementById('fileName');
         this.fileSize = document.getElementById('fileSize');
+        this.fileNote = document.getElementById('fileNote');
         this.removeFile = document.getElementById('removeFile');
         this.convertBtn = document.getElementById('convertBtn');
         this.progressContainer = document.getElementById('progressContainer');
@@ -391,10 +492,17 @@ class WordToUdfApp {
         // File input change
         this.fileInput.addEventListener('change', (e) => this.handleFileSelect(e));
 
-        // Drag and drop
-        this.uploadZone.addEventListener('dragover', (e) => this.handleDragOver(e));
-        this.uploadZone.addEventListener('dragleave', (e) => this.handleDragLeave(e));
-        this.uploadZone.addEventListener('drop', (e) => this.handleDrop(e));
+        // Drag and drop: the whole card takes a file, as the upload zone is hidden while a file or a result is shown
+        this.uploadCard.addEventListener('dragover', (e) => this.handleDragOver(e));
+        this.uploadCard.addEventListener('dragleave', (e) => {
+            if (!this.uploadCard.contains(e.relatedTarget)) this.uploadCard.classList.remove('drag-over');
+        });
+        this.uploadCard.addEventListener('drop', (e) => this.handleDrop(e));
+        // A link dropped on the upload zone, such as an attachment dragged out of a web mail, isn't a file:
+        // the browser would leave the page for it
+        for (const type of ['dragover', 'drop']) this.uploadZone.addEventListener(type, (e) => e.preventDefault());
+        // Anywhere else the browser would open a dropped file in place of the page, or in a new tab
+        for (const type of ['dragover', 'drop']) document.addEventListener(type, (e) => this.refuseDrop(e));
 
         // Remove file
         this.removeFile.addEventListener('click', () => this.handleRemoveFile());
@@ -424,27 +532,58 @@ class WordToUdfApp {
         });
     }
 
-    handleDragOver(e) {
-        e.preventDefault();
-        e.stopPropagation();
-        this.uploadZone.classList.add('drag-over');
+    /** Whether a drag brings files, and not text or a link, which the page leaves to the browser */
+    carriesFiles({ dataTransfer }) {
+        return Boolean(dataTransfer) && (Array.from(dataTransfer.types || []).includes('Files') || dataTransfer.files.length > 0);
     }
 
-    handleDragLeave(e) {
+    /** Whether a conversion is running: it is cancelled with KALDIR / REMOVE, not by a drop */
+    isConverting() {
+        return !this.progressContainer.classList.contains('hidden');
+    }
+
+    handleDragOver(e) {
+        // Left to refuseDrop, which shows that nothing can be dropped here
+        if (!this.carriesFiles(e) || this.isConverting()) return;
         e.preventDefault();
         e.stopPropagation();
-        this.uploadZone.classList.remove('drag-over');
+        this.uploadCard.classList.add('drag-over');
     }
 
     handleDrop(e) {
+        this.uploadCard.classList.remove('drag-over');
+        if (!this.carriesFiles(e) || this.isConverting()) return;
         e.preventDefault();
         e.stopPropagation();
-        this.uploadZone.classList.remove('drag-over');
 
         const files = e.dataTransfer.files;
-        if (files.length > 0) {
-            this.processFile(files[0]);
+        if (files.length === 0) return;
+        const [file] = files;
+        if (!this.downloadSection.classList.contains('hidden')) {
+            // On a result, a new source: converted straight away, as with KAYNAĞI DEĞİŞTİR / REPLACE SOURCE.
+            // Of several files, which one was meant is the user's to confirm first
+            if (files.length === 1 || !isConvertible(file.name)) {
+                this.replaceSource(file);
+                return;
+            }
+            this.handleConvertAnother();
         }
+        this.processFile(file);
+        // One that can't be converted has its own message
+        if (files.length > 1 && this.selectedFile === file) setTranslatedText(this.fileNote, 'file.onlyOne', { name: file.name });
+    }
+
+    /** Keep the browser from opening a file dropped where the page takes none */
+    refuseDrop(e) {
+        if (!this.carriesFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'none';
+    }
+
+    /** Take away the message that the other files of a drop weren't taken */
+    clearFileNote() {
+        delete this.fileNote.dataset.i18n;
+        this.fileNote.textContent = '';
     }
 
     handleFileSelect(e) {
@@ -462,12 +601,13 @@ class WordToUdfApp {
         }
 
         this.cancelConversion();
+        this.clearFileNote();
         this.selectedFile = file;
         this.outputFilename = toUdfFilename(file.name);
 
         // Update UI
         this.fileName.textContent = file.name;
-        this.fileSize.textContent = formatFileSize(file.size);
+        setTranslatedText(this.fileSize, 'fileSize.shown', { size: { fileSize: file.size } });
         this.fileIcon.setAttribute('href', getFileExtension(file.name) === 'pdf' ? '#i-pdf' : '#i-docx');
         this.uploadZone.classList.add('hidden');
         this.fileInfo.classList.remove('hidden');
@@ -484,6 +624,7 @@ class WordToUdfApp {
      */
     handleRemoveFile() {
         this.cancelConversion();
+        this.clearFileNote();
         this.selectedFile = null;
         this.fileInput.value = '';
         this.fileInfo.classList.add('hidden');
@@ -546,7 +687,7 @@ class WordToUdfApp {
         // What the result will say about its source, read from the file this run converts
         const source = {
             name: file.name,
-            size: formatFileSize(file.size),
+            size: { fileSize: file.size },
             lastModified: Number.isFinite(file.lastModified) ? file.lastModified : null,
             output: outputFilename
         };
@@ -580,6 +721,9 @@ class WordToUdfApp {
             // Read the document, once the browser has painted that it is doing so
             await this.showStage('progress.parsing');
             if (isStale()) return;
+            // The receipt's fingerprint of the source, read now: a file saved again while it is
+            // converted can't be read afterwards
+            const sourceHashing = sha256Hex(file);
             const document = await parser.parse(file, {
                 onPage: (page, pages) => {
                     if (!isStale()) this.showPage(page, pages);
@@ -596,7 +740,7 @@ class WordToUdfApp {
             if (isStale()) return;
 
             // Fingerprint the source and the .udf for the receipt, in the browser
-            const [sourceHash, outputHash] = await Promise.all([sha256Hex(file), sha256Hex(blob)]);
+            const [sourceHash, outputHash] = await Promise.all([sourceHashing, sha256Hex(blob)]);
             if (isStale()) return;
 
             this.convertedBlob = blob;
@@ -608,6 +752,7 @@ class WordToUdfApp {
             // out of the converter while it ran
             this.progressContainer.classList.add('hidden');
             this.fileInfo.classList.add('hidden');
+            this.clearFileNote();
             const convertedAt = Date.now();
             const findings = document.findings || [];
             this.showSource(source, convertedAt, { sourceHash, outputHash });
@@ -630,11 +775,15 @@ class WordToUdfApp {
             // A conversion of a file that is gone has nothing to report
             if (isStale()) return;
             console.error('Conversion error:', error);
-            // Damaged, password-protected, .doc, Strict Open XML and too-large files get a message saying what to do
+            // Damaged, password-protected, .doc, Strict Open XML and too-large files get a message saying
+            // what to do. The generator only finds a document too large (see js/udf-generator.js).
             let failureKey = isParsing ? SOURCE_TYPE_KEYS[type] : 'error.generic';
-            if (isParsing && error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
-                failureKey = PARSE_FAILURE_KEYS[error.code];
+            if (error && Object.prototype.hasOwnProperty.call(PARSE_FAILURE_KEYS, error.code)) {
+                failureKey = PARSE_FAILURE_KEYS[!isParsing && type === 'pdf' && error.code === 'tooLarge' ? 'pdfTooLarge' : error.code];
+            } else if (isParsing && await isUnreadableFile(file)) {
+                failureKey = 'error.fileChanged';
             }
+            if (isStale()) return;
             this.progressContainer.classList.add('hidden');
             this.convertBtn.classList.remove('hidden');
             this.showError(failureKey);

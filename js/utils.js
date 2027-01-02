@@ -3,16 +3,15 @@
  */
 
 /**
- * Format file size in human-readable format
+ * Format file size in human-readable format, in the page's current language (js/i18n.js)
  * @param {number} bytes - File size in bytes
  * @returns {string} Formatted file size
  */
 function formatFileSize(bytes) {
-  if (bytes === 0) return '0 Bytes';
   const k = 1024;
-  const sizes = ['Bytes', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+  const units = [t('fileSize.bytes'), 'KB', 'MB', 'GB'];
+  const i = bytes > 0 ? Math.floor(Math.log(bytes) / Math.log(k)) : 0;
+  return (bytes / Math.pow(k, i)).toLocaleString(currentLanguage(), { maximumFractionDigits: 2 }) + ' ' + units[i];
 }
 
 /**
@@ -32,13 +31,25 @@ function downloadBlob(blob, filename) {
 }
 
 /**
+ * Text with every character XML 1.0 forbids (control characters, U+FFFE, U+FFFF, half a surrogate
+ * pair) replaced by U+FFFD: one of them would make the whole file unreadable. The length stays
+ * the same, so offsets into the text still hold.
+ * @param {string} text
+ * @returns {string}
+ */
+function xmlCharacters(text) {
+  return text.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\u0000-\u0008\u000B\u000C\u000E-\u001F\uD800-\uDFFF\uFFFE\uFFFF]/g,
+    found => (found.length === 2 ? found : '\uFFFD'));
+}
+
+/**
  * Escape special XML characters
  * @param {string} text - Text to escape
  * @returns {string} Escaped text
  */
 function escapeXml(text) {
   if (!text) return '';
-  return text
+  return xmlCharacters(text)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -48,12 +59,14 @@ function escapeXml(text) {
 
 /**
  * Wrap text in a CDATA section. Every "]]>" is split across two sections so it
- * can't end the section early; the parsed text is unchanged.
+ * can't end the section early; the parsed text is unchanged. A carriage return is written as the
+ * line feed every XML reader reads it as; one before a line feed, which a reader would join with it into one
+ * character and so shift every offset after it, as a space. The text keeps its length.
  * @param {string} text - Text to wrap
  * @returns {string} CDATA markup
  */
 function cdata(text) {
-  return '<![CDATA[' + (text || '').replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
+  return '<![CDATA[' + xmlCharacters(text || '').replace(/\r(?=\n)/g, ' ').replace(/\r/g, '\n').replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
 }
 
 /**
@@ -69,6 +82,23 @@ function arrayBufferToBase64(buffer) {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary);
+}
+
+/**
+ * The bytes of a Base64 string; white space in it doesn't count
+ * @param {string} text
+ * @returns {Uint8Array|null} null for a string that isn't Base64
+ */
+function base64ToBytes(text) {
+  let binary;
+  try {
+    binary = atob(text);
+  } catch (error) {
+    return null;
+  }
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 /**
@@ -243,23 +273,54 @@ function hexToRgbInt(hex) {
 }
 
 /**
+ * Whether an item is a tab Word draws a line or color along: an underlined, struck or highlighted one, as
+ * fill-in and signature lines are made. White shading, which text pasted from a web page brings, doesn't
+ * show on the page, so it draws nothing.
+ * @param {Object} item - A parsed item (see DocxParser.parseRun)
+ * @returns {boolean}
+ */
+function isDrawnTab(item) {
+  return item.type === 'tab' && Boolean(item.underline || item.strike ||
+    (item.background && item.background.toUpperCase() !== '#FFFFFF'));
+}
+
+/**
+ * The relative luminance of a color (WCAG 2.x, sRGB), 0 for black to 1 for white
+ * @param {?string} hex - '#RRGGBB' or 'RRGGBB'
+ * @returns {number} NaN for a missing color or one that isn't 6 hex digits
+ */
+function relativeLuminance(hex) {
+  const digits = (hex || '').replace('#', '');
+  if (!/^[0-9A-Fa-f]{6}$/.test(digits)) return NaN;
+  const linear = i => {
+    const channel = parseInt(digits.substring(i, i + 2), 16) / 255;
+    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linear(0) + 0.7152 * linear(2) + 0.0722 * linear(4);
+}
+
+/**
+ * The contrast between two colors (WCAG 2.x), 1 for the same luminance to 21 for black on white
+ * @param {string} a - '#RRGGBB' or 'RRGGBB'
+ * @param {string} b
+ * @returns {number} NaN for a color that can't be read
+ */
+function contrastRatio(a, b) {
+  const [light, dark] = [relativeLuminance(a), relativeLuminance(b)].sort((x, y) => y - x);
+  return (light + 0.05) / (dark + 0.05);
+}
+
+/**
  * Whether a color is dark enough that white text reads better on it than black: its relative
- * luminance (WCAG 2.x, sRGB) is below about 0.179, where white and black contrast with it equally.
+ * luminance (see relativeLuminance) is below about 0.179, where white and black contrast with it equally.
  * Word draws automatic-color text white on a dark background, but its exact threshold isn't
  * documented, so a color near this one may come out differently from Word.
  * @param {?string} hex - '#RRGGBB' or 'RRGGBB'
  * @returns {boolean} false for a missing color or one that isn't 6 hex digits
  */
 function isDarkColor(hex) {
-  const digits = (hex || '').replace('#', '');
-  if (!/^[0-9A-Fa-f]{6}$/.test(digits)) return false;
-  const linear = i => {
-    const channel = parseInt(digits.substring(i, i + 2), 16) / 255;
-    return channel <= 0.04045 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4);
-  };
-  const luminance = 0.2126 * linear(0) + 0.7152 * linear(2) + 0.0722 * linear(4);
   // White contrasts better while (1 + 0.05) / (L + 0.05) > (L + 0.05) / (0 + 0.05)
-  return luminance < Math.sqrt(1.05 * 0.05) - 0.05;
+  return relativeLuminance(hex) < Math.sqrt(1.05 * 0.05) - 0.05;
 }
 
 // <cell borderStyle> for the Word border styles (ST_Border w:val) that have a documented
@@ -283,6 +344,16 @@ const CELL_BORDER_STYLE_WEIGHTS = new Map([
   ['borderStyle-dashed', 2],
   ['borderStyle-solid', 3],
   ['borderStyle-double', 4]
+]);
+
+// The number Word weighs a border style by where two cells' lines meet (MS-OI29500, 17.4.66), in the order
+// that decides between equal weights. Dotted and dashed lines always weigh 1.
+const BORDER_NUMBERS = new Map([
+  ['single', 1], ['thick', 2], ['double', 3], ['dotted', 0], ['dashed', 0], ['dotDash', 8], ['dotDotDash', 9], ['triple', 10],
+  ['thinThickSmallGap', 11], ['thickThinSmallGap', 12], ['thinThickThinSmallGap', 13], ['thinThickMediumGap', 14],
+  ['thickThinMediumGap', 15], ['thinThickThinMediumGap', 16], ['thinThickLargeGap', 17], ['thickThinLargeGap', 18],
+  ['thinThickThinLargeGap', 19], ['wave', 20], ['doubleWave', 21], ['dashSmallGap', 22], ['dashDotStroked', 23],
+  ['threeDEmboss', 24], ['threeDEngrave', 25], ['outset', 26], ['inset', 27]
 ]);
 
 // Word's default table line: single, ½ pt (4 eighths of a point), automatic (black) color
@@ -319,9 +390,41 @@ function isDefaultBorderLine(line) {
 }
 
 /**
+ * How a border line ranks against another where they meet: its weight (its width in eighths of a point
+ * times its style's number), the place of its style, last for one Word doesn't list, and how
+ * dark its color is, in the three measures Word compares in turn
+ * @param {{val: string, size: number, color: string}} line - A parsed border line
+ * @returns {number[]} The higher first number that differs wins
+ */
+function borderLineRank({ val, size, color }) {
+  const styles = [...BORDER_NUMBERS.keys()];
+  const number = BORDER_NUMBERS.get(val) ?? 1;
+  const [red, green, blue] = (color === 'auto' ? ['00', '00', '00'] : color.match(/../g)).map(hex => parseInt(hex, 16));
+  const place = styles.indexOf(val);
+  return [number ? size * number : 1, -(place < 0 ? styles.length : place), -(red + blue + 2 * green), -(blue + 2 * green), -green];
+}
+
+/**
+ * The line Word shows of two that meet at an edge: the heavier one, else the one it prefers by style, else the
+ * darker one, else the first (MS-OI29500, 17.4.66; see borderLineRank). Either may be null or
+ * undefined (no line).
+ * @param {Object|null|undefined} a - A parsed border line
+ * @param {Object|null|undefined} b - A parsed border line
+ * @returns {Object|null} The line that wins, or null when neither draws one
+ */
+function winningBorderLine(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const [first, second] = [borderLineRank(a), borderLineRank(b)];
+  const differs = first.findIndex((value, i) => value !== second[i]);
+  return differs >= 0 && second[differs] > first[differs] ? b : a;
+}
+
+/**
  * The heavier of two border lines: the wider one, else the one whose <cell borderStyle> is
- * heavier (double > solid > dashed > dotted), else the first. A simplified form of Word's
- * conflict rule for a shared edge. Either may be null or undefined (no line).
+ * heavier (double > solid > dashed > dotted), else the first. For the one line a cell can have;
+ * where two cells' lines meet, Word's rule decides (see winningBorderLine). Either may be null or
+ * undefined (no line).
  * @param {Object|null|undefined} a - A parsed border line
  * @param {Object|null|undefined} b - A parsed border line
  * @returns {Object|null} The heavier line, or null when neither draws one
@@ -374,19 +477,28 @@ function cellBorderChoice(cell, merge) {
 
 /**
  * Whether the generator writes a parsed paragraph as a paragraph. In the document body it
- * doesn't when the paragraph holds manual page breaks and nothing that becomes text: only
- * the page breaks are written, and the paragraph's own formatting goes nowhere. A picture
- * whose data is missing is skipped, so it is not text. In a table cell a page break is a
- * line break, and every paragraph is written. The parser and the generator both use this,
- * so paragraph findings are recorded for exactly the paragraphs that are written.
- * @param {Object} paragraph - Parsed paragraph; only its runs' type and data are read
+ * doesn't when the paragraph holds manual page breaks and nothing that becomes text or a list
+ * marker (see listMarkerShown): only the page breaks are written, and the paragraph's own
+ * formatting goes nowhere. In a table cell a page break is a line break, and every paragraph is
+ * written. The parser and the generator both use this, so paragraph findings are recorded for
+ * exactly the paragraphs that are written.
+ * @param {Object} paragraph - Parsed paragraph; only its numbering and its runs' type and data are read
  * @param {boolean} [inCell] - Whether the paragraph is in a table cell
  * @returns {boolean}
  */
 function paragraphIsWritten(paragraph, inCell = false) {
-  if (inCell) return true;
+  return inCell || !holdsOnlyPageBreaks(paragraph) || Boolean(paragraph.numbering && listMarkerShown(paragraph.numbering));
+}
+
+/**
+ * Whether a parsed paragraph holds manual page breaks and nothing that becomes text. A picture
+ * whose data is missing is skipped, so it is not text.
+ * @param {Object} paragraph - Parsed paragraph; only its runs' type and data are read
+ * @returns {boolean}
+ */
+function holdsOnlyPageBreaks(paragraph) {
   const becomesText = run => run.type !== 'pageBreak' && (run.type !== 'image' || Boolean(run.data));
-  return !paragraph.runs.some(run => run.type === 'pageBreak') || paragraph.runs.some(becomesText);
+  return paragraph.runs.some(run => run.type === 'pageBreak') && !paragraph.runs.some(becomesText);
 }
 
 // A4, the only paper the UDF's <pageFormat> describes (mediaSizeName="1"), in points: width and height
@@ -411,23 +523,64 @@ function writtenTextWidth(pageSetup) {
     margin(setup.rightMargin, DEFAULT_SIDE_MARGINS.right);
 }
 
+/**
+ * How high the text area of the written page is: A4, in its orientation, less its top and bottom margins
+ * @param {Object} pageSetup - The parsed page setup (see DocxParser.parsePageSetup)
+ * @returns {number} Points
+ */
+function writtenTextHeight(pageSetup) {
+  return (pageSetup.landscape === true ? A4_POINTS[0] : A4_POINTS[1]) - pageSetup.topMargin - pageSetup.bottomMargin;
+}
+
+// The left and right margins of a table cell together, in points (Word's default, 0.19 cm each),
+// which its text can't use
+const CELL_SIDE_MARGINS = 10.8;
+
+/**
+ * The widths a table's columns are written with (columnSpans), in whole points, which is what
+ * Docs.md gives them in; an editor that takes them as shares reads the same proportions. A table
+ * wider than its room is scaled to it, and no column is written with less than a point. A column
+ * without a width takes an average one, and a table without any is as wide as its room.
+ * @param {Object} table - Parsed table
+ * @param {number} space - The width it can take, in points
+ * @returns {number[]} One per column: as many as columnWidths has, or as the widest row needs
+ */
+function writtenColumnWidths(table, space) {
+  const count = table.rows.reduce((most, row) => Math.max(most, (row.gridBefore || 0) + (row.gridAfter || 0) +
+    row.cells.reduce((sum, cell) => sum + Math.max(1, cell.colspan || 1), 0)), Math.max(1, table.columnWidths.length));
+  const usable = width => width > 0 && Number.isFinite(width);
+  const given = table.columnWidths.filter(usable);
+  const average = given.length > 0 ? given.reduce((sum, width) => sum + width, 0) / given.length : space / count;
+  const widths = Array.from({ length: count }, (_, c) => (usable(table.columnWidths[c]) ? table.columnWidths[c] : average));
+  const total = widths.reduce((sum, width) => sum + width, 0);
+  const scale = total > space ? space / total : 1;
+  return widths.map(width => Math.max(1, Math.round(width * scale)));
+}
+
 // The bullet characters each documented BulletType draws (Docs.md, "Madde İşareti Türleri":
 // ELLIPSE •, RECTANGLE ■, ARROW ➤, DIAMOND ◆, DIAMOND_2 ◊, TRIANGLE ▲, RECTANGLE_D □), with the
 // Word bullet glyphs closest to each. A bullet character not listed has no documented equivalent.
 const BULLET_TYPES = {
   BULLET_TYPE_ELLIPSE: ['•', '●', '⋅', '·'],
-  BULLET_TYPE_RECTANGLE: ['■', '▪'],
-  BULLET_TYPE_RECTANGLE_D: ['□', '❑', '❒'],
+  BULLET_TYPE_RECTANGLE: ['■', '▪', '◼', '◾'],
+  BULLET_TYPE_RECTANGLE_D: ['□', '❏', '❐', '❑', '❒'],
   BULLET_TYPE_DIAMOND: ['◆', '♦', '❖', '⬩'],
   BULLET_TYPE_DIAMOND_2: ['◊'],
   BULLET_TYPE_TRIANGLE: ['▲'],
-  BULLET_TYPE_ARROW: ['➤', '➢', '►']
+  BULLET_TYPE_ARROW: ['➤', '➢', '►', '▶']
 };
 
-// Number formats (w:numFmt) a UDF NumberType family keeps, and the characters after a level's
-// placeholder that its NumberType keeps: "." (DOT) and ")" (PARENTHESIS) for every family, and
-// "-" (TRE) for decimal only
-const LIST_NUMBER_FORMATS = ['decimal', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman'];
+// The NumberType family of each number format (w:numFmt) UDF has
+const NUMBER_TYPE_FAMILIES = {
+  decimal: 'NUMBER',
+  lowerLetter: 'CHAR_SMALL',
+  upperLetter: 'CHAR_BIG',
+  lowerRoman: 'ROMAN_SMALL',
+  upperRoman: 'ROMAN_BIG'
+};
+
+// How many letters a list counts through before Word doubles them (z, aa, bb)
+const LETTER_COUNT = 26;
 
 /**
  * The documented BulletType for a list level's bullet character
@@ -441,24 +594,278 @@ function bulletType(bullet) {
 }
 
 /**
- * Whether the UDF list attributes can't keep a list paragraph's marker as Word draws it: a bullet
- * with no documented BulletType (another character, several, none, or a picture bullet), or a
- * numbered level whose format has no NumberType family, whose level text isn't just its own
- * number followed by a suffix its NumberType keeps, or whose numbering doesn't start at 1. A level
- * numbering.xml doesn't define (format undefined, written by the numId guess and reported on its
- * own) or a level without a number (none) has no marker to compare, so it isn't approximated.
+ * The NumberType that draws a numbered list level's marker exactly: the level text is just its own
+ * number followed by ".", ")" or, for decimal, "-" (spaces around it aside), in a format UDF has
+ * @param {Object} numbering - Paragraph numbering (level, format and lvlText)
+ * @returns {string|null} NUMBER_TYPE_* value, or null when none draws it
+ */
+function listNumberType({ level, format, lvlText = '' }) {
+  const family = Object.hasOwn(NUMBER_TYPE_FAMILIES, format) ? NUMBER_TYPE_FAMILIES[format] : null;
+  const text = lvlText.trim();
+  const placeholder = `%${level + 1}`;
+  if (!family || !text.startsWith(placeholder)) return null;
+  const suffix = text.slice(placeholder.length);
+  if (suffix === '.') return `NUMBER_TYPE_${family}_DOT`;
+  if (suffix === ')') return `NUMBER_TYPE_${family}_PARENTHESIS`;
+  return suffix === '-' && family === 'NUMBER' ? 'NUMBER_TYPE_NUMBER_TRE' : null;
+}
+
+/**
+ * Whether Word shows a marker before a list paragraph at all. It shows none for a level text that
+ * is empty, or that names the number of a deeper level (MS-OI29500, 17.9.11 note c), nor for a
+ * level without a number (numFmt none) whose text is only its number. A level numbering.xml
+ * doesn't define is taken to show one.
  * @param {Object} numbering - Paragraph numbering (level, and from numbering.xml format, lvlText,
- *   bullet, picture and start)
+ *   bullet and picture)
  * @returns {boolean}
  */
-function listMarkerApproximated(numbering) {
-  const { level, format, lvlText = '', start } = numbering;
-  if (format === undefined || format === 'none') return false;
-  if (format === 'bullet') return Boolean(numbering.picture) || !bulletType(numbering.bullet);
-  if (!LIST_NUMBER_FORMATS.includes(format)) return true;
-  if (start !== undefined && start !== 1) return true;
-  const suffixes = format === 'decimal' ? ['.', ')', '-'] : ['.', ')'];
-  return !suffixes.some(suffix => lvlText === `%${level + 1}${suffix}`);
+function listMarkerShown({ level, format, lvlText = '', bullet = '', picture }) {
+  if (format === undefined) return true;
+  if (format === 'bullet') return Boolean(picture) || lvlText.trim() !== '' || bullet.trim() !== '';
+  if (Array.from(lvlText.matchAll(/%([1-9])/g)).some(([, number]) => Number(number) > level + 1)) return false;
+  const text = format === 'none' ? lvlText.replaceAll(`%${level + 1}`, '') : lvlText;
+  return text.trim() !== '';
+}
+
+// Roman numeral digits, largest first
+const ROMAN_NUMERALS = [
+  [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
+  [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']
+];
+
+// Word's chicago number format: these marks, then each one doubled, tripled, ...
+const CHICAGO_MARKS = ['*', '\u2020', '\u2021', '\u00A7'];
+
+/**
+ * A number in letters, as Word counts them: the letters once, then each doubled, tripled, ...
+ * @param {number} number - Zero has no letter
+ * @param {Array<string>} letters
+ * @returns {string}
+ */
+function repeatedLetter(number, letters) {
+  return number > 0 ? letters[(number - 1) % letters.length].repeat(Math.ceil(number / letters.length)) : '';
+}
+
+/**
+ * Write a note or list number in a Word number format
+ * @param {number} number - A whole number, not negative; zero has no letter, Roman numeral or mark
+ * @param {string} format - decimal, lowerRoman, upperRoman, lowerLetter, upperLetter or chicago;
+ *   anything else is decimal
+ * @returns {string}
+ */
+function formatNumber(number, format) {
+  if (format === 'chicago') return repeatedLetter(number, CHICAGO_MARKS);
+  if (format === 'lowerRoman' || format === 'upperRoman') {
+    let roman = '';
+    let rest = number;
+    for (const [value, digits] of ROMAN_NUMERALS) {
+      while (rest >= value) {
+        roman += digits;
+        rest -= value;
+      }
+    }
+    return format === 'upperRoman' ? roman.toUpperCase() : roman;
+  }
+  if (format === 'lowerLetter' || format === 'upperLetter') {
+    const letter = repeatedLetter(number, Array.from('abcdefghijklmnopqrstuvwxyz'));
+    return format === 'upperLetter' ? letter.toUpperCase() : letter;
+  }
+  return String(number);
+}
+
+// Number words up to 999, by language: ones and teens, tens, the word for hundred, and the ordinal
+// forms. Turkish ordinals add their suffix to the last word.
+const TURKISH_ONES = ['', 'bir', 'iki', 'üç', 'dört', 'beş', 'altı', 'yedi', 'sekiz', 'dokuz'];
+const TURKISH_TENS = ['', 'on', 'yirmi', 'otuz', 'kırk', 'elli', 'altmış', 'yetmiş', 'seksen', 'doksan'];
+const TURKISH_ORDINALS = {
+  bir: 'birinci', iki: 'ikinci', üç: 'üçüncü', dört: 'dördüncü', beş: 'beşinci', altı: 'altıncı', yedi: 'yedinci',
+  sekiz: 'sekizinci', dokuz: 'dokuzuncu', on: 'onuncu', yirmi: 'yirminci', otuz: 'otuzuncu', kırk: 'kırkıncı', elli: 'ellinci',
+  altmış: 'altmışıncı', yetmiş: 'yetmişinci', seksen: 'sekseninci', doksan: 'doksanıncı', yüz: 'yüzüncü'
+};
+const ENGLISH_ONES = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve',
+  'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const ENGLISH_TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+const ENGLISH_ORDINALS = {
+  one: 'first', two: 'second', three: 'third', five: 'fifth', eight: 'eighth', nine: 'ninth', twelve: 'twelfth'
+};
+
+/**
+ * A number in words, with its first letter a capital, as Word's cardinalText and ordinalText show it
+ * @param {number} number - 1 to 999
+ * @param {boolean} ordinal - Birinci, First rather than Bir, One
+ * @param {boolean} turkish - Turkish rather than English
+ * @returns {string}
+ */
+function numberWords(number, ordinal, turkish) {
+  const [hundreds, rest] = [Math.floor(number / 100), number % 100];
+  const words = [];
+  if (turkish) {
+    if (hundreds > 1) words.push(TURKISH_ONES[hundreds]);
+    if (hundreds > 0) words.push('yüz');
+    words.push(TURKISH_TENS[Math.floor(rest / 10)], TURKISH_ONES[rest % 10]);
+  } else {
+    if (hundreds > 0) words.push(ENGLISH_ONES[hundreds], 'hundred');
+    if (rest < 20) words.push(ENGLISH_ONES[rest]);
+    else words.push([ENGLISH_TENS[Math.floor(rest / 10)], ENGLISH_ONES[rest % 10]].filter(Boolean).join('-'));
+  }
+  let text = words.filter(Boolean).join(' ');
+  if (ordinal) {
+    text = text.replace(/[^ -]+$/, last => (turkish ? TURKISH_ORDINALS[last]
+      : ENGLISH_ORDINALS[last] || (last.endsWith('y') ? `${last.slice(0, -1)}ieth` : `${last}th`)));
+  }
+  const [first, ...others] = Array.from(text);
+  return (turkish ? first.toLocaleUpperCase('tr-TR') : first.toUpperCase()) + others.join('');
+}
+
+// The letters of Word's Turkish list numbering, whose w:numFmt/w:format starts "a, ç" (MS-DOCX, numFmt Extensions)
+const TURKISH_LETTERS = Array.from('abcçdefgğhıijklmnoöprsştuüvyz');
+
+// Formats that have one character for each number from 1 to 20, by the first of them
+const ENCLOSED_NUMBERS = { decimalEnclosedCircle: 0x2460, decimalEnclosedParen: 0x2474, decimalEnclosedFullstop: 0x2488 };
+
+/**
+ * A list number as Word shows it in the level's number format
+ * @param {number} number - A whole number, not negative
+ * @param {string} format - The level's w:numFmt w:val
+ * @param {string} [pattern] - The w:format of a custom format, e.g. "001, 002, 003, ..."
+ * @param {string} [lang] - The language of the marker's text, e.g. "tr-TR"; Turkish when not set
+ * @returns {{text: string, exact: boolean}} exact: false for a format not known here, written as decimal
+ */
+function listNumberText(number, format, pattern = '', lang = '') {
+  const exactly = text => ({ text, exact: true });
+  const language = lang ? lang.toLowerCase().split('-')[0] : 'tr';
+  if (format === 'none' || format === 'bullet') return exactly('');
+  if (['decimal', 'decimalHalfWidth', 'lowerLetter', 'upperLetter', 'lowerRoman', 'upperRoman', 'chicago'].includes(format)) {
+    return exactly(formatNumber(number, format));
+  }
+  if (format === 'decimalZero') return exactly(String(number).padStart(2, '0'));
+  if (format === 'custom') {
+    const [first, second = ''] = pattern.split(',').map(part => part.trim());
+    if (/^0+1$/.test(first)) return exactly(String(number).padStart(first.length, '0'));
+    if (first === 'a' && second === 'ç') return exactly(repeatedLetter(number, TURKISH_LETTERS));
+    if (first === 'A' && second === 'Ç') return exactly(repeatedLetter(number, TURKISH_LETTERS).toLocaleUpperCase('tr-TR'));
+  }
+  if (format === 'hex') return exactly(number.toString(16).toUpperCase());
+  if (format === 'numberInDash') return exactly(`- ${number} -`);
+  if (format === 'decimalFullWidth') {
+    return exactly(String(number).replace(/\d/g, digit => String.fromCharCode(0xFF10 + Number(digit))));
+  }
+  if (Object.hasOwn(ENCLOSED_NUMBERS, format) && number >= 1 && number <= 20) {
+    return exactly(String.fromCharCode(ENCLOSED_NUMBERS[format] + number - 1));
+  }
+  if ((format === 'cardinalText' || format === 'ordinalText') && ['tr', 'en'].includes(language) && number >= 1 && number <= 999) {
+    return exactly(numberWords(number, format === 'ordinalText', language === 'tr'));
+  }
+  if (format === 'ordinal' && language === 'en') {
+    const teen = number % 100 >= 11 && number % 100 <= 13;
+    return exactly(number + ((!teen && ['', 'st', 'nd', 'rd'][number % 10]) || 'th'));
+  }
+  // Turkish writes an ordinal number with a point; whether Word does so too isn't known
+  if (format === 'ordinal' && language === 'tr') return { text: `${number}.`, exact: false };
+  return { text: String(number), exact: false };
+}
+
+/**
+ * Whether the browser can no longer read a chosen file. It gives a page the file as it was when it was
+ * chosen, and refuses every read once the file on the disk is saved again, moved or deleted. Asked
+ * of the file itself, since the libraries that read it pass the error on in words of their own.
+ * @param {File} file
+ * @returns {Promise<boolean>}
+ */
+async function isUnreadableFile(file) {
+  if (typeof file.arrayBuffer !== 'function') return false;
+  try {
+    await file.slice(0, 1).arrayBuffer();
+    return false;
+  } catch (error) {
+    return true;
+  }
+}
+
+/**
+ * The words of the document that no finding may quote: those a reader can't see, unless they stand elsewhere where they
+ * can be seen. All findings go through quote() last (see listFindings in js/docx-parser.js and buildDocument in js/pdf-parser.js), however they came by their example.
+ */
+class UnseenWords {
+  constructor() {
+    this.words = { seen: new Set(), unseen: new Set() };
+    // Two words in a row: a hidden sentence may be made of words that each stand elsewhere too
+    this.pairs = { seen: new Set(), unseen: new Set() };
+    // What shows of the words that are unseen in part
+    this.shares = new Map();
+  }
+
+  /** The words of a text, spelled one way: small letters, a dotted and a dotless i alike */
+  static split(text) {
+    return Array.from(text.matchAll(/[\p{L}\p{N}]+/gu), ({ 0: word, index }) =>
+      ({ word: word.toLocaleLowerCase('tr').replaceAll('\u0131', 'i').normalize('NFC'), start: index, end: index + word.length }));
+  }
+
+  /**
+   * Take in a paragraph, or text that isn't written
+   * @param {Array<{text: string, isSeen: boolean}>} parts - Its pieces in order. A word with an unseen letter is unseen.
+   */
+  read(parts) {
+    const text = parts.map(part => part.text).join('');
+    const hidden = [];
+    let at = 0;
+    for (const { text: { length }, isSeen } of parts) {
+      if (!isSeen) hidden.push([at, at + length]);
+      at += length;
+    }
+    let k = 0;
+    let before = null;
+    for (const { word, start, end } of UnseenWords.split(text)) {
+      while (k < hidden.length && hidden[k][1] <= start) k++;
+      const kind = k < hidden.length && hidden[k][0] < end ? 'unseen' : 'seen';
+      this.words[kind].add(word);
+      if (kind === 'unseen') {
+        let share = '';
+        let from = start;
+        for (let i = k; i < hidden.length && hidden[i][0] < end; i++) {
+          share += text.slice(from, Math.max(from, hidden[i][0]));
+          from = hidden[i][1];
+        }
+        this.shares.set(word, share + text.slice(Math.min(from, end), end));
+      }
+      if (before && before.kind === kind) this.pairs[kind].add(`${before.word} ${word}`);
+      before = { word, kind };
+    }
+  }
+
+  /**
+   * An example without the words that mustn't be told
+   * @param {string} example - Cut short with an ellipsis, maybe in the middle of a word (see shortExample)
+   * @returns {string}
+   */
+  quote(example) {
+    if (!example || this.words.unseen.size === 0) return example;
+    const { words, pairs } = this;
+    const only = (kinds, key) => kinds.unseen.has(key) && !kinds.seen.has(key);
+    const found = UnseenWords.split(example);
+    const secret = found.map(({ word }) => only(words, word));
+    for (let i = 1; i < found.length; i++) {
+      if (only(pairs, `${found[i - 1].word} ${found[i].word}`)) secret[i - 1] = secret[i] = true;
+    }
+    // Cut short, also in front of an arrow
+    found.forEach(({ word, end }, i) => {
+      if (example[end] !== '\u2026' || words.seen.has(word)) return;
+      const starts = other => other.startsWith(word);
+      if ([...words.unseen].some(starts) && ![...words.seen].some(starts)) secret[i] = true;
+    });
+    if (!secret.includes(true)) return example;
+    let rest = '';
+    let at = 0;
+    found.forEach(({ start, end }, i) => {
+      if (!secret[i]) return;
+      // A sign before such a word goes with it, as the plus of an equation does
+      rest += (this.shares.get(found[i].word) ? example.slice(at, start) : example.slice(at, start).replace(/[^\s\p{L}\p{N}\p{P}]+$/u, '')) +
+        (words.unseen.has(found[i].word) ? this.shares.get(found[i].word) : '');
+      at = end;
+    });
+    rest = (rest + example.slice(at)).replace(/\s+/g, ' ').trim();
+    return /[\p{L}\p{N}]/u.test(rest) ? rest : '';
+  }
 }
 
 // Word ML namespace

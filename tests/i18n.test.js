@@ -31,7 +31,7 @@ function assertPageIn(document, dictionary, lang) {
     }
 }
 
-// How a moment param is written: {dateTime: ms} as date and time, {time: ms} as the time of day
+// How a moment param is written: {dateTime: ms} as date and time, {time: ms} as the time of day; {fileSize: bytes} is a size
 const MOMENT_FORMATS = {
     dateTime: { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' },
     time: { hour: '2-digit', minute: '2-digit', second: '2-digit' }
@@ -39,6 +39,8 @@ const MOMENT_FORMATS = {
 
 function formatValue(value, lang) {
     if (value !== null && typeof value === 'object') {
+        // The page counts in units of 1024, and none of these files is a megabyte or under a kilobyte
+        if (typeof value.fileSize === 'number') return `${(value.fileSize / 1024).toLocaleString(lang, { maximumFractionDigits: 2 })} KB`;
         for (const [style, options] of Object.entries(MOMENT_FORMATS)) {
             if (typeof value[style] === 'number') return new Intl.DateTimeFormat(lang, options).format(value[style]);
         }
@@ -273,15 +275,6 @@ async function truncatedDocx() {
     return zip.generateAsync({ type: 'nodebuffer' });
 }
 
-// A Strict Open XML .docx: a well-formed document in the Strict WordprocessingML namespace
-async function strictDocx() {
-    const zip = await JSZip.loadAsync(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'));
-    const documentXml = await zip.file('word/document.xml').async('string');
-    zip.file('word/document.xml', documentXml.replace('http://schemas.openxmlformats.org/wordprocessingml/2006/main',
-        'http://purl.oclc.org/ooxml/wordprocessingml/main'));
-    return zip.generateAsync({ type: 'nodebuffer' });
-}
-
 // A .docx whose word/document.xml declares it decompresses to 200 MiB, past the per-part limit
 async function oversizedDocx() {
     return declareSize(await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>'), 'word/document.xml', 200 * 1024 * 1024);
@@ -296,7 +289,6 @@ const NAMED_FAILURES = [
     ['a damaged .docx', 'error.corrupt', truncatedDocx],
     ['a password-protected .docx', 'error.encrypted', async () => compoundFile(['EncryptionInfo', 'EncryptedPackage'])],
     ['a .doc renamed to .docx', 'error.legacyDoc', async () => compoundFile(['WordDocument', '1Table'])],
-    ['a Strict Open XML .docx', 'error.strict', strictDocx],
     ['a .docx too large to convert', 'error.tooLarge', oversizedDocx],
     ['a .docx whose only content is embedded by another program', 'error.embeddedOnly', embeddedOnlyDocx]
 ];
@@ -317,6 +309,15 @@ for (const [what, key, build] of NAMED_FAILURES) {
         assert.equal(errorText.textContent, strings.en[key]);
     });
 }
+
+test('a .docx whose UDF would be too large gets error.tooLarge, not the general message', async () => {
+    const { window, document, strings, run } = await loadPage({ app: true });
+    run('UdfGenerator.prototype.generate = async () => { throw outputTooLarge(); }');
+    window.app.processFile(fileOf('dilekce.docx', await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>')));
+    await window.app.handleConvert();
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    assert.equal(document.getElementById('errorText').textContent, strings.tr['error.tooLarge']);
+});
 
 test('an upper-case .DOCX name downloads as .udf', async () => {
     const { window } = await loadPage({ app: true });
@@ -346,12 +347,12 @@ for (const lang of ['tr', 'en']) {
 test('every finding code the parsers report has a TR and an EN message, and app.js maps it', async () => {
     const { strings, run } = await loadPage({ app: true });
     const codes = run('FINDING_CODES');
-    assert.deepEqual([...codes], ['headersFooters', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'nestedTables', 'missingImage', 'unsupportedImage',
-        'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'symbols', 'tableBorders',
-        'tablePlacement', 'tableStyleConditional', 'rowHeights', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
-        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'paragraphBorders', 'paragraphShading',
+    assert.deepEqual([...codes], ['damagedParts', 'headersFooters', 'pageNumbers', 'headerFooterOnEveryPage', 'comments', 'hiddenText', 'coveredText', 'clippedText', 'sameColorText', 'doubtfulText', 'tinyText', 'nestedTables', 'missingImage', 'unsupportedImage',
+        'damagedImage', 'croppedImages', 'rotatedImages', 'pictureEffects', 'unconvertedDrawing', 'groupedDrawings', 'shrunkImages', 'notesMoved', 'endnotesMoved', 'noteNumbering', 'noteRestarts', 'noteTables', 'lineSpacing', 'tabStops', 'positionalTabs', 'marginIndents', 'rightToLeft', 'symbols', 'tableBorders',
+        'tablePlacement', 'tableWidth', 'tableStyleConditional', 'rowHeights', 'rowPageBreaks', 'cellLayout', 'tableShading', 'verticalText', 'equations', 'embeddedContent', 'trackedChanges',
+        'sectionLayout', 'paperSize', 'pageDecorations', 'pageLayout', 'subscript', 'doubleStrikethrough', 'underlineStyles', 'listMarkers', 'listNumbersAsText', 'listMarkerFormatting', 'paragraphBorders', 'paragraphShading', 'paragraphBoxes',
         'textFrames', 'textBoxes', 'floatingImages', 'dropCaps', 'joinedParagraphs', 'characterSpacing', 'characterBorders', 'textEffects', 'hyperlinks', 'formFields',
-        'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'phoneticGuides', 'unrecognizedContent']);
+        'placeholderText', 'mergeFields', 'fieldResults', 'fieldNumbering', 'emptyFields', 'boundControls', 'underlinedTabs', 'phoneticGuides', 'unrecognizedContent']);
     const keys = run('FINDING_KEYS');
     const pdfCodes = run('PDF_FINDING_CODES');
     assert.ok([...pdfCodes].every(code => code.startsWith('pdf')), 'told apart from the .docx codes');
@@ -381,10 +382,10 @@ async function docxWithFindings() {
         '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     const comment = (id, text) => `<w:comment w:id="${id}" w:author="Yazar">${p(r(text))}</w:comment>`;
     return buildDocx(p(r('Dilekçe metni')) + tbl([p(r('Dış')) + tbl([tbl([tbl([p(r('&lt;img src=x&gt; iç tablo'))])])])]) + p(picture), {
-        sectPr: '<w:headerReference w:type="first" r:id="rIdHeader1"/><w:titlePg/>',
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
         media: { 'image1.gif': Buffer.from('GIF89a', 'latin1') },
         parts: [
-            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Üst bilgi')) },
+            { name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Üst bilgi ') + `<w:fldSimple w:instr=" PAGE ">${r('1')}</w:fldSimple>`) },
             { name: 'comments.xml', root: 'comments', type: 'comments', id: 'rIdComments', inner: comment(0, 'Bir') + comment(1, 'İki') }
         ]
     });
@@ -420,7 +421,7 @@ test('a conversion with findings lists them under the download button, translate
     // The header and comments are document-wide, so they list no place. The content notes come
     // first, so the unsupported picture is listed before the flattened table, whose layout changed
     const expected = lang => [
-        { code: 'headersFooters', text: strings[lang]['notes.headersFooters'], count: null, examples: [] },
+        { code: 'pageNumbers', text: strings[lang]['notes.pageNumbers'], count: null, examples: [] },
         { code: 'comments', text: strings[lang]['notes.comments'], count: strings[lang]['notes.count'].replace('{count}', '2'), examples: [] },
         { code: 'unsupportedImage', text: strings[lang]['notes.unsupportedImage'], count: null,
             examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], 'GIF')] },
@@ -482,7 +483,7 @@ test('hidden text, moved notes, lost line heights and lost tab stops are listed 
     // Moved endnotes are a setting of the whole document, so their examples are listed without a place
     const expected = lang => [
         { code: 'hiddenText', text: strings[lang]['notes.hiddenText'], count: null,
-            examples: [where(strings[lang], ['paragraph', { paragraph: 2 }], '“Gizli not”')] },
+            examples: [where(strings[lang], ['paragraph', { paragraph: 2 }])] },
         { code: 'notesMoved', text: strings[lang]['notes.notesMoved'], count: null,
             examples: [where(strings[lang], ['footnote'], ['paragraph', { paragraph: 3 }], '“Dipnot metni”')] },
         { code: 'endnotesMoved', text: strings[lang]['notes.endnotesMoved'], count: null, examples: ['“Son not metni”'] },

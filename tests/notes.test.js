@@ -69,9 +69,9 @@ test('a footnote keeps bold, italic, underline, color and highlighting on its ru
     assertContentCovered(result);
 
     const [note] = notesParagraphs(doc, content);
-    assert.equal(note.text, '1. Yargıtay 3. HD, Emsal ve altı çizili / kırmızı / vurgulu');
+    assert.equal(note.text, '1 Yargıtay 3. HD, Emsal ve altı çizili / kırmızı / vurgulu');
     const byText = Object.fromEntries(note.pieces.map(({ piece, text }) => [text, attributes(piece)]));
-    assert.deepEqual(byText['1. '], { family: 'Times New Roman', size: '10', superscript: 'true' });
+    assert.deepEqual(byText['1 '], { family: 'Times New Roman', size: '10', superscript: 'true' });
     assert.deepEqual(byText['Yargıtay 3. HD'], { family: 'Times New Roman', size: '10', bold: 'true' });
     assert.deepEqual(byText['Emsal'], { family: 'Times New Roman', size: '10', italic: 'true' });
     assert.deepEqual(byText['altı çizili'], { family: 'Times New Roman', size: '10', underline: 'true' });
@@ -90,7 +90,7 @@ test('a two-paragraph footnote is written as two paragraphs; only the first star
     assertContentCovered(result);
 
     const notes = notesParagraphs(doc, content);
-    assert.deepEqual(notes.map(note => note.text), ['1. Yargıtay 3. HD, E. 2020/1', 'Açıklama: kesinleşmiştir']);
+    assert.deepEqual(notes.map(note => note.text), ['1 Yargıtay 3. HD, E. 2020/1', 'Açıklama: kesinleşmiştir']);
     assert.equal(notes[0].pieces[0].piece.getAttribute('superscript'), 'true');
     assert.equal(notes[1].element.querySelector('[superscript]'), null);
     assert.equal(notes[1].pieces[1].piece.getAttribute('italic'), 'true');
@@ -99,7 +99,7 @@ test('a two-paragraph footnote is written as two paragraphs; only the first star
         assert.equal(note.element.getAttribute('LeftIndent'), '0.0');
         assert.equal(note.element.getAttribute('RightIndent'), '0.0');
     }
-    assert.ok(content.endsWith('1. Yargıtay 3. HD, E. 2020/1Açıklama: kesinleşmiştir'));
+    assert.ok(content.endsWith('1 Yargıtay 3. HD, E. 2020/1Açıklama: kesinleşmiştir'));
 });
 
 test('a line break in a note is a break and a tab is a <tab>; spaces after the mark are dropped while a tab stays', async () => {
@@ -112,7 +112,7 @@ test('a line break in a note is a break and a tab is a <tab>; spaces after the m
         assertContentCovered(result);
 
         const [note] = notesParagraphs(doc, content);
-        assert.equal(note.text, `1.${separator}Karar\nE. 2020/1\tK. 2021/2`, JSON.stringify(afterMark));
+        assert.equal(note.text, `1${separator}Karar\nE. 2020/1\tK. 2021/2`, JSON.stringify(afterMark));
         const tab = note.pieces.find(({ text }) => text === '\t');
         assert.equal(tab.piece.localName, 'tab');
         const newline = note.pieces.find(({ text }) => text === '\n');
@@ -124,7 +124,7 @@ test('tabs after the mark stay, and spaces later in the note stay', async () => 
     const { doc, content } = await convertBody(p(r('A') + footnoteRef(1)), {
         footnotes: { 1: p('<w:r><w:footnoteRef/></w:r><w:r><w:tab/><w:tab/></w:r>' + r('Metin  iki')) }
     });
-    assert.equal(notesParagraphs(doc, content)[0].text, '1.\t\tMetin  iki');
+    assert.equal(notesParagraphs(doc, content)[0].text, '1\t\tMetin  iki');
 });
 
 test('formatting set on the footnote text style reaches the note runs, and direct formatting overrides it', async () => {
@@ -177,11 +177,11 @@ test('endnotes get the same treatment, keep their number format and still go las
         : [...el.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join(''));
     assert.deepEqual(children, [
         'Bir1I',
-        '\n', SEPARATOR, '1. Dipnot bir', 'ikinci paragraf',
+        '\n', SEPARATOR, '1 Dipnot bir', 'ikinci paragraf',
         'page-break',
         'İki2II',
-        '\n', SEPARATOR, '2. Dipnot iki',
-        '\n', SEPARATOR, 'I. Son not\ndevamı', 'II. İkinci son not', 'ek'
+        '\n', SEPARATOR, '2 Dipnot iki',
+        '\n', SEPARATOR, 'I Son not\ndevamı', 'II İkinci son not', 'ek'
     ]);
 
     const notes = notesParagraphs(doc, content);
@@ -190,7 +190,7 @@ test('endnotes get the same treatment, keep their number format and still go las
     assert.equal(piece('Dipnot iki').getAttribute('italic'), 'true');
     assert.equal(piece('Son not').getAttribute('underline'), 'true');
     assert.equal(piece('ek').getAttribute('bold'), 'true');
-    assert.equal(piece('I. ').getAttribute('superscript'), 'true');
+    assert.equal(piece('I ').getAttribute('superscript'), 'true');
 });
 
 test('hidden text, All Caps and symbols in a note behave as in the body, with the findings recorded per reference', async () => {
@@ -204,12 +204,12 @@ test('hidden text, All Caps and symbols in a note behave as in the body, with th
     assertContentCovered(result);
 
     const notes = notesParagraphs(doc, content);
-    assert.deepEqual(notes.map(note => note.text), ['1. İSTİNAF ✓-son', '2. İSTİNAF ✓-son']);
+    assert.deepEqual(notes.map(note => note.text), ['1 İSTİNAF ✓-son', '2 İSTİNAF ✓-son']);
     assert.equal(content.includes('gizli'), false);
     // The plain text, used for the notesMoved examples, is the note's characters as before
     assert.equal(parsed.footnotes[1], 'istinaf ✓son');
     assert.deepEqual(findingSummaries(parsed.findings), [
-        { code: 'hiddenText', count: 2, examples: ['gizli not'] },
+        { code: 'hiddenText', count: 2, examples: [] },
         { code: 'notesMoved', count: 2, examples: ['istinaf ✓son'] },
         { code: 'symbols', count: 2, examples: ['Wingdings F0FC → ✓'] }
     ]);
@@ -217,7 +217,7 @@ test('hidden text, All Caps and symbols in a note behave as in the body, with th
     assert.deepEqual(occurrences.map(occurrence => occurrence.location.note), [{ kind: 'footnote' }]);
 });
 
-test('a picture in a note is embedded where it stands; page breaks and note references inside a note are left out', async () => {
+test('a picture in a note is embedded where it stands; a page break is a line break and a note reference inside a note is left out', async () => {
     const drawing = '<w:r><w:drawing><wp:inline><wp:extent cx="914400" cy="457200"/><a:graphic><a:graphicData>' +
         '<pic:pic><pic:blipFill><a:blip r:embed="rIdNotePic"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     const png = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01]);
@@ -230,7 +230,7 @@ test('a picture in a note is embedded where it stands; page breaks and note refe
     const { doc, content, parsed } = result;
     assertContentCovered(result);
 
-    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1. Önce\uFFFCsonra', 'i. Son not']);
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 Önce\uFFFC\nsonra', 'i Son not']);
     const images = doc.querySelectorAll('image');
     assert.equal(images.length, 1);
     assert.equal(images[0].getAttribute('imageData'), png.toString('base64'));
@@ -239,7 +239,7 @@ test('a picture in a note is embedded where it stands; page breaks and note refe
     assert.deepEqual(findingSummaries(parsed.findings).map(finding => finding.code), ['notesMoved']);
 });
 
-test('an empty note keeps its placeholder, and an empty further paragraph is still a paragraph', async () => {
+test('an empty note is its number alone, and an empty further paragraph is still a paragraph', async () => {
     const result = await convertBody(p(r('A') + footnoteRef(1) + endnoteRef(1) + footnoteRef(2)), {
         footnotes: { 1: p(footnoteMark), 2: p(footnoteMark + r('Birinci')) + p('') + p(r('Üçüncü')) },
         endnotes: { 1: p('<w:r><w:endnoteRef/></w:r><w:r><w:tab/></w:r>') }
@@ -248,5 +248,69 @@ test('an empty note keeps its placeholder, and an empty further paragraph is sti
     assertContentCovered(result);
 
     assert.deepEqual(notesParagraphs(doc, content).map(note => note.text),
-        ['1. [Empty footnote]', '2. Birinci', '​', 'Üçüncü', 'i. [Empty endnote]']);
+        ['1', '2 Birinci', '​', 'Üçüncü', 'i']);
+});
+
+test('no words are added for a note whose text is hidden, deleted or missing, and an empty custom-marked one is an empty paragraph', async () => {
+    const { doc, content, parsed } = await convertBody(p(r('A') + footnoteRef(1) + footnoteRef(2) + '<w:r><w:footnoteReference w:customMarkFollows="1" w:id="3"/><w:t>*</w:t></w:r>'), {
+        footnotes: {
+            1: p(footnoteMark + r('gizli', '<w:vanish/>')),
+            2: p(footnoteMark + '<w:del w:id="1" w:author="A"><w:r><w:delText>silinen</w:delText></w:r></w:del>'),
+            3: p('')
+        }
+    });
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1', '2', '\u200B']);
+    assert.ok(!/[[\]]|Empty/.test(content));
+    assert.equal(findingSummaries(parsed.findings).find(finding => finding.code === 'notesMoved').count, 3);
+});
+
+test('a page break at the start or end of a note paragraph adds nothing', async () => {
+    const { doc, content } = await convertBody(p(r('A') + footnoteRef(1)), {
+        footnotes: { 1: p(footnoteMark + PAGE_BREAK + r('bir') + PAGE_BREAK + r('iki') + PAGE_BREAK) + p(PAGE_BREAK + r('üç')) }
+    });
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), ['1 bir\niki', 'üç']);
+});
+
+test('a reference mark and the note\'s number take the formatting of their own runs, in the text and in a cell', async () => {
+    const red = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:b/><w:color w:val="FF0000"/><w:sz w:val="28"/>';
+    const small = '<w:rFonts w:ascii="Arial" w:hAnsi="Arial"/><w:sz w:val="16"/>';
+    const reference = `<w:r><w:rPr>${red}<w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="1"/></w:r>`;
+    const cell = `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${p(r('Hücre') + reference)}</w:tc></w:tr></w:tbl>`;
+    const { doc, content } = await convertBody(p(r('Metin') + reference) + cell, {
+        footnotes: { 1: p(`<w:r><w:rPr>${small}</w:rPr><w:footnoteRef/></w:r>` + r(' Not', small)) }
+    });
+    const marks = [...doc.querySelectorAll('content[superscript="true"]')].map(el => [textOf(el, content), attributes(el)]);
+    const mark = { family: 'Arial', size: '14', bold: 'true', superscript: 'true', foreground: String(argb('FF0000')) };
+    const number = { family: 'Arial', size: '8', superscript: 'true' };
+    assert.deepEqual(marks, [['1', mark], ['2', mark], ['1 ', number], ['2 ', number]]);
+});
+
+test('a note\'s number is written where Word draws it, and typed numbers aren\'t doubled', async () => {
+    const bareMark = '<w:r><w:footnoteRef/></w:r>';
+    const { doc, content } = await convertBody(p(r('A') + [1, 2, 3, 4, 5].map(id => footnoteRef(id)).join('')), {
+        footnotes: {
+            1: p(r('[') + bareMark + r('] Ayraçlı')),
+            2: p(r('2 Elle')),
+            3: p(r('Numarasız')),
+            4: p(r('40 gün')),
+            5: p(r('Önce')) + p(bareMark + r(' sonra'))
+        }
+    });
+    assert.deepEqual(notesParagraphs(doc, content).map(note => note.text),
+        ['[1] Ayraçlı', '2 Elle', '3 Numarasız', '4 40 gün', 'Önce', '5 sonra']);
+});
+
+test('a note whose id is 0 or -1 is a note unless it is a separator, by its type or by holding only the separator line', async () => {
+    for (const [kind, reference, mark, first] of [['footnotes', footnoteRef, footnoteMark, '1'], ['endnotes', endnoteRef, endnoteMark, 'i']]) {
+        const { doc, content, parsed } = await convertBody(p(r('A') + reference(0) + reference(-1) + reference(7)), {
+            [kind]: {
+                0: p(mark + r('Sıfır')), '-1': p(mark + r('Eksi bir')), 7: p(mark + r('Yedi')),
+                3: p('<w:r><w:separator/></w:r>'), 4: p('<w:r><w:continuationSeparator/></w:r>')
+            }
+        });
+        const [one, two, three] = first === '1' ? ['1', '2', '3'] : ['i', 'ii', 'iii'];
+        assert.deepEqual(notesParagraphs(doc, content).map(note => note.text), [`${one} Sıfır`, `${two} Eksi bir`, `${three} Yedi`], kind);
+        assert.deepEqual(Object.keys(parsed[kind]).sort(), ['-1', '0', '7']);
+        assert.ok(!parsed.findings.some(finding => finding.code === 'damagedParts'));
+    }
 });

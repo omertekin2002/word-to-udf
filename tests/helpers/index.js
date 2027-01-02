@@ -11,21 +11,21 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 
 const ROOT = path.resolve(__dirname, '..', '..');
-const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-reader.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
+const SCRIPTS = ['js/utils.js', 'js/docx-parser.js', 'js/pdf-file.js', 'js/pdf-reader.js', 'js/pdf-graphics.js', 'js/pdf-tables.js', 'js/pdf-columns.js', 'js/pdf-parser.js', 'js/udf-generator.js', 'js/udf-merger.js', 'js/editor-checks.js'];
 const { DOMParser, XMLSerializer } = new JSDOM('').window;
 
 /**
  * Load the site's scripts, unmodified, the way the page's <script> tags do.
- * @returns {{DocxParser: Function, PdfParser: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number}}
+ * @returns {{DocxParser: Function, PdfParser: Function, PdfFile: Function, UdfGenerator: Function, UdfMerger: Function, parseXml: Function, editorChecks: Function, EDITOR_CHECKS: Array, MAX_EDITOR_CHECKS: number, equationFieldText: Function}}
  */
 function loadConverter() {
-    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, btoa, console, setTimeout, URL });
+    const context = vm.createContext({ DOMParser, XMLSerializer, JSZip, TextDecoder, atob, btoa, console, setTimeout, URL, DecompressionStream, CompressionStream });
     for (const file of SCRIPTS) {
         const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
         vm.runInContext(code, context, { filename: file });
     }
     // Top-level class declarations live in the shared script scope, not on the global object
-    return vm.runInContext('({ DocxParser, PdfParser, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS })', context);
+    return vm.runInContext('({ DocxParser, PdfParser, PdfFile, UdfGenerator, UdfMerger, parseXml, editorChecks, EDITOR_CHECKS, MAX_EDITOR_CHECKS, equationFieldText, recolorPixels, UnseenWords })', context);
 }
 
 const NAMESPACES = [
@@ -59,6 +59,7 @@ const CHUNK_CONTENT_TYPES = { mht: 'message/rfc822', html: 'text/html', htm: 'te
  *   a document relationship with id `rId_<name without extension>`, e.g. image1.png -> rId_image1
  * @param {string} [options.styles] - Contents of <w:styles> in word/styles.xml
  * @param {string} [options.numbering] - Contents of <w:numbering> in word/numbering.xml
+ * @param {string} [options.background] - A <w:background>, before the body
  * @param {string} [options.sectPr] - Contents of the body's final <w:sectPr>, e.g. a <w:endnotePr>
  * @param {string} [options.settings] - Contents of <w:settings> in word/settings.xml, e.g. a <w:endnotePr>
  * @param {Object<string,string>} [options.chunks] - File name under word/ -> contents of an embedded chunk
@@ -74,6 +75,8 @@ const CHUNK_CONTENT_TYPES = { mht: 'message/rfc822', html: 'text/html', htm: 'te
  *   that is the whole part as it is
  * @param {Object<string,Buffer>} [options.files] - More package parts, path -> bytes, with no relationship, e.g.
  *   { 'word/media/logo.png': PNG } for a picture only a header relates to
+ * @param {Object<string,Array<string>>} [options.relationships] - More document relationships, id -> [type, target], e.g.
+ *   { rIdStore: ['customXml', '../customXml/item1.xml'] } for a custom XML part given in options.files
  * @param {Object<string,Object<string,string>>} [options.links] - External hyperlink relationships
  *   (TargetMode="External"), by the name under word/ of the part they belong to, then id -> address, e.g.
  *   { 'document.xml': { rIdLink1: 'https://example.org/karar' }, 'footnotes.xml': { rIdNoteLink: '...' } }
@@ -107,7 +110,7 @@ async function buildDocx(bodyXml, options = {}) {
 
     const sectPr = options.sectPr === undefined ? '' : `<w:sectPr>${options.sectPr}</w:sectPr>`;
     parts.push(['word/document.xml',
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NAMESPACES}><w:body>${bodyXml}${sectPr}</w:body></w:document>`]);
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${NAMESPACES}>${options.background || ''}<w:body>${bodyXml}${sectPr}</w:body></w:document>`]);
 
     if (options.styles !== undefined) wordPart('styles.xml', 'styles', options.styles);
     if (options.numbering !== undefined) wordPart('numbering.xml', 'numbering', options.numbering);
@@ -158,6 +161,9 @@ async function buildDocx(bodyXml, options = {}) {
         if (!defaults.includes(entry)) defaults.push(entry);
     }
 
+    for (const [id, [type, target]] of Object.entries(options.relationships || {})) {
+        rels.push(`<Relationship Id="${id}" Type="${RELATIONSHIP_TYPE}${type}" Target="${target}"/>`);
+    }
     rels.push(...linkRels('document.xml'));
     if (rels.length > 0) {
         parts.push(['word/_rels/document.xml.rels',

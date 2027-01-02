@@ -41,7 +41,7 @@ test('a chunk takes one body paragraph place, under the heading before it', asyn
         [{ example: 'afchunk.mht', location: { kind: 'paragraph', paragraph: 2, heading: 'AÇIKLAMALAR' } }]);
     // The paragraph after the chunk counts on from it
     assert.deepEqual(finding(parsed, 'hiddenText').occurrences,
-        [{ example: 'gizli', location: { kind: 'paragraph', paragraph: 3, heading: 'AÇIKLAMALAR' } }]);
+        [{ example: '', location: { kind: 'paragraph', paragraph: 3, heading: 'AÇIKLAMALAR' } }]);
 });
 
 test('a chunk in a table cell is reported at that cell', async () => {
@@ -109,4 +109,16 @@ test('a document whose body is only chunks, empty paragraphs and a section is re
             return true;
         });
     }
+});
+
+test('a chunk in a footnote is reported at each reference, by its name in the notes part, and doesn\'t refuse the document', async () => {
+    const reference = '<w:r><w:footnoteReference w:id="1"/></w:r>';
+    const { content, parsed } = await convertBody(p(reference) + p(reference), {
+        footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>') + tbl([altChunk('rIdNote') + p('')]) + `<w:del w:id="1" w:author="A">${altChunk('rIdNote')}</w:del>` },
+        footnoteRels: { rIdNote: 'nottaki.html' }
+    });
+    assert.ok(content.startsWith('1'));
+    const { count, examples, occurrences } = finding(parsed, 'embeddedContent');
+    assert.deepEqual([count, examples, occurrences.map(({ location }) => [location.paragraph, location.note])],
+        [2, ['nottaki.html'], [[1, { kind: 'footnote' }], [2, { kind: 'footnote' }]]]);
 });

@@ -33,7 +33,7 @@ test('a run with direct w:vanish writes no text, and the visible text around it 
 
     assert.equal(content.includes('gizli'), false);
     assert.deepEqual(bodyParagraphs(doc, content), ['Önce sonra', 'İkinci paragraf']);
-    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: ['gizli taslak notu'] }]);
+    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: [] }]);
     // The visible runs keep their own formatting; no run carries the internal properties
     const runs = plain(parsed.elements[0].runs);
     assert.deepEqual(runs.map(run => [run.text, run.bold]), [['Önce ', false], ['sonra', true]]);
@@ -51,10 +51,10 @@ test('tabs, breaks and note references in a hidden run are left out too', async 
     assert.deepEqual(plain(parsed.elements[0].runs.map(run => run.type)), ['text']);
     assert.equal(content.includes('Dipnot metni'), false);
     assert.deepEqual(bodyParagraphs(doc, content), ['Metin']);
-    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: ['Not'] }]);
+    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: [] }]);
 });
 
-test('hidden text is counted once per paragraph, with the start of the paragraph\'s hidden text as the example', async () => {
+test('hidden text is counted once per paragraph, and never quoted', async () => {
     const long = 'Bu uzun gizli açıklama müvekkil ile yapılan görüşmenin notlarını içerir';
     const { parsed } = await convertBody(
         p(r('Bir', '<w:vanish/>') + r(' görünen ') + r('iki', '<w:vanish/>')) +
@@ -64,8 +64,7 @@ test('hidden text is counted once per paragraph, with the start of the paragraph
     const [finding] = findingsOf(parsed);
     assert.equal(finding.code, 'hiddenText');
     assert.equal(finding.count, 2);
-    assert.equal(finding.examples[0], 'Biriki');
-    assert.ok(finding.examples[1].endsWith('…') && long.startsWith(finding.examples[1].slice(0, -1)));
+    assert.deepEqual(finding.examples, []);
 });
 
 test('a paragraph whose runs are all hidden is still written as a paragraph', async () => {
@@ -73,7 +72,7 @@ test('a paragraph whose runs are all hidden is still written as a paragraph', as
 
     assert.deepEqual(bodyParagraphs(doc, content), ['Birinci', EMPTY_PARAGRAPH, 'Üçüncü']);
     assert.equal(parsed.elements.length, 3);
-    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: ['Tamamen gizli'] }]);
+    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: [] }]);
 });
 
 test('an empty hidden run reports nothing', async () => {
@@ -97,7 +96,7 @@ test('hidden text set by a character style or a paragraph style is left out', as
     // empty paragraph behind (see hidden-paragraph-mark.test.js)
     assert.deepEqual(bodyParagraphs(doc, content), ['Görünür ', 'Son']);
     assert.deepEqual(findingsOf(parsed), [
-        { code: 'hiddenText', count: 2, examples: ['stil ile gizli', 'Paragraf stili ile gizli'] }
+        { code: 'hiddenText', count: 2, examples: [] }
     ]);
 });
 
@@ -131,7 +130,7 @@ test('hidden text is left out of table cells and the converted header', async ()
     assert.ok(headerEl);
     assert.equal([...headerEl.querySelectorAll('[startOffset]')].map(el => textOf(el, content)).join(''), 'Büro adı');
     assert.deepEqual(findingsOf(parsed), [
-        { code: 'hiddenText', count: 2, examples: ['gizli başlık', 'gizli hücre'] }
+        { code: 'hiddenText', count: 2, examples: [] }
     ]);
 });
 
@@ -142,7 +141,7 @@ test('a header whose only text is hidden writes no header', async () => {
     });
     assert.equal(doc.querySelector('elements > header'), null);
     assert.equal(parsed.header, null);
-    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: ['Gizli başlık'] }]);
+    assert.deepEqual(findingsOf(parsed), [{ code: 'hiddenText', count: 1, examples: [] }]);
 });
 
 test('All Caps text is written upper-case, the Turkish way when the language is Turkish or unset', async () => {
@@ -189,10 +188,38 @@ test('All Caps applies in table cells and the header too', async () => {
 test('a non-breaking hyphen between two w:t elements becomes a hyphen-minus; a soft hyphen stays dropped', async () => {
     const { doc, content, parsed } = await convertBody(
         p('<w:r><w:t>2024</w:t><w:noBreakHyphen/><w:t>123</w:t></w:r>') +
-        p('<w:r><w:t>Esas </w:t></w:r><w:r><w:noBreakHyphen/></w:r><w:r><w:t>No</w:t></w:r>') +
+        p('<w:r><w:t xml:space="preserve">Esas </w:t></w:r><w:r><w:noBreakHyphen/></w:r><w:r><w:t>No</w:t></w:r>') +
         p('<w:r><w:t>hukuk</w:t><w:softHyphen/><w:t>çu</w:t></w:r>'));
 
     assert.deepEqual(bodyParagraphs(doc, content), ['2024-123', 'Esas -No', 'hukukçu']);
     // The hyphen joins its run's text instead of starting a new piece
     assert.deepEqual(plain(parsed.elements[0].runs.map(run => run.text)), ['2024-123']);
+});
+
+test('hidden blanks, tabs and breaks are left out without a note, unless something readable is hidden with them', async () => {
+    const HIDDEN = '<w:vanish/>';
+    const hiddenRun = inner => `<w:r><w:rPr>${HIDDEN}</w:rPr>${inner}</w:r>`;
+    const math = inner => `<m:oMath>${inner}<m:r><m:t>x=1</m:t></m:r></m:oMath>`;
+    const hiddenMath = text => `<m:r><w:rPr>${HIDDEN}</w:rPr><m:t xml:space="preserve">${text}</m:t></m:r>`;
+    for (const [name, inner] of Object.entries({
+        space: r(' ', HIDDEN), 'characters without a width': r('\u200B\u00A0\u2060', HIDDEN), 'direction marks': r('\u200E\u202B\u202C\u2066\u2069', HIDDEN),
+        tab: hiddenRun('<w:tab/>'), break: hiddenRun('<w:br/>'), blanks: r(' ', HIDDEN) + r('\u3000', HIDDEN), equation: math(hiddenMath(' '))
+    })) {
+        const { doc, content, parsed } = await convertBody(p(r('Metin') + inner) + tbl([p(r('Hücre') + inner)]) +
+            p(r('Not') + '<w:r><w:footnoteReference w:id="1"/></w:r>'), { footnotes: { 1: p(r('Dipnot') + inner) } });
+        assert.match(bodyParagraphs(doc, content)[0], /^Metin( ?x=1)?$/, name);
+        assert.ok(!findingsOf(parsed).some(({ code }) => code === 'hiddenText'), name);
+    }
+    const reported = async body => findingsOf((await convertBody(body, { footnotes: { 1: p(r('Dipnot')) } })).parsed).find(({ code }) => code === 'hiddenText');
+    const one = () => ({ code: 'hiddenText', count: 1, examples: [] });
+    assert.deepEqual(await reported(p(r('A') + r('gizli', HIDDEN) + r(' ', HIDDEN) + r('not', HIDDEN))), one());
+    assert.deepEqual(await reported(p(r('A') + r('.', HIDDEN))), one());
+    assert.deepEqual(await reported(p(r('A') + hiddenRun('<w:footnoteReference w:id="1"/>'))), one());
+    assert.deepEqual(await reported(p(r('A') + hiddenRun('<w:sym w:font="Wingdings" w:char="F0FE"/>'))).then(finding => finding.count), 1);
+    assert.deepEqual(await reported(p(r('A') + hiddenRun('<w:pict><v:rect style="width:100pt;height:20pt" fillcolor="red"/></w:pict>'))), one());
+    // A row of hidden paragraphs is left out either way
+    const row = text => `<w:tr><w:tc>${p(r(text, HIDDEN), `<w:rPr>${HIDDEN}</w:rPr>`)}</w:tc></w:tr>`;
+    const table = text => `<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>${p(r('Satır'))}</w:tc></w:tr>${row(text)}</w:tbl>`;
+    assert.equal(await reported(table(' ')), undefined);
+    assert.deepEqual(await reported(table('gizli satır')), one('gizli satır'));
 });

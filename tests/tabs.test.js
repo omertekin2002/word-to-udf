@@ -36,8 +36,9 @@ test('stop alignments and leaders map to the documented codes', async () => {
         [tab('start', 1440), '72.0:0:0'],
         [tab('num', 1440), '72.0:0:0'],
         [tab('left', 1440, 'middleDot'), '72.0:0:1'],
-        [tab('left', 1440, 'underscore'), '72.0:0:0'],
-        [tab('left', 1440, 'heavy'), '72.0:0:0'],
+        // No code of their own: dashed, so a signature or fill-in line still shows
+        [tab('left', 1440, 'underscore'), '72.0:0:2'],
+        [tab('left', 1440, 'heavy'), '72.0:0:2'],
         [tab('left', 1440, 'none'), '72.0:0:0']
     ];
     const { doc, content } = await convertBody(
@@ -294,8 +295,7 @@ test('a hanging paragraph\'s implied stop is the default stop at the same place,
         p(run('1-') + TAB_RUN + run('x') + TAB_RUN + run('y'), '<w:ind w:left="708" w:hanging="708"/>'),
         { settings: settingsWith(708), sectPr: A4_25CM });
 
-    // The implied stop is at the whole-point left indent (35.0, see hangingIndent); 35.4 is that stop
-    assert.equal(tabSetOf(doc, content, '1-'), `35.0:0:0,${defaultStops(35.4, 2, 12)}`);
+    assert.equal(tabSetOf(doc, content, '1-'), defaultStops(35.4, 1, 12));
 });
 
 test('a missing, zero, negative, unreadable or sub-twip w:defaultTabStop is Word\'s 720 twips; a universal measure is read', async () => {
@@ -328,17 +328,132 @@ test('a paragraph whose own stop is at or past the text width gets no default st
         p(run('At') + TAB_RUN + run('x'), tabs(tab('right', 9072))) + p(run('Past') + TAB_RUN + run('x'), tabs(tab('left', 9300))),
         { settings: settingsWith(708), sectPr: A4_25CM });
 
-    // 9072 twips = 453.6 pt, the text width itself; 9300 = 465 pt, past it
-    assert.equal(tabSetOf(doc, content, 'At'), '453.6:2:0');
+    // 9072 twips = 453.6 pt, the text width itself, written just before it; 9300 = 465 pt, past it
+    assert.equal(tabSetOf(doc, content, 'At'), '452.5:2:0');
     assert.equal(tabSetOf(doc, content, 'Past'), '465.0:0:0');
 });
 
-test('a default stop exactly at the text width is written', async () => {
+test('a stop at the right edge of the text is written just before it, so that what ends there fits on the line', async () => {
+    // The text is 453.58 pt wide, a hair less than 9072 twips, and an editor may drop the fraction
+    const { doc, content } = await convertBody(
+        p(run('Kenar') + TAB_RUN + run('x'), tabs(tab('left', 2000), tab('right', 9072))) +
+        p(run('Az önce') + TAB_RUN + run('x'), tabs(tab('decimal', 9050))) +
+        p(run('Girintili') + TAB_RUN + run('x'), `<w:ind w:right="720"/>${tabs(tab('right', 8352))}`) +
+        p(run('Önce') + TAB_RUN + run('x'), tabs(tab('right', 9000))) +
+        p(run('Taşan') + TAB_RUN + run('x'), tabs(tab('right', 9360))) +
+        p(run('Yakın') + TAB_RUN + run('x'), tabs(tab('left', 9052), tab('right', 9072))),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+
+    assert.equal(tabSetOf(doc, content, 'Kenar'), '100.0:0:0,452.5:2:0');
+    assert.equal(tabSetOf(doc, content, 'Az önce'), '452.5:3:0');
+    assert.equal(tabSetOf(doc, content, 'Girintili'), '416.5:2:0');
+    // Farther before the edge they stay, and so does one with another stop just before it
+    assert.equal(tabSetOf(doc, content, 'Önce'), '450.0:2:0');
+    assert.equal(tabSetOf(doc, content, 'Taşan'), '452.5:2:0');
+    assert.equal(tabSetOf(doc, content, 'Yakın'), '452.6:0:0,453.6:2:0');
+});
+
+test('a right or centered stop past the edge that text stands at is written inside it, so that the line doesn\'t wrap', async () => {
+    const line = (stops, ...parts) => p(parts.map(part => run(part)).join(TAB_RUN), tabs(stops));
+    const long = 'Davacı vekili olarak duruşma gününün taraflara bildirilmesini talep ederiz, gereği saygıyla arz olunur.';
+    const { doc, content } = await convertBody(
+        // The Header style of Word's English template
+        line(tab('center', 4680) + tab('right', 9360), 'Üst', 'orta', 'sağ') +
+        line(tab('right', 9360, 'dot'), 'Az', '45.000,00 TL') +
+        line(tab('right', 9172), 'Beş', 'x') +
+        line(tab('center', 9360), 'Orta', 'imza') +
+        line(tab('center', 8800), 'Yarı', 'Avukat Ali Veli') +
+        line(tab('center', 4680) + tab('right', 9360), 'Boş', 'x') +
+        line(tab('left', 9360), 'Sol', 'x') +
+        line(tab('right', 9360), 'Uzun', long) +
+        line(tab('right', 9400) + tab('right', 9800), 'İki', 'x', 'y') +
+        p(run('Çift') + run(long) + run(long) + TAB_RUN + run('x'), tabs(tab('right', 9360))),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+
+    assert.equal(tabSetOf(doc, content, 'Üst'), '234.0:1:0,452.5:2:0');
+    assert.equal(tabSetOf(doc, content, 'Az'), '452.5:2:1');
+    assert.equal(tabSetOf(doc, content, 'Beş'), '452.5:2:0');
+    // A centered text has half its width after its stop
+    for (const [name, least] of [['Orta', 435], ['Yarı', 400]]) {
+        const [, position, alignment] = /^([\d.]+):(\d)/.exec(tabSetOf(doc, content, name));
+        assert.equal(alignment, '1', name);
+        assert.ok(position > least && position < 445, `${name}: ${position}`);
+    }
+    // A stop no text stands at, a left one and one whose text has no room before the edge stay
+    assert.equal(tabSetOf(doc, content, 'Boş'), '234.0:1:0,468.0:2:0');
+    assert.equal(tabSetOf(doc, content, 'Sol'), '468.0:0:0');
+    assert.equal(tabSetOf(doc, content, 'Uzun'), '468.0:2:0');
+    // The second of two would stand on the first
+    assert.equal(tabSetOf(doc, content, 'İki'), '452.5:2:0,490.0:2:0');
+    // Where the text before it wraps, which place the tab starts from isn't known
+    assert.equal(tabSetOf(doc, content, 'Çift'), '452.5:2:0');
+});
+
+test('a line whose last tab leads to a stop past its right indent is written without that indent', async () => {
+    const line = (text, end, indent = 720) => p(run(text) + TAB_RUN + run(end), `<w:ind w:right="${indent}"/>${tabs(tab('right', 9072, 'dot'))}`);
+    const long = 'Davacı vekili olarak duruşma gününün taraflara bildirilmesini ';
+    const { doc, content } = await convertBody(
+        line('Giriş', '3') + line(long + long, '4') + line('Kısa', '5', 0) +
+        p(run('İçeride') + TAB_RUN + run('x'), `<w:ind w:right="720"/>${tabs(tab('right', 6000))}`),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+    const written = Array.from(doc.querySelectorAll('elements paragraph'), el => [el.getAttribute('RightIndent'), el.getAttribute('TabSet')]);
+    // A text that wraps needs its indent, so its stop is moved to that
+    assert.deepEqual(written, [['0.0', '452.5:2:1'], ['36.0', '416.5:2:1'], ['0.0', '452.5:2:1'], ['36.0', '300.0:2:0']]);
+    assert.ok(content.includes('Giriş\t3'));
+});
+
+test('a Turkish amount at a decimal stop is written at a right stop where it ends, so that its comma stands at the stop', async () => {
+    const TIMES = '<w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman"/>';
+    const text = (value, rPr = '') => `<w:r><w:rPr>${rPr || TIMES}</w:rPr><w:t xml:space="preserve">${value}</w:t></w:r>`;
+    const amounts = async (stops, ...values) => {
+        const { doc, content } = await convertBody(values.map((value, i) =>
+            p(run(`Satır ${i}`) + TAB_RUN + (value.startsWith('<') ? value : text(value)), tabs(stops))).join(''),
+        { settings: settingsWith(20000), sectPr: A4_25CM });
+        return values.map((value, i) => tabSetOf(doc, content, `Satır ${i}`));
+    };
+    const stop = tab('decimal', 6000, 'dot');
+    // ,40 is 1.25 em wide in Times New Roman, 15 pt at 12 pt, and " TL" 1.472 em
+    assert.deepEqual(await amounts(stop, '92,40', '4.462,08', '1.250.000,00', '1.250', '4.462,08 TL', text('4.46') + text('2,08')),
+        ['315.0:2:1', '315.0:2:1', '315.0:2:1', '300.0:2:1', '332.7:2:1', '315.0:2:1']);
+    // An English amount, also without its decimals, a date, a clause number and words stay as they were
+    const kept = ['1,250.00', '1,250', '92.50', '28.12.2026', '5. madde', 'Tutar', '10,5 ve 20,5'];
+    assert.deepEqual(await amounts(stop, ...kept), kept.map(() => '300.0:3:1'));
+    // The same decimals are as wide in every amount, so they line up in a font whose widths are only guessed too
+    const [small, large] = await amounts(stop, ...['92,40 TL', '1.250.000,00 TL'].map(value => text(value, '<w:rFonts w:ascii="Aptos" w:hAnsi="Aptos"/>')));
+    assert.equal(small, large);
+    assert.match(small, /^33\d\.\d:2:1$/);
+    // A stop whose amounts end at different distances stays too, and so does one with another stop in the way
+    const lines = text('4.462,08') + '<w:r><w:br/><w:t>B</w:t><w:tab/></w:r>';
+    assert.deepEqual(await amounts(stop, lines + text('92,40'), lines + text('92,40 TL')), ['315.0:2:1', '300.0:3:1']);
+    assert.deepEqual(await amounts(stop + tab('left', 6200), '92,40'), ['300.0:3:1,310.0:0:0']);
+    // Each stop by the amount at it
+    assert.deepEqual(await amounts(tab('decimal', 3000) + tab('decimal', 6000), text('4.462,08') + TAB_RUN + text('92,4')), ['165.0:2:0,309.0:2:0']);
+});
+
+test('default stops come after the place an amount at a decimal stop ends', async () => {
+    const { doc, content } = await convertBody(p(run('Tutar') + TAB_RUN + run('4.462,08'), tabs(tab('decimal', 6900))),
+        { settings: settingsWith(708), sectPr: A4_25CM });
+    // 345 pt, with a default stop at 354 before the amount's end
+    assert.equal(tabSetOf(doc, content, 'Tutar'), '360.0:2:0,389.4:0:0,424.8:0:0');
+});
+
+test('in a table cell the edge is the cell\'s, also with default stops past it', async () => {
+    const cell = '<w:tbl><w:tblGrid><w:gridCol w:w="4000"/><w:gridCol w:w="4000"/></w:tblGrid><w:tr>' +
+        `<w:tc>${p(run('İmza') + '<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>', tabs(tab('left', 3784)))}</w:tc>` +
+        `<w:tc>${p(run('Tutar') + TAB_RUN + run('x'), tabs(tab('right', 3784)))}</w:tc></w:tr></w:tbl>`;
+    const { doc, content } = await convertBody(cell + p(run('Son')), { settings: settingsWith(708), sectPr: A4_25CM });
+
+    // 4000 twips less the cell's side margins are 189.2 pt
+    assert.match(tabSetOf(doc, content, 'İmza'), /^188\.5:0:0,/);
+    assert.match(tabSetOf(doc, content, 'Tutar'), /^188\.5:2:0,/);
+});
+
+test('a default stop exactly at the text width is written, just before it', async () => {
     // 595.3 - 2 × 81.65 = 432.0 pt of text, 12 × 36
     const sectPr = '<w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1417" w:right="1633" w:bottom="1417" w:left="1633"/>';
     const { doc, content } = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(720), sectPr });
 
-    assert.equal(tabSetOf(doc, content, 'Ad'), defaultStops(36, 1, 12));
+    assert.equal(tabSetOf(doc, content, 'Ad'), `${defaultStops(36, 1, 11)},431.5:0:0`);
 });
 
 test('a default stop just past a paragraph\'s own stop is written: only the implied hanging stop absorbs one', async () => {
@@ -350,14 +465,43 @@ test('a default stop just past a paragraph\'s own stop is written: only the impl
     assert.equal(tabSetOf(doc, content, 'Own'), `106.0:0:0,${defaultStops(35.4, 3, 12)}`);
 });
 
-test('a tiny default tab interval gives its multiples, each written position once', async () => {
-    // One twip: multiples of 0.05 pt, two to each tenth of a point
+test('a tiny default tab interval is written at its multiples of at least 5 points, so the stops stay few', async () => {
     const { doc, content } = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(1), sectPr: A4_25CM });
 
     const positions = tabSetOf(doc, content, 'Ad').split(',').map(stop => Number(stop.split(':')[0]));
-    assert.equal(positions.length, 4536);
-    assert.deepEqual(positions.slice(0, 4), [0.1, 0.2, 0.3, 0.4]);
-    assert.equal(positions.at(-1), 453.6);
+    assert.equal(positions.length, 90);
+    assert.deepEqual(positions.slice(0, 4), [5, 10, 15, 20]);
+    assert.equal(positions.at(-1), 450);
+
+    // 3 pt: every other stop, still one of Word's; 5 pt, all of them
+    for (const [twips, step] of [[60, 6], [100, 5]]) {
+        const result = await convertBody(p(run('Ad') + TAB_RUN + run('Ali')), { settings: settingsWith(twips), sectPr: A4_25CM });
+        assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(step, 1, Math.floor(453.6 / step)), `${twips} twips`);
+    }
+});
+
+test('a tab at the start of an indented line goes to the next stop, not to the one the line starts at', async () => {
+    const cases = [
+        ['<w:ind w:firstLine="708"/>', { first: 35.4 }],
+        ['<w:ind w:left="708"/>', { left: 35.4 }],
+        ['<w:ind w:left="2124"/>', { left: 106.2 }],
+        ['<w:ind w:left="850" w:firstLine="566"/>', { left: 42.5, first: 28.3 }],
+        [tabs(tab('left', 2268), tab('left', 4000)) + '<w:ind w:left="2268"/>', { left: 113.4 }],
+        [tabs(tab('left', 708), tab('left', 1985)) + '<w:jc w:val="both"/><w:ind w:firstLine="708"/>', { first: 35.4 }]
+    ];
+    const { doc, content } = await convertBody(cases.map(([pPr], i) => p(TAB_RUN + run(`Satır ${i}`), pPr)).join(''),
+        { settings: settingsWith(708), sectPr: A4_25CM });
+
+    cases.forEach(([pPr, { left = 0, first = 0 }], i) => {
+        const el = [...doc.querySelectorAll('elements content[startOffset]')].find(item => textOf(item, content) === `Satır ${i}`);
+        const para = el.closest('paragraph');
+        const number = name => Number(para.getAttribute(name) || 0);
+        assert.deepEqual([number('LeftIndent'), number('FirstLineIndent')], [left, first], pPr);
+        // No stop lies between where Word starts the line and a stop's width further on
+        const start = Math.round((left + first) * 10) / 10;
+        const next = para.getAttribute('TabSet').split(',').map(stop => parseFloat(stop)).find(position => position > start);
+        assert.ok(next - start > 20, `${pPr}: ${start} to ${next}`);
+    });
 });
 
 test('the text width follows the written margins and orientation', async () => {
@@ -372,9 +516,9 @@ test('the text width follows the written margins and orientation', async () => {
     // 841.9 - 2 × 70.85 = 700.2: the last is 684
     result = await convertBody(body, { settings, sectPr: landscape });
     assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(36, 1, 19));
-    // No w:sectPr: the generator's default margins (42.5 and 28.3 pt), 524.4 pt of text
+    // No w:sectPr: an inch on each side, 451.3 pt of text
     result = await convertBody(body, { settings });
-    assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(36, 1, 14));
+    assert.equal(tabSetOf(result.doc, result.content, 'Ad'), defaultStops(36, 1, 12));
 });
 
 test('paragraphs with a tab in table cells, headers, footers and notes get default stops the same way', async () => {

@@ -30,7 +30,7 @@ test('the LibreOffice fixture was saved by LibreOffice, with its check boxes as 
 test('the LibreOffice fixture converts to the same text as the Word-built dava dilekçesi', async () => {
     const [libreOffice, word] = await converted();
     assertOffsetsInBounds(libreOffice);
-    assertTextInOrder(libreOffice.content, [...dava.texts, ...dava.footnotes.map((text, i) => `${i + 1}. ${text}`)]);
+    assertTextInOrder(libreOffice.content, [...dava.texts, ...dava.footnotes.map((text, i) => `${i + 1} ${text}`)]);
     assert.equal(libreOffice.content, word.content);
     assert.deepEqual(findingSummaries(libreOffice.parsed.findings).find(finding => finding.code === 'symbols'),
         findingSummaries(word.parsed.findings).find(finding => finding.code === 'symbols'));

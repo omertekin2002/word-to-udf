@@ -63,7 +63,7 @@ test('the issue\'s cases are written at the margin, each with one marginIndents 
     assert.deepEqual(layoutOf(result, 'Başı ve sonu'), at('0.0', '0.0'));
     // The first line starts at max(L + F, 0) from the margin
     assert.deepEqual(layoutOf(result, 'İlk satır geri'), at('0.0', '0.0'));
-    assert.deepEqual(layoutOf(result, 'İlk satır ileri'), at('0.0', '0.0', '28.0'));
+    assert.deepEqual(layoutOf(result, 'İlk satır ileri'), at('0.0', '0.0', '28.4'));
     assert.deepEqual(layoutOf(result, 'Hücre'), at('0.0', '0.0'));
     assert.ok(sideIndents(result).every(value => !value.startsWith('-')), JSON.stringify(sideIndents(result)));
 
@@ -85,7 +85,7 @@ test('only the negative side moves: a positive other side and a first line right
         p(r('Sağ içeride'), ind({ left: -567, right: 720, firstLine: 1440 })));
 
     assert.deepEqual(layoutOf(result, 'Sol içeride'), { alignment: '0', left: '36.0', right: '0.0', firstLine: null, tabSet: null });
-    assert.deepEqual(layoutOf(result, 'Sağ içeride'), { alignment: '0', left: '0.0', right: '36.0', firstLine: '44.0', tabSet: null });
+    assert.deepEqual(layoutOf(result, 'Sağ içeride'), { alignment: '0', left: '0.0', right: '36.0', firstLine: '43.7', tabSet: null });
     assert.deepEqual(findingSummaries(result.parsed.findings), [
         { code: 'marginIndents', count: 2, examples: ['Sol içeride', 'Sağ içeride'] }
     ]);
@@ -162,6 +162,27 @@ test('in a table cell, a text box, the header, the footer and a footnote, each p
     assert.equal(plain(result.parsed.findings).find(f => f.code === 'marginIndents').count, 5);
 });
 
+test('a pulled paragraph that shows nothing gives no note; one with a line, a border or a marker does', async () => {
+    const PULLED = ind({ left: -284, right: -567 });
+    const count = async (runs, pPr = '', options) => occurrences((await convertBody(p(r('Metin')) + p(runs, pPr + PULLED), options)).parsed, 'marginIndents').length;
+    assert.equal(await count(''), 0);
+    assert.equal(await count(r('  ') + TAB), 0);
+    assert.equal(await count(r('Yazı')), 1);
+    assert.equal(await count('<w:r><w:rPr><w:u w:val="single"/></w:rPr><w:tab/></w:r>'), 1);
+    assert.equal(await count(TAB, '<w:tabs><w:tab w:val="right" w:leader="dot" w:pos="5000"/></w:tabs>'), 1);
+    assert.equal(await count('', '<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="1" w:color="auto"/></w:pBdr>'), 1);
+    assert.equal(await count('', '<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>', {
+        numbering: '<w:abstractNum w:abstractNumId="0"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/>' +
+            '<w:lvlText w:val="%1."/></w:lvl></w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>'
+    }), 1);
+
+    // An empty line of a footnote alike
+    const note = await convertBody(p(r('Metin') + footnoteRef(1)), {
+        footnotes: { 1: p('<w:r><w:footnoteRef/></w:r>' + r(' Dipnot')) + p('', PULLED) + p(r('Devamı')) }
+    });
+    assert.deepEqual(occurrences(note.parsed, 'marginIndents'), []);
+});
+
 test('the note is listed with the layout notes, on the page and in the saved receipt, in both languages', async () => {
     const { parsed } = await convertBody(p(r(HEADING), CENTER + ind({ left: -567, right: -567 })) + p(r('Davacı')));
     const findings = plain(parsed.findings);
@@ -186,9 +207,9 @@ test('the note is listed with the layout notes, on the page and in the saved rec
 });
 
 test('the first line is placed from the exact left indent, even one that rounds to 0 points', async () => {
-    // -1 + 570 twips is 569 (28.45 pt); the rounded indents would give 0 + 29
+    // -1 + 570 twips is 569 (28.45 pt), written where a stop at 569 twips is
     const result = await convertBody(p(r('Bir twip içeride'), ind({ left: -1, firstLine: 570 })));
-    assert.deepEqual(layoutOf(result, 'Bir twip içeride'), { alignment: '0', left: '0.0', right: '0.0', firstLine: '28.0', tabSet: null });
+    assert.deepEqual(layoutOf(result, 'Bir twip içeride'), { alignment: '0', left: '0.0', right: '0.0', firstLine: '28.5', tabSet: null });
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });
 

@@ -20,7 +20,9 @@ const table = ({ tblPr = '', rows }) => '<w:tbl>' +
         return `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${content.startsWith('<') ? content : p(r(content))}</w:tc>`;
     }).join('')}</w:tr>`).join('') +
     '</w:tbl>';
-const tableStyle = (id, { basedOn = 'TableNormal', tblPr = '', rPr = '', conditional = '' } = {}) =>
+// Word writes both band sizes in a style with banded formats: without them it draws no bands
+const BANDS = '<w:tblStyleRowBandSize w:val="1"/><w:tblStyleColBandSize w:val="1"/>';
+const tableStyle = (id, { basedOn = 'TableNormal', tblPr = BANDS, rPr = '', conditional = '' } = {}) =>
     `<w:style w:type="table" w:styleId="${id}"><w:name w:val="${id}"/>` +
     `${basedOn ? `<w:basedOn w:val="${basedOn}"/>` : ''}${tblPr ? `<w:tblPr>${tblPr}</w:tblPr>` : ''}` +
     `${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}${conditional}</w:style>`;
@@ -122,11 +124,11 @@ test('first and last column and last row apply to their cells, a later layer win
     const names = ['bold', 'italic', 'size', 'foreground'];
     assert.deepEqual(runs(result, texts.flat(), names), [
         // The corner cell wins over firstRow, which wins over firstCol
-        ['true', 'true', '12', argb('7030A0')], ['true', null, '12', argb('FFFFFF')], ['true', null, '14', argb('FFFFFF')],
+        ['true', 'true', '10', argb('7030A0')], ['true', null, '10', argb('FFFFFF')], ['true', null, '14', argb('FFFFFF')],
         // A body cell between the first and last column: the vertical band
-        [null, 'true', '12', argb('00B050')], [null, null, '12', argb('0070C0')], [null, null, '14', null],
+        [null, 'true', '10', argb('00B050')], [null, null, '10', argb('0070C0')], [null, null, '14', null],
         // lastRow wins over firstCol and over the band
-        [null, 'true', '12', argb('C00000')], [null, null, '12', argb('C00000')], [null, null, '14', argb('C00000')]
+        [null, 'true', '10', argb('C00000')], [null, null, '10', argb('C00000')], [null, null, '14', argb('C00000')]
     ]);
     assert.deepEqual(fills(result, texts.flat()), [
         argb('000000'), argb('4472C4'), argb('4472C4'),
@@ -157,7 +159,7 @@ test('a conditional format inherited through w:basedOn applies; a child\'s own p
     assert.deepEqual(fills(result, ['Başlık', 'Satır']), [argb('4472C4'), argb('D9E2F3')]);
 });
 
-test('a cell\'s own shading, a paragraph style\'s color and a run\'s own formatting win; bold toggles', async () => {
+test('a cell\'s own shading, a paragraph style\'s color and a run\'s own formatting win; bold in both styles is bold', async () => {
     const paragraphStyle = (id, rPr) =>
         `<w:style w:type="paragraph" w:styleId="${id}"><w:name w:val="${id}"/><w:basedOn w:val="Normal"/><w:rPr>${rPr}</w:rPr></w:style>`;
     const styles = STYLES + paragraphStyle('Renkli', '<w:color w:val="00B050"/>') + paragraphStyle('Kalin', '<w:b/>') +
@@ -175,7 +177,7 @@ test('a cell\'s own shading, a paragraph style\'s color and a run\'s own formatt
 
     assert.deepEqual(fills(result, ['Kendi', 'Paragraf']), [argb('FFFF00'), argb('4472C4')]);
     assert.deepEqual(runs(result, ['Kendi', 'Paragraf', 'Doğrudan', 'Toggle', 'İkisi de']), [
-        HEADER, ['true', argb('00B050')], [null, argb('000000')], [null, argb('FFFFFF')], HEADER
+        HEADER, ['true', argb('00B050')], [null, argb('000000')], ['true', argb('FFFFFF')], HEADER
     ]);
 });
 
@@ -268,6 +270,6 @@ test('a wholeTable conditional format is ignored, as in Word; a solid shading fi
         { styles });
 
     assert.deepEqual(runs(result, ['Başlık', 'Satır'], ['italic', 'foreground']), [['true', argb('FFFFFF')], ['true', null]]);
-    assert.deepEqual(fills(result, ['Başlık', 'Satır', 'Kendi']), [argb('1F3864'), null, argb('FFFF00')]);
+    assert.deepEqual(fills(result, ['Başlık', 'Satır', 'Kendi']), [argb('1F3864'), null, argb('000000')]);
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
 });

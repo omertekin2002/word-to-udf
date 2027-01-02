@@ -238,6 +238,40 @@ test('the notes are ranked: a content note under its heading comes before a layo
     assertClean(problems);
 });
 
+test('a text watermark is drawn on white, faded and turned, as the page\'s background', async t => {
+    const { page, problems } = await openPage(t);
+    const watermark = '<w:p><w:r><w:pict><v:shape id="PowerPlusWaterMarkObject1" style="position:absolute;width:400pt;height:100pt;rotation:315;' +
+        'mso-position-horizontal:center;mso-position-horizontal-relative:margin;mso-position-vertical:center;mso-position-vertical-relative:margin" ' +
+        'fillcolor="red" stroked="f"><v:fill opacity=".5"/><v:textpath style="font-family:Arial" string="TASLAK"/></v:shape></w:pict></w:r></w:p>';
+    await convertFile(page, 'filigran.docx', await buildDocx('<w:p><w:r><w:t>Dilekçe metni</w:t></w:r></w:p>', {
+        sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
+        parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: watermark }]
+    }));
+    await page.locator('#downloadSection').waitFor({ state: 'visible' });
+    const { corner, ink, darkest } = await page.evaluate(async () => {
+        const xml = await (await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer())).file('content.xml').async('string');
+        const data = new DOMParser().parseFromString(xml, 'application/xml').querySelector('bgImage').getAttribute('bgImageData');
+        const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))], { type: 'image/png' }));
+        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d');
+        context.drawImage(bitmap, 0, 0);
+        const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height).data;
+        // In each quarter of the picture, how many pixels aren't white: text at 315 degrees runs from bottom left to top right
+        const ink = [0, 0, 0, 0];
+        let darkest = 255;
+        for (let i = 0; i < pixels.length; i += 4) {
+            const at = i / 4;
+            darkest = Math.min(darkest, pixels[i + 1]);
+            if (pixels[i + 1] < 200) ink[(at % bitmap.width >= bitmap.width / 2 ? 1 : 0) + (at / bitmap.width >= bitmap.height / 2 ? 2 : 0)]++;
+        }
+        return { corner: [...pixels.slice(0, 4)], ink, darkest };
+    });
+    assert.deepEqual(corner, [255, 255, 255, 255]);
+    assert.ok(Math.abs(darkest - 128) <= 2, `half faded: ${darkest}`);
+    assert.ok(ink[1] > 1000 && ink[2] > 1000 && ink[0] < ink[1] / 2 && ink[3] < ink[2] / 2, `quarters: ${ink}`);
+    assert.equal(await page.locator('#conversionNotesList li.conversion-note').count(), 0);
+    assertClean(problems);
+});
+
 test('a header is written into the .udf; a page number in the footer shows one conversion note; a file with no findings shows none', async t => {
     const { page, problems } = await openPage(t);
 
@@ -256,9 +290,9 @@ test('a header is written into the .udf; a page number in the footer shows one c
     await page.locator('#conversionNotes').waitFor({ state: 'visible' });
     const notes = page.locator('#conversionNotesList li.conversion-note');
     assert.equal(await notes.count(), 1);
-    assert.equal(await notes.first().getAttribute('data-code'), 'headersFooters');
+    assert.equal(await notes.first().getAttribute('data-code'), 'pageNumbers');
     assert.equal(await notes.first().locator('.conversion-note-text').textContent(),
-        await page.evaluate(() => t('notes.headersFooters')));
+        await page.evaluate(() => t('notes.pageNumbers')));
 
     // Converted by Chromium's own XML parser: header first, footer last, the field's result left out
     const xml = await page.evaluate(async () =>
@@ -266,7 +300,8 @@ test('a header is written into the .udf; a page number in the footer shows one c
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     assert.equal(doc.getElementsByTagName('parsererror').length, 0, 'content.xml must be well-formed');
     assert.equal(doc.querySelector('template > content').textContent,
-        'Ad Soyad Hukuk Bürosu' + 'Dilekçe metni' + 'Dosya No: 2026/0000 — Sayfa ');
+        'Ad Soyad Hukuk Bürosu' + 'Dilekçe metni' + 'Dosya No: 2026/0000' + '\u200B');
+    assert.equal(doc.querySelector('elements > footer').getAttribute('pageNumber-spec'), 'BSP32_40');
     assert.deepEqual([...doc.querySelector('elements').children].map(el => el.localName), ['header', 'paragraph', 'footer']);
 
     await page.locator('#convertAnother').click();
@@ -661,6 +696,73 @@ test('a picture cropped in Word is embedded as only its visible part, PNG as PNG
     assertClean(problems);
 });
 
+test('crops padding outward, turns by any angle and photos with an EXIF orientation are drawn as in Word', async t => {
+    const { page, problems } = await openPage(t);
+
+    // A 200x100 pixel picture red on its left half and blue on its right, encoded by the page's own canvas
+    const source = async type => Buffer.from(await page.evaluate(async mime => {
+        const canvas = new OffscreenCanvas(200, 100);
+        const context = canvas.getContext('2d');
+        context.fillStyle = '#ff0000';
+        context.fillRect(0, 0, 100, 100);
+        context.fillStyle = '#0000ff';
+        context.fillRect(100, 0, 100, 100);
+        const blob = await canvas.convertToBlob({ type: mime, quality: 1 });
+        return [...new Uint8Array(await blob.arrayBuffer())];
+    }, type));
+    const png = await source('image/png');
+    const jpeg = await source('image/jpeg');
+    // The JPEG with an EXIF orientation of 6 (turn a quarter right to show), which Word ignores
+    const exif = Buffer.from([0xFF, 0xE1, 0, 34, 0x45, 0x78, 0x69, 0x66, 0, 0, 0x4D, 0x4D, 0, 42, 0, 0, 0, 8, 0, 1,
+        1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0]);
+    const photo = Buffer.concat([jpeg.subarray(0, 2), exif, jpeg.subarray(2)]);
+
+    const picture = (rId, { srcRect = '', xfrm = '' }) => '<w:p><w:r><w:t>Ek</w:t></w:r><w:r><w:drawing><wp:inline><wp:extent cx="1905000" cy="952500"/>' +
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">' +
+        `<pic:pic><pic:blipFill><a:blip r:embed="${rId}"/>${srcRect}<a:stretch><a:fillRect/></a:stretch></pic:blipFill>` +
+        `<pic:spPr><a:xfrm${xfrm}><a:off x="0" y="0"/><a:ext cx="1905000" cy="952500"/></a:xfrm></pic:spPr></pic:pic>` +
+        '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>';
+    const docx = await buildDocx(
+        picture('rId_logo', { srcRect: '<a:srcRect l="-50000" r="50000"/>' }) +
+        picture('rId_scan', { srcRect: '<a:srcRect l="-50000" r="50000"/>' }) +
+        picture('rId_logo', { xfrm: ' rot="2700000"' }) +
+        picture('rId_scan', { xfrm: ' rot="2700000"' }) +
+        picture('rId_photo', { srcRect: '<a:srcRect r="50000"/>' }),
+        { media: { 'logo.png': png, 'scan.jpg': jpeg, 'photo.jpg': photo } });
+    await convertFile(page, 'resimler.docx', docx);
+    assert.equal(await page.locator('#conversionNotes').isVisible(), false);
+
+    // Each embedded picture's size, and its colour at the centre of its left and right quarters and in its corner
+    const pictures = await page.evaluate(async () => {
+        const udf = await JSZip.loadAsync(await window.app.convertedBlob.arrayBuffer());
+        const doc = new DOMParser().parseFromString(await udf.file('content.xml').async('string'), 'application/xml');
+        return Promise.all([...doc.querySelectorAll('image')].map(async image => {
+            const bytes = Uint8Array.from(atob(image.getAttribute('imageData')), c => c.charCodeAt(0));
+            const bitmap = await createImageBitmap(new Blob([bytes]));
+            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+            const context = canvas.getContext('2d');
+            context.drawImage(bitmap, 0, 0);
+            const colour = (x, y) => {
+                const [r, g, b, a] = context.getImageData(Math.floor(x * bitmap.width), Math.floor(y * bitmap.height), 1, 1).data;
+                if (a === 0) return 'clear';
+                if (r > 200 && g > 200 && b > 200) return 'white';
+                return r > 200 && b < 60 ? 'red' : b > 200 && r < 60 ? 'blue' : 'other';
+            };
+            return [image.getAttribute('width'), image.getAttribute('height'), bitmap.width, bitmap.height,
+                colour(0.25, 0.5), colour(0.75, 0.5), colour(0.02, 0.02)];
+        }));
+    });
+    // A picture turned by 45 degrees: 150 by 75 points reach 159 by 159, its red end up and to the left
+    assert.deepEqual(pictures, [
+        ['150', '75', 200, 100, 'clear', 'red', 'clear'],
+        ['150', '75', 200, 100, 'white', 'red', 'white'],
+        ['159', '159', 212, 212, 'red', 'blue', 'clear'],
+        ['159', '159', 212, 212, 'red', 'blue', 'white'],
+        ['150', '75', 100, 100, 'red', 'red', 'red']
+    ]);
+    assertClean(problems);
+});
+
 test('a picture turned or mirrored in Word is embedded turned: the flip first, then the turn, with no note', async t => {
     const { page, problems } = await openPage(t);
 
@@ -1045,7 +1147,7 @@ test('a petition lists what to check in the UYAP editor below its notes; a no-no
     });
     assert.ok(below, 'the checks are shown below the notes');
     const ids = () => page.locator('#editorChecksList > li.editor-check').evaluateAll(items => items.map(item => item.dataset.check));
-    assert.deepEqual(await ids(), ['hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders', 'dashNumbering']);
+    assert.deepEqual(await ids(), ['hangingIndent', 'tabStops', 'tableLayout', 'tableMergesBorders', 'automaticLists', 'dashNumbering']);
     const region = page.getByRole('region', { name: await page.evaluate(() => t('checks.title')) });
     assert.equal(await region.getAttribute('id'), 'editorChecks');
 
@@ -1087,6 +1189,17 @@ async function readUdf(download) {
     });
     return { doc, pool, runs };
 }
+
+test('a PDF page with an annotation that never prints is drawn without animation frames, as in a tab in the background', async t => {
+    const { page } = await openPage(t);
+    await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
+    const scan = new PdfPage();
+    scan.image(0, 0, 595.28, 841.89).annotate('/Subtype /Square /Rect [100 100 200 200] /C [1 0 0] /F 0');
+    await page.locator('#fileInput').setInputFiles({ name: 'tarama.pdf', mimeType: 'application/pdf', buffer: buildPdf([scan]) });
+    await page.locator('#convertBtn:enabled').click();
+    await page.locator('#downloadSection').waitFor({ state: 'visible', timeout: 20000 });
+    assert.equal(await page.locator('.conversion-note[data-code="pdfScannedPages"]').count(), 1);
+});
 
 test('a PDF converts under the page\'s CSP: its text as text, a scanned page as a picture, pdf.js loaded only then', async t => {
     const { page, problems } = await openPage(t);
@@ -1176,5 +1289,48 @@ test('two converted files merge in the order set by keyboard, and download as on
     const { doc, runs } = await readUdf(download);
     assert.deepEqual(runs.filter(run => run.trim()), ['Dava metni', 'Ek metni']);
     assert.equal(doc.querySelectorAll('page-break').length, 1);
+    assertClean(problems);
+});
+
+test('a file saved again after it was chosen gets a message to choose it again, in both sections', async t => {
+    const { page } = await openPage(t);
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'udf-changed-'));
+    t.after(() => fs.rm(folder, { recursive: true, force: true }));
+    const [docx, udf] = ['dilekce.docx', 'ek.udf'].map(name => path.join(folder, name));
+    await fs.writeFile(docx, await buildDocx('<w:p><w:r><w:t>İlk hali</w:t></w:r></w:p>'));
+    await fs.writeFile(udf, 'ilk hali');
+    await page.locator('#fileInput').setInputFiles(docx);
+    await page.locator('#mergeInput').setInputFiles([udf, udf]);
+    await fs.writeFile(docx, await buildDocx('<w:p><w:r><w:t>Düzeltilmiş, daha uzun hali</w:t></w:r></w:p>'));
+    await fs.writeFile(udf, 'düzeltilmiş hali');
+
+    await page.locator('#convertBtn').click();
+    await page.locator('#errorMessage').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#errorText').textContent(), /yeniden seçin/);
+    await page.locator('#mergeBtn').click();
+    await page.locator('#mergeError').waitFor({ state: 'visible' });
+    assert.match(await page.locator('#mergeErrorText').textContent(), /ek\.udf, ek\.udf/);
+});
+
+test('a PDF dropped on the page opens nowhere, and one dropped on a result replaces it', async t => {
+    const { page, problems } = await openPage(t);
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'udf-drop-'));
+    t.after(() => fs.rm(folder, { recursive: true, force: true }));
+    const pdf = path.join(folder, 'yeni.pdf');
+    await fs.writeFile(pdf, buildPdf([new PdfPage().text(72, 700, 'Yeni belge metni')]));
+    const session = await page.context().newCDPSession(page);
+    const drop = async selector => {
+        await page.locator(selector).scrollIntoViewIfNeeded();
+        const box = await page.locator(selector).boundingBox();
+        const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, data: { items: [], files: [pdf], dragOperationsMask: 1 } };
+        for (const type of ['dragEnter', 'dragOver', 'drop']) await session.send('Input.dispatchDragEvent', { type, ...at });
+    };
+    await convertFile(page, 'eski.docx', await buildDocx('<w:p><w:r><w:t>Eski belge</w:t></w:r></w:p>'));
+    await drop('h1');
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => window.app.receipt.source.name), 'eski.docx');
+    await drop('#resultSource');
+    await page.waitForFunction(() => window.app.receipt?.source.name === 'yeni.pdf');
+    assert.equal(page.context().pages().length, 1);
     assertClean(problems);
 });

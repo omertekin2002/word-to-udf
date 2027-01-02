@@ -360,9 +360,9 @@ function chooseFile(window, document, file) {
 }
 
 /** Drop `file` onto the upload zone */
-function dropFile(window, document, file) {
+function dropFile(window, document, ...files) {
     const drop = new window.Event('drop', { bubbles: true, cancelable: true });
-    Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } });
+    Object.defineProperty(drop, 'dataTransfer', { value: { files } });
     document.getElementById('uploadZone').dispatchEvent(drop);
 }
 
@@ -654,9 +654,26 @@ test('a file without a last-modified time gets a source line without one', async
     const { window, document, strings } = await loadPage({ app: true });
     window.app.processFile(fileOf('dilekce.docx', await docxWith('Dilekçe metni')));
     await window.app.handleConvert();
-    assert.match(sourceLines(document)[0], /^Kaynak: dilekce\.docx \([^,]+\)$/);
+    assert.match(sourceLines(document)[0], /^Kaynak: dilekce\.docx \([\d.]+(?:,\d+)? KB\)$/);
     assert.equal(document.getElementById('resultSourceFile').dataset.i18n, 'result.sourceUndated');
     assert.ok(strings.en['result.sourceUndated']);
+});
+
+test('sizes are written the way the page\'s language does, and again when it changes', async () => {
+    const { window, document, run } = await loadPage({ app: true });
+    const sizes = () => run('[0, 500, 1536, 1572864, 37417].map(formatFileSize)').join(' | ');
+    assert.equal(sizes(), '0 bayt | 500 bayt | 1,5 KB | 1,5 MB | 36,54 KB');
+    const file = fileOf('dilekce.docx', await docxWith('Dilekçe metni'), REVISION_1);
+    file.size = 1536;
+    window.app.processFile(file);
+    assert.equal(document.getElementById('fileSize').textContent, '1,5 KB');
+    await window.app.handleConvert();
+    assert.ok(run('buildReceipt(window.app.receipt)').includes('(1,5 KB, '));
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.equal(sizes(), '0 bytes | 500 bytes | 1.5 KB | 1.5 MB | 36.54 KB');
+    assert.equal(document.getElementById('fileSize').textContent, '1.5 KB');
+    assert.ok(sourceLines(document)[0].includes('(1.5 KB, '));
+    assert.ok(run('buildReceipt(window.app.receipt)').includes('(1.5 KB, '));
 });
 
 test('a file name with markup in it is shown as literal text', async () => {
@@ -704,7 +721,7 @@ test('"replace source" with a same-name revision drops the old download and note
     assert.equal(document.getElementById('fileName').textContent, 'dilekce.docx');
 
     call2.resolve(await parsedWith(parser, call2, []));
-    await settle();
+    await untilResult(window);
     assert.ok(visible(document.getElementById('downloadSection')));
     assert.equal(document.activeElement, document.getElementById('downloadBtn'));
     assert.ok(!visible(document.getElementById('conversionNotes')), 'the new result has no notes');
@@ -812,6 +829,36 @@ const REFUSED_NAMES = [
     ['dilekce.doc.zip', 'error.invalidType']
 ];
 
+test('of several files dropped together the first is taken, and a status line says so until it is removed or converted', async () => {
+    const { window, document, strings } = await loadPage({ app: true });
+    const note = document.getElementById('fileNote');
+    const [first, second] = [fileOf('dilekce.docx', await docxWith('Dilekçe metni')), fileOf('ek.pdf', 'not read')];
+    assert.equal(note.getAttribute('role'), 'status');
+
+    dropFile(window, document, first);
+    assert.equal(note.textContent, '', 'one file needs no message');
+    dropFile(window, document, first, second);
+    assert.equal(window.app.selectedFile, first);
+    assert.equal(note.textContent, strings.tr['file.onlyOne'].replace('{name}', 'dilekce.docx'));
+    assert.ok(!visible(document.getElementById('errorMessage')), 'not an error');
+    assert.equal(document.getElementById('convertBtn').disabled, false);
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.equal(note.textContent, strings.en['file.onlyOne'].replace('{name}', 'dilekce.docx'));
+
+    document.getElementById('removeFile').click();
+    assert.equal(note.textContent, '');
+    dropFile(window, document, first, second);
+    await window.app.handleConvert();
+    assert.ok(visible(document.getElementById('downloadSection')));
+    assert.equal(note.textContent, '');
+
+    // UDF files belong in the merge section, which the message for one says
+    document.getElementById('convertAnother').click();
+    dropFile(window, document, fileOf('bir.udf', 'not read'), fileOf('iki.udf', 'not read'));
+    assert.equal(document.getElementById('errorText').textContent, strings.en['error.alreadyUdf']);
+    assert.equal(note.textContent, '');
+});
+
 test('a refused file, chosen or dropped, gets the message for its format and is never read', async () => {
     const page = await loadPage({ app: true });
     const { window, document, strings } = page;
@@ -885,7 +932,7 @@ test('replacing again while a replacement still converts drops the earlier one',
     assert.ok(visible(document.getElementById('progressContainer')), 'C still converts');
 
     callC.resolve(await parsedWith(parser, callC, []));
-    await settle();
+    await untilResult(window);
     assert.ok(visible(document.getElementById('downloadSection')));
     assert.ok(!visible(document.getElementById('conversionNotes')), 'B\'s notes never show');
     assert.ok(sourceLines(document)[0].includes(moment('dateTime', CONVERTED_AT, 'tr')));
@@ -904,7 +951,7 @@ test('replacing again while a replacement still converts drops the earlier one',
     await settle();
     assert.ok(!visible(document.getElementById('errorMessage')));
     callE.resolve(await parser.real(callE.file));
-    await settle();
+    await untilResult(window);
     assert.ok(visible(document.getElementById('downloadSection')));
     assert.deepEqual(page.errors, []);
 });
@@ -1127,7 +1174,7 @@ test('save-notes downloads a .txt receipt whose hashes match the .docx and the .
         strings.tr['notes.locationHelp']
     ]);
     assert.ok(receipt.lines.includes(`* ${strings.tr['notes.hiddenText']}`));
-    assert.ok(receipt.lines.includes('  - Paragraf 1 · “Gizli”'));
+    assert.ok(receipt.lines.includes('  - Paragraf 1'));
 
     // The language toggle after converting changes the next receipt, and its name, and back
     document.querySelector('[data-set-lang="en"]').click();
@@ -1138,7 +1185,7 @@ test('save-notes downloads a .txt receipt whose hashes match the .docx and the .
     assert.equal(english.lines[1], strings.en['receipt.notVerified']);
     assert.equal(english.lines[4], `Source SHA-256: ${sha256(docx)}`);
     assert.equal(english.lines[6], `UDF SHA-256: ${sha256(udfBytes)}`);
-    assert.ok(english.lines.includes('  - Paragraph 1 · “Gizli”'));
+    assert.ok(english.lines.includes('  - Paragraph 1'));
     document.querySelector('[data-set-lang="tr"]').click();
     document.getElementById('saveNotesBtn').click();
     assert.equal((await receiptOf(downloads[3])).filename, 'Dilekçe Taslağı-donusum-notlari.txt');
@@ -1211,7 +1258,7 @@ test('a conversion with no notes saves a receipt that says so, and the printed c
     document.getElementById('saveNotesBtn').click();
     const { lines } = await receiptOf(downloads[0]);
     assert.equal(lines[1], strings.tr['receipt.notVerified']);
-    assert.match(lines[3], /^Kaynak: temiz\.docx \([^,]+\)$/);
+    assert.match(lines[3], /^Kaynak: temiz\.docx \([\d.]+(?:,\d+)? KB\)$/);
     assert.equal(lines[4], `Kaynak SHA-256: ${sha256(docx)}`);
     assert.deepEqual(lines.slice(-2), [strings.tr['notes.title'], strings.tr['receipt.noNotes']]);
 });
@@ -1279,7 +1326,7 @@ test('replacing the source or converting another drops the old receipt and its h
     assert.equal(downloads.length, 0, 'nothing to save while the new revision converts');
 
     call2.resolve(await parsedWith(parser, call2, []));
-    await settle();
+    await untilResult(window);
     document.getElementById('saveNotesBtn').click();
     const { lines } = await receiptOf(downloads[0]);
     assert.equal(lines[4], `Kaynak SHA-256: ${sha256(newDocx)}`);
@@ -1412,4 +1459,100 @@ test('with notes the checks follow them; a plain document shows neither; replaci
     assert.ok(!visible(checks));
     assert.equal(document.querySelectorAll('#editorChecksList *').length, 0);
     assert.deepEqual(page.errors, []);
+});
+
+/** A file whose reads the browser refuses, as once it was saved again after it was chosen */
+function changedFile(name, bytes) {
+    const refuse = async () => { throw Object.assign(new Error('could not be read'), { name: 'NotReadableError' }); };
+    return { name, size: bytes.length, arrayBuffer: refuse, slice: () => ({ arrayBuffer: refuse }) };
+}
+
+test('a file that changed after it was chosen is said to have changed, not to be invalid, also as a new source', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const docx = await docxWith('Dilekçe metni');
+    const shown = () => visible(document.getElementById('errorMessage')) && document.getElementById('errorText').textContent;
+    const createParser = window.app.createParser;
+    for (const name of ['dilekce.pdf', 'dilekce.docx']) {
+        // The PDF reader itself doesn't load here
+        window.app.createParser = name.endsWith('.pdf') ? () => ({ parse: file => file.arrayBuffer() }) : createParser;
+        window.app.processFile(changedFile(name, docx));
+        await window.app.handleConvert();
+        assert.equal(shown(), strings.tr['error.fileChanged'], name);
+        assert.equal(document.activeElement, document.getElementById('convertBtn'));
+    }
+    window.app.processFile(fileOf('dilekce.docx', docx));
+    await window.app.handleConvert();
+    assert.equal(shown(), false);
+    await window.app.replaceSource(changedFile('dilekce.docx', docx));
+    assert.equal(shown(), strings.tr['error.fileChanged']);
+    assert.ok(!visible(document.getElementById('downloadSection')));
+
+    // A file that can be read keeps the message for what is wrong with it
+    const readable = Object.assign(changedFile('bozuk.docx', docx), { slice: () => ({ arrayBuffer: async () => new ArrayBuffer(1) }) });
+    window.app.processFile(readable);
+    await window.app.handleConvert();
+    assert.equal(shown(), strings.tr['error.parse']);
+});
+
+/** Drag over an element, then drop there; what a real drag carries, and whether the page took it over */
+function dragOnto(window, element, { files = [], types = ['Files'] } = {}) {
+    const events = ['dragover', 'drop'].map(type => {
+        const event = new window.Event(type, { bubbles: true, cancelable: true });
+        event.dataTransfer = { files: type === 'drop' ? files : [], types, dropEffect: 'copy' };
+        element.dispatchEvent(event);
+        return event;
+    });
+    return events.map(event => [event.defaultPrevented, event.dataTransfer.dropEffect]);
+}
+
+test('a file dropped outside the drop areas is kept from the browser, and dragged text is left to it', async () => {
+    const { window, document } = await loadPage({ app: true });
+    const file = fileOf('a.docx', await docxWith('A'));
+    for (const place of [document.body, document.querySelector('h1'), document.getElementById('mergeBtn')]) {
+        assert.deepEqual(dragOnto(window, place, { files: [file] }), [[true, 'none'], [true, 'none']]);
+    }
+    assert.equal(window.app.selectedFile, null);
+    for (const place of [document.body, document.getElementById('uploadCard')]) {
+        assert.deepEqual(dragOnto(window, place, { types: ['text/plain'] }), [[false, 'copy'], [false, 'copy']]);
+    }
+    // A link let go over the upload zone, as an attachment dragged out of a web mail, doesn't open in place of the page
+    assert.deepEqual(dragOnto(window, document.getElementById('uploadZone'), { types: ['text/uri-list'] }), [[true, 'copy'], [true, 'copy']]);
+    assert.equal(window.app.selectedFile, null);
+});
+
+test('the converter\'s card takes a dropped file beside a chosen one and a result, but not during a conversion', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const card = document.getElementById('uploadCard');
+    const [a, b, c, d] = await Promise.all(['a', 'b', 'c', 'd'].map(async name => fileOf(`${name}.docx`, await docxWith(`Metin ${name}`))));
+    const drop = (...files) => dragOnto(window, card, { files });
+    const finished = async () => { while (!visible(document.getElementById('downloadSection'))) await settle(); };
+
+    window.app.processFile(a);
+    drop(b);
+    assert.equal(document.getElementById('fileName').textContent, 'b.docx');
+    assert.ok(!card.classList.contains('drag-over'));
+
+    // During the conversion it stays with its file
+    const conversion = window.app.handleConvert();
+    assert.deepEqual(drop(c), [[true, 'none'], [true, 'none']]);
+    await conversion;
+    assert.equal(window.app.receipt.source.name, 'b.docx');
+
+    // On a result, a refused file leaves it; one file is converted in its place; of several, the first is only chosen
+    drop(fileOf('notlar.txt', 'metin'));
+    assert.equal(document.getElementById('errorText').textContent, strings.tr['error.invalidType']);
+    assert.equal(window.app.receipt.source.name, 'b.docx');
+    drop(c);
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    await finished();
+    assert.equal(window.app.receipt.source.name, 'c.docx');
+    assert.ok(!visible(document.getElementById('errorMessage')));
+    drop(d, a);
+    assert.ok(!visible(document.getElementById('downloadSection')));
+    assert.equal(window.app.selectedFile, d);
+    assert.equal(document.getElementById('fileNote').textContent, strings.tr['file.onlyOne'].replace('{name}', 'd.docx'));
+    assert.ok(visible(document.getElementById('convertBtn')) && !document.getElementById('convertBtn').disabled);
+    assert.equal(document.activeElement, document.getElementById('convertBtn'));
 });

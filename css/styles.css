@@ -476,9 +476,16 @@ p {
 
 .upload-zone:hover,
 .upload-zone:focus-within,
-.upload-zone.drag-over {
+.upload-zone.drag-over,
+.tool.drag-over .upload-zone {
   background: var(--yellow);
   border-style: solid;
+}
+
+/* The upload zone is hidden while a file or a result is shown, and the card takes the drop */
+.tool.drag-over .tool-body {
+  outline: 2px dashed var(--ink);
+  outline-offset: -8px;
 }
 
 /* The file input is invisible, so the zone shows the page's focus ring for it */
@@ -543,6 +550,18 @@ p {
 
 .file-size {
   font-size: 12px;
+}
+
+/* Always there, so a screen reader notices its text arriving; empty, it takes no room */
+.file-note:empty {
+  position: absolute;
+}
+
+.file-note:not(:empty) {
+  padding: 8px 12px;
+  background: var(--white);
+  border: 1px solid var(--ink);
+  overflow-wrap: anywhere;
 }
 
 .remove-file {
@@ -1085,6 +1104,7 @@ p {
   .ribbon-title,
   .upload-zone,
   .file-info,
+  .file-note,
   .progress-container,
   .convert-btn,
   .error-message,

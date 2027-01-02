@@ -120,6 +120,55 @@ test('a drop cap with no paragraph after it in its container stays its own parag
     assert.deepEqual(examples(section.parsed, 'dropCaps'), ['B']);
 });
 
+test('a bookmark or comment range between a drop cap and its paragraph doesn\'t keep them apart', async () => {
+    const { doc, content, parsed } = await convertBody(
+        p(r('D', CAP_RUN), DROP_CAP) +
+        '<w:bookmarkStart w:id="0" w:name="_GoBack"/><w:bookmarkEnd w:id="0"/><w:commentRangeStart w:id="1"/>' +
+        p(r('avacı vekili')) + p(r('Sonraki')));
+    assert.deepEqual(paragraphs(doc, content), ['Davacı vekili', 'Sonraki']);
+    assert.equal(attrs(doc, content, 'D').size, '12');
+    assert.deepEqual(occurrences(parsed, 'dropCaps'),
+        [{ example: 'Davacı vekili', location: { kind: 'paragraph', paragraph: 1 } }]);
+
+    // Past the bookmark the same things still keep them apart
+    const table = await convertBody(p(r('T', CAP_RUN), DROP_CAP) + '<w:bookmarkStart w:id="0" w:name="a"/>' + tbl([p(r('hücre'))]));
+    assert.deepEqual(paragraphs(table.doc, table.content).slice(0, 2), ['T', 'hücre']);
+});
+
+test('a frame with only a page break after a drop cap is passed over', async () => {
+    const FRAMED = '<w:framePr w:w="2000" w:wrap="around" w:vAnchor="text" w:hAnchor="text"/>';
+    const pageBreak = pPr => p('<w:r><w:br w:type="page"/></w:r>', pPr);
+    const box = content => '<w:r><w:pict><v:shape style="width:144pt;height:200pt"><v:textbox>' +
+        `<w:txbxContent>${content}</w:txbxContent></v:textbox></v:shape></w:pict></w:r>`;
+    const cap = p(r('Z', CAP_RUN), DROP_CAP);
+    for (const [name, xml, expected] of [
+        ['frame', cap + pageBreak(FRAMED) + p(r('eytin')) + p(r('Son')), ['Zeytin', 'Son']],
+        ['two frames', cap + pageBreak(FRAMED) + pageBreak(FRAMED) + p(r('eytin')) + p(r('Son')), ['Zeytin', 'Son']],
+        ['a second drop cap', cap + pageBreak(DROP_CAP) + p(r('eytin')) + p(r('Son')), ['Zeytin', 'Son']],
+        ['in a text box', p(r('Dış') + box(cap + pageBreak('') + p(r('eytin')))) + p(r('Son')), ['Dış', 'Zeytin', 'Son']],
+        ['at the end', p(r('İlk')) + cap + pageBreak(FRAMED), ['İlk', 'Z']],
+        ['before a table', cap + pageBreak(FRAMED) + tbl([p(r('hücre'))]) + p(r('Son')), ['Z', 'hücre', 'Son']],
+        ['that ends a section', cap + pageBreak(FRAMED + '<w:sectPr/>') + p(r('eytin')) + p(r('Son')), ['Z', 'eytin', 'Son']]
+    ]) {
+        const { doc, content, parsed } = await convertBody(xml);
+        assert.deepEqual(paragraphs(doc, content).filter(text => text.trim() !== ''), expected, name);
+        assert.equal(plain(parsed.findings).find(({ code }) => code === 'dropCaps').count, 1, name);
+        assert.equal(plain(parsed.elements).filter(({ type }) => type === 'pageBreak').length, name === 'that ends a section' ? 1 : 0, name);
+    }
+
+    // The text box anchored in the frame that is passed over is kept
+    const boxed = await convertBody(cap + p('<w:r><w:br w:type="page"/></w:r>' + box(p(r('Kutu'))), FRAMED) + p(r('eytin')));
+    assert.deepEqual(paragraphs(boxed.doc, boxed.content), ['Zeytin', 'Kutu']);
+
+    // It still counts where a later note says where it is
+    const after = await convertBody(cap + pageBreak(FRAMED) + p(r('eytin')) + p(r('S', CAP_RUN), DROP_CAP) + p(r('on')));
+    assert.deepEqual(occurrences(after.parsed, 'dropCaps').map(({ location }) => location.paragraph), [1, 3]);
+
+    // A page break in an ordinary paragraph ends the page
+    const ordinary = await convertBody(cap + pageBreak('') + p(r('eytin')));
+    assert.match(ordinary.xml, /<page-break \/>/);
+});
+
 test('a drop cap inside a table cell joins the next paragraph in that cell', async () => {
     const { doc, content, parsed } = await convertBody(
         tbl([p(r('D', CAP_RUN), DROP_CAP) + p(r('elil listesi')), p(r('ikinci hücre'))]));
@@ -145,12 +194,14 @@ test('a joined drop cap starts a new page when the paragraph after it has Page b
 
 test('later findings count the joined paragraph once, so they point at the right paragraph', async () => {
     const { parsed } = await convertBody(
-        p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY));
+        p(r('D', CAP_RUN), DROP_CAP) + p(r('avacı')) + p(r('Gri'), GREY) + tbl([p(r('Gri hücre'), GREY)]) + p(r('Son'), GREY) + p(r('Düz')) + p(r('Kutu'), GREY));
+    // The paragraphs beside the table are reported once the body's boxes are written
     assert.deepEqual(occurrences(parsed, 'paragraphShading'), [
-        { example: 'Gri', location: { kind: 'paragraph', paragraph: 2 } },
         { example: 'Gri hücre', location: { kind: 'cell', table: 1, row: 1, cell: 1 } },
+        { example: 'Gri', location: { kind: 'paragraph', paragraph: 2 } },
         { example: 'Son', location: { kind: 'paragraph', paragraph: 3 } }
     ]);
+    assert.deepEqual(occurrences(parsed, 'paragraphBoxes'), [{ example: 'Kutu', location: { kind: 'paragraph', paragraph: 5 } }]);
 });
 
 test('a positioned frame gives one textFrames note and is written exactly as without the frame', async () => {
@@ -228,4 +279,31 @@ test('hidden and whitespace-only runs with character spacing don\'t count', asyn
     assert.equal(finding(parsed, 'characterSpacing'), undefined);
     assert.deepEqual(codes(parsed), ['hiddenText']);
     assert.match(paragraphs(doc, content)[0], /^görünür/);
+});
+
+test('text under the bottom of a frame with an exact height, which Word doesn\'t show, is reported as clippedText and not quoted', async () => {
+    const frame = (height, rule = 'exact', y = 1500) => `<w:framePr w:w="3000" w:h="${height}"${rule ? ` w:hRule="${rule}"` : ''} w:wrap="around" w:hAnchor="page" w:x="7000" w:y="${y}"/>`;
+    const convert = async (body, options) => {
+        const { parsed, content } = await convertBody(body + p(r('Metin')), options);
+        assert.ok(content.includes('Dosya notu'));
+        return [occurrences(parsed, 'clippedText').map(({ example, location }) => [example, location.paragraph || location.kind]), examples(parsed, 'textFrames').filter(Boolean), (finding(parsed, 'textFrames') || {}).count];
+    };
+    const two = pPr => p(r('Kaşe'), pPr) + p(r('Dosya notu'), pPr);
+
+    // A line high: the second paragraph of the frame is cut off
+    assert.deepEqual(await convert(two(frame(300))), [[['', 1]], [], 2]);
+    assert.deepEqual(await convert(two('<w:pStyle w:val="Box"/>'), { styles: style('paragraph', 'Box', { pPr: frame(300) }) }), [[['', 1]], [], 2]);
+    // A bookmark between them doesn't part the frame
+    assert.deepEqual(await convert(p(r('Kaşe'), frame(300)) + '<w:bookmarkStart w:id="1" w:name="a"/>' + p(r('Dosya notu'), frame(300))), [[['', 1]], [], 2]);
+    // One that has room or grows, and two frames of one line each
+    for (const body of [two(frame(900)), two(frame(300, 'atLeast')), two(frame(300, '')), p(r('Kaşe'), frame(300)) + p(r('Dosya notu'), frame(300, 'exact', 3000)),
+        p(r('Kaşe'), frame(300)) + p(r('Arada')) + p(r('Dosya notu'), frame(300))]) {
+        assert.deepEqual(await convert(body), [[], ['Kaşe', 'Dosya notu'], 2], body);
+    }
+    // In a table cell
+    const cell = await convertBody(tbl([two(frame(300))]));
+    assert.deepEqual(occurrences(cell.parsed, 'clippedText'), [{ example: '', location: { kind: 'cell', table: 1, row: 1, cell: 1 } }]);
+    // A drop cap has an exact height too
+    const cap = '<w:framePr w:dropCap="drop" w:lines="3" w:h="300" w:hRule="exact" w:wrap="around"/>';
+    assert.deepEqual(codes((await convertBody(p(r('D', '<w:sz w:val="80"/>'), cap) + p(r('avacı')))).parsed), ['dropCaps']);
 });

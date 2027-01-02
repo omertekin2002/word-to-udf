@@ -14,14 +14,14 @@ const JSZip = require('jszip');
 const { JSDOM } = require('jsdom');
 const { loadConverter, convert, assertOffsetsInBounds, textOf } = require('./helpers');
 const { UNDOCUMENTED_EXCEPTIONS, UNDOCUMENTED_VALUE_EXCEPTIONS } = require('./helpers/vocabulary-exceptions');
-const { buildEditorKit, withBodyNewlines, withDocumentedPageNumber, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
+const { buildEditorKit, withBodyNewlines, DOCUMENTED_PAGE_NUMBER, kitIndex, SHEET } = require('../tools/editor-kit');
 
 const ROOT = path.resolve(__dirname, '..');
 const { DOMParser } = new JSDOM('').window;
 const { editorChecks, EDITOR_CHECKS } = loadConverter();
 
-const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
-    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'list-numbering', 'list-level-indent',
+const IDS = ['tabset-origin', 'hanging-indent', 'column-widths', 'table-width', 'tall-row', 'utf16-offsets', 'body-newline-a', 'body-newline-b',
+    'superscript-strike', 'dash-numbering', 'table-borders', 'header-footer', 'page-background', 'list-numbering', 'list-level-indent',
     'tabs-justified', 'page-number'];
 // The samples whose .udf is the generator's output with the kit's own edit
 const EDITED = ['body-newline-b', 'page-number'];
@@ -89,7 +89,7 @@ test('each sample starts with its name, then what to look for in Turkish, then i
 test('tabset-origin: the same 96 pt stop on a line at indent 0 and at 36 pt, between reference marks at 96 and 132 pt', () => {
     const paragraphs = bodyParagraphs(parse(samples['tabset-origin'].xml)).slice(3);
     // The 96 pt stop, then Word's default stops past it (every 36 pt) up to the text width
-    const TABSET = '96.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0,468.0:0:0,504.0:0:0';
+    const TABSET = '96.0:0:0,108.0:0:0,144.0:0:0,180.0:0:0,216.0:0:0,252.0:0:0,288.0:0:0,324.0:0:0,360.0:0:0,396.0:0:0,432.0:0:0';
     assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('TabSet')]), [
         ['| ← 96 pt (başvuru / reference)', '96.0', null],
         ['etiket\t|', '0.0', TABSET],
@@ -120,6 +120,28 @@ test('column-widths: a 2-column table whose columnSpans are 1:3, each cell namin
     assert.equal(right, left * 3);
     const cells = [...table.querySelector('row').children].map(cell => textOf(cell.querySelector('content'), content));
     assert.deepEqual(cells, ['Sol sütun: payı 1/4 (%25)', 'Sağ sütun: payı 3/4 (%75)']);
+});
+
+test('table-width: a 240 pt wide table between reference marks at 240 pt, less than half the text width', () => {
+    const parsed = parse(samples['table-width'].xml);
+    const table = parsed.doc.querySelector('elements > table');
+    assert.equal(table.getAttribute('columnSpans'), '120,120');
+    const marks = bodyParagraphs(parsed).slice(3);
+    assert.deepEqual(marks.map(({ el, text }) => [text, el.getAttribute('LeftIndent')]),
+        [['| ← 240 pt (başvuru / reference)', '240.0'], ['| ← 240 pt (başvuru / reference)', '240.0']]);
+    // One mark right above the table, one right below it
+    assert.deepEqual([table.previousElementSibling, table.nextElementSibling], marks.map(({ el }) => el));
+});
+
+test('tall-row: a table of one row and one cell with 60 numbered lines, more than a page holds', () => {
+    const { doc, content } = parse(samples['tall-row'].xml);
+    const [row, ...more] = doc.querySelectorAll('elements > table > row');
+    assert.equal(more.length, 0);
+    assert.equal(row.children.length, 1);
+    const lines = [...row.querySelectorAll('paragraph')].map(paragraph => textOf(paragraph.querySelector('content'), content));
+    assert.equal(lines.length, 60);
+    assert.deepEqual([lines[0], lines[59]], ['1. satır / line 1', '60. satır / line 60']);
+    assert.ok(editorChecks(samples['tall-row'].xml).some(({ id }) => id === 'tallRows'));
 });
 
 test('utf16-offsets: a non-BMP character before a bold run that covers exactly the bold word in UTF-16 units', () => {
@@ -186,7 +208,7 @@ test('superscript-strike: a superscript 2 in m², a superscript footnote mark an
         [['Dipnot işareti', null], ['1', 'true'], [' — düz başvuru: Dipnot işareti1', null]]);
     assert.deepEqual(runsOf(struck.el, content).map(([text, attrs]) => [text, attrs.strikethrough || null]),
         [['Üstü çizili: ', null], ['iptal edilen metin', 'true'], [' — düz başvuru: iptal edilen metin', null]]);
-    assert.ok(content.includes('1. Örnek dipnot metni.'));
+    assert.ok(content.includes('1 Örnek dipnot metni.'));
 });
 
 test('dash-numbering: a "%1-" list written as NUMBER_TYPE_NUMBER_TRE, labelled with what is expected', () => {
@@ -237,6 +259,15 @@ test('header-footer: a header and a footer, each with text and a PNG, and a body
     }
 });
 
+test('page-background: a square behind the text, written as <bgImage> with the margins it leaves, and a body that runs past a page break', () => {
+    const { doc } = parse(samples['page-background'].xml);
+    const background = doc.querySelector('properties > bgImage');
+    assert.deepEqual(['Left', 'Rigt', 'Up', 'Bottom'].map(side => Math.round(Number(background.getAttribute(`bgImage${side}Margin`)))), [100, 100, 300, 147]);
+    assert.equal(Buffer.from(background.getAttribute('bgImageData'), 'base64').readUInt32BE(16), 64);
+    assert.equal(doc.querySelectorAll('image').length, 0);
+    assert.ok(doc.querySelector('elements > page-break'));
+});
+
 /** A paragraph's list attributes, null when it has none */
 const listAttrs = el => (el.hasAttribute('ListId')
     ? [el.getAttribute('NumberType'), el.getAttribute('ListLevel'), el.getAttribute('ListId')]
@@ -273,17 +304,17 @@ test('list-numbering: one ListId across both lists of a shared numbering and an 
     assert.match(numbering, /<w:num w:numId="3"><w:abstractNumId w:val="1"\/>/);
 });
 
-test('list-level-indent: level 0 and 1 items written at LeftIndent 0 though their levels indent them, one at its own 36 pt, between 36 and 72 pt marks', async () => {
+test('list-level-indent: level 0 and 1 items written at the 36 and 72 pt their levels indent them, one at its own 0, under 36 and 72 pt marks', async () => {
     const paragraphs = bodyParagraphs(parse(samples['list-level-indent'].xml)).slice(3);
     assert.deepEqual(paragraphs.map(({ el, text }) => [text, el.getAttribute('LeftIndent'), el.getAttribute('ListLevel'),
         el.hasAttribute('FirstLineIndent')]), [
         ['| ← 36 pt (başvuru / reference)', '36.0', null, false],
         ['| ← 72 pt (başvuru / reference)', '72.0', null, false],
-        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '0.0', '0', false],
-        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '0.0', '1', false],
-        ['düzey 0, paragraf girintisi 36 pt / level 0, paragraph indent 36 pt — Word: 36 pt', '36.0', '0', false]
+        ['düzey 0, kendi girintisi yok / level 0, no indent of its own — Word: 36 pt', '36.0', '0', false],
+        ['düzey 1, kendi girintisi yok / level 1, no indent of its own — Word: 72 pt', '72.0', '1', false],
+        ['düzey 0, paragraf girintisi 0 / level 0, paragraph indent 0 — Word: 0 pt', '0.0', '0', false]
     ]);
-    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items Word shows there don't repeat
+    // One list; its levels set the 36 and 72 pt indents in numbering.xml, which the items themselves don't repeat
     assert.equal(new Set(paragraphs.slice(2).map(({ el }) => el.getAttribute('ListId'))).size, 1);
     const zip = await JSZip.loadAsync(samples['list-level-indent'].docx);
     const numbering = await zip.file('word/numbering.xml').async('string');
@@ -317,7 +348,7 @@ test('tabs-justified: the same 96 pt stop on a left-aligned line, a justified on
     assert.ok(wrapped.text.length > 200, 'long enough to wrap onto several lines');
 });
 
-test('page-number: a two-page body and a footer whose PAGE field the converter leaves out, with Docs.md\'s six pageNumber-* attributes added by the kit', async () => {
+test('page-number: a two-page body and a footer whose PAGE field is written as Docs.md\'s six pageNumber-* attributes, on an empty line of its own', async () => {
     const { docx, xml } = samples['page-number'];
     const { doc, content } = parse(xml);
     const children = [...doc.querySelector('elements').children].map(el => el.localName);
@@ -338,22 +369,11 @@ test('page-number: a two-page body and a footer whose PAGE field the converter l
     assert.deepEqual(DOCUMENTED_PAGE_NUMBER, [...footer.attributes].map(({ name, value }) => [name, value]));
     // The footer text, without the PAGE field's frozen result
     const footerText = [...footer.querySelectorAll('[startOffset]')].map(piece => textOf(piece, content)).join('');
-    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: ');
-    // The source footer holds a PAGE field the generator leaves out
+    assert.equal(footerText, 'ALT BİLGİ — sayfa numarası / page number: \u200B');
+    assert.equal(footer.querySelectorAll('paragraph').length, 2);
+    // The source footer holds the PAGE field
     const zip = await JSZip.loadAsync(docx);
     assert.match(await zip.file('word/footer1.xml').async('string'), /<w:fldSimple w:instr=" PAGE ">/);
-    // The converter's own output writes no pageNumber-* attribute; the kit's edit changes nothing else
-    const converted = (await convert(docx)).xml;
-    assert.doesNotMatch(converted, / pageNumber-[a-zA-Z]+="/);
-    assert.match(converted, /<footer><paragraph/);
-    // The text pool says "<footer>" too; only the element is edited
-    assert.ok(content.includes('(<footer>)'));
-    assert.equal(xml, withDocumentedPageNumber(converted));
-    assert.equal(xml.replace(/ pageNumber-[a-zA-Z]+="[^"]*"/g, ''), converted);
-});
-
-test('withDocumentedPageNumber refuses a content.xml without exactly one <footer>', () => {
-    assert.throws(() => withDocumentedPageNumber(samples['body-newline-a'].xml), /expected one <footer>, found 0/);
 });
 
 test('every editor check is listed for at least one sample', () => {

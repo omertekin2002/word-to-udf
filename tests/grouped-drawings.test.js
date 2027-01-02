@@ -321,3 +321,30 @@ test('a group in a footnote writes every picture in the note and reports the gro
     assert.deepEqual(occurrences(parsed, 'groupedDrawings'),
         [{ example: 'Ek', location: { kind: 'paragraph', paragraph: 1, note: { kind: 'footnote' } } }]);
 });
+
+test('the turns and flips of a group are applied to its pictures, with their own', async () => {
+    const turned = (graphic, attributes) => graphic.replace('<wpg:grpSpPr><a:xfrm>', `<wpg:grpSpPr><a:xfrm${attributes}>`);
+    const { DocxParser } = loadConverter();
+    const turnsOf = async body => {
+        const parser = new DocxParser();
+        const turns = [];
+        parser.cropImage = async (bytes, format, crop, { rotation, flipH, flipV }) => {
+            turns.push([rotation, flipH, flipV]);
+            return new Uint8Array(PNG);
+        };
+        const parsed = await parser.parse(await buildDocx(p(r('Ek') + body), MEDIA));
+        const image = JSON.parse(JSON.stringify(parsed.elements[0].runs)).find(item => item.type === 'image');
+        return { turns, size: [image.width, image.height], codes: findingSummaries(parsed.findings).map(({ code }) => code) };
+    };
+    const inGroup = (groupAttributes, own = '') => drawingRun(turned(group(pic('rId_image1', 100, 50, '', own), 100, 50), groupAttributes), 100, 50);
+    assert.deepEqual(await turnsOf(inGroup(' rot="5400000"')), { turns: [[90, false, false]], size: [50, 100], codes: [] });
+    assert.deepEqual(await turnsOf(inGroup(' rot="5400000"', ' rot="16200000"')), { turns: [], size: [100, 50], codes: [] });
+    assert.deepEqual(await turnsOf(inGroup(' flipH="1"')), { turns: [[0, true, false]], size: [100, 50], codes: [] });
+    // Mirrored by the group, a turn to the right becomes one to the left
+    assert.deepEqual(await turnsOf(inGroup(' flipH="1"', ' rot="5400000"')), { turns: [[270, true, false]], size: [50, 100], codes: [] });
+
+    const vml = (groupStyle, style) => `<w:r><w:pict><v:group style="width:100pt;height:50pt;${groupStyle}" coordsize="200,100">` +
+        `<v:shape style="position:absolute;width:200;height:100;${style}"><v:imagedata r:id="rId_image1"/></v:shape></v:group></w:pict></w:r>`;
+    assert.deepEqual(await turnsOf(vml('rotation:90', '')), { turns: [[90, false, false]], size: [50, 100], codes: [] });
+    assert.deepEqual(await turnsOf(vml('flip:x', 'rotation:180')), { turns: [[180, true, false]], size: [100, 50], codes: [] });
+});

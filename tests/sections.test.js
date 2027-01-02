@@ -49,9 +49,9 @@ test('a section break whose next section starts on a new page writes a page brea
     }
 });
 
-test('a continuous or next-column section break writes no page break', async () => {
-    for (const start of ['continuous', 'nextColumn']) {
-        const result = await convertBody(p(r('Before')) + sectionEnd('End', PORTRAIT_SETUP) + p(r('After')),
+test('a continuous section break writes no page break, nor does a next-column one after columns', async () => {
+    for (const [start, before] of [['continuous', ''], ['continuous', columns(2)], ['nextColumn', columns(2)]]) {
+        const result = await convertBody(p(r('Before')) + sectionEnd('End', PORTRAIT_SETUP + before) + p(r('After')),
             { sectPr: type(start) + PORTRAIT_SETUP });
         assert.deepEqual(order(result), ['Before', 'End', 'After'], start);
     }
@@ -151,16 +151,19 @@ test('a footnote referenced before a section break is written before its page br
 
 // sectionLayout
 
-test('an earlier landscape section in a portrait document is reported where its section ends', async () => {
-    const result = await convertBody(p(r('Dilekçe')) + sectionEnd('Ek tablo', A4_LANDSCAPE + margins()) + p(r('Son')),
+// The text of a document's main section, the longest, whose page setup is written
+const LONGEST = 'Bu bölüm belgenin en uzun bölümüdür';
+
+test('a short landscape section in a portrait document is reported where its section ends', async () => {
+    const result = await convertBody(p(r('Dilekçe')) + sectionEnd('Ek tablo', A4_LANDSCAPE + margins()) + p(r(LONGEST)),
         { sectPr: PORTRAIT_SETUP });
     assert.deepEqual(sectionLayout(result.parsed), { code: 'sectionLayout', count: 1, examples: ['Ek tablo'] });
     assert.deepEqual(occurrences(result.parsed), [{ example: 'Ek tablo', location: { kind: 'paragraph', paragraph: 2 } }]);
-    assert.deepEqual(order(result), ['Dilekçe', 'Ek tablo', 'page-break', 'Son']);
+    assert.deepEqual(order(result), ['Dilekçe', 'Ek tablo', 'page-break', LONGEST]);
 });
 
 test('an earlier section with different margins is reported; the same margins written in other units are not', async () => {
-    const different = await convertBody(sectionEnd('Bölüm', A4_PORTRAIT + margins(1440, 1440, 1440, 2268)) + p(r('Son')),
+    const different = await convertBody(sectionEnd('Bölüm', A4_PORTRAIT + margins(1440, 1440, 1440, 2268)) + p(r(LONGEST)),
         { sectPr: PORTRAIT_SETUP });
     assert.deepEqual(sectionLayout(different.parsed), { code: 'sectionLayout', count: 1, examples: ['Bölüm'] });
 
@@ -168,6 +171,30 @@ test('an earlier section with different margins is reported; the same margins wr
         '<w:pgSz w:w="595.3pt" w:h="841.9pt"/><w:pgMar w:top="1in" w:right="2.54cm" w:bottom="72pt" w:left="25.4mm"/>') +
         p(r('Son')), { sectPr: PORTRAIT_SETUP });
     assert.equal(sectionLayout(same.parsed), undefined);
+});
+
+test('page setups that differ only by rounding are one layout; a real difference is still reported', async () => {
+    const all = value => margins(value, value, value, value);
+    const reported = async setup =>
+        sectionLayout((await convertBody(sectionEnd('Bölüm', setup) + p(r(LONGEST)), { sectPr: A4_PORTRAIT + all(1417) })).parsed) !== undefined;
+    const size = (w, h) => `<w:pgSz w:w="${w}" w:h="${h}"/>`;
+    for (const [setup, expected] of [
+        [A4_PORTRAIT + margins(1417, 1417, 1418, 1417), false],
+        [A4_PORTRAIT + margins(1417, 1427, 1417, 1407), false],
+        [size(11907, 16840) + all(1417), false],
+        [A4_PORTRAIT + margins(1417, 1417, 1417, 1428), true],
+        // 0.5 cm, US Letter, and A4 turned
+        [A4_PORTRAIT + margins(1417, 1417, 1134, 1417), true],
+        [size(12240, 15840) + all(1417), true],
+        [A4_LANDSCAPE + all(1417), true]
+    ]) assert.equal(await reported(setup), expected, setup);
+
+    // Sections a twip apart weigh together against the landscape one, and the margins written are one section's own
+    const { doc } = await convertBody(sectionEnd('x'.repeat(40), A4_PORTRAIT + all(1417)) +
+        sectionEnd('y'.repeat(50), A4_LANDSCAPE + all(1417)) + p(r('z'.repeat(30))), { sectPr: A4_PORTRAIT + margins(1427, 1427, 1427, 1427) });
+    const pageFormat = doc.querySelector('pageFormat');
+    assert.equal(pageFormat.getAttribute('paperOrientation'), '1');
+    assert.deepEqual(['leftMargin', 'rightMargin'].map(name => Math.round(Number(pageFormat.getAttribute(name)))), [71, 71]);
 });
 
 test('a section with more than one column is reported, the final one for the whole document', async () => {
@@ -194,7 +221,7 @@ test('an odd- or even-page section break is written as a plain page break and re
 
 test('sectionLayout is counted once per section', async () => {
     const result = await convertBody(sectionEnd('Bir', A4_LANDSCAPE + margins(720) + columns(2)) + sectionEnd('İki', A4_LANDSCAPE) +
-        p(r('Son')), { sectPr: type('oddPage') + PORTRAIT_SETUP + columns(3) });
+        p(r(LONGEST)), { sectPr: type('oddPage') + PORTRAIT_SETUP + columns(3) });
     assert.deepEqual(sectionLayout(result.parsed), { code: 'sectionLayout', count: 3, examples: ['Bir', 'İki'] });
 });
 
@@ -217,4 +244,67 @@ test('a paragraph left out with its deleted mark writes no section break and rep
         p('', `${deletedMark}<w:sectPr>${A4_LANDSCAPE}</w:sectPr>`) + p(r('Sonra')), { sectPr: PORTRAIT_SETUP });
     assert.deepEqual(order(result), ['Önce', 'Sonra']);
     assert.equal(sectionLayout(result.parsed), undefined);
+});
+
+// The main section: the one page setup written is the one most of the text is laid out in
+
+const pageFormat = xml => /<pageFormat [^>]*\/>/.exec(xml)[0];
+const orientation = ({ xml }) => /paperOrientation="(\d)"/.exec(pageFormat(xml))[1];
+
+test('a short landscape annex at the end leaves the petition portrait, and is reported where it starts', async () => {
+    const result = await convertBody(p(r(LONGEST)) + sectionEnd('İmza', PORTRAIT_SETUP) + p('') + p(r('Ek tablo')),
+        { sectPr: A4_LANDSCAPE + margins() });
+    assert.equal(orientation(result), '1');
+    assert.deepEqual(occurrences(result.parsed), [{ example: 'Ek tablo', location: { kind: 'paragraph', paragraph: 3 } }]);
+    assert.deepEqual(order(result), [LONGEST, 'İmza', 'page-break', '\u200B', 'Ek tablo']);
+});
+
+test('sections with one page setup count together, a table and a picture count, and the first of equals wins', async () => {
+    const split = await convertBody(sectionEnd(LONGEST, PORTRAIT_SETUP) + sectionEnd('Ek tablo uzun, daha da uzun bir ek tablodur bu', A4_LANDSCAPE + margins()) +
+        p(r(LONGEST)), { sectPr: PORTRAIT_SETUP });
+    assert.equal(orientation(split), '1');
+
+    const table = `<w:tbl><w:tr><w:tc>${p(r(LONGEST))}</w:tc></w:tr></w:tbl>`;
+    const annex = await convertBody(sectionEnd('Kısa', PORTRAIT_SETUP) + table, { sectPr: A4_LANDSCAPE + margins() });
+    assert.equal(orientation(annex), '0');
+
+    const equal = await convertBody(sectionEnd('Bir', PORTRAIT_SETUP) + p(r('İki')), { sectPr: A4_LANDSCAPE + margins() });
+    assert.equal(orientation(equal), '1');
+});
+
+test('the orientation is the page\'s real one when w:orient says otherwise', async () => {
+    for (const [pgSz, expected] of [['<w:pgSz w:w="11906" w:h="16838" w:orient="landscape"/>', '1'],
+        ['<w:pgSz w:w="16838" w:h="11906"/>', '0'], ['<w:pgSz w:orient="landscape"/>', '0']]) {
+        assert.equal(orientation(await convertBody(p(r('Metin')), { sectPr: pgSz + margins() })), expected, pgSz);
+    }
+});
+
+test('a section Word can\'t go on with on the same page starts a new one: another orientation, or a next column after one column', async () => {
+    const turned = await convertBody(sectionEnd('Dilekçe', PORTRAIT_SETUP) + p(r('Tablo')), { sectPr: type('continuous') + A4_LANDSCAPE + margins() });
+    assert.deepEqual(order(turned), ['Dilekçe', 'page-break', 'Tablo']);
+    const nextColumn = await convertBody(sectionEnd('Bir', PORTRAIT_SETUP) + p(r('İki')), { sectPr: type('nextColumn') + PORTRAIT_SETUP });
+    assert.deepEqual(order(nextColumn), ['Bir', 'page-break', 'İki']);
+    // Other margins or paper sizes go on
+    const margin = await convertBody(sectionEnd('Bir', PORTRAIT_SETUP) + p(r('İki')), { sectPr: type('continuous') + A4_PORTRAIT + margins(720) });
+    assert.deepEqual(order(margin), ['Bir', 'İki']);
+});
+
+test('a column break starts a page in a section with one column, whatever the other sections have', async () => {
+    const COLUMN_BREAK = '<w:r><w:br w:type="column"/></w:r>';
+    const body = p(r('Bir') + COLUMN_BREAK + r('İki')) + sectionEnd('Üç', PORTRAIT_SETUP) + p(r('Sol') + COLUMN_BREAK + r('Sağ'));
+    const result = await convertBody(body, { sectPr: type('continuous') + PORTRAIT_SETUP + columns(2) });
+    assert.deepEqual(order(result), ['Bir', 'page-break', 'İki', 'Üç', 'Sol\nSağ']);
+});
+
+test('margins and offsets a document leaves out are an inch and half an inch; the ones it sets stay, 0 too, with the gutter added', async () => {
+    const expected = (left, right, top, header) => `<pageFormat mediaSizeName="1" leftMargin="${left}" rightMargin="${right}" topMargin="${top}" ` +
+        `bottomMargin="72.0" paperOrientation="1" headerFOffset="${header}" footerFOffset="36.0" />`;
+    for (const [sectPr, format] of [
+        [undefined, expected('72.0', '72.0', '72.0', '36.0')],
+        [A4_PORTRAIT, expected('72.0', '72.0', '72.0', '36.0')],
+        ['<w:pgMar w:top="0" w:right="1000" w:header="0" w:gutter="200"/>', expected('82.0', '50.0', '0.0', '0.0')]
+    ]) {
+        const { xml } = await convertBody(p(r('Metin')), { sectPr });
+        assert.equal(pageFormat(xml), format, sectPr);
+    }
 });

@@ -6,7 +6,7 @@ const { convertBody, textOf } = require('./helpers');
 // numbering.xml, or a package with no numbering part, names no list: Word and LibreOffice draw no
 // marker, so the paragraph is written as a plain paragraph, with no list attributes and no note.
 // A w:num whose w:abstractNumId names no w:abstractNum, a level the list doesn't define and an
-// unreadable numbering.xml keep the numId guess (an even numId is a bullet, an odd one a number)
+// unreadable numbering.xml are numbered 1., 2.
 // and are reported as listMarkers.
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
@@ -86,13 +86,13 @@ test('a paragraph whose list doesn\'t exist keeps its text, run formatting, alig
     }
 });
 
-test('a w:num whose abstract numbering doesn\'t exist, and a level the list doesn\'t define, keep the numId guess and are reported', async () => {
-    // List 3 has no abstract numbering (odd: a number); list 1 defines only level 0, not level 3
+test('a w:num whose abstract numbering doesn\'t exist, and a level the list doesn\'t define, are numbered 1., 2. and reported', async () => {
+    // List 3 has no abstract numbering ; list 1 defines only level 0, not level 3
     for (const [numId, ilvl] of [[3, 0], [1, 3]]) {
         const { doc, content, parsed } = await convertIn(numId, ilvl, { numbering: NUMBERING });
         for (const text of ['Gövde', 'Hücre', 'Stil']) {
             assert.deepEqual(listAttributes(paragraphOf(doc, content, text)), {
-                Numbered: 'true', NumberType: 'NUMBER_TYPE_NUMBER_TRE', ListLevel: String(ilvl), ListId: String(numId)
+                Numbered: 'true', NumberType: 'NUMBER_TYPE_NUMBER_DOT', ListLevel: String(ilvl), ListId: String(numId)
             }, `${numId}/${ilvl} ${text}`);
         }
         const found = occurrences(parsed, 'listMarkers');
@@ -100,10 +100,10 @@ test('a w:num whose abstract numbering doesn\'t exist, and a level the list does
         assert.deepEqual(found.find(o => o.example === 'Hücre').location, { kind: 'cell', table: 1, row: 1, cell: 1 });
     }
 
-    // An even numId whose abstract numbering doesn't exist is a guessed bullet
+    // Whatever the numId's parity
     const { doc, content, parsed } = await convertBody(item('Madde', 4), { numbering: num(4, 7) });
     assert.deepEqual(listAttributes(paragraphOf(doc, content, 'Madde')),
-        { Bulleted: 'true', BulletType: 'BULLET_TYPE_ELLIPSE', ListLevel: '0', ListId: '4' });
+        { Numbered: 'true', NumberType: 'NUMBER_TYPE_NUMBER_DOT', ListLevel: '0', ListId: '4' });
     assert.deepEqual(occurrences(parsed, 'listMarkers').map(o => o.example), ['Madde']);
 });
 

@@ -99,7 +99,7 @@ test('a cropped JPEG stays JPEG, and each edge of a:srcRect is read, a missing o
     assert.deepEqual(parsed.findings, []);
 });
 
-test('percentage-string a:srcRect edges ("50%", "12.5%", "-10%", "0%") are cropped or reported the same as thousandths', async () => {
+test('percentage-string a:srcRect edges ("50%", "12.5%", "-10%", "0%") are applied the same as thousandths', async () => {
     const { calls, cropImage } = fakeCropper();
     const { doc, parsed } = await convertWith(cropImage,
         p(picture('rId_photo', srcRect({ r: '50%', t: '12.5%', b: '0%' }))) +
@@ -107,10 +107,46 @@ test('percentage-string a:srcRect edges ("50%", "12.5%", "-10%", "0%") are cropp
         p(r('Dolgu') + picture('rId_photo', srcRect({ l: '-10%', r: '20%' }))),
         { media: { 'photo.png': PNG } });
     const crop = { left: 0, top: 0.125, right: 0.5, bottom: 0 };
-    assert.deepEqual(calls, [{ data: base64(PNG), format: 'PNG', crop }]);
-    assert.deepEqual(images(doc).map(image => image.data), [base64(cropped('PNG', crop)), base64(PNG), base64(PNG)]);
-    assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
-        [['Dolgu', 3]]);
+    const padded = { left: -0.1, top: 0, right: 0.2, bottom: 0 };
+    assert.deepEqual(calls.map(call => call.crop), [crop, padded]);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(cropped('PNG', crop)), base64(PNG), base64(cropped('PNG', padded))]);
+    assert.deepEqual(parsed.findings, []);
+});
+
+/** A shape filled with a picture stretched with the given a:fillRect offsets, as Format Shape › Picture fill gives */
+const filledShape = (rId, offsets, crop = '') => '<w:r><w:drawing><wp:inline><wp:extent cx="952500" cy="952500"/>' +
+    '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:wsp><wps:spPr>' +
+    '<a:xfrm><a:off x="0" y="0"/><a:ext cx="952500" cy="952500"/></a:xfrm><a:prstGeom prst="rect"/>' +
+    `<a:blipFill><a:blip r:embed="${rId}"/>${crop}<a:stretch><a:fillRect ${offsets}/></a:stretch></a:blipFill></wps:spPr><wps:bodyPr/></wps:wsp>` +
+    '</a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
+
+test('the part of a picture that negative fill offsets put outside its shape is cut off, inside its own crop', async () => {
+    const media = { media: { 'photo.png': PNG } };
+    const cropOf = async run => {
+        const { calls, cropImage } = fakeCropper();
+        const { parsed, doc } = await convertWith(cropImage, p(r('Kroki') + run), media);
+        assert.deepEqual(parsed.findings, []);
+        assert.deepEqual(images(doc).map(({ width, height }) => [width, height]), [['75', '75']]);
+        return calls.map(({ crop }) => crop);
+    };
+    const none = { left: 0, top: 0, right: 0, bottom: 0 };
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'r="-100000"')), [{ ...none, right: 0.5 }]);
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'l="-50%" r="-50%"')), [{ ...none, left: 0.25, right: 0.25 }]);
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 't="-300000"')), [{ ...none, top: 0.75 }]);
+    // The offsets move what the crop leaves: half of the left half
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'r="-100000"', RIGHT_HALF)), [{ ...none, right: 0.75 }]);
+    // Moved to the left: one half is outside, and room is left on the right
+    assert.deepEqual(await cropOf(filledShape('rId_photo', 'l="-50000" r="50000"')), [{ ...none, left: 0.5 }]);
+    // A pic:pic has the same fill
+    const own = picture('rId_photo').replace('<a:fillRect/>', '<a:fillRect b="-100000"/>');
+    assert.deepEqual(await cropOf(own), [{ ...none, bottom: 0.5 }]);
+    // Room around the picture hides nothing, nor does an offset that leaves no picture
+    for (const offsets of ['', 'l="0" r="0%"', 'l="10000" r="10000"', 'l="150000" r="-50000"']) {
+        assert.deepEqual(await cropOf(filledShape('rId_photo', offsets)), [], offsets);
+    }
+    // Not cut without a cropper, and so noted
+    const { parsed } = await convertWith(undefined, p(r('Kroki') + filledShape('rId_photo', 'r="-100000"')), media);
+    assert.deepEqual(parsed.findings.map(({ code, count }) => [code, count]), [['croppedImages', 1]]);
 });
 
 test('each drawing of one media part gets its own crop; an uncropped one keeps the original; a repeated crop is cut once', async () => {
@@ -161,7 +197,7 @@ for (const [name, cropImage] of [
     });
 }
 
-test('a crop that pads outward or leaves nothing, or a cropped TIFF, is reported and never cut', async () => {
+test('a crop that pads outward is applied; one that leaves nothing, or of a TIFF, is reported and never cut', async () => {
     const { calls, cropImage } = fakeCropper();
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Dolgu') + picture('rId_photo', srcRect({ l: -10000, r: 20000 }))) +
@@ -169,24 +205,29 @@ test('a crop that pads outward or leaves nothing, or a cropped TIFF, is reported
         p(r('Dikey') + picture('rId_photo', srcRect({ t: 70000, b: 50000 }))) +
         p(r('Faks') + picture('rId_fax', RIGHT_HALF)),
         { media: { 'photo.png': PNG, 'fax.tif': TIFF } });
-    assert.deepEqual(calls, []);
-    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG), base64(TIFF)]);
+    const padded = { left: -0.1, top: 0, right: 0.2, bottom: 0 };
+    assert.deepEqual(calls.map(call => call.crop), [padded]);
+    assert.deepEqual(images(doc).map(image => image.data), [base64(cropped('PNG', padded)), base64(PNG), base64(PNG), base64(TIFF)]);
     assert.deepEqual(codes(parsed), ['unsupportedImage', 'croppedImages']);
     assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
-        [['Dolgu', 1], ['Boş', 2], ['Dikey', 3], ['Faks', 4]]);
+        [['Boş', 2], ['Dikey', 3], ['Faks', 4]]);
 });
 
-test('a VML picture cropped with v:imagedata crop attributes is reported, not cut; one with zero crops is not', async () => {
+test('a VML picture cropped with v:imagedata crop attributes is cut; one with zero crops is kept, one that can\'t be read reported', async () => {
     const { calls, cropImage } = fakeCropper();
     const { doc, parsed } = await convertWith(cropImage,
         p(r('Eski resim') + vmlPicture('rId_photo', 'cropleft="10923f" cropbottom=".25"')) +
         p(r('Kırpılmamış') + vmlPicture('rId_photo', 'cropright="0" croptop="0f"')) +
-        p(r('Yüzde') + vmlPicture('rId_photo', 'croptop="5%"')),
+        p(r('Yüzde') + vmlPicture('rId_photo', 'croptop="5%"')) +
+        p(r('Okunamayan') + vmlPicture('rId_photo', 'croptop="çok"')),
         { media: { 'photo.png': PNG } });
-    assert.deepEqual(calls, []);
-    assert.deepEqual(images(doc).map(image => image.data), [base64(PNG), base64(PNG), base64(PNG)]);
+    const first = { left: 10923 / 65536, top: 0, right: 0, bottom: 0.25 };
+    const percent = { left: 0, top: 0.05, right: 0, bottom: 0 };
+    assert.deepEqual(calls.map(call => call.crop), [first, percent]);
+    assert.deepEqual(images(doc).map(image => image.data),
+        [base64(cropped('PNG', first)), base64(PNG), base64(cropped('PNG', percent)), base64(PNG)]);
     assert.deepEqual(croppedNotes(parsed)[0].occurrences.map(({ example, location }) => [example, location.paragraph]),
-        [['Eski resim', 1], ['Yüzde', 3]]);
+        [['Okunamayan', 4]]);
 });
 
 test('cropped pictures in a table cell, a text box and the header are cut; a failing crop is reported in the cell or header', async () => {

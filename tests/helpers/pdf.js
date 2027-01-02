@@ -13,13 +13,15 @@ const A4 = [595.28, 841.89];
 // Every letter is half the font size wide and a space a quarter, so tests can work out positions
 const LETTER = 0.5;
 const SPACE = 0.25;
-const widthOf = (text, size) => Array.from(text).reduce((width, char) => width + (char === ' ' ? SPACE : LETTER) * size, 0);
+const widthOf = (text, size) => Array.from(text).reduce((width, char) => width + (char === ' ' || char === '\u00A0' ? SPACE : LETTER) * size, 0);
 
 // The Turkish letters WinAnsiEncoding lacks, at codes it leaves to others, by their glyph names
 const TURKISH = { 'Ğ': [0xD0, 'Gbreve'], 'İ': [0xDD, 'Idotaccent'], 'Ş': [0xDE, 'Scedilla'], 'ğ': [0xF0, 'gbreve'], 'ı': [0xFD, 'dotlessi'], 'ş': [0xFE, 'scedilla'] };
 // A few Hebrew and Arabic letters, at codes WinAnsiEncoding has punctuation at
 const RIGHT_TO_LEFT = Object.fromEntries(Array.from('אבגדםشركة', (char, i) =>
     [char, [0x82 + i, `uni${char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`]]));
+// The hyphen browsers write where they split a word
+const HYPHEN = { '\u2010': [0x95, 'uni2010'] };
 const FONTS = { T: 'Times-Roman', B: 'Times-Bold', I: 'Times-Italic', H: 'Helvetica' };
 
 const latin1 = text => Buffer.from(text, 'latin1');
@@ -27,7 +29,7 @@ const latin1 = text => Buffer.from(text, 'latin1');
 /** A string's bytes in the fonts below, as a PDF hex string */
 function encode(text) {
     const codes = Array.from(text, char => {
-        const named = TURKISH[char] || RIGHT_TO_LEFT[char];
+        const named = TURKISH[char] || RIGHT_TO_LEFT[char] || HYPHEN[char];
         if (named) return named[0];
         const code = char.codePointAt(0);
         if (code > 0xFF) throw new Error(`No code for ${char}`);
@@ -46,6 +48,7 @@ class PdfPage {
         this.operators = [];
         this.annotations = [];
         this.images = [];
+        this.pictures = [];
     }
 
     /** Text whose baseline starts at x, y. `mode` 3 is invisible, as under a scan */
@@ -54,6 +57,31 @@ class PdfPage {
         // Each word placed on its own when the spaces are stretched, as word processors do
         this.operators.push(`BT /${font} ${size} Tf ${mode} Tr ${color || '0 0 0'} rg ${wordSpacing} Tw ` +
             `${cos} ${sin} ${-sin} ${cos} ${x} ${this.height - y} Tm ${encode(text)} Tj ET`);
+        return this;
+    }
+
+    /** Text by its codes, in a font of the test's own (see buildPdf); `state` holds operators to set first */
+    codes(x, y, codes, { font = 'C', size = 12, state = '0 g', scale = 1, bytes = 2 } = {}) {
+        const hex = codes.map(code => code.toString(16).padStart(bytes * 2, '0')).join('');
+        this.operators.push(`q ${state} BT /${font} ${size} Tf ${scale} 0 0 1 ${x} ${this.height - y} Tm <${hex}> Tj ET Q`);
+        return this;
+    }
+
+    /** Any operators, in the PDF's own coordinates */
+    draw(operators) {
+        this.operators.push(operators);
+        return this;
+    }
+
+    /**
+     * Words with no space characters, `gap` apart, and letters `spacing` apart: how many programs
+     * write condensed, justified or letter-spaced text. `spaces` draws the space characters too
+     */
+    spread(x, y, text, { gap = 3, spacing = 0, spaces = false, size = 12, ...options } = {}) {
+        for (const char of text) {
+            if (char !== ' ' || spaces) this.text(x, y, char, { size, ...options });
+            x += char === ' ' ? gap : widthOf(char, size) + spacing;
+        }
         return this;
     }
 
@@ -118,10 +146,59 @@ class PdfPage {
         return this;
     }
 
+    /**
+     * A gray picture of its own, drawn in a box
+     * @param {Object} options - columns and rows; gray(column, row): 0 to 255; alpha(column, row): how
+     *   solid it is there, all of it if left out; isBroken: write data that can't be decoded; isMissing:
+     *   draw one the file doesn't hold
+     */
+    picture(x0, y0, x1, y1, { columns = 60, rows = 80, gray = () => 0, alpha = null, isBroken = false, isMissing = false } = {}) {
+        const pixels = value => Buffer.from(Array.from({ length: columns * rows }, (_, i) => value(i % columns, Math.floor(i / columns))));
+        this.pictures.push({ columns, rows, isBroken, isMissing, data: pixels(gray), mask: alpha && pixels(alpha) });
+        this.operators.push(`q ${x1 - x0} 0 0 ${y1 - y0} ${x0} ${this.height - y1} cm /P${this.pictures.length} Do Q`);
+        return this;
+    }
+
+    /** Operators as a PDF has them, with y up from the bottom edge */
+    raw(operators) {
+        this.operators.push(operators);
+        return this;
+    }
+
     annotate(dictionary) {
         this.annotations.push(dictionary);
         return this;
     }
+}
+
+/** The code a numbered font has for a character: its place in the font, as TrueType fonts have it */
+const numberOf = char => (char.codePointAt(0) < 0x7F ? char.codePointAt(0) - 29 : 0x120 + char.codePointAt(0) % 0x80);
+const numbersOf = text => Array.from(text, numberOf);
+
+/**
+ * A composite font, whose codes only its ToUnicode map says the letters of
+ * @param {?Object<number, string>} map - Text by code; null for a font without a map
+ * @param {Object} [options]
+ * @param {Object<number, number>} [options.widths] - By code, in thousandths; others are 500
+ * @param {string} [options.name]
+ * @param {string} [options.encoding]
+ * @param {string} [options.more] - More entries of the descendant font
+ * @returns {{font: string, objects: Object}} For buildPdf
+ */
+function compositeFont(map, { widths = {}, name = 'Ornek', encoding = '/Identity-H', more = '' } = {}) {
+    const hex = (value, length = 4) => value.toString(16).padStart(length, '0');
+    const utf16 = text => Array.from({ length: text.length }, (_, i) => hex(text.charCodeAt(i))).join('');
+    const rows = Object.entries(map || {}).map(([code, text]) => `<${hex(Number(code))}> <${utf16(text)}>`);
+    const cmap = `/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def ` +
+        `1 begincodespacerange <0000> <ffff> endcodespacerange ${rows.length} beginbfchar ${rows.join('\n')} endbfchar endcmap end end`;
+    const ordering = encoding === '/Identity-H' || encoding === '/Identity-V' ? '/Registry (Adobe) /Ordering (Identity)' : '/Registry (Adobe) /Ordering (Japan1)';
+    return {
+        font: `<< /Type /Font /Subtype /Type0 /BaseFont /${name} /Encoding ${encoding} /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 ` +
+            `/BaseFont /${name} /CIDSystemInfo << ${ordering} /Supplement 0 >> /DW 500 /W [${Object.entries(widths).map(([code, width]) => `${code} [${width}]`).join(' ')}] ` +
+            `/FontDescriptor << /Type /FontDescriptor /FontName /${name} /Flags 4 /FontBBox [0 -200 1000 800] /ItalicAngle 0 /Ascent 800 /Descent -200 /CapHeight 700 /StemV 80 >> ${more} >>] ` +
+            `${map ? `/ToUnicode @${name}Map` : ''} >>`,
+        objects: map ? { [`${name}Map`]: { dictionary: '', data: cmap } } : {}
+    };
 }
 
 /**
@@ -131,32 +208,52 @@ class PdfPage {
  * @param {boolean} [options.misread] - Leave out what says which Turkish letters the codes are
  * @param {boolean} [options.locked] - Encrypt it, so it asks for a password
  * @param {string} [options.catalog] - More entries of the document catalog
+ * @param {Object<string, string>} [options.fonts] - More fonts, by the name pages use
+ * @param {string} [options.resources] - More entries of every page's resources
+ * @param {Object<string, string|{dictionary: string, data: string}>} [options.objects] - More objects,
+ *   or streams, by name: `@name` in them, in fonts, resources, annotations or the catalog refers to one, and
+ *   pages draw the one named Own with `/Own Do`
  * @returns {Buffer}
  */
-function buildPdf(pages, { misread = false, locked = false, catalog = '' } = {}) {
+function buildPdf(pages, { misread = false, locked = false, catalog = '', fonts: ownFonts = {}, resources = '', objects: ownObjects = {} } = {}) {
     const objects = [];
     const add = body => objects.push(body);
     const stream = (dictionary, data) => Buffer.concat([latin1(`<< ${dictionary} /Length ${data.length} >>\nstream\n`), data, latin1('\nendstream')]);
     const fontIds = {};
     add(''); // The catalog and the page tree, written once their references are known
     add('');
-    const widths = Array.from({ length: 224 }, (_, i) => (i === 0 ? SPACE : LETTER) * 1000).join(' ');
-    const differences = [...Object.values(RIGHT_TO_LEFT), ...Object.values(TURKISH)].map(([code, name]) => `${code} /${name}`).join(' ');
+    const widths = Array.from({ length: 224 }, (_, i) => (i === 0 || i === 0xA0 - 32 ? SPACE : LETTER) * 1000).join(' ');
+    const differences = [...Object.values(RIGHT_TO_LEFT), ...Object.values(HYPHEN), ...Object.values(TURKISH)].map(([code, name]) => `${code} /${name}`).join(' ');
     for (const [name, base] of Object.entries(FONTS)) {
         const encoding = misread ? '/WinAnsiEncoding' : `<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [${differences}] >>`;
         fontIds[name] = add(`<< /Type /Font /Subtype /Type1 /BaseFont /${base} /FirstChar 32 /LastChar 255 /Widths [${widths}] /Encoding ${encoding} >>`);
     }
+    // Numbered before they are written, as they can refer to each other
+    const ownIds = Object.fromEntries(Object.keys(ownObjects).map(name => [name, add('')]));
+    const resolve = body => body.replace(/@([\w-]+)/g, (reference, name) => (ownIds[name] ? `${ownIds[name]} 0 R` : reference));
+    for (const [name, body] of Object.entries(ownObjects)) {
+        objects[ownIds[name] - 1] = typeof body === 'string' ? resolve(body) : stream(resolve(body.dictionary), latin1(body.data));
+    }
+    for (const [name, body] of Object.entries(ownFonts)) fontIds[name] = add(resolve(body));
     const image = add(stream('/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8', Buffer.from([0, 128, 200, 60])));
     const shading = add('<< /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 600 0] /Extend [true true] ' +
         '/Function << /FunctionType 2 /Domain [0 1] /C0 [0 0 0.5] /C1 [0 0 0.2] /N 1 >> >>');
     const fonts = Object.entries(fontIds).map(([name, id]) => `/${name} ${id} 0 R`).join(' ');
     const kids = pages.map(page => {
         const content = add(stream('', latin1(page.operators.join('\n'))));
-        const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${dictionary} >>`)} 0 R`);
+        const annotations = page.annotations.map(dictionary => `${add(`<< /Type /Annot ${resolve(dictionary)} >>`)} 0 R`);
+        const gray = '/Type /XObject /Subtype /Image /ColorSpace /DeviceGray /BitsPerComponent 8';
+        const pictures = page.pictures.map(({ columns, rows, data, mask, isBroken, isMissing }, i) => {
+            if (isMissing) return '';
+            const size = `/Width ${columns} /Height ${rows}`;
+            const solid = mask ? `/SMask ${add(stream(`${gray} ${size}`, mask))} 0 R` : '';
+            const body = isBroken ? stream(`${gray} ${size} /Filter /DCTDecode`, latin1('not a picture')) : stream(`${gray} ${size} ${solid}`, data);
+            return `/P${i + 1} ${add(body)} 0 R`;
+        }).join(' ');
         return add(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${page.width} ${page.height}] /Rotate ${page.rotate} ` +
-            `/Resources << /Font << ${fonts} >> /XObject << /Im ${image} 0 R >> /Shading << /Sh ${shading} 0 R >> >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
+            `/Resources << /Font << ${fonts} >> /ExtGState << /Pale << /ca 0.1 /CA 0.1 >> >> /XObject << /Im ${image} 0 R ${pictures} ${ownIds.Own ? `/Own ${ownIds.Own} 0 R` : ''} >> /Shading << /Sh ${shading} 0 R >> ${resolve(resources)} >> /Contents ${content} 0 R /Annots [${annotations.join(' ')}] >>`);
     });
-    objects[0] = `<< /Type /Catalog /Pages 2 0 R ${catalog} >>`;
+    objects[0] = `<< /Type /Catalog /Pages 2 0 R ${resolve(catalog)} >>`;
     objects[1] = `<< /Type /Pages /Kids [${kids.map(id => `${id} 0 R`).join(' ')}] /Count ${kids.length} >>`;
     let trailer = '/Root 1 0 R';
     if (locked) {
@@ -217,4 +314,4 @@ async function convertPdf(pdf, options) {
     };
 }
 
-module.exports = { PdfPage, buildPdf, convertPdf, loadLibrary, widthOf };
+module.exports = { PdfPage, buildPdf, compositeFont, convertPdf, loadLibrary, numbersOf, numberOf, widthOf };

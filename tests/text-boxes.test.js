@@ -89,13 +89,14 @@ test('a text box whose text is all hidden, deleted or empty gives no note', asyn
     }
 });
 
-test('a text box in the header gives no textBoxes note: headersFooters covers it', async () => {
-    const { parsed } = await convertBody(p(r('Gövde')), {
+test('a text box in the header is written after the paragraph anchoring it, once, and reported there', async () => {
+    const { content, parsed } = await convertBody(p(r('Gövde')), {
         sectPr: '<w:headerReference w:type="default" r:id="rIdHeader1"/>',
         parts: [{ name: 'header1.xml', root: 'hdr', type: 'header', id: 'rIdHeader1', inner: p(r('Büro') + alternateBox(p(r(STAMP)))) }]
     });
-    assert.ok(!codes(parsed).includes('textBoxes'), JSON.stringify(plain(parsed.findings)));
-    assert.ok(codes(parsed).includes('headersFooters'));
+    assert.equal(content, `Büro${STAMP}Gövde`);
+    assert.deepEqual(plain(parsed.findings), [{ code: 'textBoxes', count: 1, examples: [STAMP],
+        occurrences: [{ example: STAMP, location: { kind: 'header' } }] }]);
 });
 
 test('a text box nested in another is reported on its own, and the outer one only when it shows text of its own', async () => {
@@ -110,6 +111,115 @@ test('a text box nested in another is reported on its own, and the outer one onl
     // An outer box that only holds the inner one shows nothing of its own
     const onlyInner = await convertBody(p(r(HEADING) + run(anchoredBox(p(inner)))));
     assert.deepEqual(findingSummaries(onlyInner.parsed.findings), [{ code: 'textBoxes', count: 1, examples: ['İç kutu'] }]);
+});
+
+const pageBreak = '<w:r><w:br w:type="page"/></w:r>';
+/** The body's elements in order: each paragraph's text, and '=' for a page break */
+const flow = ({ doc, content }) => [...doc.querySelector('elements').children].map(el => el.localName === 'page-break' ? '='
+    : [...el.querySelectorAll('[startOffset]')].map(part => content.substr(+part.getAttribute('startOffset'), +part.getAttribute('length'))).join(''));
+
+test('a text box anchored before a page break in its paragraph is written on the page of its anchor', async () => {
+    const box = alternateBox(p(r('Kapak')) + p(r('Kılavuz')));
+    const last = alternateBox(p(r('Son kutu')));
+    for (const [name, body, expected] of [
+        ['only the break after it', p(box + pageBreak), ['Kapak', 'Kılavuz', '=', 'Bölüm']],
+        ['VML', p(run(vmlBox(p(r('Kapak')))) + pageBreak), ['Kapak', '=', 'Bölüm']],
+        ['in one run', p(`<w:r>${anchoredBox(p(r('Kapak')))}<w:br w:type="page"/></w:r>`), ['Kapak', '=', 'Bölüm']],
+        ['text on both sides', p(r('Önce ') + box + r('sonra') + pageBreak + r('yeni sayfa')), ['Önce sonra', 'Kapak', 'Kılavuz', '=', 'yeni sayfa', 'Bölüm']],
+        ['a box on each page', p(r('Bir') + box + pageBreak + r('iki') + last), ['Bir', 'Kapak', 'Kılavuz', '=', 'iki', 'Son kutu', 'Bölüm']],
+        ['between two breaks', p(r('Bir') + pageBreak + box + pageBreak + r('iki')), ['Bir', '=', 'Kapak', 'Kılavuz', '=', 'iki', 'Bölüm']],
+        ['after the break', p(pageBreak + box), ['=', 'Kapak', 'Kılavuz', 'Bölüm']],
+        ['a column break, which ends the page', p(box + '<w:r><w:br w:type="column"/></w:r>'), ['Kapak', 'Kılavuz', '=', 'Bölüm']],
+        ['only where Word last broke the page', p(r('Bir') + box + '<w:r><w:lastRenderedPageBreak/></w:r>' + r(' iki')), ['Bir iki', 'Kapak', 'Kılavuz', 'Bölüm']]
+    ]) {
+        const converted = await convertBody(body + p(r('Bölüm')));
+        assert.deepEqual(flow(converted), expected, name);
+        assert.deepEqual([...new Set(occurrences(converted.parsed, 'textBoxes').map(o => o.location.paragraph))], [1], name);
+    }
+    // Joined to the next paragraph over a hidden mark
+    const joined = await convertBody('<w:p><w:pPr><w:rPr><w:vanish/><w:specVanish/></w:rPr></w:pPr>' + r('Bir ') + box + '</w:p>' +
+        p(r('iki') + pageBreak + r('üç')) + p(r('Bölüm')));
+    assert.deepEqual(flow(joined), ['Bir iki', 'Kapak', 'Kılavuz', '=', 'üç', 'Bölüm']);
+});
+
+test('a numbered paragraph cut at a page break behind its text box keeps one number', async () => {
+    const numbering = '<w:abstractNum w:abstractNumId="1"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/></w:lvl></w:abstractNum>' +
+        '<w:num w:numId="1"><w:abstractNumId w:val="1"/></w:num>';
+    const item = inner => `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr>${inner}</w:p>`;
+    const box = alternateBox(p(r('Kutu')));
+    const converted = await convertBody(item(r('Bir') + box + pageBreak + r('devamı')) + item(r('İki')) + item(box + pageBreak + r('Üç')), { numbering });
+    assert.deepEqual(flow(converted), ['Bir', 'Kutu', '=', 'devamı', 'İki', 'Kutu', '=', 'Üç']);
+    assert.deepEqual([...converted.doc.querySelectorAll('elements > paragraph')].map(el => el.hasAttribute('ListId')),
+        [true, false, false, true, false, true]);
+});
+
+test('a page break in a text box or frame of the body is a line break between its words, and ends no page', async () => {
+    const framed = inner => `<w:p><w:pPr><w:framePr w:w="3000" w:hAnchor="page" w:x="1000" w:y="2000"/></w:pPr>${inner}</w:p>`;
+    for (const [name, body, expected] of [
+        ['DrawingML', p(r('Çapa') + run(anchoredBox(p(r('iki') + pageBreak + r('üç'))))), ['Çapa', 'iki\nüç', 'Bölüm']],
+        ['VML', p(r('Çapa') + run(vmlBox(p(r('iki') + pageBreak + r('üç'))))), ['Çapa', 'iki\nüç', 'Bölüm']],
+        ['frame', framed(r('iki') + pageBreak + r('üç')), ['iki\nüç', 'Bölüm']],
+        ['last in the box', p(r('Çapa') + run(anchoredBox(p(r('iki') + pageBreak)))), ['Çapa', 'iki', 'Bölüm']],
+        ['alone in the box', p(r('Çapa') + run(anchoredBox(p(r('iki')) + p(pageBreak)))), ['Çapa', 'iki', 'Bölüm']]
+    ]) {
+        assert.deepEqual(flow(await convertBody(body + p(r('Bölüm')))), expected, name);
+    }
+});
+
+/** A text box of the given size in points, floating beside the line, with the given wps:bodyPr */
+const sizedBox = (content, { width = 150, height = 24, body = '<wps:bodyPr><a:noAutofit/></wps:bodyPr>', xfrm = '', txbx = '' } = {}) =>
+    '<w:r><w:drawing><wp:anchor simplePos="0" relativeHeight="5" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">' +
+    '<wp:positionH relativeFrom="column"><wp:posOffset>0</wp:posOffset></wp:positionH><wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>' +
+    `<wp:extent cx="${width * 12700}" cy="${height * 12700}"/><wp:wrapSquare wrapText="bothSides"/><a:graphic><a:graphicData uri="${SHAPE_URI}">` +
+    `<wps:wsp><wps:spPr>${xfrm}<a:prstGeom prst="rect"/></wps:spPr><wps:txbx${txbx}><w:txbxContent>${content}</w:txbxContent></wps:txbx>${body}</wps:wsp>` +
+    '</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>';
+const sizedVml = (content, { width = 150, height = 24, style = '', boxStyle = '', inset = '' } = {}) =>
+    `<w:r><w:pict><v:rect style="position:absolute;width:${width}pt;height:${height}pt;${style}"><v:textbox style="${boxStyle}"${inset}>` +
+    `<w:txbxContent>${content}</w:txbxContent></v:textbox></v:rect></w:pict></w:r>`;
+
+test('a text box of a fixed size whose text goes on below its edge is reported, its text kept and not quoted', async () => {
+    const lines = p(r('GÖRÜNEN SATIR')) + p(r('YARIM SATIR')) + p(r('SIĞMAYAN SATIR'));
+    const long = p(r('Davacı vekili olarak duruşma gününün taraflara bildirilmesini talep ederiz. '.repeat(3)));
+    for (const [name, box] of [
+        ['paragraphs', sizedBox(lines)],
+        ['no autofit element', sizedBox(lines, { body: '<wps:bodyPr/>' })],
+        ['a wrapped line', sizedBox(long, { height: 40 })],
+        ['a tick box', sizedBox(lines, { width: 15, height: 14 })],
+        ['VML', sizedVml(lines)],
+        ['a table in it', sizedBox(tbl([[p(r('Bir')), p(r('İki'))], [p(r('Üç')), p(r('Dört'))], [p(r('Beş')), p(r('Altı'))]]) + p(''))]
+    ]) {
+        const { content, parsed } = await convertBody(p(r(HEADING) + box));
+        assert.deepEqual(finding(parsed, 'clippedText'), { code: 'clippedText', count: 1, examples: [],
+            occurrences: [{ example: '', location: { kind: 'paragraph', paragraph: 1 } }] }, name);
+        if (box.includes(lines)) assertTextInOrder(content, [HEADING, 'GÖRÜNEN SATIR', 'YARIM SATIR', 'SIĞMAYAN SATIR']);
+    }
+});
+
+test('a text box with room, one that grows, and one whose lines can\'t be placed give no clippedText note', async () => {
+    const lines = p(r('Birinci satır')) + p(r('İkinci satır')) + p(r('Üçüncü satır'));
+    const bodyPr = (inner, attributes = '') => ({ body: `<wps:bodyPr${attributes}>${inner}</wps:bodyPr>` });
+    const exact = text => `<w:p><w:pPr><w:spacing w:line="160" w:lineRule="exact"/></w:pPr>${r(text)}</w:p>`;
+    for (const [name, box] of [
+        ['room', sizedBox(lines, { height: 50 })],
+        ['one line in a low box', sizedBox(p(r('Tek satır')), { height: 8 })],
+        ['empty paragraphs at the end', sizedBox(p(r('Tek satır')) + p('') + p('') + p(r('  ')))],
+        ['grows', sizedBox(lines, bodyPr('<a:spAutoFit/>'))],
+        ['shrinks its text', sizedBox(lines, bodyPr('<a:normAutofit fontScale="50000"/>'))],
+        ['turned text', sizedBox(lines, bodyPr('', ' vert="vert270"'))],
+        ['a turned box', sizedBox(lines, { xfrm: '<a:xfrm rot="5400000"/>' })],
+        ['no wrapping', sizedBox(p(r('Davacı vekili olarak talep ederiz. '.repeat(4))), bodyPr('', ' wrap="none"'))],
+        ['goes on in another box', sizedBox(lines, { txbx: ' id="4"' }) +
+            run(anchoredBox('').replace(/<wps:txbx>.*<\/wps:txbx>/, '<wps:linkedTxbx id="4" seq="1"/>'))],
+        ['lines set exactly', sizedBox(exact('Birinci satır') + exact('İkinci satır') + exact('Üçüncü satır'), { height: 30 })],
+        ['VML that grows', sizedVml(lines, { boxStyle: 'mso-fit-shape-to-text:t' })],
+        ['VML of a share of the page', sizedVml(lines, { style: 'mso-height-percent:200' })],
+        ['VML with room', sizedVml(lines, { height: 45, inset: ' inset="0,0,0,0"' })],
+        ['VML turned text', sizedVml(lines, { boxStyle: 'layout-flow:vertical' })],
+        ['VML without a height', sizedVml(lines).replace('height:24pt;', '')]
+    ]) {
+        const { parsed } = await convertBody(p(r(HEADING) + box));
+        assert.ok(!codes(parsed).includes('clippedText'), name);
+    }
 });
 
 test('textBoxes has a layout tier, a message in both languages, and is listed in the receipt', async () => {

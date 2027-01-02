@@ -30,12 +30,9 @@ const { DOMParser } = new JSDOM('').window;
  * text in a paragraph. The pool is keyed `template > content`; it takes no attributes.
  *
  * Intentionally unused:
- * - <bgImage> (background image) and <space> (an extra space between <content> elements):
- *   nothing in a Word document is converted to them.
- * - <footer pageNumber-*>: the pageNumber-spec format isn't documented well enough to
- *   produce (see the README's "Headers and footers").
+ * - <space> (an extra space between <content> elements): nothing in a Word document is converted to it.
  * - <paragraph family size description> (only in the <header> example), SecListTypeLevel1,
- *   <tab family size>, <row border height>: not written, the editor's defaults apply.
+ *   <row border height>: not written, the editor's defaults apply.
  *
  * Left out of the allowlist on purpose: the hypothetical ("Varsayımsal") <data> section
  * and <field> element, whose structure the documentation itself only guesses at. The XML
@@ -58,10 +55,8 @@ const DOCUMENTED = {
             'paperOrientation', 'headerFOffset', 'footerFOffset']
     },
     bgImage: {
-        notWritten: true,
-        written: [],
         // bgImageRigtMargin is spelled this way in the format
-        unused: ['bgImageSource', 'bgImageData', 'bgImageBottomMargin', 'bgImageUpMargin',
+        written: ['bgImageSource', 'bgImageData', 'bgImageBottomMargin', 'bgImageUpMargin',
             'bgImageRigtMargin', 'bgImageLeftMargin']
     },
     // "Elemanlar Bölümü"
@@ -72,8 +67,7 @@ const DOCUMENTED = {
     // "Üstbilgi" and "Altbilgi"
     header: { written: [] },
     footer: {
-        written: [],
-        unused: ['pageNumber-spec', 'pageNumber-fontBold', 'pageNumber-fontItalic', 'pageNumber-fontFace',
+        written: ['pageNumber-spec', 'pageNumber-fontBold', 'pageNumber-fontItalic', 'pageNumber-fontFace',
             'pageNumber-fontSize', 'pageNumber-color']
     },
     // "Paragraf" and "Liste Özellikleri"
@@ -85,7 +79,7 @@ const DOCUMENTED = {
     // "Resim"
     image: { written: ['imageData', 'startOffset', 'length', 'width', 'height'] },
     // "Sekme"
-    tab: { written: ['startOffset', 'length'], unused: ['family', 'size'] },
+    tab: { written: ['startOffset', 'length', 'family', 'size'] },
     // "Tablo", "Satır" and "Hücre"
     table: { written: ['tableName', 'columnCount', 'columnSpans', 'border'] },
     row: { written: ['rowName', 'rowType'], unused: ['border', 'height'] },
@@ -110,7 +104,7 @@ const r = (text, rPr = '') => `<w:r>${rPr ? `<w:rPr>${rPr}</w:rPr>` : ''}<w:t xm
 const cell = (text, tcPr = '') => `<w:tc>${tcPr ? `<w:tcPr>${tcPr}</w:tcPr>` : ''}${p(r(text))}</w:tc>`;
 const PNG = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
 const level = (ilvl, numFmt, lvlText) =>
-    `<w:lvl w:ilvl="${ilvl}"><w:numFmt w:val="${numFmt}"/><w:lvlText w:val="${lvlText}"/></w:lvl>`;
+    `<w:lvl w:ilvl="${ilvl}"><w:start w:val="1"/><w:numFmt w:val="${numFmt}"/><w:lvlText w:val="${lvlText}"/></w:lvl>`;
 const numPr = numId => `<w:numPr><w:ilvl w:val="0"/><w:numId w:val="${numId}"/></w:numPr>`;
 const borders = (tag, val, ...edges) =>
     `<w:${tag}>${edges.map(edge => `<w:${edge} w:val="${val}" w:sz="4" w:space="0" w:color="auto"/>`).join('')}</w:${tag}>`;
@@ -206,7 +200,7 @@ const FEATURES = [
         }
     },
     {
-        // numId 3's abstract numbering isn't in numbering.xml, so the generator guesses; numId 4's level is numFmt none
+        // numId 3's abstract numbering isn't in numbering.xml, so its items are numbered 1., 2.; numId 4's level is numFmt none
         name: 'bulleted, numbered, undefined and unnumbered lists',
         body: p(r('Bullet'), numPr(1)) + p(r('Number'), numPr(2)) + p(r('Guessed'), numPr(3)) + p(r('None'), numPr(4)),
         options: {
@@ -222,7 +216,7 @@ const FEATURES = [
     {
         // Every other documented NumberType and BulletType, one list each (Docs.md's "Numara
         // Türleri" and "Madde İşareti Türleri" tables), a `1-` list, an undocumented bullet, and
-        // a list whose abstract numbering is missing and whose even numId makes it a guessed bullet list
+        // a list whose abstract numbering is missing and is numbered 1., 2.
         name: 'every documented number and bullet type',
         body: LIST_TYPES.map(([, , text], i) => p(r(text), numPr(10 + i))).join('') + p(r('Guessed bullet'), numPr(8)),
         options: {
@@ -361,8 +355,20 @@ const FEATURES = [
                 '<w:pgSz w:w="16838" w:h="11906" w:orient="landscape"/>' +
                 '<w:pgMar w:top="1418" w:right="1134" w:bottom="1418" w:left="1701" w:header="709" w:footer="709" w:gutter="0"/>',
             parts: [part('header', p(picture('rIdLogo') + r('Header text')), { rIdLogo: 'media/logo.png' }),
-                part('footer', p(r('Footer text')))],
+                part('footer', p(r('Footer text')) + p('<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>'))],
             files: { 'word/media/logo.png': PNG }
+        }
+    },
+    {
+        // A page-sized picture behind the text, in the header, is the page's background (<bgImage>)
+        name: 'page background picture',
+        body: p(r('Body')),
+        options: {
+            sectPr: '<w:headerReference w:type="default" r:id="rId_header1"/>',
+            parts: [part('header', p(picture('rIdPage').replace('<wp:inline>', '<wp:anchor behindDoc="1">')
+                .replace('<wp:extent cx="914400" cy="457200"/>', '<wp:extent cx="7560310" cy="10692130"/><wp:wrapNone/>')
+                .replace('</wp:inline>', '</wp:anchor>')), { rIdPage: 'media/page.png' })],
+            files: { 'word/media/page.png': PNG }
         }
     }
 ];
@@ -449,6 +455,8 @@ test('the corpus writes every documented element and attribute the generator is 
  * reason, and cover it with a check in js/editor-checks.js.
  */
 const DOCUMENTED_VALUES = {
+    // "Altbilgi": the only specification given
+    'footer pageNumber-spec': { written: ['BSP32_40'] },
     // "Kök Eleman": format_id is "her zaman 1.8"
     'template format_id': { written: ['1.8'] },
     // "Elemanlar Bölümü"
@@ -536,9 +544,14 @@ const VALUE_FORMATS = {
     'content foreground': 'color',
     'content background': 'color',
     'style foreground': 'color',
+    'footer pageNumber-fontBold': 'boolean',
+    'footer pageNumber-fontItalic': 'boolean',
+    'footer pageNumber-fontSize': 'integer',
+    'footer pageNumber-color': 'color',
     'cell fillColor': 'color',
     'cell borderColor': 'color',
     'content size': 'points',
+    'tab size': 'points',
     'style size': 'points',
     'pageFormat leftMargin': 'points',
     'pageFormat rightMargin': 'points',
@@ -546,6 +559,10 @@ const VALUE_FORMATS = {
     'pageFormat bottomMargin': 'points',
     'pageFormat headerFOffset': 'points',
     'pageFormat footerFOffset': 'points',
+    'bgImage bgImageBottomMargin': 'points',
+    'bgImage bgImageUpMargin': 'points',
+    'bgImage bgImageRigtMargin': 'points',
+    'bgImage bgImageLeftMargin': 'points',
     'paragraph LeftIndent': 'points',
     'paragraph RightIndent': 'points',
     'paragraph SpaceAbove': 'points',
@@ -570,8 +587,9 @@ const VALUE_FORMATS = {
 
 // Attributes whose value is free text: names, font families, the style's Swing font key and the
 // list id (the document's own w:numId). Every other attribute written needs a value check above.
-const FREE_TEXT = new Set(['content family', 'style family', 'style name', 'style description',
-    'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId']);
+const FREE_TEXT = new Set(['content family', 'tab family', 'style family', 'style name', 'style description',
+    'style FONT_ATTRIBUTE_KEY', 'table tableName', 'row rowName', 'paragraph ListId',
+    'footer pageNumber-fontFace', 'bgImage bgImageSource', 'bgImage bgImageData']);
 
 /** The values an attribute in DOCUMENTED_VALUES may take: documented, or a known exception */
 const allowedValues = name => [

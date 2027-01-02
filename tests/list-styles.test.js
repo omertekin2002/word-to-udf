@@ -6,7 +6,7 @@ const { convertBody, textOf, findingSummaries } = require('./helpers');
 // List Style). The list's w:abstractNum has no w:lvl, only w:numStyleLink naming a numbering style;
 // that style's w:pPr/w:numPr/w:numId is a list whose abstract numbering, the one with the matching
 // w:styleLink, holds the levels (ECMA-376 Part 1, 17.9.21 and 17.9.27). A link that can't be
-// resolved is written as before (the numId guess) and reported as a listMarkers conversion note.
+// resolved leaves the level undefined, so its items are numbered 1., 2. and reported as a listMarkers conversion note.
 
 const p = (runs, pPr = '') => `<w:p>${pPr ? `<w:pPr>${pPr}</w:pPr>` : ''}${runs}</w:p>`;
 const r = text => `<w:r><w:t xml:space="preserve">${text}</w:t></w:r>`;
@@ -67,28 +67,28 @@ test('the issue\'s reproduction: a list style\'s decimal and letter levels are n
 });
 
 test('a bullet level reached through a list style gets the BulletType its character maps to', async () => {
-    const levels = lvl(0, 'bullet', '', { font: 'Wingdings' }) + lvl(1, 'bullet', '-');
-    const { doc, content, parsed } = await convertBody(item('kare', 3) + item('tire', 3, 1), viaStyle(3, { levels }));
+    const levels = lvl(0, 'bullet', '', { font: 'Wingdings' }) + lvl(1, 'bullet', '►');
+    const { doc, content, parsed } = await convertBody(item('kare', 3) + item('ok', 3, 1), viaStyle(3, { levels }));
     assert.deepEqual(listAttributes(paragraphOf(doc, content, 'kare')),
         { Bulleted: 'true', BulletType: 'BULLET_TYPE_RECTANGLE', ListLevel: '0' });
-    assert.deepEqual(listAttributes(paragraphOf(doc, content, 'tire')),
-        { Bulleted: 'true', BulletType: 'BULLET_TYPE_ELLIPSE', ListLevel: '1' });
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'listMarkers', count: 1, examples: ['tire'] }]);
+    assert.deepEqual(listAttributes(paragraphOf(doc, content, 'ok')),
+        { Bulleted: 'true', BulletType: 'BULLET_TYPE_ARROW', ListLevel: '1' });
+    assert.deepEqual(findingSummaries(parsed.findings), []);
 });
 
-test('resolved levels follow the listMarkers rules: other level text and other starts are reported', async () => {
+test('resolved levels follow the marker rules: other level text and other starts are written as text', async () => {
     const levels = lvl(0, 'decimal', 'MADDE %1:') + lvl(1, 'decimal', '%2.', { start: 4 });
-    const { doc, content, parsed } = await convertBody(item('madde', 2) + item('dört', 2, 1), viaStyle(2, { levels }));
-    assert.equal(paragraphOf(doc, content, 'madde').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
-    assert.equal(paragraphOf(doc, content, 'dört').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
-    assert.deepEqual(findingSummaries(parsed.findings), [{ code: 'listMarkers', count: 2, examples: ['madde', 'dört'] }]);
+    const { content, parsed } = await convertBody(item('madde', 2) + item('dört', 2, 1), viaStyle(2, { levels }));
+    assert.equal(content, 'MADDE 1:\tmadde4.\tdört');
+    assert.deepEqual(findingSummaries(parsed.findings),
+        [{ code: 'listNumbersAsText', count: 2, examples: ['MADDE 1: madde', '4. dört'] }]);
 });
 
 test('the list\'s own w:lvlOverride applies on top of the list style\'s levels', async () => {
     const restart = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="3"/></w:lvlOverride>';
     const restarted = await convertBody(item('üç', 6), viaStyle(6, { overrides: restart }));
-    assert.equal(paragraphOf(restarted.doc, restarted.content, 'üç').getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT');
-    assert.deepEqual(findingSummaries(restarted.parsed.findings), [{ code: 'listMarkers', count: 1, examples: ['üç'] }]);
+    assert.equal(restarted.content, '3.\tüç');
+    assert.deepEqual(findingSummaries(restarted.parsed.findings), [{ code: 'listNumbersAsText', count: 1, examples: ['3. üç'] }]);
 
     const replace = `<w:lvlOverride w:ilvl="1">${lvl(1, 'upperRoman', '%2.')}</w:lvlOverride>`;
     const replaced = await convertBody(item('bir', 6) + item('roma', 6, 1), viaStyle(6, { overrides: replace }));
@@ -97,7 +97,7 @@ test('the list\'s own w:lvlOverride applies on top of the list style\'s levels',
     assert.deepEqual(findingSummaries(replaced.parsed.findings), []);
 });
 
-test('a link that can\'t be resolved is written as before and reported, without throwing or hanging', async () => {
+test('a link that can\'t be resolved is numbered 1., 2. and reported, without throwing or hanging', async () => {
     const cases = {
         'a missing style': { numbering: linkAbstract(1, 'Yok') + num(4, 1), styles: '' },
         'no styles part': { numbering: linkAbstract(1, 'LS') + num(4, 1) },
@@ -112,8 +112,7 @@ test('a link that can\'t be resolved is written as before and reported, without 
     for (const [name, options] of Object.entries(cases)) {
         const { doc, content, parsed } = await convertBody(THREE, options);
         for (const text of ['bir', 'alt', 'iki']) {
-            // The numId guess: an even numId is a bullet
-            assert.equal(paragraphOf(doc, content, text).getAttribute('BulletType'), 'BULLET_TYPE_ELLIPSE', `${name} ${text}`);
+            assert.equal(paragraphOf(doc, content, text).getAttribute('NumberType'), 'NUMBER_TYPE_NUMBER_DOT', `${name} ${text}`);
         }
         assert.deepEqual(findingSummaries(parsed.findings),
             [{ code: 'listMarkers', count: 3, examples: ['bir', 'alt', 'iki'] }], name);

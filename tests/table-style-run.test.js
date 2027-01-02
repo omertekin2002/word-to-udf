@@ -55,7 +55,7 @@ function fills(result, texts) {
     return texts.map(text => contentOf(result, text).closest('cell').getAttribute('fillColor'));
 }
 
-const BODY = ['Times New Roman', '12', null, null, null, null];
+const BODY = ['Times New Roman', '10', null, null, null, null];
 const STYLED = ['Arial', '10', 'true', null, null, argb('1F3864')];
 
 test('a table style\'s font, size, bold and color apply to its cells, and its shading to every cell; body text is unchanged', async () => {
@@ -122,18 +122,17 @@ test('a paragraph style\'s and a character style\'s run properties win over the 
 });
 
 test('the default paragraph style (Normal) that sets a run property wins over the table style, as for paragraph properties', async () => {
-    const styles = paragraphStyle('Normal', '<w:rFonts w:ascii="Calibri"/><w:sz w:val="22"/>', { basedOn: null, isDefault: true }) +
+    const styles = paragraphStyle('Normal', '<w:rFonts w:ascii="Calibri"/><w:sz w:val="26"/>', { basedOn: null, isDefault: true }) +
         NORMAL_TABLE + KUCUK;
     const result = await convertBody(tbl([[p(r('Normal hücre')), p(r('Normal hücre2'))]]), { styles });
 
-    assert.deepEqual(runs(result, ['Normal hücre']), [['Calibri', '11', 'true', null, null, argb('1F3864')]]);
+    assert.deepEqual(runs(result, ['Normal hücre']), [['Calibri', '13', 'true', null, null, argb('1F3864')]]);
 });
 
-test('bold and italic toggle across the table, paragraph and character styles (ECMA-376 17.7.3)', async () => {
-    // 17.7.3: in a style, turning a toggle property on flips the value the levels before it give,
-    // and turning it off leaves it unchanged; direct formatting sets it outright. Bold is on in
-    // Kucuk, so a paragraph style that also turns it on gives off, and a character style a third
-    // time gives on again.
+test('a paragraph style\'s bold and italic replace a table style\'s, and a character style\'s toggle them', async () => {
+    // ECMA-376 17.7.3 has each style level flip what is under it; Word resets a table style's value in a
+    // paragraph style (MS-OI29500, 17.7.8), and toggles only in a character style. Direct formatting sets it
+    // outright. Bold is on in Kucuk.
     const styles = STYLES +
         paragraphStyle('Kalin', '<w:b/><w:i/>') +
         paragraphStyle('KalinDegil', '<w:b w:val="0"/>') +
@@ -144,9 +143,9 @@ test('bold and italic toggle across the table, paragraph and character styles (E
     ]), { styles });
 
     assert.deepEqual(runs(result, ['İki kez', 'Üç kez', 'Kapalı stil', 'Doğrudan açık'], ['bold', 'italic']), [
-        [null, 'true'],
         ['true', 'true'],
-        ['true', null],
+        [null, 'true'],
+        [null, null],
         ['true', 'true']
     ]);
 
@@ -173,7 +172,7 @@ test('a nested table\'s cells take its own style; the outer cell\'s later paragr
 
     assert.deepEqual(runs(result, ['Dış önce', 'İç', 'Dış sonra', 'Yan', 'Gövde']), [
         STYLED,
-        ['Courier New', '12', null, 'true', null, null],
+        ['Courier New', '10', null, 'true', null, null],
         STYLED,
         STYLED,
         BODY
@@ -201,8 +200,8 @@ test('a firstRow format (w:tblStylePr) layers over the whole-table run propertie
         { styles });
 
     assert.deepEqual(runs(result, ['Başlık', 'Satır']), [
-        ['Arial', '12', 'true', null, null, argb('FFFFFF')],
-        ['Arial', '12', null, null, null, null]
+        ['Arial', '10', 'true', null, null, argb('FFFFFF')],
+        ['Arial', '10', null, null, null, null]
     ]);
     assert.deepEqual(fills(result, ['Başlık', 'Satır']), [argb('4472C4'), null]);
     assert.deepEqual(findingSummaries(result.parsed.findings), []);
@@ -210,7 +209,7 @@ test('a firstRow format (w:tblStylePr) layers over the whole-table run propertie
 
 test('a table style\'s hidden text is left out of its cells and reported, and a style level can show it again', async () => {
     const styles = NORMAL + NORMAL_TABLE + tableStyle('Gizli', { rPr: '<w:vanish/>' }) +
-        paragraphStyle('Goster', '<w:vanish/>');
+        paragraphStyle('Goster', '<w:vanish w:val="0"/>');
     const result = await convertBody(p(r('Görünür')) + tbl([[p(r('Gizli metin')), p(r('Açık metin'), pStyle('Goster'))]], 'Gizli'),
         { styles });
 
@@ -234,7 +233,7 @@ test('a footnote\'s table takes its table style\'s run properties; the note\'s o
         // The table style's size wins over the fallback
         ['Times New Roman', '16', null, null],
         ['Times New Roman', '10', null, null],
-        ['Times New Roman', '12', null, null]
+        ['Times New Roman', '10', null, null]
     ]);
 
     // A paragraph style's size still wins over the table style's
@@ -246,6 +245,7 @@ test('a footnote\'s table takes its table style\'s run properties; the note\'s o
 
 test('without a styles part, cells keep no table run layer or shading', async () => {
     const result = await convertBody(tbl([[p(r('Hücre')), p(r('Hücre2'))]]));
-    assert.deepEqual(runs(result, ['Hücre']), [BODY]);
+    // Text nothing sizes is 12 pt there, not the 10 pt of a document with styles
+    assert.deepEqual(runs(result, ['Hücre']), [['Times New Roman', '12', null, null, null, null]]);
     assert.deepEqual(fills(result, ['Hücre']), [null]);
 });

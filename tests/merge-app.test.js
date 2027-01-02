@@ -86,6 +86,15 @@ test('the merged file holds the files in the listed order and is named after the
     assert.ok(!visible(get(document, 'mergeNotes')), 'nothing was dropped');
 });
 
+test('the list\'s sizes follow the language', async () => {
+    const { window, document } = await loadPage({ app: true });
+    choose(window, document, [Object.assign(await udf('a.udf', 'A'), { size: 1536 })]);
+    const size = document.querySelector('#mergeList .file-size');
+    assert.equal(size.textContent, '1,5 KB');
+    document.querySelector('[data-set-lang="en"]').click();
+    assert.equal(size.textContent, '1.5 KB');
+});
+
 test('moving keeps the focus on the button used, or on its pair at the end of the list', async () => {
     const page = await loadPage({ app: true });
     const { window, document } = page;
@@ -217,4 +226,17 @@ test('every merge failure and note has a message in both languages', async () =>
         for (const lang of ['tr', 'en']) assert.ok(strings[lang][key], `${lang} ${key}`);
     }
     for (const key of Object.values(run('MERGE_FAILURE_KEYS'))) assert.match(strings.tr[key], /\{name\}/, key);
+});
+
+test('files that changed after they were added are all named, and stay in the list', async () => {
+    const page = await loadPage({ app: true });
+    const { window, document, strings } = page;
+    const refuse = async () => { throw Object.assign(new Error('could not be read'), { name: 'NotReadableError' }); };
+    const changed = name => ({ name, size: 10, arrayBuffer: refuse, slice: () => ({ arrayBuffer: refuse }) });
+    choose(window, document, [changed('dava.udf'), await udf('ek-1.udf', 'Ek 1'), changed('ek-2.udf')]);
+    await mergeNow(page);
+    assert.equal(get(document, 'mergeErrorText').textContent, strings.tr['merge.error.fileChanged'].replace('{names}', 'dava.udf, ek-2.udf'));
+    assert.ok(visible(get(document, 'mergeError')));
+    assert.equal(names(document).length, 3);
+    assert.ok(!get(document, 'mergeBtn').disabled);
 });
